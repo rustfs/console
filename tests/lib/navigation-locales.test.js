@@ -13,6 +13,7 @@ const navigationLabels = {
   "Bucket navigation": "存储桶导航",
   "Main navigation": "主导航",
   "Encryption & Keys": "加密与密钥",
+  Expansion: "扩容",
   Decommission: "退役",
 }
 

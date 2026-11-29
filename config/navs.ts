@@ -62,6 +62,7 @@ export default [
     label: "Pool Management",
     icon: "ri:stack-line",
     children: [
+      { label: "Expansion", to: "/pool-expand", icon: "ri:add-box-line" },
       { label: "Rebalance", to: "/rebalance", icon: "ri:refresh-line" },
       { label: "Decommission", to: "/pool-decommission", icon: "ri:delete-bin-5-line" },
     ],

@@ -129,6 +129,7 @@ test("pool retirement keeps the approved Decommission label", () => {
   const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Cluster Management")
   const poolMenu = group?.items.find((item) => item.label === "Pool Management")
 
+  assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-expand")?.label, "Expansion")
   assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-decommission")?.label, "Decommission")
 })
 
@@ -201,6 +202,10 @@ test("old migration deep links retain human labels and bucket context", () => {
 })
 
 test("nested pool and administration routes resolve their labels", () => {
+  assert.deepEqual(
+    breadcrumbs("/pool-expand/").map((item) => item.label),
+    ["Pool Management", "Expansion"],
+  )
   assert.deepEqual(
     breadcrumbs("/pool-decommission/").map((item) => item.label),
     ["Pool Management", "Decommission"],

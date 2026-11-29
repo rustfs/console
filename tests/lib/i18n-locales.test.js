@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
+import i18next from "i18next"
 
 const localeDir = path.resolve("i18n/locales")
 const sourceRoots = ["app", "components", "contexts", "hooks", "lib", "config"]
@@ -136,5 +137,122 @@ test("default SSE key description is translated for every locale", () => {
   for (const file of localeFiles) {
     assert.ok(readLocale(file)[key], file)
     assert.notEqual(readLocale(file)[key], enUS[key], file)
+  }
+})
+
+test("no locale file contains double-brace {{ or }} placeholders", () => {
+  const localeFiles = fs
+    .readdirSync(localeDir)
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+
+  for (const file of localeFiles) {
+    const locale = readLocale(file)
+    for (const [key, value] of Object.entries(locale)) {
+      assert.equal(key.includes("{{"), false, `${file} key contains {{: ${key}`)
+      assert.equal(key.includes("}}"), false, `${file} key contains }}: ${key}`)
+      assert.equal(value.includes("{{"), false, `${file} value for "${key}" contains {{: ${value}`)
+      assert.equal(value.includes("}}"), false, `${file} value for "${key}" contains }}: ${value}`)
+    }
+  }
+})
+
+test("zh-TW and zh-CN preserve existing status and lifecycle Transition labels", () => {
+  const zhTW = readLocale("zh-TW.json")
+  const zhCN = readLocale("zh-CN.json")
+
+  assert.equal(zhTW.Offline, "離線")
+  assert.equal(zhTW.Online, "線上")
+  assert.equal(zhTW.Transition, "轉換")
+  assert.equal(zhCN.Transition, "迁移")
+})
+
+test("real i18next single-brace interpolation renders pool maintenance values and preserves skipInterpolation literals", async () => {
+  const localeFiles = fs
+    .readdirSync(localeDir)
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+
+  const resources = {}
+  for (const file of localeFiles) {
+    resources[file.replace(/\.json$/, "")] = { translation: readLocale(file) }
+  }
+
+  const instance = i18next.createInstance()
+  await instance.init({
+    lng: "en-US",
+    fallbackLng: "en-US",
+    resources,
+    interpolation: {
+      escapeValue: false,
+      prefix: "{",
+      suffix: "}",
+    },
+  })
+
+  for (const file of localeFiles) {
+    const lng = file.replace(/\.json$/, "")
+    const modeLabel = instance.t("Expansion", { lng })
+    const decommLabel = instance.t("Decommission", { lng })
+
+    const badge = instance.t("Maintenance Active ({mode})", { lng, mode: modeLabel })
+    assert.equal(badge.includes("{mode}"), false, `${lng}: ${badge}`)
+    assert.equal(badge.includes("{"), false, `${lng}: ${badge}`)
+    assert.equal(badge.includes("}"), false, `${lng}: ${badge}`)
+    assert.equal(badge.includes(modeLabel), true, `${lng}: ${badge}`)
+
+    const conflict = instance.t(
+      "Cluster maintenance mode is currently locked for {activeMode}. Complete or abort it before starting {requestedMode} maintenance.",
+      { lng, activeMode: modeLabel, requestedMode: decommLabel },
+    )
+    assert.equal(conflict.includes("{"), false, `${lng}: ${conflict}`)
+    assert.equal(conflict.includes("}"), false, `${lng}: ${conflict}`)
+    assert.equal(conflict.includes(modeLabel), true, `${lng}: ${conflict}`)
+    assert.equal(conflict.includes(decommLabel), true, `${lng}: ${conflict}`)
+
+    const confirm = instance.t(
+      "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?",
+      { lng, from: 1, to: 2, pid: 4242 },
+    )
+    assert.equal(confirm.includes("{"), false, `${lng}: ${confirm}`)
+    assert.equal(confirm.includes("}"), false, `${lng}: ${confirm}`)
+    assert.equal(confirm.includes("1 -> 2"), true, `${lng}: ${confirm}`)
+    assert.equal(confirm.includes("4242"), true, `${lng}: ${confirm}`)
+
+    const expandExample = instance.t("e.g. Expand cluster with pool node{5...8}", {
+      lng,
+      skipInterpolation: true,
+    })
+    const removeExample = instance.t("e.g. Remove drained pool node{1...4}", {
+      lng,
+      skipInterpolation: true,
+    })
+    assert.equal(expandExample.includes("node{5...8}"), true, `${lng}: ${expandExample}`)
+    assert.equal(removeExample.includes("node{1...4}"), true, `${lng}: ${removeExample}`)
+  }
+})
+
+test("all non-English locales translate pool expansion and maintenance copy", () => {
+  const enUS = readLocale("en-US.json")
+  const keysToVerify = [
+    "Pool Expansion",
+    "Zero-Downtime Maintenance & Hot-Reload",
+    "Read-Only View",
+    "Hot-Reload Partially Applied — Peer Convergence Required",
+    "Retry Unacknowledged Peers",
+    "Maintenance Mode Exited (No Topology Changes)",
+    "Topology Transition",
+  ]
+  const localeFiles = fs
+    .readdirSync(localeDir)
+    .filter((file) => file.endsWith(".json") && file !== "en-US.json")
+    .sort()
+
+  for (const file of localeFiles) {
+    const locale = readLocale(file)
+    for (const key of keysToVerify) {
+      assert.ok(locale[key], `${file}: ${key}`)
+      assert.notEqual(locale[key], enUS[key], `${file} left untranslated: ${key}`)
+    }
   }
 })

@@ -7,6 +7,15 @@ import { getVisibleNavigation, groupNavigation, isNavigationItemActive } from ".
 import { getFirstAccessibleDashboardRoute, MENU_CONTROLLED_DASHBOARD_ROUTES } from "../../lib/dashboard-route-meta"
 import { getNavigationBreadcrumbs } from "../../lib/navigation-breadcrumbs"
 
+const iconMapSource = ts
+  .transpileModule(readFileSync("lib/icon-map.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext },
+  })
+  .outputText.replace(/from "@remixicon\/react"/g, `from "${import.meta.resolve("@remixicon/react")}"`)
+const { getIconComponent } = (await import(`data:text/javascript,${encodeURIComponent(iconMapSource)}`)) as {
+  getIconComponent: (name?: string) => unknown
+}
+
 const source = ts
   .transpileModule(readFileSync("config/navs.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.ESNext },
@@ -214,4 +223,15 @@ test("nested pool and administration routes resolve their labels", () => {
     breadcrumbs("/license/").map((item) => item.label),
     ["License"],
   )
+})
+
+test("every navigation icon in navs and footerNavs resolves via getIconComponent", () => {
+  const collectIcons = (items: NavItem[]): string[] =>
+    items.flatMap((item) => [...(item.icon ? [item.icon] : []), ...(item.children ? collectIcons(item.children) : [])])
+
+  const icons = collectIcons([...navs, ...footerNavs])
+  assert.equal(icons.includes("ri:add-box-line"), true)
+  for (const icon of icons) {
+    assert.notEqual(getIconComponent(icon), null, `missing icon mapping for ${icon}`)
+  }
 })

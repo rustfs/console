@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import {
   buildSuggestedDecommissionVolumes,
+  deriveSuggestedDecommissionVolumes,
   formatVolumesSpec,
   normalizePoolConfigCheckReport,
   normalizePoolHotReloadOutcome,
@@ -9,7 +10,7 @@ import {
   normalizePoolPreflightReport,
 } from "../../lib/pool-operations"
 
-test("normalizePoolMaintenanceStatus normalizes active expansion maintenance payload", () => {
+test("normalizePoolMaintenanceStatus normalizes active expansion maintenance payload and pendingCommit", () => {
   const status = normalizePoolMaintenanceStatus({
     active: true,
     mode: "expand",
@@ -46,8 +47,16 @@ test("normalizePoolMaintenanceStatus normalizes active expansion maintenance pay
     topologyGeneration: 1,
     deploymentId: "11111111-1111-1111-1111-111111111111",
     processPid: 4242,
+    lastError: "peer node3 timed out",
     canExitMaintenance: true,
     readyForHotReload: true,
+    pending_commit: {
+      target_generation: 2,
+      target_volumes: ["https://node{1...4}:9000/data/rustfs{1...4}", "https://node{5...8}:9000/data/rustfs{1...8}"],
+      mode: "expand",
+      unacknowledged_peers: ["node3:9000"],
+      started_at: "2026-11-28T10:02:00Z",
+    },
     peers: [
       {
         endpoint: "node1:9000",
@@ -61,6 +70,9 @@ test("normalizePoolMaintenanceStatus normalizes active expansion maintenance pay
 
   assert.equal(status.active, true)
   assert.equal(status.mode, "expand")
+  assert.equal(status.enteredBy, "rus***min")
+  assert.equal(status.reason, "Add pool 2")
+  assert.equal(status.lastError, "peer node3 timed out")
   assert.equal(status.configLocked, true)
   assert.equal(status.configFileChanged, true)
   assert.equal(status.processPid, 4242)
@@ -68,13 +80,20 @@ test("normalizePoolMaintenanceStatus normalizes active expansion maintenance pay
   assert.equal(status.activePools[0].drivesPerSet, 16)
   assert.equal(status.peers.length, 1)
   assert.equal(status.readyForHotReload, true)
+  assert.deepEqual(status.pendingCommit, {
+    targetGeneration: 2,
+    targetVolumes: ["https://node{1...4}:9000/data/rustfs{1...4}", "https://node{5...8}:9000/data/rustfs{1...8}"],
+    mode: "expand",
+    unacknowledgedPeers: ["node3:9000"],
+    startedAt: "2026-11-28T10:02:00Z",
+  })
 })
 
-test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve checks and diff", () => {
+test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve formatsReady, diskProbe, and diagnostics", () => {
   const preflight = normalizePoolPreflightReport({
-    ready: true,
-    canExitMaintenance: true,
-    readyForHotReload: true,
+    ready: false,
+    canExitMaintenance: false,
+    readyForHotReload: false,
     checkedAt: "2026-11-28T10:05:00Z",
     maintenanceActive: true,
     configCheck: {
@@ -82,13 +101,27 @@ test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve c
       canExitMaintenance: true,
       checkedAt: "2026-11-28T10:05:00Z",
       source: "inline_volumes_spec",
-      mode: "expand",
-      transitionKind: "expand",
-      candidateVolumes: ["https://node{1...4}:9000/data/rustfs{1...4}", "https://node{5...8}:9000/data/rustfs{1...8}"],
+      mode: "decommission",
+      transitionKind: "decommission",
+      candidateVolumes: ["https://node{5...8}:9000/data/rustfs{1...8}"],
       diff: {
-        kind: "expand",
+        kind: "decommission",
         currentPools: [],
         targetPools: [
+          {
+            poolIndex: 0,
+            cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}",
+            setCount: 2,
+            drivesPerSet: 16,
+            parityDrives: 4,
+            dataDrives: 12,
+            endpointCount: 32,
+            localEndpointCount: 0,
+            hosts: ["node5:9000"],
+          },
+        ],
+        addedPools: [],
+        removedPools: [
           {
             poolIndex: 0,
             cmdLine: "https://node{1...4}:9000/data/rustfs{1...4}",
@@ -98,47 +131,64 @@ test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve c
             dataDrives: 12,
             endpointCount: 16,
             localEndpointCount: 4,
-            hosts: [],
-          },
-          {
-            poolIndex: 1,
-            cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}",
-            setCount: 2,
-            drivesPerSet: 16,
-            parityDrives: 4,
-            dataDrives: 12,
-            endpointCount: 32,
-            localEndpointCount: 0,
-            hosts: [],
+            hosts: ["node1:9000"],
           },
         ],
-        addedPools: [{ poolIndex: 1, cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}" }],
-        removedPools: [],
-        retainedPools: [{ poolIndex: 0, cmdLine: "https://node{1...4}:9000/data/rustfs{1...4}" }],
+        retainedPools: [{ poolIndex: 1, cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}" }],
         errors: [],
-        warnings: [],
+        warnings: ["surviving pool re-indexed"],
       },
       checks: [
         {
           id: "erasure_stripes",
           category: "stripe",
           title: "Erasure Stripes",
-          status: "pass",
-          summary: "Stripes verified",
+          status: "warn",
+          summary: "Stripes verified with warning",
+          remediation: "Review parity",
+          details: ["pool 0 -> EC:12+4"],
         },
       ],
       errors: [],
       warnings: [],
       summary: "Config check passed",
     },
+    disk_probe: {
+      ok: false,
+      disks: [
+        {
+          pool_index: 1,
+          endpoint: "https://node5:9000/data/rustfs1",
+          host: "node5:9000",
+          is_local: false,
+          reachable: false,
+          format_state: "unformatted",
+          total_bytes: 0,
+          free_bytes: 0,
+          free_inodes: 0,
+          fs_type: "xfs",
+          error: "mount missing",
+        },
+      ],
+      errors: ["disk probe failed on node5"],
+      warnings: [],
+    },
     nodes: [
       {
         endpoint: "node1:9000",
         isLocal: true,
         reachable: true,
+        formats_ready: true,
         configMatches: true,
         clockSkewMs: 2,
         rlimitNofileSoft: 1048576,
+      },
+      {
+        endpoint: "node5:9000",
+        isLocal: false,
+        reachable: false,
+        formats_ready: false,
+        error: "connection refused",
       },
     ],
     checks: [
@@ -146,19 +196,26 @@ test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve c
         id: "disk_format_probe",
         category: "disks",
         title: "Disk Health",
-        status: "pass",
-        summary: "All drives healthy",
+        status: "fail",
+        summary: "Drive unreachable",
+        details: ["https://node5:9000/data/rustfs1: mount missing"],
       },
     ],
-    errors: [],
+    errors: ["node5 unreachable"],
     warnings: [],
-    summary: "Preflight passed",
+    summary: "Preflight blocked",
   })
 
-  assert.equal(preflight.readyForHotReload, true)
-  assert.equal(preflight.configCheck.transitionKind, "expand")
-  assert.equal(preflight.configCheck.diff?.addedPools.length, 1)
-  assert.equal(preflight.nodes[0].rlimitNofileSoft, 1048576)
+  assert.equal(preflight.readyForHotReload, false)
+  assert.equal(preflight.configCheck.transitionKind, "decommission")
+  assert.equal(preflight.configCheck.diff?.removedPools.length, 1)
+  assert.equal(preflight.nodes[0].formatsReady, true)
+  assert.equal(preflight.nodes[1].formatsReady, false)
+  assert.equal(preflight.nodes[1].configMatches, undefined)
+  assert.equal(preflight.nodes[1].error, "connection refused")
+  assert.equal(preflight.diskProbe?.ok, false)
+  assert.equal(preflight.diskProbe?.disks[0].error, "mount missing")
+  assert.deepEqual(preflight.checks[0].details, ["https://node5:9000/data/rustfs1: mount missing"])
 
   const checkOnly = normalizePoolConfigCheckReport({ valid: false, transitionKind: "invalid", errors: ["bad spec"] })
   assert.equal(checkOnly.valid, false)
@@ -166,11 +223,11 @@ test("normalizePoolConfigCheckReport and normalizePoolPreflightReport preserve c
   assert.deepEqual(checkOnly.errors, ["bad spec"])
 })
 
-test("normalizePoolHotReloadOutcome and buildSuggestedDecommissionVolumes work end-to-end", () => {
+test("normalizePoolHotReloadOutcome and deriveSuggestedDecommissionVolumes handle partial failure and multi-arg pools", () => {
   const outcome = normalizePoolHotReloadOutcome({
     reloaded: true,
     aborted: false,
-    maintenanceExited: true,
+    maintenanceExited: false,
     zeroDowntime: true,
     processPid: 4242,
     previousGeneration: 1,
@@ -180,15 +237,37 @@ test("normalizePoolHotReloadOutcome and buildSuggestedDecommissionVolumes work e
     transitionKind: "expand",
     activeVolumes: ["https://node{1...4}:9000/data/rustfs{1...4}", "https://node{5...8}:9000/data/rustfs{1...8}"],
     activePools: [],
-    peerResults: [{ endpoint: "node1:9000", isLocal: true, success: true, generation: 2 }],
-    message: "Hot reload succeeded",
+    peerResults: [
+      { endpoint: "node1:9000", isLocal: true, success: true, generation: 2 },
+      { endpoint: "node2:9000", isLocal: false, success: false, error: "RPC deadline exceeded" },
+    ],
+    message: "Partial commit: 1 peer unacknowledged",
     completedAt: "2026-11-28T10:10:00Z",
   })
 
   assert.equal(outcome.reloaded, true)
-  assert.equal(outcome.zeroDowntime, true)
-  assert.equal(outcome.newPoolCount, 2)
-  assert.equal(outcome.newGeneration, 2)
+  assert.equal(outcome.maintenanceExited, false)
+  assert.equal(outcome.peerResults.filter((p) => !p.success).length, 1)
+  assert.equal(outcome.peerResults[1].error, "RPC deadline exceeded")
+
+  const statusWithPools = normalizePoolMaintenanceStatus({
+    active: true,
+    activeVolumes: ["https://node1:9000/d1", "https://node2:9000/d1", "https://node{5...8}:9000/data/rustfs{1...8}"],
+    activePools: [
+      {
+        poolIndex: 0,
+        cmdLine: "https://node1:9000/d1 https://node2:9000/d1",
+        decommissionComplete: true,
+      },
+      {
+        poolIndex: 1,
+        cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}",
+        decommissionComplete: false,
+      },
+    ],
+  })
+
+  assert.equal(deriveSuggestedDecommissionVolumes(statusWithPools, []), "https://node{5...8}:9000/data/rustfs{1...8}")
 
   const remaining = buildSuggestedDecommissionVolumes(outcome.activeVolumes, [
     "https://node{1...4}:9000/data/rustfs{1...4}",

@@ -541,6 +541,7 @@ export function deriveRebalanceDisplayState(
 }
 
 export type PoolReloadMode = "expand" | "decommission"
+export type PoolMaintenanceMode = PoolReloadMode
 export type TopologyTransitionKind = "expand" | "decommission" | "noop" | "invalid"
 export type CheckSeverity = "pass" | "warn" | "fail"
 
@@ -592,6 +593,14 @@ export interface PeerMaintenanceStatus {
   error?: string
 }
 
+export interface PendingPoolCommit {
+  targetGeneration?: number
+  targetVolumes?: string[]
+  mode?: PoolMaintenanceMode
+  unacknowledgedPeers?: string[]
+  startedAt?: string
+}
+
 export interface PoolMaintenanceStatus {
   active: boolean
   mode?: PoolReloadMode
@@ -621,6 +630,7 @@ export interface PoolMaintenanceStatus {
   lastError?: string
   canExitMaintenance: boolean
   readyForHotReload: boolean
+  pendingCommit?: PendingPoolCommit
   peers: PeerMaintenanceStatus[]
 }
 
@@ -667,6 +677,7 @@ export interface NodePreflightStatus {
   endpoint: string
   isLocal: boolean
   reachable: boolean
+  formatsReady?: boolean
   version?: string
   configFilePath?: string
   configSha256?: string
@@ -840,6 +851,38 @@ function normalizeValidationCheckItem(value: unknown, fallbackIndex = 0): Valida
   }
 }
 
+function normalizePendingPoolCommit(record: JsonRecord): PendingPoolCommit | undefined {
+  const rawPendingCommit = record.pendingCommit ?? record.pending_commit
+  if (rawPendingCommit && typeof rawPendingCommit === "object" && !Array.isArray(rawPendingCommit)) {
+    const pending = asRecord(rawPendingCommit)
+    const rawVolumes = pending.targetVolumes ?? pending.target_volumes
+    const rawPeers = pending.unacknowledgedPeers ?? pending.unacknowledged_peers
+    return {
+      targetGeneration: asOptionalNumber(
+        pending.targetGeneration ??
+          pending.target_generation ??
+          pending.pendingGeneration ??
+          pending.pending_generation,
+      ),
+      targetVolumes: rawVolumes !== undefined ? asStringArray(rawVolumes) : undefined,
+      mode: normalizeReloadMode(pending.mode),
+      unacknowledgedPeers: rawPeers !== undefined ? asStringArray(rawPeers) : undefined,
+      startedAt: asString(pending.startedAt ?? pending.started_at) || undefined,
+    }
+  }
+
+  const topLevelGeneration = asOptionalNumber(record.pendingGeneration ?? record.pending_generation)
+  const topLevelPeers = record.unacknowledgedPeers ?? record.unacknowledged_peers
+  if (topLevelGeneration !== undefined || Array.isArray(topLevelPeers)) {
+    return {
+      targetGeneration: topLevelGeneration,
+      unacknowledgedPeers: Array.isArray(topLevelPeers) ? asStringArray(topLevelPeers) : undefined,
+    }
+  }
+
+  return undefined
+}
+
 export function normalizePoolMaintenanceStatus(value: unknown): PoolMaintenanceStatus {
   const record = asRecord(value)
   return {
@@ -873,6 +916,7 @@ export function normalizePoolMaintenanceStatus(value: unknown): PoolMaintenanceS
     lastError: asString(record.lastError ?? record.last_error) || undefined,
     canExitMaintenance: asBoolean(record.canExitMaintenance ?? record.can_exit_maintenance),
     readyForHotReload: asBoolean(record.readyForHotReload ?? record.ready_for_hot_reload),
+    pendingCommit: normalizePendingPoolCommit(record),
     peers: asArray(record.peers).map((item) => {
       const peer = asRecord(item)
       return {
@@ -952,6 +996,7 @@ export function normalizePoolPreflightReport(value: unknown): PoolPreflightRepor
         endpoint: asString(node.endpoint),
         isLocal: asBoolean(node.isLocal ?? node.is_local),
         reachable: asBoolean(node.reachable),
+        formatsReady: asOptionalBoolean(node.formatsReady ?? node.formats_ready),
         version: asString(node.version) || undefined,
         configFilePath: asString(node.configFilePath ?? node.config_file_path) || undefined,
         configSha256: asString(node.configSha256 ?? node.config_sha256) || undefined,
@@ -1016,6 +1061,35 @@ export function formatVolumesSpec(volumes: string[]): string {
 export function buildSuggestedDecommissionVolumes(activeVolumes: string[], completedPoolCmdLines: string[]): string {
   const removed = new Set(completedPoolCmdLines.map((item) => item.trim()).filter(Boolean))
   return formatVolumesSpec(activeVolumes.filter((volume) => !removed.has(volume.trim())))
+}
+
+export function deriveSuggestedDecommissionVolumes(
+  status: Pick<PoolMaintenanceStatus, "activePools" | "activeVolumes">,
+  completedPoolNames: string[] = [],
+): string {
+  const completedSet = new Set(completedPoolNames.map((item) => item.trim()).filter(Boolean))
+
+  if (status.activePools.length > 0) {
+    const survivingPools = status.activePools.filter(
+      (pool) =>
+        !pool.decommissionComplete &&
+        !completedSet.has(pool.cmdLine.trim()) &&
+        !completedSet.has(`Pool ${pool.poolIndex}`),
+    )
+    if (survivingPools.length > 0 && survivingPools.length < status.activePools.length) {
+      return formatVolumesSpec(survivingPools.map((pool) => pool.cmdLine))
+    }
+  }
+
+  if (completedSet.size > 0 && status.activeVolumes.length > 0) {
+    const currentSpec = formatVolumesSpec(status.activeVolumes)
+    const suggested = buildSuggestedDecommissionVolumes(status.activeVolumes, completedPoolNames)
+    if (suggested && suggested !== currentSpec) {
+      return suggested
+    }
+  }
+
+  return ""
 }
 
 export function deriveDecommissionDisplayState(

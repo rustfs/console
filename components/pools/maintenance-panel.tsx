@@ -24,12 +24,13 @@ import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
+import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import { usePoolOperations } from "@/hooks/use-pool-operations"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import {
-  buildSuggestedDecommissionVolumes,
+  deriveSuggestedDecommissionVolumes,
   formatVolumesSpec,
   type CheckSeverity,
   type PoolConfigCheckReport,
@@ -38,13 +39,24 @@ import {
   type PoolMaintenanceStatus,
   type PoolPreflightReport,
   type PoolReloadMode,
+  type TopologyTransitionKind,
   type ValidationCheckItem,
 } from "@/lib/pool-operations"
+
+const EMPTY_POOL_NAMES: string[] = []
 
 interface PoolMaintenancePanelProps {
   mode: PoolReloadMode
   completedPoolNames?: string[]
   onReloadCompleted?: () => void
+}
+
+type DiffPoolChange = "added" | "retained" | "removed"
+
+interface DiffPoolRow {
+  key: string
+  pool: PoolGeometrySummary
+  change: DiffPoolChange
 }
 
 function severityBadgeVariant(severity: CheckSeverity): "default" | "secondary" | "destructive" | "outline" {
@@ -55,67 +67,116 @@ function severityBadgeVariant(severity: CheckSeverity): "default" | "secondary" 
 
 function severityIcon(severity: CheckSeverity) {
   if (severity === "fail") return <RiCloseCircleLine className="size-4 shrink-0 text-destructive" aria-hidden="true" />
-  if (severity === "warn") return <RiErrorWarningLine className="size-4 shrink-0 text-amber-500" aria-hidden="true" />
-  return <RiCheckboxCircleLine className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+  if (severity === "warn") {
+    return <RiErrorWarningLine className="size-4 shrink-0 text-amber-500 dark:text-amber-400" aria-hidden="true" />
+  }
+  return <RiCheckboxCircleLine className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+}
+
+function formatSeverityLabel(severity: CheckSeverity, t: (key: string) => string) {
+  if (severity === "fail") return t("Fail")
+  if (severity === "warn") return t("Warning")
+  return t("Pass")
+}
+
+function formatTransitionKind(kind: TopologyTransitionKind, t: (key: string) => string) {
+  switch (kind) {
+    case "expand":
+      return t("Expansion")
+    case "decommission":
+      return t("Decommission")
+    case "noop":
+      return t("No Topology Change")
+    default:
+      return t("Invalid")
+  }
+}
+
+function diffChangeBadgeVariant(change: DiffPoolChange): "default" | "secondary" | "destructive" {
+  if (change === "added") return "default"
+  if (change === "removed") return "destructive"
+  return "secondary"
+}
+
+function formatDiffChangeLabel(change: DiffPoolChange, t: (key: string) => string) {
+  if (change === "added") return t("Added")
+  if (change === "removed") return t("Removed")
+  return t("Retained")
 }
 
 function formatGeometryLabel(pool: PoolGeometrySummary) {
   return `${pool.setCount} x ${pool.drivesPerSet} (EC:${pool.dataDrives}+${pool.parityDrives})`
 }
 
-export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCompleted }: PoolMaintenancePanelProps) {
+export function PoolMaintenancePanel({
+  mode,
+  completedPoolNames = EMPTY_POOL_NAMES,
+  onReloadCompleted,
+}: PoolMaintenancePanelProps) {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
+  const { canAction, checkAction } = usePermissions()
+  useActionChecks([{ action: "admin:Decommission" }])
+  const canManagePools = canAction("admin:Decommission")
+
   const { getMaintenanceStatus, enterMaintenanceMode, exitMaintenanceMode, checkPoolConfig, preflightPoolReload } =
     usePoolOperations()
 
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [status, setStatus] = useState<PoolMaintenanceStatus | null>(null)
   const [reason, setReason] = useState("")
-  const [configFilePath, setConfigFilePath] = useState("")
   const [volumesSpec, setVolumesSpec] = useState("")
   const [configReport, setConfigReport] = useState<PoolConfigCheckReport | null>(null)
   const [preflightReport, setPreflightReport] = useState<PoolPreflightReport | null>(null)
   const [reloadOutcome, setReloadOutcome] = useState<PoolHotReloadOutcome | null>(null)
 
   const initializedSpecRef = useRef(false)
+  const userEditedSpecRef = useRef(false)
+  const completedPoolNamesRef = useRef(completedPoolNames)
+  const tRef = useRef(t)
   const requestVersionRef = useRef(0)
   const mutationRef = useRef(false)
   const mountedRef = useRef(true)
+
+  useEffect(() => {
+    completedPoolNamesRef.current = completedPoolNames
+  }, [completedPoolNames])
+
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   const loadStatus = useCallback(
     async (showSpinner = true) => {
       const requestId = ++requestVersionRef.current
       if (showSpinner) setLoading(true)
+      else setRefreshing(true)
       setLoadError(null)
       try {
         const nextStatus = await getMaintenanceStatus()
         if (!mountedRef.current || requestId !== requestVersionRef.current) return
         setStatus(nextStatus)
-        if (nextStatus.configFilePath && !configFilePath) {
-          setConfigFilePath(nextStatus.configFilePath)
-        }
-        if (!initializedSpecRef.current && nextStatus.activeVolumes.length > 0) {
+        if (!initializedSpecRef.current && (nextStatus.activePools.length > 0 || nextStatus.activeVolumes.length > 0)) {
           initializedSpecRef.current = true
-          if (mode === "decommission" && completedPoolNames.length > 0) {
-            setVolumesSpec(buildSuggestedDecommissionVolumes(nextStatus.activeVolumes, completedPoolNames))
-          } else {
-            setVolumesSpec(formatVolumesSpec(nextStatus.activeVolumes))
-          }
+          const suggested =
+            mode === "decommission" ? deriveSuggestedDecommissionVolumes(nextStatus, completedPoolNamesRef.current) : ""
+          setVolumesSpec(suggested || formatVolumesSpec(nextStatus.activeVolumes))
         }
       } catch (err) {
         if (!mountedRef.current || requestId !== requestVersionRef.current) return
-        setLoadError(err instanceof Error ? err.message : t("Failed to load maintenance status"))
+        setLoadError(err instanceof Error ? err.message : tRef.current("Failed to load maintenance status"))
       } finally {
         if (mountedRef.current && requestId === requestVersionRef.current) {
           setLoading(false)
+          setRefreshing(false)
         }
       }
     },
-    [completedPoolNames, configFilePath, getMaintenanceStatus, mode, t],
+    [getMaintenanceStatus, mode],
   )
 
   useEffect(() => {
@@ -127,14 +188,22 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
     }
   }, [loadStatus])
 
-  const modeMatches = status?.active && status.mode === mode
-  const otherModeActive = Boolean(status?.active && status.mode && status.mode !== mode)
-  const isBusy = loading || Boolean(busyAction)
-
   const suggestedDecommissionSpec = useMemo(() => {
-    if (!status || completedPoolNames.length === 0) return ""
-    return buildSuggestedDecommissionVolumes(status.activeVolumes, completedPoolNames)
-  }, [completedPoolNames, status])
+    if (!status || mode !== "decommission") return ""
+    return deriveSuggestedDecommissionVolumes(status, completedPoolNames)
+  }, [completedPoolNames, mode, status])
+
+  useEffect(() => {
+    if (mode === "decommission" && suggestedDecommissionSpec && !userEditedSpecRef.current) {
+      setVolumesSpec((prev) => (prev === suggestedDecommissionSpec ? prev : suggestedDecommissionSpec))
+    }
+  }, [mode, suggestedDecommissionSpec])
+
+  const statusReady = Boolean(status) && !loadError
+  const modeMatches = Boolean(statusReady && status?.active && status.mode === mode)
+  const otherModeActive = Boolean(status?.active && status.mode && status.mode !== mode)
+  const isBusy = loading || refreshing || Boolean(busyAction)
+  const controlsDisabled = isBusy || !statusReady || !canManagePools
 
   const activeChecks: ValidationCheckItem[] = useMemo(() => {
     if (preflightReport) return preflightReport.checks
@@ -144,18 +213,97 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
 
   const activeDiff = preflightReport?.configCheck.diff ?? configReport?.diff
 
+  const diffPoolRows: DiffPoolRow[] = useMemo(() => {
+    if (!activeDiff) return []
+    const targetRows: DiffPoolRow[] = activeDiff.targetPools.map((pool) => {
+      const isAdded = activeDiff.addedPools.some(
+        (item) => (item.poolIndex === pool.poolIndex && item.cmdLine === pool.cmdLine) || item.cmdLine === pool.cmdLine,
+      )
+      return {
+        key: `target-${pool.poolIndex}-${pool.cmdLine}`,
+        pool,
+        change: isAdded ? "added" : "retained",
+      }
+    })
+    const removedRows: DiffPoolRow[] = activeDiff.removedPools.map((pool) => ({
+      key: `removed-${pool.poolIndex}-${pool.cmdLine}`,
+      pool,
+      change: "removed",
+    }))
+    return [...targetRows, ...removedRows]
+  }, [activeDiff])
+
+  const failingDiskProbes = useMemo(
+    () => preflightReport?.diskProbe?.disks.filter((disk) => !disk.reachable || Boolean(disk.error)) ?? [],
+    [preflightReport],
+  )
+  const hasDiskProbeIssues = Boolean(
+    preflightReport?.diskProbe &&
+    (!preflightReport.diskProbe.ok ||
+      preflightReport.diskProbe.errors.length > 0 ||
+      preflightReport.diskProbe.warnings.length > 0 ||
+      failingDiskProbes.length > 0),
+  )
+
+  const failedPeers = useMemo(
+    () => (reloadOutcome ? reloadOutcome.peerResults.filter((peer) => !peer.success) : []),
+    [reloadOutcome],
+  )
+  const pendingUnackedPeers = status?.pendingCommit?.unacknowledgedPeers ?? []
+  const hasPartialReloadFailure = Boolean(
+    reloadOutcome && !reloadOutcome.aborted && (failedPeers.length > 0 || !reloadOutcome.maintenanceExited),
+  )
+  const isNoopReloadExit = Boolean(
+    reloadOutcome &&
+    !reloadOutcome.reloaded &&
+    !reloadOutcome.aborted &&
+    reloadOutcome.maintenanceExited &&
+    failedPeers.length === 0,
+  )
+
   const buildPayload = useCallback(() => {
     const trimmedSpec = volumesSpec.trim()
-    const trimmedPath = configFilePath.trim()
     return {
       mode,
       ...(trimmedSpec ? { volumesSpec: trimmedSpec } : {}),
-      ...(trimmedPath ? { configFilePath: trimmedPath } : {}),
     }
-  }, [configFilePath, mode, volumesSpec])
+  }, [mode, volumesSpec])
+
+  const applyReloadOutcome = useCallback(
+    async (outcome: PoolHotReloadOutcome) => {
+      const outcomeFailedPeers = outcome.peerResults.filter((peer) => !peer.success)
+      const outcomePartial = !outcome.aborted && (outcomeFailedPeers.length > 0 || !outcome.maintenanceExited)
+      const outcomeNoop =
+        !outcome.reloaded && !outcome.aborted && outcome.maintenanceExited && outcomeFailedPeers.length === 0
+
+      setReloadOutcome(outcome)
+      if (outcome.activeVolumes.length > 0) {
+        userEditedSpecRef.current = false
+        setVolumesSpec(formatVolumesSpec(outcome.activeVolumes))
+      }
+      setPreflightReport(null)
+      setConfigReport(null)
+
+      if (outcomePartial) {
+        message.warning(outcome.message || t("Hot-reload did not converge on all peers; retry unacknowledged peers"))
+      } else if (outcomeNoop) {
+        message.info(outcome.message || t("Maintenance Mode Exited (No Topology Changes)"))
+      } else if (outcome.aborted) {
+        message.success(t("Exited maintenance mode without changing active topology"))
+      } else {
+        message.success(outcome.message || t("Zero-downtime pool hot-reload completed"))
+      }
+
+      await loadStatus(false)
+      if (outcome.reloaded || outcome.maintenanceExited) {
+        onReloadCompleted?.()
+      }
+    },
+    [loadStatus, message, onReloadCompleted, t],
+  )
 
   const handleEnterMaintenance = () => {
-    if (mutationRef.current || isBusy || otherModeActive) return
+    if (mutationRef.current || controlsDisabled || otherModeActive) return
     dialog.warning({
       title: t("Enter Maintenance Mode"),
       content:
@@ -171,20 +319,26 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
       onPositiveClick: async () => {
         if (mutationRef.current) return
         mutationRef.current = true
+        requestVersionRef.current += 1
+        setRefreshing(false)
         setBusyAction("enter")
         setReloadOutcome(null)
         try {
+          if (!(await checkAction("admin:Decommission"))) {
+            throw new Error(t("Access Denied"))
+          }
           const next = await enterMaintenanceMode({
             mode,
             reason: reason.trim() || undefined,
-            configFilePath: configFilePath.trim() || undefined,
           })
           if (!mountedRef.current) return
           setStatus(next)
+          setLoadError(null)
           setConfigReport(null)
           setPreflightReport(null)
           message.success(t("Entered pool maintenance mode; active configuration is locked in memory"))
         } catch (err) {
+          if (!mountedRef.current) return
           message.error(err instanceof Error ? err.message : t("Failed to enter maintenance mode"))
         } finally {
           mutationRef.current = false
@@ -195,7 +349,7 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
   }
 
   const handleAbortMaintenance = () => {
-    if (mutationRef.current || isBusy || !status?.active) return
+    if (mutationRef.current || controlsDisabled || !status?.active) return
     dialog.warning({
       title: t("Abort Maintenance Mode"),
       content: t(
@@ -206,17 +360,20 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
       onPositiveClick: async () => {
         if (mutationRef.current) return
         mutationRef.current = true
+        requestVersionRef.current += 1
+        setRefreshing(false)
         setBusyAction("abort")
         try {
+          if (!(await checkAction("admin:Decommission"))) {
+            throw new Error(t("Access Denied"))
+          }
           const outcome = await exitMaintenanceMode({ apply: false })
           if (!mountedRef.current) return
-          setReloadOutcome(outcome)
-          setConfigReport(null)
-          setPreflightReport(null)
-          message.success(t("Exited maintenance mode without changing active topology"))
-          await loadStatus(false)
+          await applyReloadOutcome(outcome)
         } catch (err) {
+          if (!mountedRef.current) return
           message.error(err instanceof Error ? err.message : t("Failed to abort maintenance mode"))
+          await loadStatus(false)
         } finally {
           mutationRef.current = false
           if (mountedRef.current) setBusyAction(null)
@@ -226,11 +383,18 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
   }
 
   const handleCheckConfig = async () => {
-    if (mutationRef.current || isBusy) return
+    if (mutationRef.current || controlsDisabled) return
     mutationRef.current = true
+    requestVersionRef.current += 1
+    setRefreshing(false)
     setBusyAction("check")
+    setConfigReport(null)
+    setPreflightReport(null)
     setReloadOutcome(null)
     try {
+      if (!(await checkAction("admin:Decommission"))) {
+        throw new Error(t("Access Denied"))
+      }
       const report = await checkPoolConfig(buildPayload())
       if (!mountedRef.current) return
       setConfigReport(report)
@@ -242,6 +406,9 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
       }
       await loadStatus(false)
     } catch (err) {
+      if (!mountedRef.current) return
+      setConfigReport(null)
+      setPreflightReport(null)
       message.error(err instanceof Error ? err.message : t("Configuration check failed"))
     } finally {
       mutationRef.current = false
@@ -250,11 +417,18 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
   }
 
   const handlePreflight = async () => {
-    if (mutationRef.current || isBusy) return
+    if (mutationRef.current || controlsDisabled) return
     mutationRef.current = true
+    requestVersionRef.current += 1
+    setRefreshing(false)
     setBusyAction("preflight")
+    setConfigReport(null)
+    setPreflightReport(null)
     setReloadOutcome(null)
     try {
+      if (!(await checkAction("admin:Decommission"))) {
+        throw new Error(t("Access Denied"))
+      }
       const report = await preflightPoolReload(buildPayload())
       if (!mountedRef.current) return
       setPreflightReport(report)
@@ -266,6 +440,9 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
       }
       await loadStatus(false)
     } catch (err) {
+      if (!mountedRef.current) return
+      setConfigReport(null)
+      setPreflightReport(null)
       message.error(err instanceof Error ? err.message : t("Preflight check failed"))
     } finally {
       mutationRef.current = false
@@ -274,13 +451,13 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
   }
 
   const handleExitAndReload = () => {
-    if (mutationRef.current || isBusy || !modeMatches || !preflightReport?.readyForHotReload) return
+    if (mutationRef.current || controlsDisabled || !modeMatches || !preflightReport?.readyForHotReload) return
     const targetCount = activeDiff?.targetPools.length ?? status?.activePoolCount ?? 0
     const currentCount = status?.activePoolCount ?? 0
     dialog.warning({
       title: t("Exit Maintenance & Hot-Reload"),
       content: t(
-        "Apply the validated pool topology live without restarting the cluster (pools: {{from}} -> {{to}}, process PID {{pid}} preserved)?",
+        "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?",
         {
           from: currentCount,
           to: targetCount,
@@ -292,22 +469,23 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
       onPositiveClick: async () => {
         if (mutationRef.current) return
         mutationRef.current = true
+        requestVersionRef.current += 1
+        setRefreshing(false)
         setBusyAction("reload")
         try {
+          if (!(await checkAction("admin:Decommission"))) {
+            throw new Error(t("Access Denied"))
+          }
           const outcome = await exitMaintenanceMode({
             apply: true,
             ...buildPayload(),
           })
           if (!mountedRef.current) return
-          setReloadOutcome(outcome)
-          setVolumesSpec(formatVolumesSpec(outcome.activeVolumes))
-          setPreflightReport(outcome.preflight ?? null)
-          setConfigReport(outcome.preflight?.configCheck ?? null)
-          message.success(outcome.message || t("Zero-downtime pool hot-reload completed"))
-          await loadStatus(false)
-          onReloadCompleted?.()
+          await applyReloadOutcome(outcome)
         } catch (err) {
+          if (!mountedRef.current) return
           message.error(err instanceof Error ? err.message : t("Hot-reload failed; original topology remains active"))
+          await loadStatus(false)
         } finally {
           mutationRef.current = false
           if (mountedRef.current) setBusyAction(null)
@@ -316,8 +494,42 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
     })
   }
 
+  const handleRetryPendingPeers = async () => {
+    if (mutationRef.current || controlsDisabled) return
+    mutationRef.current = true
+    requestVersionRef.current += 1
+    setRefreshing(false)
+    setBusyAction("retry")
+    try {
+      if (!(await checkAction("admin:Decommission"))) {
+        throw new Error(t("Access Denied"))
+      }
+      const outcome = await exitMaintenanceMode({ apply: true })
+      if (!mountedRef.current) return
+      await applyReloadOutcome(outcome)
+    } catch (err) {
+      if (!mountedRef.current) return
+      message.error(err instanceof Error ? err.message : t("Failed to retry unacknowledged peers"))
+      await loadStatus(false)
+    } finally {
+      mutationRef.current = false
+      if (mountedRef.current) setBusyAction(null)
+    }
+  }
+
+  const handleFillRemainingPools = () => {
+    if (!suggestedDecommissionSpec || controlsDisabled) return
+    userEditedSpecRef.current = true
+    setVolumesSpec(suggestedDecommissionSpec)
+    setConfigReport(null)
+    setPreflightReport(null)
+    setReloadOutcome(null)
+  }
+
   const modeLabel = mode === "expand" ? t("Expansion") : t("Decommission")
-  const canHotReload = Boolean(modeMatches && preflightReport?.readyForHotReload && !isBusy)
+  const canHotReload = Boolean(
+    canManagePools && statusReady && modeMatches && preflightReport?.readyForHotReload && !isBusy,
+  )
 
   return (
     <Card>
@@ -327,7 +539,7 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
             <CardTitle>{t("Zero-Downtime Maintenance & Hot-Reload")}</CardTitle>
             <Badge variant={status?.active ? "default" : "secondary"}>
               {status?.active
-                ? t("Maintenance Active ({{mode}})", {
+                ? t("Maintenance Active ({mode})", {
                     mode: status.mode === "expand" ? t("Expansion") : t("Decommission"),
                   })
                 : t("Standby")}
@@ -350,12 +562,24 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={() => void loadStatus(false)} disabled={isBusy}>
-          <RiRefreshLine className={busyAction ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
+          <RiRefreshLine className={refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
           <span>{t("Refresh")}</span>
         </Button>
       </CardHeader>
 
       <CardContent className="space-y-6">
+        {!canManagePools ? (
+          <Alert>
+            <RiLockLine className="size-4" aria-hidden="true" />
+            <AlertTitle>{t("Read-Only View")}</AlertTitle>
+            <AlertDescription>
+              {t(
+                "admin:Decommission permission is required to enter maintenance mode, validate candidate configurations, or apply live pool hot-reloads.",
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {loadError ? (
           <Alert variant="destructive">
             <RiAlertLine className="size-4" aria-hidden="true" />
@@ -370,7 +594,7 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
             <AlertTitle>{t("Another Maintenance Mode Is Active")}</AlertTitle>
             <AlertDescription>
               {t(
-                "Cluster maintenance mode is currently locked for {{activeMode}}. Complete or abort it before starting {{requestedMode}} maintenance.",
+                "Cluster maintenance mode is currently locked for {activeMode}. Complete or abort it before starting {requestedMode} maintenance.",
                 {
                   activeMode: status?.mode === "expand" ? t("Expansion") : t("Decommission"),
                   requestedMode: modeLabel,
@@ -381,18 +605,106 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
         ) : null}
 
         {reloadOutcome ? (
-          <Alert variant={reloadOutcome.reloaded ? "default" : undefined}>
-            <RiCheckboxCircleLine className="size-4" aria-hidden="true" />
-            <AlertTitle>
-              {reloadOutcome.aborted ? t("Maintenance Mode Aborted") : t("Zero-Downtime Hot-Reload Succeeded")}
-            </AlertTitle>
-            <AlertDescription className="space-y-1">
-              <p>{reloadOutcome.message}</p>
-              <p className="text-xs text-muted-foreground">
-                {t("Process PID")}: {reloadOutcome.processPid} · {t("Generation")}: {reloadOutcome.previousGeneration}{" "}
-                -&gt; {reloadOutcome.newGeneration} · {t("Pool Count")}: {reloadOutcome.previousPoolCount} -&gt;{" "}
-                {reloadOutcome.newPoolCount}
+          hasPartialReloadFailure ? (
+            <Alert variant="destructive">
+              <RiErrorWarningLine className="size-4" aria-hidden="true" />
+              <AlertTitle>{t("Hot-Reload Partially Applied — Peer Convergence Required")}</AlertTitle>
+              <AlertDescription className="space-y-3">
+                <p>
+                  {reloadOutcome.message ||
+                    t("One or more cluster peers have not yet acknowledged the target topology generation.")}
+                </p>
+                <p className="text-xs">
+                  {t("Process PID")}: {reloadOutcome.processPid} · {t("Generation")}: {reloadOutcome.previousGeneration}{" "}
+                  -&gt; {reloadOutcome.newGeneration} · {t("Pool Count")}: {reloadOutcome.previousPoolCount} -&gt;{" "}
+                  {reloadOutcome.newPoolCount}
+                </p>
+                {reloadOutcome.peerResults.length > 0 ? (
+                  <ul className="space-y-1.5 text-xs">
+                    {reloadOutcome.peerResults.map((peer) => (
+                      <li key={peer.endpoint} className="flex flex-wrap items-center gap-2">
+                        <code className="font-mono">{peer.endpoint}</code>
+                        <Badge variant={peer.success ? "secondary" : "destructive"}>
+                          {peer.success ? t("Converged") : t("Failed")}
+                        </Badge>
+                        {peer.generation !== undefined ? (
+                          <span className="tabular-nums text-muted-foreground">#{peer.generation}</span>
+                        ) : null}
+                        {peer.error ? <span className="text-destructive">{peer.error}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {!reloadOutcome.maintenanceExited || pendingUnackedPeers.length > 0 ? (
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleRetryPendingPeers()}
+                      disabled={controlsDisabled}
+                    >
+                      <RiRefreshLine
+                        className={busyAction === "retry" ? "size-4 animate-spin" : "size-4"}
+                        aria-hidden="true"
+                      />
+                      <span>{busyAction === "retry" ? t("Retrying Peers...") : t("Retry Unacknowledged Peers")}</span>
+                    </Button>
+                  </div>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <Alert>
+              {reloadOutcome.aborted ? (
+                <RiLockUnlockLine className="size-4" aria-hidden="true" />
+              ) : (
+                <RiCheckboxCircleLine
+                  className={isNoopReloadExit ? "size-4" : "size-4 text-emerald-600 dark:text-emerald-400"}
+                  aria-hidden="true"
+                />
+              )}
+              <AlertTitle>
+                {reloadOutcome.aborted
+                  ? t("Maintenance Mode Aborted")
+                  : isNoopReloadExit
+                    ? t("Maintenance Mode Exited (No Topology Changes)")
+                    : t("Zero-Downtime Hot-Reload Succeeded")}
+              </AlertTitle>
+              <AlertDescription className="space-y-1">
+                <p>{reloadOutcome.message}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t("Process PID")}: {reloadOutcome.processPid} · {t("Generation")}: {reloadOutcome.previousGeneration}{" "}
+                  -&gt; {reloadOutcome.newGeneration} · {t("Pool Count")}: {reloadOutcome.previousPoolCount} -&gt;{" "}
+                  {reloadOutcome.newPoolCount}
+                </p>
+              </AlertDescription>
+            </Alert>
+          )
+        ) : pendingUnackedPeers.length > 0 ? (
+          <Alert variant="destructive">
+            <RiErrorWarningLine className="size-4" aria-hidden="true" />
+            <AlertTitle>{t("Pending Topology Commit Requires Peer Convergence")}</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>
+                {t("Unacknowledged peers")}: <code className="font-mono text-xs">{pendingUnackedPeers.join(", ")}</code>
+                {status?.pendingCommit?.targetGeneration !== undefined
+                  ? ` (#${status.pendingCommit.targetGeneration})`
+                  : ""}
               </p>
+              <div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleRetryPendingPeers()}
+                  disabled={controlsDisabled}
+                >
+                  <RiRefreshLine
+                    className={busyAction === "retry" ? "size-4 animate-spin" : "size-4"}
+                    aria-hidden="true"
+                  />
+                  <span>{busyAction === "retry" ? t("Retrying Peers...") : t("Retry Unacknowledged Peers")}</span>
+                </Button>
+              </div>
             </AlertDescription>
           </Alert>
         ) : null}
@@ -416,12 +728,12 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {!status?.active ? (
-                    <Button onClick={handleEnterMaintenance} disabled={isBusy || otherModeActive}>
+                    <Button onClick={handleEnterMaintenance} disabled={controlsDisabled || otherModeActive}>
                       <RiLockLine className="size-4" aria-hidden="true" />
                       <span>{busyAction === "enter" ? t("Locking...") : t("Enter Maintenance Mode")}</span>
                     </Button>
                   ) : (
-                    <Button variant="outline" onClick={handleAbortMaintenance} disabled={isBusy}>
+                    <Button variant="outline" onClick={handleAbortMaintenance} disabled={controlsDisabled}>
                       <RiLockUnlockLine className="size-4" aria-hidden="true" />
                       <span>{busyAction === "abort" ? t("Unlocking...") : t("Abort & Unlock")}</span>
                     </Button>
@@ -430,36 +742,69 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
               </div>
 
               {status ? (
-                <div className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <dl className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
                   <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">{t("Topology Generation")}</p>
-                    <p className="font-medium tabular-nums">#{status.topologyGeneration}</p>
+                    <dt className="text-xs text-muted-foreground">{t("Topology Generation")}</dt>
+                    <dd className="font-medium tabular-nums">#{status.topologyGeneration}</dd>
                   </div>
                   <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">{t("Process PID")}</p>
-                    <p className="font-medium tabular-nums">{status.processPid || "--"}</p>
+                    <dt className="text-xs text-muted-foreground">{t("Process PID")}</dt>
+                    <dd className="font-medium tabular-nums">{status.processPid || "--"}</dd>
                   </div>
                   <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">{t("Config File Status")}</p>
-                    <p className="font-medium">
+                    <dt className="text-xs text-muted-foreground">{t("Config File Status")}</dt>
+                    <dd className="font-medium">
                       {status.configFileExists
                         ? status.configFileChanged
                           ? t("Updated on Disk")
                           : t("Pinned & Unchanged")
                         : t("Inline / API Managed")}
-                    </p>
+                    </dd>
                   </div>
                   <div className="space-y-1">
-                    <p className="text-xs text-muted-foreground">{t("Last Verified")}</p>
-                    <p className="font-medium">
+                    <dt className="text-xs text-muted-foreground">{t("Last Verified")}</dt>
+                    <dd className="font-medium">
                       {status.lastPreflightAt
                         ? formatDateTime(status.lastPreflightAt)
                         : status.lastCheckAt
                           ? formatDateTime(status.lastCheckAt)
                           : "--"}
-                    </p>
+                    </dd>
                   </div>
-                </div>
+                  {status.configFilePath ? (
+                    <div className="space-y-1 sm:col-span-2">
+                      <dt className="text-xs text-muted-foreground">{t("Server Config File")}</dt>
+                      <dd>
+                        <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                          {status.configFilePath}
+                        </code>
+                      </dd>
+                    </div>
+                  ) : null}
+                  {status.active && (status.enteredBy || status.enteredAt) ? (
+                    <div className="space-y-1">
+                      <dt className="text-xs text-muted-foreground">{t("Locked By")}</dt>
+                      <dd className="text-xs font-medium">
+                        {status.enteredBy || "--"}
+                        {status.enteredAt ? ` · ${formatDateTime(status.enteredAt)}` : ""}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {status.active && status.reason ? (
+                    <div className="space-y-1">
+                      <dt className="text-xs text-muted-foreground">{t("Maintenance Reason")}</dt>
+                      <dd className="break-words text-xs font-medium">{status.reason}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              ) : null}
+
+              {status?.lastError ? (
+                <Alert variant="destructive">
+                  <RiAlertLine className="size-4" aria-hidden="true" />
+                  <AlertTitle>{t("Last Maintenance Error")}</AlertTitle>
+                  <AlertDescription>{status.lastError}</AlertDescription>
+                </Alert>
               ) : null}
 
               {!status?.active ? (
@@ -471,10 +816,10 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                     onChange={(event) => setReason(event.target.value)}
                     placeholder={
                       mode === "expand"
-                        ? t("e.g. Expand cluster with pool node{5...8}")
-                        : t("e.g. Remove drained pool node{1...4}")
+                        ? t("e.g. Expand cluster with pool node{5...8}", { skipInterpolation: true })
+                        : t("e.g. Remove drained pool node{1...4}", { skipInterpolation: true })
                     }
-                    disabled={isBusy}
+                    disabled={controlsDisabled}
                   />
                 </div>
               ) : null}
@@ -500,51 +845,38 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setVolumesSpec(suggestedDecommissionSpec)}
-                    disabled={isBusy}
+                    onClick={handleFillRemainingPools}
+                    disabled={controlsDisabled}
                   >
                     {t("Fill Remaining Pools")}
                   </Button>
                 ) : null}
               </div>
 
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-                <div className="space-y-2">
-                  <Label htmlFor={`target-volumes-${mode}`}>{t("Target RUSTFS_VOLUMES")}</Label>
-                  <Textarea
-                    id={`target-volumes-${mode}`}
-                    rows={3}
-                    value={volumesSpec}
-                    onChange={(event) => {
-                      setVolumesSpec(event.target.value)
-                      setPreflightReport(null)
-                    }}
-                    placeholder={
-                      mode === "expand"
-                        ? "https://node{1...4}:9000/data/rustfs{1...4} https://node{5...8}:9000/data/rustfs{1...8}"
-                        : "https://node{5...8}:9000/data/rustfs{1...8}"
-                    }
-                    className="font-mono text-xs"
-                    disabled={isBusy}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor={`config-file-path-${mode}`}>{t("Server Config File Path (Optional)")}</Label>
-                  <Input
-                    id={`config-file-path-${mode}`}
-                    value={configFilePath}
-                    onChange={(event) => {
-                      setConfigFilePath(event.target.value)
-                      setPreflightReport(null)
-                    }}
-                    placeholder="/etc/default/rustfs"
-                    className="font-mono text-xs"
-                    disabled={isBusy}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {t("Leave Target RUSTFS_VOLUMES empty to validate the staged config file directly from disk.")}
-                  </p>
-                </div>
+              <div className="space-y-2">
+                <Label htmlFor={`target-volumes-${mode}`}>{t("Target RUSTFS_VOLUMES")}</Label>
+                <Textarea
+                  id={`target-volumes-${mode}`}
+                  rows={3}
+                  value={volumesSpec}
+                  onChange={(event) => {
+                    userEditedSpecRef.current = true
+                    setVolumesSpec(event.target.value)
+                    setConfigReport(null)
+                    setPreflightReport(null)
+                    setReloadOutcome(null)
+                  }}
+                  placeholder={
+                    mode === "expand"
+                      ? "https://node{1...4}:9000/data/rustfs{1...4} https://node{5...8}:9000/data/rustfs{1...8}"
+                      : "https://node{5...8}:9000/data/rustfs{1...8}"
+                  }
+                  className="font-mono text-xs"
+                  disabled={controlsDisabled}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("Leave Target RUSTFS_VOLUMES empty to validate the staged config file directly from disk.")}
+                </p>
               </div>
             </section>
 
@@ -560,11 +892,11 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" onClick={() => void handleCheckConfig()} disabled={isBusy}>
+                  <Button variant="outline" onClick={() => void handleCheckConfig()} disabled={controlsDisabled}>
                     <RiShieldCheckLine className="size-4" aria-hidden="true" />
                     <span>{busyAction === "check" ? t("Checking...") : t("Check Configuration")}</span>
                   </Button>
-                  <Button variant="secondary" onClick={() => void handlePreflight()} disabled={isBusy}>
+                  <Button variant="secondary" onClick={() => void handlePreflight()} disabled={controlsDisabled}>
                     <RiServerLine className="size-4" aria-hidden="true" />
                     <span>{busyAction === "preflight" ? t("Running Preflight...") : t("Run Preflight Check")}</span>
                   </Button>
@@ -574,7 +906,10 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
               {preflightReport ? (
                 <Alert variant={preflightReport.readyForHotReload ? "default" : "destructive"}>
                   {preflightReport.readyForHotReload ? (
-                    <RiCheckboxCircleLine className="size-4" aria-hidden="true" />
+                    <RiCheckboxCircleLine
+                      className="size-4 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <RiAlertLine className="size-4" aria-hidden="true" />
                   )}
@@ -588,7 +923,10 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
               ) : configReport ? (
                 <Alert variant={configReport.valid ? "default" : "destructive"}>
                   {configReport.valid ? (
-                    <RiCheckboxCircleLine className="size-4" aria-hidden="true" />
+                    <RiCheckboxCircleLine
+                      className="size-4 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <RiAlertLine className="size-4" aria-hidden="true" />
                   )}
@@ -603,7 +941,8 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                     <span>
-                      {t("Transition")}: <strong className="text-foreground">{activeDiff.kind}</strong>
+                      {t("Topology Transition")}:{" "}
+                      <strong className="text-foreground">{formatTransitionKind(activeDiff.kind, t)}</strong>
                     </span>
                     <span>
                       {t("Retained Pools")}:{" "}
@@ -618,43 +957,62 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                     </span>
                   </div>
 
-                  {activeDiff.targetPools.length > 0 ? (
-                    <div className="hidden md:block">
-                      <Table>
-                        <TableCaption className="sr-only">
-                          {t("Target storage pool geometry and erasure stripe preview")}
-                        </TableCaption>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead scope="col">{t("Pool")}</TableHead>
-                            <TableHead scope="col">{t("Change")}</TableHead>
-                            <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
-                            <TableHead scope="col">{t("Drives")}</TableHead>
-                            <TableHead scope="col">{t("Hosts")}</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {activeDiff.targetPools.map((pool) => {
-                            const isAdded = activeDiff.addedPools.some((item) => item.cmdLine === pool.cmdLine)
-                            return (
-                              <TableRow key={`${pool.poolIndex}-${pool.cmdLine}`}>
+                  {diffPoolRows.length > 0 ? (
+                    <>
+                      <div className="space-y-3 md:hidden">
+                        {diffPoolRows.map(({ key, pool, change }) => (
+                          <div key={key} className="space-y-2 rounded-lg border p-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="break-all font-mono text-xs">{pool.cmdLine}</span>
+                              <Badge variant={diffChangeBadgeVariant(change)}>{formatDiffChangeLabel(change, t)}</Badge>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                              <span className="tabular-nums">{formatGeometryLabel(pool)}</span>
+                              <span className="tabular-nums">
+                                {t("Drives")}: {pool.endpointCount}
+                              </span>
+                              <span className="tabular-nums">
+                                {t("Hosts")}: {pool.hosts.length}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="hidden md:block">
+                        <Table>
+                          <TableCaption className="sr-only">
+                            {t("Target storage pool geometry and erasure stripe preview")}
+                          </TableCaption>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead scope="col">{t("Pool")}</TableHead>
+                              <TableHead scope="col">{t("Change")}</TableHead>
+                              <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
+                              <TableHead scope="col">{t("Drives")}</TableHead>
+                              <TableHead scope="col">{t("Hosts")}</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {diffPoolRows.map(({ key, pool, change }) => (
+                              <TableRow key={key}>
                                 <TableCell className="max-w-[26rem] break-all font-mono text-xs">
                                   {pool.cmdLine}
                                 </TableCell>
                                 <TableCell>
-                                  <Badge variant={isAdded ? "default" : "secondary"}>
-                                    {isAdded ? t("Added") : t("Retained")}
+                                  <Badge variant={diffChangeBadgeVariant(change)}>
+                                    {formatDiffChangeLabel(change, t)}
                                   </Badge>
                                 </TableCell>
                                 <TableCell className="tabular-nums text-xs">{formatGeometryLabel(pool)}</TableCell>
                                 <TableCell className="tabular-nums text-xs">{pool.endpointCount}</TableCell>
                                 <TableCell className="tabular-nums text-xs">{pool.hosts.length}</TableCell>
                               </TableRow>
-                            )
-                          })}
-                        </TableBody>
-                      </Table>
-                    </div>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </>
                   ) : null}
                 </div>
               ) : null}
@@ -669,10 +1027,23 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                             {severityIcon(item.status)}
                             <span className="text-sm font-medium">{item.title}</span>
                           </div>
-                          <Badge variant={severityBadgeVariant(item.status)}>{item.status.toUpperCase()}</Badge>
+                          <Badge variant={severityBadgeVariant(item.status)}>
+                            {formatSeverityLabel(item.status, t)}
+                          </Badge>
                         </div>
                         <p className="text-xs text-muted-foreground">{item.summary}</p>
-                        {item.remediation ? <p className="text-xs text-amber-600">{item.remediation}</p> : null}
+                        {item.remediation ? (
+                          <p className="text-xs text-amber-600 dark:text-amber-400">{item.remediation}</p>
+                        ) : null}
+                        {item.details.length > 0 ? (
+                          <ul className="list-disc space-y-0.5 ps-4 font-mono text-[11px] text-muted-foreground">
+                            {item.details.map((detail, idx) => (
+                              <li key={`${item.id}-detail-${idx}`} className="break-all">
+                                {detail}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
                       </div>
                     ))}
                   </div>
@@ -699,12 +1070,23 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                               </div>
                             </TableCell>
                             <TableCell>
-                              <Badge variant={severityBadgeVariant(item.status)}>{item.status.toUpperCase()}</Badge>
+                              <Badge variant={severityBadgeVariant(item.status)}>
+                                {formatSeverityLabel(item.status, t)}
+                              </Badge>
                             </TableCell>
                             <TableCell className="max-w-[34rem] whitespace-normal text-xs">
                               <p>{item.summary}</p>
                               {item.remediation ? (
-                                <p className="mt-1 text-muted-foreground">{item.remediation}</p>
+                                <p className="mt-1 text-amber-600 dark:text-amber-400">{item.remediation}</p>
+                              ) : null}
+                              {item.details.length > 0 ? (
+                                <ul className="mt-1 list-disc space-y-0.5 ps-4 font-mono text-[11px] text-muted-foreground">
+                                  {item.details.map((detail, idx) => (
+                                    <li key={`${item.id}-detail-${idx}`} className="break-all">
+                                      {detail}
+                                    </li>
+                                  ))}
+                                </ul>
                               ) : null}
                             </TableCell>
                           </TableRow>
@@ -715,11 +1097,83 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                 </>
               ) : null}
 
+              {hasDiskProbeIssues && preflightReport?.diskProbe ? (
+                <Alert variant={preflightReport.diskProbe.ok ? "default" : "destructive"}>
+                  <RiAlertLine className="size-4" aria-hidden="true" />
+                  <AlertTitle>{t("Candidate Disk Probe Diagnostics")}</AlertTitle>
+                  <AlertDescription className="space-y-2 text-xs">
+                    {preflightReport.diskProbe.errors.map((err, idx) => (
+                      <p key={`probe-err-${idx}`}>{err}</p>
+                    ))}
+                    {preflightReport.diskProbe.warnings.map((warn, idx) => (
+                      <p key={`probe-warn-${idx}`} className="text-amber-600 dark:text-amber-400">
+                        {warn}
+                      </p>
+                    ))}
+                    {failingDiskProbes.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 ps-4 font-mono">
+                        {failingDiskProbes.map((disk) => (
+                          <li key={disk.endpoint} className="break-all">
+                            {disk.endpoint} ({disk.formatState || t("Offline")}){disk.error ? `: ${disk.error}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               {preflightReport && preflightReport.nodes.length > 0 ? (
                 <div className="space-y-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     {t("Cluster Nodes Preflight")}
                   </h4>
+
+                  <div className="space-y-3 md:hidden">
+                    {preflightReport.nodes.map((node) => (
+                      <div key={node.endpoint} className="space-y-2 rounded-lg border p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="break-all font-mono text-xs">
+                            {node.endpoint} {node.isLocal ? `(${t("Local")})` : ""}
+                          </span>
+                          <Badge variant={node.reachable ? "default" : "destructive"}>
+                            {node.reachable ? t("Online") : t("Offline")}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                          <span>
+                            {t("Config Match")}:{" "}
+                            {node.configMatches === undefined ? (
+                              "--"
+                            ) : node.configMatches ? (
+                              <strong className="text-foreground">{t("Synced")}</strong>
+                            ) : (
+                              <strong className="text-destructive">{t("Mismatch")}</strong>
+                            )}
+                          </span>
+                          <span>
+                            {t("Disk Formats")}:{" "}
+                            {node.formatsReady === undefined ? (
+                              "--"
+                            ) : node.formatsReady ? (
+                              <strong className="text-foreground">{t("Formats Ready")}</strong>
+                            ) : (
+                              <strong className="text-destructive">{t("Formats Pending")}</strong>
+                            )}
+                          </span>
+                          <span className="tabular-nums">
+                            {t("Clock Skew")}: {typeof node.clockSkewMs === "number" ? `${node.clockSkewMs} ms` : "--"}
+                          </span>
+                          <span className="tabular-nums">
+                            {t("RLIMIT_NOFILE")}:{" "}
+                            {typeof node.rlimitNofileSoft === "number" ? node.rlimitNofileSoft : "--"}
+                          </span>
+                        </div>
+                        {node.error ? <p className="text-xs text-destructive">{node.error}</p> : null}
+                      </div>
+                    ))}
+                  </div>
+
                   <div className="hidden md:block">
                     <Table>
                       <TableCaption className="sr-only">
@@ -730,6 +1184,7 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                           <TableHead scope="col">{t("Node")}</TableHead>
                           <TableHead scope="col">{t("Reachable")}</TableHead>
                           <TableHead scope="col">{t("Config Match")}</TableHead>
+                          <TableHead scope="col">{t("Disk Formats")}</TableHead>
                           <TableHead scope="col">{t("Clock Skew")}</TableHead>
                           <TableHead scope="col">{t("RLIMIT_NOFILE")}</TableHead>
                         </TableRow>
@@ -737,8 +1192,13 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                       <TableBody>
                         {preflightReport.nodes.map((node) => (
                           <TableRow key={node.endpoint}>
-                            <TableCell className="font-mono text-xs">
-                              {node.endpoint} {node.isLocal ? `(${t("Local")})` : ""}
+                            <TableCell className="max-w-[20rem] whitespace-normal font-mono text-xs">
+                              <span className="break-all">
+                                {node.endpoint} {node.isLocal ? `(${t("Local")})` : ""}
+                              </span>
+                              {node.error ? (
+                                <p className="mt-1 font-sans text-xs text-destructive">{node.error}</p>
+                              ) : null}
                             </TableCell>
                             <TableCell>
                               <Badge variant={node.reachable ? "default" : "destructive"}>
@@ -746,9 +1206,22 @@ export function PoolMaintenancePanel({ mode, completedPoolNames = [], onReloadCo
                               </Badge>
                             </TableCell>
                             <TableCell>
-                              <Badge variant={node.configMatches === false ? "destructive" : "secondary"}>
-                                {node.configMatches === false ? t("Mismatch") : t("Synced")}
-                              </Badge>
+                              {node.configMatches === undefined ? (
+                                <span className="text-xs text-muted-foreground">--</span>
+                              ) : (
+                                <Badge variant={node.configMatches ? "secondary" : "destructive"}>
+                                  {node.configMatches ? t("Synced") : t("Mismatch")}
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              {node.formatsReady === undefined ? (
+                                <span className="text-xs text-muted-foreground">--</span>
+                              ) : (
+                                <Badge variant={node.formatsReady ? "secondary" : "destructive"}>
+                                  {node.formatsReady ? t("Formats Ready") : t("Formats Pending")}
+                                </Badge>
+                              )}
                             </TableCell>
                             <TableCell className="tabular-nums text-xs">
                               {typeof node.clockSkewMs === "number" ? `${node.clockSkewMs} ms` : "--"}

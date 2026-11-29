@@ -152,7 +152,7 @@ export function usePoolOperations() {
 
   const enterMaintenanceMode = useCallback(
     async (payload: EnterMaintenancePayload): Promise<PoolMaintenanceStatus> => {
-      const response = await api.post("/pools/maintenance/enter", payload)
+      const response = await api.post("/pools/maintenance/enter", payload, { suppress403Redirect: true })
       return normalizePoolMaintenanceStatus(response)
     },
     [api],
@@ -160,7 +160,7 @@ export function usePoolOperations() {
 
   const exitMaintenanceMode = useCallback(
     async (payload: ExitMaintenancePayload): Promise<PoolHotReloadOutcome> => {
-      const response = await api.post("/pools/maintenance/exit", payload)
+      const response = await api.post("/pools/maintenance/exit", payload, { suppress403Redirect: true })
       return normalizePoolHotReloadOutcome(response)
     },
     [api],
@@ -168,7 +168,7 @@ export function usePoolOperations() {
 
   const checkPoolConfig = useCallback(
     async (payload: PoolConfigCheckPayload = {}): Promise<PoolConfigCheckReport> => {
-      const response = await api.post("/pools/config/check", payload)
+      const response = await api.post("/pools/config/check", payload, { suppress403Redirect: true })
       return normalizePoolConfigCheckReport(response)
     },
     [api],
@@ -176,7 +176,7 @@ export function usePoolOperations() {
 
   const preflightPoolReload = useCallback(
     async (payload: PoolPreflightPayload = {}): Promise<PoolPreflightReport> => {
-      const response = await api.post("/pools/preflight", payload)
+      const response = await api.post("/pools/preflight", payload, { suppress403Redirect: true })
       return normalizePoolPreflightReport(response)
     },
     [api],
@@ -184,7 +184,7 @@ export function usePoolOperations() {
 
   const reloadPools = useCallback(
     async (payload: PoolReloadPayload = {}): Promise<PoolHotReloadOutcome> => {
-      const response = await api.post("/pools/reload", payload)
+      const response = await api.post("/pools/reload", payload, { suppress403Redirect: true })
       return normalizePoolHotReloadOutcome(response)
     },
     [api],

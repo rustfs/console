@@ -287,6 +287,14 @@ export default function PoolDecommissionPage() {
     [overview.pools, overview.supportState, rebalanceState, statuses],
   )
 
+  const completedPoolsKey = poolRows
+    .filter((row) => row.displayState === "completed")
+    .map((row) => row.pool.name)
+    .join("\n")
+  const completedPoolNames = useMemo(
+    () => (completedPoolsKey ? completedPoolsKey.split("\n") : []),
+    [completedPoolsKey],
+  )
   const activeTask = poolRows.find((row) => isTaskLocked(row))
   const selectedRow =
     activeTask ?? poolRows.find((row) => row.pool.id === selectedPoolId) ?? poolRows.find((row) => row.pool.id)
@@ -868,7 +876,7 @@ export default function PoolDecommissionPage() {
 
         <PoolMaintenancePanel
           mode="decommission"
-          completedPoolNames={poolRows.filter((row) => row.displayState === "completed").map((row) => row.pool.name)}
+          completedPoolNames={completedPoolNames}
           onReloadCompleted={() => void loadData(false)}
         />
       </div>

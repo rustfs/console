@@ -8,10 +8,23 @@ import {
   isRebalanceNotStartedError,
   normalizeDecommissionInfo,
   normalizeDecommissionStatus,
+  normalizePoolConfigCheckReport,
+  normalizePoolHotReloadOutcome,
+  normalizePoolMaintenanceStatus,
+  normalizePoolPreflightReport,
   normalizePoolsOverview,
   normalizeRebalanceStatus,
   type DecommissionDisplayState,
   type DecommissionInfo,
+  type EnterMaintenancePayload,
+  type ExitMaintenancePayload,
+  type PoolConfigCheckPayload,
+  type PoolConfigCheckReport,
+  type PoolHotReloadOutcome,
+  type PoolMaintenanceStatus,
+  type PoolPreflightPayload,
+  type PoolPreflightReport,
+  type PoolReloadPayload,
   type PoolsOverview,
   type RebalanceDisplayState,
   type RebalanceStatus,
@@ -132,6 +145,51 @@ export function usePoolOperations() {
     [getDecommissionStatus, getPoolsOverview, getRebalanceStatus],
   )
 
+  const getMaintenanceStatus = useCallback(async (): Promise<PoolMaintenanceStatus> => {
+    const response = await api.get("/pools/maintenance/status")
+    return normalizePoolMaintenanceStatus(response)
+  }, [api])
+
+  const enterMaintenanceMode = useCallback(
+    async (payload: EnterMaintenancePayload): Promise<PoolMaintenanceStatus> => {
+      const response = await api.post("/pools/maintenance/enter", payload, { suppress403Redirect: true })
+      return normalizePoolMaintenanceStatus(response)
+    },
+    [api],
+  )
+
+  const exitMaintenanceMode = useCallback(
+    async (payload: ExitMaintenancePayload): Promise<PoolHotReloadOutcome> => {
+      const response = await api.post("/pools/maintenance/exit", payload, { suppress403Redirect: true })
+      return normalizePoolHotReloadOutcome(response)
+    },
+    [api],
+  )
+
+  const checkPoolConfig = useCallback(
+    async (payload: PoolConfigCheckPayload = {}): Promise<PoolConfigCheckReport> => {
+      const response = await api.post("/pools/config/check", payload, { suppress403Redirect: true })
+      return normalizePoolConfigCheckReport(response)
+    },
+    [api],
+  )
+
+  const preflightPoolReload = useCallback(
+    async (payload: PoolPreflightPayload = {}): Promise<PoolPreflightReport> => {
+      const response = await api.post("/pools/preflight", payload, { suppress403Redirect: true })
+      return normalizePoolPreflightReport(response)
+    },
+    [api],
+  )
+
+  const reloadPools = useCallback(
+    async (payload: PoolReloadPayload = {}): Promise<PoolHotReloadOutcome> => {
+      const response = await api.post("/pools/reload", payload, { suppress403Redirect: true })
+      return normalizePoolHotReloadOutcome(response)
+    },
+    [api],
+  )
+
   return {
     getPoolsOverview,
     getRebalanceStatus,
@@ -142,6 +200,12 @@ export function usePoolOperations() {
     startDecommission,
     cancelDecommission,
     clearDecommission,
+    getMaintenanceStatus,
+    enterMaintenanceMode,
+    exitMaintenanceMode,
+    checkPoolConfig,
+    preflightPoolReload,
+    reloadPools,
     getRebalanceViewModel,
     getDecommissionViewModel,
   }

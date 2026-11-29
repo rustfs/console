@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  RiAddBoxLine,
   RiHomeLine,
   RiBox3Line,
   RiDoorLockLine,
@@ -28,6 +29,7 @@ import {
 import type { ComponentType } from "react"
 
 const iconMap: Record<string, ComponentType<{ className?: string }>> = {
+  "ri:add-box-line": RiAddBoxLine,
   "ri:home-line": RiHomeLine,
   "ri:box-3-line": RiBox3Line,
   "ri:door-lock-line": RiDoorLockLine,

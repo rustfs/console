@@ -22,6 +22,7 @@ export const MENU_CONTROLLED_DASHBOARD_ROUTES: readonly string[] = [
   "/users",
   "/import-export",
   "/oidc",
+  "/pool-expand",
   "/rebalance",
   "/pool-decommission",
   "/site-replication",

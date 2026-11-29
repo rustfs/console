@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { RiAlertLine, RiDeleteBin5Line, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { PoolMaintenancePanel } from "@/components/pools/maintenance-panel"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -286,6 +287,14 @@ export default function PoolDecommissionPage() {
     [overview.pools, overview.supportState, rebalanceState, statuses],
   )
 
+  const completedPoolsKey = poolRows
+    .filter((row) => row.displayState === "completed")
+    .map((row) => row.pool.name)
+    .join("\n")
+  const completedPoolNames = useMemo(
+    () => (completedPoolsKey ? completedPoolsKey.split("\n") : []),
+    [completedPoolsKey],
+  )
   const activeTask = poolRows.find((row) => isTaskLocked(row))
   const selectedRow =
     activeTask ?? poolRows.find((row) => row.pool.id === selectedPoolId) ?? poolRows.find((row) => row.pool.id)
@@ -864,6 +873,12 @@ export default function PoolDecommissionPage() {
             </CardContent>
           </Card>
         ) : null}
+
+        <PoolMaintenancePanel
+          mode="decommission"
+          completedPoolNames={completedPoolNames}
+          onReloadCompleted={() => void loadData(false)}
+        />
       </div>
     </Page>
   )

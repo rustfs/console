@@ -257,6 +257,15 @@ export interface KmsCancelDeletionRequest {
   key_id: string
 }
 
+export interface KmsKeyLifecycleRequest {
+  key_id: string
+}
+
+export interface KmsKeyLifecycleResponse extends KmsMutationResponse {
+  key_id?: string
+  key_metadata?: KmsKeyMetadata | null
+}
+
 export interface KmsRekeyStartRequest {
   // Empty or missing means every bucket.
   buckets?: string[]

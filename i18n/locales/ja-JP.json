@@ -194,6 +194,7 @@
   "Bucket name is required": "バケット名は必須です",
   "Bucket names must be 3-63 characters long": "バケット名は 3〜63 文字である必要があります",
   "Bucket names must not contain uppercase letters": "バケット名に大文字を含めることはできません",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "バケット名に使用できるのは、半角小文字の英字 (a-z)、数字、ピリオド、ハイフンのみです",
   "Bucket not found": "バケットが見つかりません",
   "Buckets": "バケット",
   "Build a site replication group without manually entering the local deployment identity.": "ローカルデプロイメント識別情報を手動入力せずにサイトレプリケーショングループを構築します。",

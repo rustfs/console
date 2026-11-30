@@ -194,6 +194,7 @@
   "Bucket name is required": "اسم الحاوية مطلوب",
   "Bucket names must be 3-63 characters long": "يجب أن يتراوح طول أسماء الحاويات بين 3 و63 حرفًا",
   "Bucket names must not contain uppercase letters": "يجب ألا تحتوي أسماء الحاويات على أحرف كبيرة",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "يُسمح فقط بالأحرف الإنجليزية الصغيرة (a-z) والأرقام والنقاط والشرطات في أسماء الحاويات",
   "Bucket not found": "لم يتم العثور على الحاوية",
   "Buckets": "الحاويات",
   "Build a site replication group without manually entering the local deployment identity.": "أنشئ مجموعة نسخ مواقع دون إدخال هوية النشر المحلي يدويًا.",

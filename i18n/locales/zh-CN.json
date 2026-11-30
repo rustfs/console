@@ -191,6 +191,7 @@
   "Bucket name is required": "存储桶名称为必填项",
   "Bucket names must be 3-63 characters long": "存储桶名称长度必须为 3-63 个字符",
   "Bucket names must not contain uppercase letters": "存储桶名称不能包含大写字母",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "存储桶名称只能包含小写英文字母（a-z）、数字、点和连字符",
   "Bucket not found": "未找到存储桶",
   "Buckets": "存储桶",
   "Build a site replication group without manually entering the local deployment identity.": "无需手动输入本地部署标识即可构建站点复制组。",

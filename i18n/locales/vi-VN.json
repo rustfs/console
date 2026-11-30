@@ -194,6 +194,7 @@
   "Bucket name is required": "Tên bucket là bắt buộc",
   "Bucket names must be 3-63 characters long": "Tên bucket phải dài từ 3 đến 63 ký tự",
   "Bucket names must not contain uppercase letters": "Tên bucket không được chứa chữ hoa",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "Tên bucket chỉ được chứa chữ cái thường (a-z), chữ số, dấu chấm và dấu gạch nối",
   "Bucket not found": "Không tìm thấy bucket",
   "Buckets": "Thùng chứa",
   "Build a site replication group without manually entering the local deployment identity.": "Xây dựng nhóm sao chép site mà không cần nhập thủ công danh tính bản triển khai cục bộ.",

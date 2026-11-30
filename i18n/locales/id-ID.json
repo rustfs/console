@@ -194,6 +194,7 @@
   "Bucket name is required": "Nama bucket wajib diisi",
   "Bucket names must be 3-63 characters long": "Nama bucket harus terdiri dari 3-63 karakter",
   "Bucket names must not contain uppercase letters": "Nama bucket tidak boleh berisi huruf besar",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "Nama bucket hanya boleh berisi huruf kecil (a-z), angka, titik, dan tanda hubung",
   "Bucket not found": "Bucket tidak ditemukan",
   "Buckets": "Bucket",
   "Build a site replication group without manually entering the local deployment identity.": "Bangun grup replikasi situs tanpa memasukkan identitas deployment lokal secara manual.",

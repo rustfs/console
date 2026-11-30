@@ -194,6 +194,7 @@
   "Bucket name is required": "Имя бакета обязательно",
   "Bucket names must be 3-63 characters long": "Имена бакетов должны содержать от 3 до 63 символов",
   "Bucket names must not contain uppercase letters": "Имена бакетов не должны содержать заглавные буквы",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "В именах бакетов допускаются только строчные латинские буквы (a-z), цифры, точки и дефисы",
   "Bucket not found": "Бакет не найден",
   "Buckets": "Бакеты",
   "Build a site replication group without manually entering the local deployment identity.": "Создайте группу репликации сайтов без ручного ввода идентификатора локального развертывания.",

@@ -2503,5 +2503,13 @@
   "Hot-Reload Now": "立即热加载",
   "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?": "是否在不重启集群的情况下在线应用已验证的存储池拓扑（存储池数量：{from} -> {to}，保持进程 PID {pid} 不变）？",
   "Zero-downtime pool hot-reload completed": "零停机存储池热加载已完成",
-  "Hot-reload failed; original topology remains active": "热加载失败，原有拓扑继续保持生效"
+  "Hot-reload failed; original topology remains active": "热加载失败，原有拓扑继续保持生效",
+  "Stored Inventory": "冷层存量",
+  "24h Transitions": "近24小时迁移",
+  "Not accounted": "未统计",
+  "Partial": "部分节点",
+  "Tier statistics unavailable": "分层统计不可用",
+  "Failed to load tier usage statistics. Tier configurations remain available.": "加载分层用量统计失败，分层配置仍可正常查看与管理。",
+  "Tier inventory is not yet accounted in the usage snapshot.": "当前用量快照尚未包含分层存量统计。",
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "近 24 小时迁移统计不完整（{reporting}/{expected} 个节点上报）。"
 }

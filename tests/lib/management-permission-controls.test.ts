@@ -80,6 +80,8 @@ async function mount(
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
+    kmsStatus?: Record<string, unknown>
+    kmsDetailedStatus?: Record<string, unknown>
   } = {},
 ) {
   const browser = new Window()
@@ -133,20 +135,22 @@ async function mount(
       requests.push({ method: "createView", args })
       return {}
     },
-    getKMSStatus: async () => ({
-      status: "Running",
-      backend_type: "Local",
-      healthy: true,
-      config_summary: {
+    getKMSStatus: async () =>
+      options.kmsStatus ?? {
+        status: "Running",
         backend_type: "Local",
-        default_key_id: "default-key",
-        backend_summary: { key_dir: "/fixture/keys", file_permissions: 384 },
+        healthy: true,
+        config_summary: {
+          backend_type: "Local",
+          default_key_id: "default-key",
+          backend_summary: { key_dir: "/fixture/keys", file_permissions: 384 },
+        },
       },
-    }),
-    getDetailedStatus: async () => ({
-      backend_type: "Local",
-      capabilities: { schedule_deletion: true, physical_delete: true },
-    }),
+    getDetailedStatus: async () =>
+      options.kmsDetailedStatus ?? {
+        backend_type: "Local",
+        capabilities: { schedule_deletion: true, physical_delete: true },
+      },
     getKeyList: async () => ({ keys: [{ key_id: "key-1", state: "Enabled" }] }),
     deleteKey: async (...args: unknown[]) => {
       requests.push({ method: "deleteKey", args })
@@ -383,6 +387,51 @@ test("KMS deletion confirmation rechecks the real key ID before mutation", async
     ui.requests.some(({ method }) => method === "deleteKey"),
     false,
   )
+})
+
+test("an AWS KMS backend renders its own configuration section instead of the unsupported fallback", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: {
+        status: "Running",
+        backend_type: "AWS",
+        healthy: true,
+        config_summary: {
+          backend_type: "AWS",
+          default_key_id: "alias/rustfs",
+          backend_summary: { region: "eu-west-1", endpoint_url: "https://kms.eu-west-1.amazonaws.com" },
+        },
+      },
+    },
+  )
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /AWS KMS configuration/)
+  assert.doesNotMatch(text, /Unsupported KMS backend/)
+  assert.ok(ui.container.querySelector("#kmsAwsRegion"))
+  assert.ok(ui.container.querySelector("#kmsAwsEndpointUrl"))
+})
+
+test("a missing capability matrix renders as unknown instead of an unsupported backend", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: {
+        status: "Running",
+        backend_type: "AWS",
+        healthy: true,
+        config_summary: { backend_type: "AWS", backend_summary: { region: "us-east-1" } },
+      },
+      kmsDetailedStatus: { backend_type: "AWS" },
+    },
+  )
+  const text = ui.container.textContent ?? ""
+  assert.doesNotMatch(text, /Development \/ testing backend/)
+  assert.doesNotMatch(text, /Unsupported KMS backend/)
 })
 
 test("table commits recheck the actual namespace and table before changing metadata", async (t) => {

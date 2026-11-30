@@ -39,6 +39,46 @@ test("normalizeBackendType keeps absent KMS configuration unselected and fails c
   assert.equal(normalizeBackendType("FutureBackend"), "unsupported")
 })
 
+test("normalizeBackendType recognises the AWS backend on both status routes", () => {
+  // /kms/service-status reports "AWS", /kms/status reports "aws", and the
+  // configure request also accepts the "AwsKms" alias.
+  assert.equal(normalizeBackendType("AWS"), "aws")
+  assert.equal(normalizeBackendType("aws"), "aws")
+  assert.equal(normalizeBackendType("AwsKms"), "aws")
+})
+
+test("buildFormStateFromStatus hydrates AWS region and endpoint without inventing credentials", () => {
+  const status: KmsServiceStatusResponse = {
+    status: "Configured",
+    backend_type: "AWS",
+    healthy: true,
+    config_summary: {
+      backend_type: "AWS",
+      default_key_id: "alias/rustfs",
+      backend_summary: { region: "eu-west-1", endpoint_url: "https://kms.eu-west-1.amazonaws.com" },
+    },
+  }
+
+  const formState = buildFormStateFromStatus(status)
+  assert.equal(formState.backendType, "aws")
+  assert.equal(formState.awsRegion, "eu-west-1")
+  assert.equal(formState.awsEndpointUrl, "https://kms.eu-west-1.amazonaws.com")
+})
+
+test("buildFormStateFromStatus keeps AWS fields empty when the summary omits them", () => {
+  const status: KmsServiceStatusResponse = {
+    status: "Configured",
+    backend_type: "AWS",
+    healthy: true,
+    config_summary: { backend_type: "AWS", backend_summary: {} },
+  }
+
+  const formState = buildFormStateFromStatus(status)
+  assert.equal(formState.backendType, "aws")
+  assert.equal(formState.awsRegion, "")
+  assert.equal(formState.awsEndpointUrl, "")
+})
+
 test("buildFormStateFromStatus does not coerce NotConfigured or future backends to writable Local", () => {
   assert.deepEqual(buildFormStateFromStatus(statusWithBackend(null)), INITIAL_FORM_STATE)
   assert.equal(buildFormStateFromStatus(statusWithBackend("FutureBackend")).backendType, "unsupported")

@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
+import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
 
 const key = Symbol.for("console-login-interaction")
@@ -318,6 +319,58 @@ test("object lock and versioning change together, and a pending bucket creation 
     ["bucket.versioning.edit", { bucket: "research-archive" }],
   ])
   assert.deepEqual(closed, [false])
+})
+
+test("the bucket form blocks zero-width spaces until the name is corrected", async (t) => {
+  let nameInput: Props
+  let createButton: { onClick: () => Promise<void>; disabled: boolean }
+  const submitted: unknown[] = []
+  const permissionTargets = new Set<string>()
+  const recordPermissionTarget = (_capability: string, { bucket }: { bucket?: string }) => {
+    if (bucket) permissionTargets.add(bucket)
+    return true
+  }
+  const { container } = await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => {} }), {
+    useBucket: () => ({ createBucket: async (payload: unknown) => submitted.push(payload) }),
+    usePermissions: () => ({
+      canCapability: recordPermissionTarget,
+      mayCapability: recordPermissionTarget,
+      checkCapability: async (...args: Parameters<typeof recordPermissionTarget>) => recordPermissionTarget(...args),
+    }),
+    useMessage: () => ({ error: () => {}, success: () => {} }),
+    getOptionalBucketNameError,
+    Input: (props: Props) => {
+      if (props.id === "bucket-name") nameInput = props
+      return null
+    },
+    FieldError: ({ children, id }: Props) =>
+      children ? React.createElement("div", { id, role: "alert" }, children) : null,
+    Button: (props: Props) => {
+      if (props.variant === "default") createButton = props as unknown as typeof createButton
+      return pass(props)
+    },
+  })
+  const enterName = async (value: string) => {
+    const change = nameInput.onChange as (event: { target: { value: string } }) => void
+    await React.act(async () => change({ target: { value } }))
+  }
+
+  await enterName("s\u200B\u200Bupport-service-files")
+  const error = container.querySelector('[role="alert"]')
+  assert.match(error?.textContent ?? "", /lowercase letters \(a-z\), digits, periods, and hyphens/)
+  assert.equal(nameInput!["aria-invalid"], true)
+  assert.equal(nameInput!["aria-describedby"], error?.id)
+  assert.equal(createButton!.disabled, true)
+  await React.act(async () => createButton!.onClick())
+  assert.deepEqual(submitted, [])
+  assert.deepEqual([...permissionTargets], [])
+
+  await enterName("support-service-files")
+  assert.equal(container.querySelector('[role="alert"]'), null)
+  assert.equal(createButton!.disabled, false)
+  await React.act(async () => createButton!.onClick())
+  assert.deepEqual(submitted, [{ Bucket: "support-service-files", ObjectLockEnabledForBucket: false }])
+  assert.deepEqual([...permissionTargets], ["support-service-files"])
 })
 
 test("enabling bucket retention explains lifecycle expiration limits", async (t) => {

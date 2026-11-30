@@ -194,6 +194,7 @@
   "Bucket name is required": "Bucket adı zorunludur",
   "Bucket names must be 3-63 characters long": "Bucket adları 3-63 karakter uzunluğunda olmalıdır",
   "Bucket names must not contain uppercase letters": "Bucket adları büyük harf içeremez",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "Bucket adları yalnızca küçük Latin harfleri (a-z), rakamlar, nokta ve kısa çizgi içerebilir",
   "Bucket not found": "Bucket bulunamadı",
   "Buckets": "Bucket'lar",
   "Build a site replication group without manually entering the local deployment identity.": "Yerel dağıtım kimliğini manuel girmeden bir site replikasyon grubu oluşturun.",

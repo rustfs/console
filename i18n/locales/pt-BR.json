@@ -194,6 +194,7 @@
   "Bucket name is required": "O nome do bucket é obrigatório",
   "Bucket names must be 3-63 characters long": "Os nomes de bucket devem ter entre 3 e 63 caracteres",
   "Bucket names must not contain uppercase letters": "Os nomes de bucket não devem conter letras maiúsculas",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "Os nomes de bucket só podem conter letras minúsculas (a-z), dígitos, pontos e hífens",
   "Bucket not found": "Bucket não encontrado",
   "Buckets": "Baldes",
   "Build a site replication group without manually entering the local deployment identity.": "Crie um grupo de replicação de sites sem inserir manualmente a identidade da implantação local.",

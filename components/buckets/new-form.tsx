@@ -59,19 +59,20 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
 
   const trimmedBucketName = objectKey.trim()
   const nameError = getOptionalBucketNameError(objectKey)
+  const hasValidBucketName = !!trimmedBucketName && !nameError
   const parsedRetentionPeriod = Math.max(1, Number.parseInt(retentionPeriod, 10) || 1)
-  const isSubmitDisabled = creating || !trimmedBucketName || !!nameError
-  const bucketContext = trimmedBucketName ? { bucket: trimmedBucketName } : {}
+  const isSubmitDisabled = creating || !hasValidBucketName
+  const bucketContext = hasValidBucketName ? { bucket: trimmedBucketName } : {}
   // Bucket names are user input. On legacy servers the browser cannot
   // evaluate resource variables such as ${aws:userid}, so discoverability
   // uses the action-potential check and the actual CreateBucket request remains
   // the authorization boundary.
-  const canCreateBucket = !!trimmedBucketName && mayCapability("bucket.create", bucketContext)
+  const canCreateBucket = hasValidBucketName && mayCapability("bucket.create", bucketContext)
   const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
   const canEditObjectLock = canCapability("bucket.objectLock.edit", bucketContext)
   const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
   useCapabilityChecks(
-    show && trimmedBucketName && !nameError
+    show && hasValidBucketName
       ? [
           { capability: "bucket.create", context: bucketContext },
           { capability: "bucket.versioning.edit", context: bucketContext },
@@ -101,10 +102,6 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
 
   const handleCreateBucket = async () => {
     if (!canCreateBucket || isSubmitDisabled) return
-    if (nameError) {
-      message.error(t(nameError))
-      return
-    }
 
     const bucketName = trimmedBucketName
     setCreating(true)
@@ -202,9 +199,10 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
                   autoComplete="off"
                   className={cn("w-full", nameError && "border-destructive focus-visible:ring-destructive")}
                   aria-invalid={Boolean(nameError)}
+                  aria-describedby={nameError ? "bucket-name-error" : undefined}
                 />
               </FieldContent>
-              <FieldError>{nameError ? t(nameError) : undefined}</FieldError>
+              <FieldError id="bucket-name-error">{nameError ? t(nameError) : undefined}</FieldError>
             </Field>
           </DialogSection>
           <DialogSection title={t("Security")}>

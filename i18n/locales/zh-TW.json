@@ -191,6 +191,7 @@
   "Bucket name is required": "儲存貯體名稱為必填",
   "Bucket names must be 3-63 characters long": "儲存貯體名稱長度必須為 3-63 個字元",
   "Bucket names must not contain uppercase letters": "儲存貯體名稱不能包含大寫字母",
+  "Bucket names can only contain lowercase letters (a-z), digits, periods, and hyphens": "儲存貯體名稱只能包含小寫英文字母（a-z）、數字、點和連字號",
   "Bucket not found": "未找到儲存貯體",
   "Buckets": "儲存貯體",
   "Build a site replication group without manually entering the local deployment identity.": "無需手動輸入本地部署識別碼即可建置站點複製群組。",

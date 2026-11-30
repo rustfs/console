@@ -602,6 +602,33 @@ export default function SSEPage() {
         }
       }
 
+      if (values.backendType === "aws") {
+        const region = values.awsRegion.trim()
+        if (!region) {
+          return { error: t("Please enter the AWS region"), field: "kmsAwsRegion" }
+        }
+        const endpointUrl = values.awsEndpointUrl.trim()
+        if (endpointUrl && !/^https?:\/\/\S+$/i.test(endpointUrl)) {
+          return { error: t("Endpoint must start with http:// or https://"), field: "kmsAwsEndpointUrl" }
+        }
+        return {
+          payload: {
+            backend_type: "AWS",
+            region,
+            ...(endpointUrl ? { endpoint_url: endpointUrl } : {}),
+            // The server refuses a plaintext endpoint unless insecure development
+            // defaults are allowed, so the warning in the form is what unlocks it.
+            ...(endpointUrl.toLowerCase().startsWith("http://") ? { allow_insecure_dev_defaults: true } : {}),
+            default_key_id: defaultKeyId || undefined,
+            timeout_seconds: timeoutSeconds ?? 30,
+            retry_attempts: retryAttempts ?? 3,
+            enable_cache: values.enableCache,
+            max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
+            cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
+          },
+        }
+      }
+
       if (!values.address.trim()) {
         return { error: t("Please enter Vault server address"), field: "vaultAddress" }
       }
@@ -1019,10 +1046,12 @@ export default function SSEPage() {
     "vault-kv2": t("HashiCorp Vault KV2"),
     "vault-transit": t("HashiCorp Vault Transit Engine"),
     static: t("Static single-key (built-in, dev/testing only)"),
+    aws: t("AWS KMS"),
   }
   const mutationLocked = Boolean(activeMutation || statusError || loadingStatus)
   const unsupportedKmsReadOnly = formState.backendType === "unsupported"
   const staticKmsReadOnly = hasConfiguration && formState.backendType === "static"
+  const plaintextAwsEndpoint = formState.awsEndpointUrl.trim().toLowerCase().startsWith("http://")
   const formDisabled =
     !canConfigureKms ||
     mutationLocked ||
@@ -1610,6 +1639,7 @@ export default function SSEPage() {
                                 <SelectItem value="static">
                                   {t("Static single-key (built-in, dev/testing only)")}
                                 </SelectItem>
+                                <SelectItem value="aws">{t("AWS KMS")}</SelectItem>
                               </SelectGroup>
                             </SelectContent>
                           </Select>
@@ -1646,7 +1676,9 @@ export default function SSEPage() {
                           ? t("Unsupported KMS backend")
                           : formState.backendType === "static"
                             ? t("Static key configuration")
-                            : t("Vault connection")}
+                            : formState.backendType === "aws"
+                              ? t("AWS KMS configuration")
+                              : t("Vault connection")}
                     </legend>
                     {formState.backendType === "unsupported" ? (
                       <Alert variant="destructive">
@@ -1681,6 +1713,70 @@ export default function SSEPage() {
                           </FieldDescription>
                         </Field>
                       </FieldGroup>
+                    ) : formState.backendType === "aws" ? (
+                      <>
+                        <FieldGroup className="grid gap-4 lg:grid-cols-2">
+                          <Field>
+                            <FieldLabel htmlFor="kmsAwsRegion">{t("Region")}</FieldLabel>
+                            <FieldContent>
+                              <Input
+                                id="kmsAwsRegion"
+                                name="kmsAwsRegion"
+                                value={formState.awsRegion}
+                                onChange={(event) => updateFormState("awsRegion", event.target.value)}
+                                autoComplete="off"
+                                placeholder="us-east-1"
+                                spellCheck={false}
+                                disabled={formDisabled}
+                                required
+                                aria-required="true"
+                                aria-invalid={configFormErrorField === "kmsAwsRegion"}
+                                aria-describedby={
+                                  configFormErrorField === "kmsAwsRegion" ? "kms-config-error" : undefined
+                                }
+                              />
+                            </FieldContent>
+                            <FieldDescription>
+                              {t("AWS region used for KMS requests, for example us-east-1.")}
+                            </FieldDescription>
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="kmsAwsEndpointUrl">{t("Endpoint")}</FieldLabel>
+                            <FieldContent>
+                              <Input
+                                id="kmsAwsEndpointUrl"
+                                name="kmsAwsEndpointUrl"
+                                value={formState.awsEndpointUrl}
+                                onChange={(event) => updateFormState("awsEndpointUrl", event.target.value)}
+                                autoComplete="off"
+                                placeholder="https://kms.us-east-1.amazonaws.com"
+                                spellCheck={false}
+                                disabled={formDisabled}
+                                aria-invalid={configFormErrorField === "kmsAwsEndpointUrl"}
+                                aria-describedby={
+                                  configFormErrorField === "kmsAwsEndpointUrl" ? "kms-config-error" : undefined
+                                }
+                              />
+                            </FieldContent>
+                            <FieldDescription>
+                              {t("Optional custom endpoint. Leave blank to use the regional AWS endpoint.")}
+                            </FieldDescription>
+                          </Field>
+                        </FieldGroup>
+                        {plaintextAwsEndpoint ? (
+                          <Alert variant="destructive">
+                            <AlertTitle>{t("Warning")}</AlertTitle>
+                            <AlertDescription>
+                              {t("Plaintext endpoints are for development only. Use an HTTPS endpoint in production.")}
+                            </AlertDescription>
+                          </Alert>
+                        ) : null}
+                        <FieldDescription>
+                          {t(
+                            "AWS credentials are resolved by the server's AWS provider chain and are never stored by the console.",
+                          )}
+                        </FieldDescription>
+                      </>
                     ) : formState.backendType === "local" ? (
                       <FieldGroup className="grid gap-4 lg:grid-cols-2">
                         <Field>

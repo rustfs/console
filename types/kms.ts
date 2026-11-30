@@ -1,6 +1,6 @@
 export type KmsServiceStatus = "NotConfigured" | "Configured" | "Running" | { Error: string }
 
-export type KmsBackendType = "Local" | "Vault" | "VaultKV2" | "VaultTransit" | "Static"
+export type KmsBackendType = "Local" | "Vault" | "VaultKV2" | "VaultTransit" | "Static" | "AWS"
 
 export interface KmsCacheSummary {
   enabled?: boolean
@@ -25,6 +25,10 @@ export interface KmsBackendSummary {
   has_custom_ca?: boolean | null
   has_client_identity?: boolean | null
   key_id?: string | null
+  // AWS backend summary. The server reports only these non-credential settings:
+  // AWS credentials come from its own provider chain and are never echoed back.
+  region?: string | null
+  endpoint_url?: string | null
 }
 
 // Capability matrix reported by newer servers. Older servers omit the whole
@@ -172,12 +176,28 @@ export interface KmsStaticConfigPayload {
   cache_ttl_seconds?: number
 }
 
+export interface KmsAwsConfigPayload {
+  backend_type: "AWS"
+  // Required by the server and validated as non-empty. Credentials are not part
+  // of this payload: the server resolves them from its AWS provider chain.
+  region: string
+  endpoint_url?: string
+  allow_insecure_dev_defaults?: boolean
+  default_key_id?: string
+  timeout_seconds?: number
+  retry_attempts?: number
+  enable_cache?: boolean
+  max_cached_keys?: number
+  cache_ttl_seconds?: number
+}
+
 export type KmsConfigPayload =
   | KmsLocalConfigPayload
   | KmsVaultConfigPayload
   | KmsVaultKV2ConfigPayload
   | KmsVaultTransitConfigPayload
   | KmsStaticConfigPayload
+  | KmsAwsConfigPayload
 
 export interface KmsKeyInfo {
   key_id: string

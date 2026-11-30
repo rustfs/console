@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
+import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
 
 const key = Symbol.for("console-login-interaction")
@@ -318,6 +319,38 @@ test("object lock and versioning change together, and a pending bucket creation 
     ["bucket.versioning.edit", { bucket: "research-archive" }],
   ])
   assert.deepEqual(closed, [false])
+})
+
+test("a pasted bucket name with invisible characters is rejected before the request is sent", async (t) => {
+  let nameInput: { onChange: (event: { target: { value: string } }) => void }
+  let createButton: { onClick: () => void; disabled: boolean }
+  const creates: unknown[] = []
+  const { container } = await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => {} }), {
+    useBucket: () => ({
+      createBucket: async (payload: unknown) => {
+        creates.push(payload)
+      },
+    }),
+    usePermissions: () => ({ canCapability: () => true, mayCapability: () => true, checkCapability: async () => true }),
+    useMessage: () => ({ error: () => {}, success: () => {} }),
+    getOptionalBucketNameError,
+    cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
+    Input: (props: Props) => {
+      if (props.id === "bucket-name") nameInput = props as unknown as typeof nameInput
+      return null
+    },
+    Button: (props: Props) => {
+      if (props.variant === "default") createButton = props as unknown as typeof createButton
+      return pass(props)
+    },
+  })
+  await React.act(async () => nameInput!.onChange({ target: { value: "s\u200bu\u200bport-service-files" } }))
+  assert.equal(container.textContent?.includes("Bucket names cannot contain spaces or invisible characters"), true)
+  assert.equal(createButton!.disabled, true)
+  await React.act(async () => {
+    void createButton!.onClick()
+  })
+  assert.deepEqual(creates, [])
 })
 
 test("enabling bucket retention explains lifecycle expiration limits", async (t) => {

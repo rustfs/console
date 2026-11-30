@@ -82,6 +82,7 @@ async function mount(
     importWait?: Promise<unknown>
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
+    kmsKeyList?: Record<string, unknown>
   } = {},
 ) {
   const browser = new Window()
@@ -151,7 +152,19 @@ async function mount(
         backend_type: "Local",
         capabilities: { schedule_deletion: true, physical_delete: true },
       },
-    getKeyList: async () => ({ keys: [{ key_id: "key-1", state: "Enabled" }] }),
+    getKeyList: async () => options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] },
+    enableKey: async (...args: unknown[]) => {
+      requests.push({ method: "enableKey", args })
+      return { success: true }
+    },
+    disableKey: async (...args: unknown[]) => {
+      requests.push({ method: "disableKey", args })
+      return { success: true }
+    },
+    rotateKey: async (...args: unknown[]) => {
+      requests.push({ method: "rotateKey", args })
+      return { success: true }
+    },
     deleteKey: async (...args: unknown[]) => {
       requests.push({ method: "deleteKey", args })
       return { success: true }
@@ -432,6 +445,80 @@ test("a missing capability matrix renders as unknown instead of an unsupported b
   const text = ui.container.textContent ?? ""
   assert.doesNotMatch(text, /Development \/ testing backend/)
   assert.doesNotMatch(text, /Unsupported KMS backend/)
+})
+
+test("disabling an enabled KMS key rechecks kms:DisableKey before it mutates", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] } })
+  await ui.click("Disable")
+  await ui.click("Disable Key")
+  assert.deepEqual(
+    ui.checks.find(({ action }) => action === "kms:DisableKey"),
+    { action: "kms:DisableKey", context: { keyId: "key-1" } },
+  )
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "disableKey"),
+    [{ method: "disableKey", args: ["key-1"] }],
+  )
+})
+
+test("enabling a disabled KMS key asks for kms:EnableKey and never for kms:DeleteKey", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] } })
+  await ui.click("Enable")
+  await ui.click("Enable Key")
+  const actions = ui.checks.map(({ action }) => action)
+  assert.equal(actions.includes("kms:EnableKey"), true)
+  assert.equal(actions.includes("kms:DeleteKey"), false)
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "enableKey"),
+    [{ method: "enableKey", args: ["key-1"] }],
+  )
+})
+
+test("backend capabilities hide key lifecycle actions the KMS backend cannot perform", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsDetailedStatus: {
+        backend_type: "Static",
+        capabilities: { enable_disable: false, rotate: false },
+      },
+    },
+  )
+  const labels = Array.from(ui.container.querySelectorAll("button")).map((node) => node.textContent?.trim())
+  assert.equal(labels.includes("Disable"), false)
+  assert.equal(labels.includes("Rotate"), false)
+})
+
+test("an absent capability matrix keeps lifecycle actions available instead of disabling them", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsDetailedStatus: { backend_type: "Local" },
+    },
+  )
+  const labels = Array.from(ui.container.querySelectorAll("button")).map((node) => node.textContent?.trim())
+  assert.equal(labels.includes("Disable"), true)
+  assert.equal(labels.includes("Rotate"), true)
+})
+
+test("a usable key reported as Active still offers Disable", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsKeyList: { keys: [{ key_id: "key-1", status: "Active" }] } })
+  const labels = Array.from(ui.container.querySelectorAll("button")).map((node) => node.textContent?.trim())
+  assert.equal(labels.includes("Disable"), true)
+  assert.equal(labels.includes("Enable"), false)
+})
+
+test("rotating a key that is pending deletion is not offered", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsKeyList: { keys: [{ key_id: "key-1", status: "PendingDeletion" }] } })
+  const labels = Array.from(ui.container.querySelectorAll("button")).map((node) => node.textContent?.trim())
+  assert.equal(labels.includes("Rotate"), false)
+  assert.equal(labels.includes("Cancel Deletion"), true)
 })
 
 test("table commits recheck the actual namespace and table before changing metadata", async (t) => {

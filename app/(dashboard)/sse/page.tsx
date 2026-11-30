@@ -84,14 +84,41 @@ const ADVANCED_CONFIG_FIELDS = new Set([
 const TLS_CONFIG_FIELDS = new Set(["caCertPath", "clientCertPath", "clientKeyPath"])
 
 type KeyActionState = {
-  type: "scheduleDelete" | "forceDelete" | "cancelDeletion"
+  type: "scheduleDelete" | "forceDelete" | "cancelDeletion" | "enable" | "disable" | "rotate"
   key: KmsKeyInfo
 } | null
+
+// The IAM action each confirmed key action rechecks before it mutates anything.
+const KEY_ACTION_PERMISSIONS = {
+  scheduleDelete: "kms:DeleteKey",
+  forceDelete: "kms:DeleteKey",
+  cancelDeletion: "kms:DeleteKey",
+  enable: "kms:EnableKey",
+  disable: "kms:DisableKey",
+  rotate: "kms:RotateKey",
+} as const
+
+const KEY_ACTION_SUCCESS_MESSAGES = {
+  enable: "Key enabled successfully",
+  disable: "Key disabled successfully",
+  rotate: "Key rotated successfully",
+} as const
 
 type PendingNavigation = {
   destination?: string
   historyDelta?: number
 } | null
+
+function isKeyDisabled(status?: string | null) {
+  return (status ?? "").toLowerCase() === "disabled"
+}
+
+function isKeyEnabled(status?: string | null) {
+  // The key listing reports a usable key as "Active"; the lifecycle responses
+  // report the same key state as "Enabled".
+  const normalized = (status ?? "").toLowerCase()
+  return normalized === "enabled" || normalized === "active"
+}
 
 function getStatusKind(status: KmsServiceStatusResponse | null): "NotConfigured" | "Configured" | "Running" | "Error" {
   if (!status?.status) return "NotConfigured"
@@ -146,6 +173,9 @@ export default function SSEPage() {
     startKMS,
     stopKMS,
     createKey,
+    rotateKey,
+    enableKey,
+    disableKey,
     getKeyDetails,
     getKeyList,
     deleteKey,
@@ -959,9 +989,13 @@ export default function SSEPage() {
 
     setProcessingKeyAction(true)
     try {
-      if (!(await checkAction("kms:DeleteKey", { keyId: pendingKeyAction.key.key_id })))
-        throw new Error(t("Access Denied"))
-      if (pendingKeyAction.type !== "cancelDeletion") {
+      const keyId = pendingKeyAction.key.key_id
+      const action = pendingKeyAction.type
+      if (!(await checkAction(KEY_ACTION_PERMISSIONS[action], { keyId }))) throw new Error(t("Access Denied"))
+
+      // Only deletion has to spare the default SSE key; enable, disable and
+      // rotate are safe for it.
+      if (action === "scheduleDelete" || action === "forceDelete") {
         const latestStatus = await loadStatus(false)
         if (
           !latestStatus?.config_summary ||
@@ -971,8 +1005,9 @@ export default function SSEPage() {
           return
         }
       }
-      if (pendingKeyAction.type === "scheduleDelete") {
-        const response = await deleteKey(pendingKeyAction.key.key_id, {
+
+      if (action === "scheduleDelete") {
+        const response = await deleteKey(keyId, {
           pending_window_in_days: DEFAULT_PENDING_DELETE_DAYS,
         })
         if (response.success === false) {
@@ -984,7 +1019,7 @@ export default function SSEPage() {
         message.success(t("Key deletion scheduled successfully"))
       }
 
-      if (pendingKeyAction.type === "forceDelete") {
+      if (action === "forceDelete") {
         const response = await forceDeleteKey(pendingKeyAction.key.key_id, confirmKeyId)
         if (response.success === false) {
           message.error(response.message || t("Failed to force delete key"))
@@ -995,8 +1030,8 @@ export default function SSEPage() {
         message.success(t("Key deleted immediately"))
       }
 
-      if (pendingKeyAction.type === "cancelDeletion") {
-        const response = await cancelKeyDeletion(pendingKeyAction.key.key_id)
+      if (action === "cancelDeletion") {
+        const response = await cancelKeyDeletion(keyId)
         if (response.success === false) {
           message.error(response.message || t("Failed to cancel key deletion"))
           setPendingKeyAction(null)
@@ -1004,6 +1039,22 @@ export default function SSEPage() {
           return
         }
         message.success(t("Key deletion canceled successfully"))
+      }
+
+      if (action === "enable" || action === "disable" || action === "rotate") {
+        const response =
+          action === "enable"
+            ? await enableKey(keyId)
+            : action === "disable"
+              ? await disableKey(keyId)
+              : await rotateKey(keyId)
+        if (response.success === false) {
+          message.error(response.message || t("Failed to update key status"))
+          setPendingKeyAction(null)
+          await reconcileMutationState()
+          return
+        }
+        message.success(t(KEY_ACTION_SUCCESS_MESSAGES[action]))
       }
 
       setPendingKeyAction(null)
@@ -1024,7 +1075,13 @@ export default function SSEPage() {
       ? t("Delete Key Immediately")
       : pendingKeyAction?.type === "cancelDeletion"
         ? t("Cancel Key Deletion")
-        : t("Schedule Key Deletion")
+        : pendingKeyAction?.type === "enable"
+          ? t("Enable Key")
+          : pendingKeyAction?.type === "disable"
+            ? t("Disable Key")
+            : pendingKeyAction?.type === "rotate"
+              ? t("Rotate Key")
+              : t("Schedule Key Deletion")
 
   const keyActionDescription =
     pendingKeyAction?.type === "forceDelete"
@@ -1033,7 +1090,17 @@ export default function SSEPage() {
         )
       : pendingKeyAction?.type === "cancelDeletion"
         ? t("This restores the key from the pending deletion state.")
-        : t("This schedules the key for deletion using the default pending window.")
+        : pendingKeyAction?.type === "enable"
+          ? t("This key can encrypt and decrypt again after it is enabled.")
+          : pendingKeyAction?.type === "disable"
+            ? t(
+                "Requests that use this key will fail while it is disabled. Data already encrypted with it stays encrypted.",
+              )
+            : pendingKeyAction?.type === "rotate"
+              ? t(
+                  "The backend creates new key material for this key. New writes use the new version, and existing objects keep working until you rekey them.",
+                )
+              : t("This schedules the key for deletion using the default pending window.")
   const serviceActionDescription =
     pendingServiceAction === "stop"
       ? t("KMS will be stopped. SSE and key management will be unavailable until you start KMS again.")
@@ -1065,6 +1132,27 @@ export default function SSEPage() {
     canConfigureKms && status?.backend_type !== "Static" && !isConfigDirty && !configBaselineConflict
   const resetDisabled =
     mutationLocked || loadingStatus || submittingConfig || (!isConfigDirty && !configBaselineConflict)
+
+  // Absent capabilities mean the server did not say, not that the backend cannot
+  // do it, so an undefined flag keeps the action available.
+  const getKeyLifecycleActions = (key: KmsKeyInfo) => {
+    const locked = Boolean(activeMutation) || loadingStatus || Boolean(keysError) || staticKmsReadOnly
+    const enableDisableSupported = capabilities?.enable_disable !== false
+    return {
+      enable: {
+        visible: enableDisableSupported && isKeyDisabled(key.status),
+        disabled: locked || !canAction("kms:EnableKey", { keyId: key.key_id }),
+      },
+      disable: {
+        visible: enableDisableSupported && isKeyEnabled(key.status),
+        disabled: locked || !canAction("kms:DisableKey", { keyId: key.key_id }),
+      },
+      rotate: {
+        visible: capabilities?.rotate !== false && !isKeyPendingDeletion(key.status) && !isKeyDisabled(key.status),
+        disabled: locked || !canAction("kms:RotateKey", { keyId: key.key_id }),
+      },
+    }
+  }
 
   return (
     <>
@@ -1314,6 +1402,7 @@ export default function SSEPage() {
                         {keys.map((key) => {
                           const isDefaultKey = key.key_id === status?.config_summary?.default_key_id
                           const isPendingDeletion = isKeyPendingDeletion(key.status)
+                          const keyLifecycle = getKeyLifecycleActions(key)
                           return (
                             <article key={key.key_id} className="space-y-4 border p-4">
                               <div className="flex items-start justify-between gap-3">
@@ -1346,6 +1435,39 @@ export default function SSEPage() {
                                 >
                                   {t("View Details")}
                                 </Button>
+                                {keyLifecycle.enable.visible ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="min-h-11 flex-1 sm:flex-none"
+                                    disabled={keyLifecycle.enable.disabled}
+                                    onClick={() => setPendingKeyAction({ type: "enable", key })}
+                                  >
+                                    {t("Enable")}
+                                  </Button>
+                                ) : null}
+                                {keyLifecycle.disable.visible ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="min-h-11 flex-1 sm:flex-none"
+                                    disabled={keyLifecycle.disable.disabled}
+                                    onClick={() => setPendingKeyAction({ type: "disable", key })}
+                                  >
+                                    {t("Disable")}
+                                  </Button>
+                                ) : null}
+                                {keyLifecycle.rotate.visible ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="min-h-11 flex-1 sm:flex-none"
+                                    disabled={keyLifecycle.rotate.disabled}
+                                    onClick={() => setPendingKeyAction({ type: "rotate", key })}
+                                  >
+                                    {t("Rotate")}
+                                  </Button>
+                                ) : null}
                                 {isPendingDeletion ? (
                                   <Button
                                     type="button"
@@ -1422,6 +1544,7 @@ export default function SSEPage() {
                             {keys.map((key) => {
                               const isPendingDeletion = isKeyPendingDeletion(key.status)
                               const isDefaultKey = key.key_id === status?.config_summary?.default_key_id
+                              const keyLifecycle = getKeyLifecycleActions(key)
                               return (
                                 <TableRow key={key.key_id} className="group">
                                   <TableCell className="font-medium">{getKeyDisplayName(key)}</TableCell>
@@ -1455,6 +1578,30 @@ export default function SSEPage() {
                                           >
                                             {t("View Details")}
                                           </DropdownMenuItem>
+                                          {keyLifecycle.enable.visible ? (
+                                            <DropdownMenuItem
+                                              onClick={() => setPendingKeyAction({ type: "enable", key })}
+                                              disabled={keyLifecycle.enable.disabled}
+                                            >
+                                              {t("Enable")}
+                                            </DropdownMenuItem>
+                                          ) : null}
+                                          {keyLifecycle.disable.visible ? (
+                                            <DropdownMenuItem
+                                              onClick={() => setPendingKeyAction({ type: "disable", key })}
+                                              disabled={keyLifecycle.disable.disabled}
+                                            >
+                                              {t("Disable")}
+                                            </DropdownMenuItem>
+                                          ) : null}
+                                          {keyLifecycle.rotate.visible ? (
+                                            <DropdownMenuItem
+                                              onClick={() => setPendingKeyAction({ type: "rotate", key })}
+                                              disabled={keyLifecycle.rotate.disabled}
+                                            >
+                                              {t("Rotate")}
+                                            </DropdownMenuItem>
+                                          ) : null}
                                           {!isPendingDeletion && (
                                             <DropdownMenuItem
                                               onClick={() => setPendingKeyAction({ type: "scheduleDelete", key })}
@@ -2489,7 +2636,8 @@ export default function SSEPage() {
               <span className="mt-2 block break-all font-medium">
                 {t("KMS Key ID")}: {pendingKeyAction?.key.key_id}
               </span>
-              {isPendingDefaultKey && pendingKeyAction?.type !== "cancelDeletion" ? (
+              {isPendingDefaultKey &&
+              (pendingKeyAction?.type === "scheduleDelete" || pendingKeyAction?.type === "forceDelete") ? (
                 <span className="mt-2 block font-medium text-destructive">
                   {t("Cannot delete the default SSE key. Choose another default key first.")}
                 </span>
@@ -2518,7 +2666,9 @@ export default function SSEPage() {
               onClick={handleConfirmKeyAction}
               disabled={
                 !pendingKeyAction ||
-                !canAction("kms:DeleteKey", { keyId: pendingKeyAction?.key.key_id }) ||
+                !canAction(pendingKeyAction ? KEY_ACTION_PERMISSIONS[pendingKeyAction.type] : "kms:DeleteKey", {
+                  keyId: pendingKeyAction?.key.key_id,
+                }) ||
                 processingKeyAction ||
                 Boolean(activeMutation) ||
                 Boolean(statusError) ||
@@ -2526,7 +2676,10 @@ export default function SSEPage() {
                   pendingKeyAction?.type === "forceDelete" &&
                   !isImmediateKeyDeletionConfirmed(pendingKeyAction.key.key_id, confirmKeyId),
                 ) ||
-                Boolean(isPendingDefaultKey && pendingKeyAction?.type !== "cancelDeletion")
+                Boolean(
+                  isPendingDefaultKey &&
+                  (pendingKeyAction?.type === "scheduleDelete" || pendingKeyAction?.type === "forceDelete"),
+                )
               }
               className={pendingKeyAction?.type === "forceDelete" ? DANGER_BUTTON_CLASS : undefined}
             >
@@ -2535,7 +2688,13 @@ export default function SSEPage() {
                 ? t("Restore Key")
                 : pendingKeyAction?.type === "forceDelete"
                   ? t("Delete Key Immediately")
-                  : t("Schedule Key Deletion")}
+                  : pendingKeyAction?.type === "enable"
+                    ? t("Enable Key")
+                    : pendingKeyAction?.type === "disable"
+                      ? t("Disable Key")
+                      : pendingKeyAction?.type === "rotate"
+                        ? t("Rotate Key")
+                        : t("Schedule Key Deletion")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

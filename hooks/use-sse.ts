@@ -11,6 +11,7 @@ import type {
   KmsDeleteKeyOptions,
   KmsDetailedStatusResponse,
   KmsKeyDetailResponse,
+  KmsKeyLifecycleResponse,
   KmsKeyListResponse,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
@@ -138,6 +139,27 @@ export function useSSE() {
     [api],
   )
 
+  const rotateKey = useCallback(
+    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
+      return (await api.post("/kms/keys/rotate", { key_id: keyId })) as KmsKeyLifecycleResponse
+    },
+    [api],
+  )
+
+  const enableKey = useCallback(
+    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
+      return (await api.post("/kms/keys/enable", { key_id: keyId })) as KmsKeyLifecycleResponse
+    },
+    [api],
+  )
+
+  const disableKey = useCallback(
+    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
+      return (await api.post("/kms/keys/disable", { key_id: keyId })) as KmsKeyLifecycleResponse
+    },
+    [api],
+  )
+
   return {
     getKMSStatus,
     configureKMS,
@@ -151,6 +173,9 @@ export function useSSE() {
     getRekeyStatus,
     cancelRekey,
     createKey,
+    rotateKey,
+    enableKey,
+    disableKey,
     getKeyDetails,
     getKeyList,
     deleteKey,

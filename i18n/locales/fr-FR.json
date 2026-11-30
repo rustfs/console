@@ -2503,5 +2503,13 @@
   "Hot-Reload Now": "Recharger à chaud maintenant",
   "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?": "Appliquer en direct la topologie de pools validée sans redémarrer le cluster (pools : {from} -> {to}, PID {pid} conservé) ?",
   "Zero-downtime pool hot-reload completed": "Rechargement à chaud des pools sans interruption terminé",
-  "Hot-reload failed; original topology remains active": "Échec du rechargement à chaud ; la topologie initiale reste active"
+  "Hot-reload failed; original topology remains active": "Échec du rechargement à chaud ; la topologie initiale reste active",
+  "Stored Inventory": "Stored Inventory",
+  "24h Transitions": "24h Transitions",
+  "Not accounted": "Not accounted",
+  "Partial": "Partial",
+  "Tier statistics unavailable": "Tier statistics unavailable",
+  "Failed to load tier usage statistics. Tier configurations remain available.": "Failed to load tier usage statistics. Tier configurations remain available.",
+  "Tier inventory is not yet accounted in the usage snapshot.": "Tier inventory is not yet accounted in the usage snapshot.",
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting)."
 }

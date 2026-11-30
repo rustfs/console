@@ -2503,5 +2503,13 @@
   "Hot-Reload Now": "Şimdi Sıcak Yükle",
   "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?": "Doğrulanmış havuz topolojisi kümeyi yeniden başlatmadan canlı uygulansın mı (havuzlar: {from} -> {to}, süreç PID {pid} korunur)?",
   "Zero-downtime pool hot-reload completed": "Kesintisiz havuz sıcak yüklemesi tamamlandı",
-  "Hot-reload failed; original topology remains active": "Sıcak yükleme başarısız; özgün topoloji etkin kalmaya devam ediyor"
+  "Hot-reload failed; original topology remains active": "Sıcak yükleme başarısız; özgün topoloji etkin kalmaya devam ediyor",
+  "Stored Inventory": "Stored Inventory",
+  "24h Transitions": "24h Transitions",
+  "Not accounted": "Not accounted",
+  "Partial": "Partial",
+  "Tier statistics unavailable": "Tier statistics unavailable",
+  "Failed to load tier usage statistics. Tier configurations remain available.": "Failed to load tier usage statistics. Tier configurations remain available.",
+  "Tier inventory is not yet accounted in the usage snapshot.": "Tier inventory is not yet accounted in the usage snapshot.",
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting)."
 }

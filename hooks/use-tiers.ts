@@ -82,6 +82,10 @@ export function useTiers() {
     return api.get("/tier") as Promise<TierRow[]>
   }, [api])
 
+  const getTierStats = useCallback(async () => {
+    return api.get("/tier-stats", { suppress403Redirect: true }) as Promise<unknown>
+  }, [api])
+
   const removeTiers = useCallback(
     async (name: string) => {
       return api.delete(`/tier/${encodeURIComponent(name)}?force=false`, {})
@@ -145,6 +149,7 @@ export function useTiers() {
     addTiers,
     updateTiers,
     listTiers,
+    getTierStats,
     removeTiers,
     checkTierDeletion,
     retryTierCleanup,

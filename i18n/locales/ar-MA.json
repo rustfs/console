@@ -2503,5 +2503,13 @@
   "Hot-Reload Now": "إعادة التحميل الفوري الآن",
   "Apply the validated pool topology live without restarting the cluster (pools: {from} -> {to}, process PID {pid} preserved)?": "هل تريد تطبيق بنية المجمعات المتحقق منها مباشرة دون إعادة تشغيل العنقود (المجمعات: {from} -> {to}، مع الحفاظ على العملية PID {pid})؟",
   "Zero-downtime pool hot-reload completed": "اكتملت إعادة التحميل الفوري للمجمعات دون توقف",
-  "Hot-reload failed; original topology remains active": "فشلت إعادة التحميل الفوري؛ ما تزال البنية الأصلية نشطة"
+  "Hot-reload failed; original topology remains active": "فشلت إعادة التحميل الفوري؛ ما تزال البنية الأصلية نشطة",
+  "Stored Inventory": "Stored Inventory",
+  "24h Transitions": "24h Transitions",
+  "Not accounted": "Not accounted",
+  "Partial": "Partial",
+  "Tier statistics unavailable": "Tier statistics unavailable",
+  "Failed to load tier usage statistics. Tier configurations remain available.": "Failed to load tier usage statistics. Tier configurations remain available.",
+  "Tier inventory is not yet accounted in the usage snapshot.": "Tier inventory is not yet accounted in the usage snapshot.",
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting)."
 }

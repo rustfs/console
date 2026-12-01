@@ -5,17 +5,22 @@ export interface SessionCredentials {
   Expiration?: string
 }
 
-export function isValidCredentials(credentials: SessionCredentials | undefined, now = Date.now()): boolean {
+export function getSessionExpiration(credentials: SessionCredentials | undefined): number | undefined {
   if (
     !credentials?.AccessKeyId ||
     !credentials.SecretAccessKey ||
     !credentials.SessionToken ||
     !credentials.Expiration
   ) {
-    return false
+    return undefined
   }
   const expiration = Date.parse(credentials.Expiration)
-  return Number.isFinite(expiration) && expiration > now
+  return Number.isFinite(expiration) ? expiration : undefined
+}
+
+export function isValidCredentials(credentials: SessionCredentials | undefined, now = Date.now()): boolean {
+  const expiration = getSessionExpiration(credentials)
+  return expiration !== undefined && expiration > now
 }
 
 export function isSameSession(current: SessionCredentials | undefined, expected: SessionCredentials): boolean {

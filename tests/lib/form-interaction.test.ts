@@ -141,7 +141,7 @@ test("recovery codes retain every typed character, support deletion and stay sep
 
 async function loginPage(
   t: TestContext,
-  options: { unauthorized?: boolean; isAuthenticated?: boolean; strict?: boolean } = {},
+  options: { unauthorized?: boolean; sessionExpired?: boolean; isAuthenticated?: boolean; strict?: boolean } = {},
 ) {
   let props: LoginFormProps
   const deferred = Promise.withResolvers<{ status: "mfa-required"; challenge: string }>()
@@ -152,8 +152,11 @@ async function loginPage(
   const warnings: string[] = []
   const router = { replace: (path: string) => routes.push(path) }
   const params = new URLSearchParams(options.unauthorized ? "unauthorized=true" : "")
+  const consumeSessionExpirationNotice = t.mock.fn(() => false)
+  if (options.sessionExpired) consumeSessionExpirationNotice.mock.mockImplementationOnce(() => true)
   const api = {
     isAuthenticated: options.isAuthenticated ?? false,
+    consumeSessionExpirationNotice,
     login: async (credentials: unknown) => {
       attempts.push(credentials)
       return deferred.promise
@@ -190,17 +193,25 @@ async function loginPage(
     errors,
     routes,
     warnings,
+    consumeSessionExpirationNotice,
   }
 }
 
 test("session expiration warns once even when login effects are replayed", async (t) => {
-  const ui = await loginPage(t, { unauthorized: true, strict: true })
+  const ui = await loginPage(t, { sessionExpired: true, strict: true })
   assert.deepEqual(ui.warnings, ["Your session has expired. Please log in again."])
-  assert.deepEqual(ui.routes, ["/auth/login"])
+  assert.deepEqual(ui.routes, [])
 })
 
-test("a recovered session ignores an obsolete unauthorized query instead of returning to login", async (t) => {
-  const ui = await loginPage(t, { unauthorized: true, isAuthenticated: true })
+test("an obsolete unauthorized query does not warn a visitor without an expired session", async (t) => {
+  const ui = await loginPage(t, { unauthorized: true })
+  assert.deepEqual(ui.warnings, [])
+  assert.deepEqual(ui.routes, [])
+})
+
+test("a recovered session returns to the dashboard without an expiration warning", async (t) => {
+  const ui = await loginPage(t, { sessionExpired: true, isAuthenticated: true })
+  assert.equal(ui.consumeSessionExpirationNotice.mock.callCount(), 0)
   assert.deepEqual(ui.warnings, [])
   assert.deepEqual(ui.routes, ["/"])
 })

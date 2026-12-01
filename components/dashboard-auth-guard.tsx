@@ -59,7 +59,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     if (isReady && !isAuthenticated && !getIsLoggingOut()) {
-      router.replace("/auth/login/?unauthorized=true")
+      router.replace("/auth/login/")
     }
   }, [isAuthenticated, isReady, getIsLoggingOut, router])
 

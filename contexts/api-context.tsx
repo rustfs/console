@@ -59,7 +59,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
 
       const errorHandler = new ApiErrorHandler({
         onUnauthorized: async () => {
-          if (expireSession(credentials)) router.replace("/auth/login/?unauthorized=true")
+          expireSession(credentials)
         },
         onForbidden: async () => {
           if (getIsLoggingOut() || !isCurrentSession(credentials)) return

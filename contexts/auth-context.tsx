@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from "react"
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@aws-sdk/types"
@@ -15,7 +16,12 @@ import type { SiteConfig } from "@/types/config"
 import { getLoginRoute } from "@/lib/routes"
 import { configManager } from "@/lib/config"
 import { useLocalStorage } from "@/hooks/use-local-storage"
-import { isSameSession, isValidCredentials, type SessionCredentials as Credentials } from "@/lib/auth-session"
+import {
+  getSessionExpiration,
+  isSameSession,
+  isValidCredentials,
+  type SessionCredentials as Credentials,
+} from "@/lib/auth-session"
 import { buildOidcLogoutUrl, type OidcLogoutSession } from "@/lib/oidc"
 import { isMfaRequiredError } from "@/lib/mfa"
 import { fetchMfaChallenge } from "@/lib/mfa-challenge"
@@ -46,7 +52,8 @@ interface AuthContextValue {
   logoutWithOidcRedirect: () => Promise<boolean>
   getIsLoggingOut: () => boolean
   isCurrentSession: (credentials: Credentials) => boolean
-  expireSession: (credentials: Credentials) => boolean
+  expireSession: (credentials: Credentials) => void
+  consumeSessionExpirationNotice: () => boolean
   setIsAdmin: (value: boolean) => void
   getIsAdmin: () => boolean
   credentials: Credentials | undefined
@@ -77,6 +84,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Old API/S3 callbacks must see this flag before React commits the cleared credentials.
   const loggingOutRef = useRef(false)
   const getIsLoggingOut = useCallback(() => loggingOutRef.current, [])
+  const pendingSessionExpiration = useRef<symbol | undefined>(undefined)
+  const [sessionExpiration, setSessionExpiration] = useState<symbol>()
   const [store, setStore, getStoredCredentials] = useLocalStorage<Credentials | undefined>(
     "auth.credentials",
     undefined,
@@ -92,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (credentials: Credentials) => {
       setStore(credentials)
       loggingOutRef.current = false
+      pendingSessionExpiration.current = undefined
     },
     [setStore],
   )
@@ -217,6 +227,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(() => {
+    pendingSessionExpiration.current = undefined
     setStore(undefined)
     setIsAdminStore(undefined)
     setOidcSessionStore(undefined)
@@ -231,12 +242,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const expireSession = useCallback(
     (expected: Credentials) => {
-      if (loggingOutRef.current || !isCurrentSession(expected)) return false
+      if (loggingOutRef.current || !isCurrentSession(expected)) return
       logout()
-      return true
+      if (getSessionExpiration(expected) === undefined) return
+      const notice = Symbol()
+      pendingSessionExpiration.current = notice
+      setSessionExpiration(notice)
     },
     [isCurrentSession, logout],
   )
+
+  const consumeSessionExpirationNotice = useCallback(() => {
+    if (sessionExpiration === undefined || pendingSessionExpiration.current !== sessionExpiration) return false
+    // Consume synchronously so a replayed login effect cannot show the same notice twice.
+    pendingSessionExpiration.current = undefined
+    return !isValidCredentials(getStoredCredentials())
+  }, [getStoredCredentials, sessionExpiration])
 
   useEffect(() => {
     if (!store?.Expiration) return
@@ -315,6 +336,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (isAuthenticated) loggingOutRef.current = false
   }, [isAuthenticated])
 
+  useLayoutEffect(() => {
+    // A cross-tab replacement can be committed in the same batch as expiration.
+    if (isAuthenticated && pendingSessionExpiration.current === sessionExpiration) {
+      pendingSessionExpiration.current = undefined
+    }
+  }, [isAuthenticated, sessionExpiration])
+
   const value = useMemo<AuthContextValue>(
     () => ({
       login,
@@ -326,6 +354,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getIsLoggingOut,
       isCurrentSession,
       expireSession,
+      consumeSessionExpirationNotice,
       setIsAdmin,
       getIsAdmin,
       credentials,
@@ -342,6 +371,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getIsLoggingOut,
       isCurrentSession,
       expireSession,
+      consumeSessionExpirationNotice,
       setIsAdmin,
       getIsAdmin,
       credentials,

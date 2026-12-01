@@ -1,7 +1,6 @@
 "use client"
 
 import { createContext, useContext, useEffect, useState } from "react"
-import { useRouter } from "next/navigation"
 import { S3Client } from "@aws-sdk/client-s3"
 import { useAuth } from "@/contexts/auth-context"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
@@ -26,7 +25,6 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession } = useAuth()
   const [s3Client, setS3Client] = useState<{ client: S3Client; credentials: SessionCredentials } | null>(null)
   const [isReady, setIsReady] = useState(false)
-  const router = useRouter()
 
   useEffect(() => {
     if (!isAuthenticated || !credentials?.AccessKeyId) {
@@ -60,9 +58,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
 
       addDeleteReplicationMiddleware(client)
 
-      addS3ErrorMiddleware(client, () => {
-        if (expireSession(credentials)) router.replace("/auth/login/?unauthorized=true")
-      })
+      addS3ErrorMiddleware(client, () => expireSession(credentials))
 
       setS3Client({ client, credentials })
       setIsReady(true)
@@ -71,7 +67,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [isAuthenticated, credentials, expireSession, router])
+  }, [isAuthenticated, credentials, expireSession])
 
   const currentClient =
     isAuthenticated && s3Client && isSameSession(credentials, s3Client.credentials) ? s3Client.client : null

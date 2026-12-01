@@ -805,7 +805,7 @@ for (const change of ["access key", "secret", "session token", "api", "logout"] 
     if (change === "logout") {
       assert.deepEqual(
         mounted.router.replace.mock.calls.map((call) => call.arguments),
-        [["/auth/login/?unauthorized=true"]],
+        [["/auth/login/"]],
       )
     } else {
       const requests = change === "api" ? next.requests : mounted.requests.slice(2)

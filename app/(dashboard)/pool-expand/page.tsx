@@ -19,7 +19,13 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { usePermissions } from "@/hooks/use-permissions"
 import { usePoolOperations } from "@/hooks/use-pool-operations"
 import { niceBytes } from "@/lib/functions"
-import type { PoolSummary, PoolsOverview } from "@/lib/pool-operations"
+import {
+  findPoolGeometry,
+  formatPoolStripeGeometry,
+  type PoolGeometrySummary,
+  type PoolSummary,
+  type PoolsOverview,
+} from "@/lib/pool-operations"
 
 function formatBytesValue(value?: number | null) {
   return typeof value === "number" ? niceBytes(String(value)) : "--"
@@ -43,12 +49,13 @@ function formatPoolLifecycleStatus(status: string, t: (key: string) => string) {
 export default function PoolExpandPage() {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
-  const { getPoolsOverview } = usePoolOperations()
+  const { getPoolsOverview, getMaintenanceStatus } = usePoolOperations()
 
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [dataReady, setDataReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [activePoolGeometries, setActivePoolGeometries] = useState<PoolGeometrySummary[]>([])
   const [overview, setOverview] = useState<PoolsOverview>({
     pools: [] as PoolSummary[],
     totalCapacity: 0,
@@ -73,9 +80,16 @@ export default function PoolExpandPage() {
       else setRefreshing(true)
       setError(null)
       try {
-        const nextOverview = await getPoolsOverview()
+        const [overviewResult, maintenanceResult] = await Promise.allSettled([
+          getPoolsOverview(),
+          getMaintenanceStatus(),
+        ])
         if (!mountedRef.current || requestId !== requestVersionRef.current) return
-        setOverview(nextOverview)
+        if (overviewResult.status === "rejected") {
+          throw overviewResult.reason
+        }
+        setOverview(overviewResult.value)
+        setActivePoolGeometries(maintenanceResult.status === "fulfilled" ? maintenanceResult.value.activePools : [])
         setDataReady(true)
       } catch (loadError) {
         if (!mountedRef.current || requestId !== requestVersionRef.current) return
@@ -88,7 +102,7 @@ export default function PoolExpandPage() {
         }
       }
     },
-    [getPoolsOverview],
+    [getMaintenanceStatus, getPoolsOverview],
   )
 
   useEffect(() => {
@@ -159,23 +173,29 @@ export default function PoolExpandPage() {
                     {overview.pools.length === 0 ? (
                       <p className="py-6 text-center text-sm text-muted-foreground">{t("No Data")}</p>
                     ) : (
-                      overview.pools.map((pool) => (
-                        <div key={pool.id} className="space-y-2 rounded-lg border p-3">
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="break-all text-sm font-medium">{pool.name}</span>
-                            <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
+                      overview.pools.map((pool) => {
+                        const geometry = findPoolGeometry(pool, activePoolGeometries)
+                        return (
+                          <div key={pool.id} className="space-y-2 rounded-lg border p-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="break-all text-sm font-medium">{pool.name}</span>
+                              <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
+                            </div>
+                            <div className="text-xs tabular-nums text-muted-foreground">
+                              {t("Erasure Stripe Geometry")}: {formatPoolStripeGeometry(geometry)}
+                            </div>
+                            <div className="flex items-center justify-between text-xs text-muted-foreground">
+                              <span>
+                                {t("Total Capacity")}: {formatBytesValue(pool.total)}
+                              </span>
+                              <span>
+                                {t("Available")}: {formatBytesValue(pool.available)}
+                              </span>
+                            </div>
+                            <Progress value={pool.usagePercent} aria-label={`${pool.name} ${t("Usage")}`} />
                           </div>
-                          <div className="flex items-center justify-between text-xs text-muted-foreground">
-                            <span>
-                              {t("Total Capacity")}: {formatBytesValue(pool.total)}
-                            </span>
-                            <span>
-                              {t("Available")}: {formatBytesValue(pool.available)}
-                            </span>
-                          </div>
-                          <Progress value={pool.usagePercent} aria-label={`${pool.name} ${t("Usage")}`} />
-                        </div>
-                      ))
+                        )
+                      })
                     )}
                   </div>
 
@@ -186,6 +206,7 @@ export default function PoolExpandPage() {
                         <TableRow>
                           <TableHead scope="col">{t("Pool")}</TableHead>
                           <TableHead scope="col">{t("Status")}</TableHead>
+                          <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
                           <TableHead scope="col">{t("Total Capacity")}</TableHead>
                           <TableHead scope="col">{t("Usage")}</TableHead>
                         </TableRow>
@@ -193,39 +214,45 @@ export default function PoolExpandPage() {
                       <TableBody>
                         {overview.pools.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={4} className="text-center text-muted-foreground">
+                            <TableCell colSpan={5} className="text-center text-muted-foreground">
                               {t("No Data")}
                             </TableCell>
                           </TableRow>
                         ) : (
-                          overview.pools.map((pool) => (
-                            <TableRow key={pool.id}>
-                              <TableHead scope="row" className="max-w-[30rem] whitespace-normal">
-                                <span className="break-all font-medium">{pool.name}</span>
-                              </TableHead>
-                              <TableCell>
-                                <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
-                              </TableCell>
-                              <TableCell>
-                                <p className="tabular-nums">{formatBytesValue(pool.total)}</p>
-                                <p className="text-xs text-muted-foreground">
-                                  {t("Available")}: {formatBytesValue(pool.available)}
-                                </p>
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex min-w-32 items-center gap-3">
-                                  <Progress
-                                    value={pool.usagePercent}
-                                    className="w-28"
-                                    aria-label={`${pool.name} ${t("Usage")}`}
-                                  />
-                                  <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
-                                    {Math.round(pool.usagePercent)}%
-                                  </span>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          ))
+                          overview.pools.map((pool) => {
+                            const geometry = findPoolGeometry(pool, activePoolGeometries)
+                            return (
+                              <TableRow key={pool.id}>
+                                <TableHead scope="row" className="max-w-[30rem] whitespace-normal">
+                                  <span className="break-all font-medium">{pool.name}</span>
+                                </TableHead>
+                                <TableCell>
+                                  <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
+                                </TableCell>
+                                <TableCell className="tabular-nums text-xs">
+                                  {formatPoolStripeGeometry(geometry)}
+                                </TableCell>
+                                <TableCell>
+                                  <p className="tabular-nums">{formatBytesValue(pool.total)}</p>
+                                  <p className="text-xs text-muted-foreground">
+                                    {t("Available")}: {formatBytesValue(pool.available)}
+                                  </p>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="flex min-w-32 items-center gap-3">
+                                    <Progress
+                                      value={pool.usagePercent}
+                                      className="w-28"
+                                      aria-label={`${pool.name} ${t("Usage")}`}
+                                    />
+                                    <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
+                                      {Math.round(pool.usagePercent)}%
+                                    </span>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })
                         )}
                       </TableBody>
                     </Table>

@@ -2537,5 +2537,12 @@
   "Version Check": "Проверка версии",
   "Latest Version": "Последняя версия",
   "latest": "актуальная",
-  "update available": "доступно обновление"
+  "update available": "доступно обновление",
+  "Pool decommission completed": "Вывод пула из эксплуатации завершён",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "Освобождённые пулы теперь можно удалить из конфигурации кластера, сохранив порядок оставшихся пулов.",
+  "Cluster maintenance mode is active": "Режим обслуживания кластера активен",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "Завершите или отмените режим обслуживания кластера перед запуском вывода пула из эксплуатации.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "Завершите или отмените режим обслуживания кластера перед запуском ребалансировки.",
+  "Pool decommission is in progress": "Выполняется вывод пула из эксплуатации",
+  "Wait for pool decommission to finish before starting rebalance.": "Дождитесь завершения вывода пула из эксплуатации перед запуском ребалансировки."
 }

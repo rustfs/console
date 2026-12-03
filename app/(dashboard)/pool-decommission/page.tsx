@@ -3,10 +3,9 @@
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { RiAlertLine, RiDeleteBin5Line, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
+import { RiAlertLine, RiCheckboxCircleLine, RiDeleteBin5Line, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
-import { PoolMaintenancePanel } from "@/components/pools/maintenance-panel"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -22,8 +21,11 @@ import { loadPoolDecommissionData } from "@/lib/pool-decommission-load"
 import {
   deriveDecommissionDisplayState,
   deriveRebalanceDisplayState,
+  findPoolGeometry,
+  formatPoolStripeGeometry,
   type DecommissionDisplayState,
   type DecommissionInfo,
+  type PoolMaintenanceStatus,
   type PoolSupportState,
   type PoolSummary,
   type PoolsOverview,
@@ -177,6 +179,7 @@ export default function PoolDecommissionPage() {
     getPoolsOverview,
     getRebalanceStatus,
     getDecommissionStatuses,
+    getMaintenanceStatus,
     startDecommission,
     cancelDecommission,
     clearDecommission,
@@ -187,6 +190,7 @@ export default function PoolDecommissionPage() {
   const [dataReady, setDataReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [rebalanceError, setRebalanceError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [selectedPoolId, setSelectedPoolId] = useState("")
   const [overview, setOverview] = useState<PoolsOverview>({
     pools: [] as PoolSummary[],
@@ -197,6 +201,7 @@ export default function PoolDecommissionPage() {
     supportState: "unsupported" as const,
   })
   const [statuses, setStatuses] = useState<Record<string, DecommissionInfo | null>>({})
+  const [maintenanceStatus, setMaintenanceStatus] = useState<PoolMaintenanceStatus | null>(null)
   const [rebalanceState, setRebalanceState] = useState<RebalanceDisplayState>("idle")
   const pollRef = useRef<number | null>(null)
   const requestVersionRef = useRef(0)
@@ -225,10 +230,12 @@ export default function PoolDecommissionPage() {
           overview: nextOverview,
           rebalanceResult,
           decommissionStatuses,
+          maintenanceStatus: nextMaintenanceStatus,
         } = await loadPoolDecommissionData({
           getPoolsOverview,
           getRebalanceStatus,
           getDecommissionStatuses,
+          getMaintenanceStatus,
         })
         if (!mountedRef.current || requestId !== requestVersionRef.current) return false
 
@@ -236,6 +243,7 @@ export default function PoolDecommissionPage() {
 
         setOverview(nextOverview)
         setStatuses(Object.fromEntries(statusEntries) as Record<string, DecommissionInfo | null>)
+        setMaintenanceStatus(nextMaintenanceStatus)
         if (rebalanceResult.status === "fulfilled") {
           setRebalanceState(deriveRebalanceDisplayState(rebalanceResult.value, nextOverview.supportState))
         } else {
@@ -261,7 +269,7 @@ export default function PoolDecommissionPage() {
         }
       }
     },
-    [getDecommissionStatuses, getPoolsOverview, getRebalanceStatus, t],
+    [getDecommissionStatuses, getMaintenanceStatus, getPoolsOverview, getRebalanceStatus, t],
   )
 
   useEffect(() => {
@@ -303,6 +311,8 @@ export default function PoolDecommissionPage() {
     (selectedRow && hasDecommissionProgress(selectedRow.displayState) && selectedRow.status ? selectedRow : undefined)
   const selectionLocked = isTaskLocked(activeTask)
   const activePoolCount = poolRows.filter((row) => isActivePool(row.pool)).length
+  const maintenanceActive = Boolean(maintenanceStatus?.active)
+  const activePoolGeometries = maintenanceStatus?.activePools ?? []
   const trackedProgress = trackedTask ? getProgressPercent(trackedTask.status, trackedTask.pool) : 0
   const interactionLocked =
     loading || refreshing || submitting || Boolean(error) || Boolean(rebalanceError) || !dataReady
@@ -353,6 +363,7 @@ export default function PoolDecommissionPage() {
     requestVersionRef.current += 1
     setSubmitting(true)
     setError(null)
+    setActionError(null)
     try {
       const nextStatus = await startDecommission(poolId)
       if (!mountedRef.current) return
@@ -361,7 +372,9 @@ export default function PoolDecommissionPage() {
       message.success(t("Pool decommission started"))
       await loadData(false)
     } catch (startError) {
-      message.error((startError as Error).message || t("Failed to start decommission"))
+      const errorMessage = (startError as Error).message || t("Failed to start decommission")
+      if (mountedRef.current) setActionError(errorMessage)
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setSubmitting(false)
@@ -376,6 +389,7 @@ export default function PoolDecommissionPage() {
     requestVersionRef.current += 1
     setSubmitting(true)
     setError(null)
+    setActionError(null)
     try {
       const nextStatus = await cancelDecommission(poolId)
       if (!mountedRef.current) return
@@ -384,7 +398,9 @@ export default function PoolDecommissionPage() {
       message.success(t("Pool decommission cancel requested"))
       await loadData(false)
     } catch (cancelError) {
-      message.error((cancelError as Error).message || t("Failed to cancel decommission"))
+      const errorMessage = (cancelError as Error).message || t("Failed to cancel decommission")
+      if (mountedRef.current) setActionError(errorMessage)
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setSubmitting(false)
@@ -399,6 +415,7 @@ export default function PoolDecommissionPage() {
     requestVersionRef.current += 1
     setSubmitting(true)
     setError(null)
+    setActionError(null)
     try {
       const nextStatus = await clearDecommission(poolId)
       if (!mountedRef.current) return
@@ -406,7 +423,9 @@ export default function PoolDecommissionPage() {
       message.success(t("Decommission cleared"))
       await loadData(false)
     } catch (clearError) {
-      message.error((clearError as Error).message || t("Failed to clear decommission"))
+      const errorMessage = (clearError as Error).message || t("Failed to clear decommission")
+      if (mountedRef.current) setActionError(errorMessage)
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setSubmitting(false)
@@ -451,7 +470,9 @@ export default function PoolDecommissionPage() {
           type="button"
           size="sm"
           className={className}
-          disabled={!canStartDecommission(row, selectionLocked, activePoolCount) || interactionLocked}
+          disabled={
+            !canStartDecommission(row, selectionLocked, activePoolCount) || interactionLocked || maintenanceActive
+          }
           onClick={(event) => {
             event.stopPropagation()
             setSelectedPoolId(row.pool.id)
@@ -552,6 +573,14 @@ export default function PoolDecommissionPage() {
           </Alert>
         ) : null}
 
+        {actionError ? (
+          <Alert variant="destructive">
+            <RiAlertLine className="size-4" aria-hidden />
+            <AlertTitle>{t("Operation Failed")}</AlertTitle>
+            <AlertDescription className="break-words">{actionError}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {initialLoading ? (
           <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
             <Spinner className="size-5" aria-hidden />
@@ -639,6 +668,16 @@ export default function PoolDecommissionPage() {
                   <p className="break-words font-medium">{trackedTask.status?.waitingReason || "--"}</p>
                 </div>
               </div>
+              {trackedTask.displayState === "failed" &&
+              (trackedTask.status?.message || trackedTask.status?.waitingReason) ? (
+                <Alert variant="destructive">
+                  <RiAlertLine className="size-4" aria-hidden />
+                  <AlertTitle>{t("Failed Status")}</AlertTitle>
+                  <AlertDescription className="break-words">
+                    {trackedTask.status?.message || trackedTask.status?.waitingReason}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
@@ -650,11 +689,36 @@ export default function PoolDecommissionPage() {
           </Alert>
         ) : null}
 
+        {dataReady && maintenanceActive ? (
+          <Alert variant="destructive">
+            <RiAlertLine className="size-4" aria-hidden />
+            <AlertTitle>{t("Cluster maintenance mode is active")}</AlertTitle>
+            <AlertDescription>
+              {t("Complete or abort cluster maintenance mode before starting pool decommission.")}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {dataReady && isRebalanceBlockingDecommission(rebalanceState) ? (
           <Alert>
             <RiAlertLine className="size-4" aria-hidden />
             <AlertTitle>{t("Rebalance must complete before decommission")}</AlertTitle>
             <AlertDescription>{t("Finish rebalance successfully before retiring a pool.")}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {dataReady && completedPoolNames.length > 0 ? (
+          <Alert>
+            <RiCheckboxCircleLine className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
+            <AlertTitle>{t("Pool decommission completed")}</AlertTitle>
+            <AlertDescription className="space-y-1">
+              <p>
+                {t(
+                  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.",
+                )}
+              </p>
+              <p className="break-all font-mono text-xs text-muted-foreground">{completedPoolNames.join(", ")}</p>
+            </AlertDescription>
           </Alert>
         ) : null}
 
@@ -687,12 +751,18 @@ export default function PoolDecommissionPage() {
               ) : (
                 <>
                   {selectedRow ? (
-                    <div className="grid grid-cols-2 gap-6 border-s-2 border-primary bg-muted/30 p-6 sm:grid-cols-4">
-                      <div className="col-span-2 min-w-0 sm:col-span-4">
+                    <div className="grid grid-cols-2 gap-6 border-s-2 border-primary bg-muted/30 p-6 sm:grid-cols-5">
+                      <div className="col-span-2 min-w-0 sm:col-span-5">
                         <p className="text-xs text-muted-foreground">
                           {selectionLocked ? t("Selection Locked") : t("Selected Pool")}
                         </p>
                         <p className="mt-2 break-all font-heading text-2xl font-semibold">{selectedRow.pool.name}</p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-muted-foreground">{t("Erasure Stripe Geometry")}</p>
+                        <p className="text-sm font-medium tabular-nums">
+                          {formatPoolStripeGeometry(findPoolGeometry(selectedRow.pool, activePoolGeometries))}
+                        </p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Total Capacity")}</p>
@@ -720,6 +790,7 @@ export default function PoolDecommissionPage() {
                       const showProgress = Boolean(row.status) && hasDecommissionProgress(row.displayState)
                       const progressPercent = showProgress ? getProgressPercent(row.status, row.pool) : 0
                       const isSelected = selectedRow?.pool.id === row.pool.id
+                      const geometry = findPoolGeometry(row.pool, activePoolGeometries)
 
                       return (
                         <div
@@ -748,6 +819,9 @@ export default function PoolDecommissionPage() {
                             <Badge variant={getPoolStatusBadgeVariant(row.displayState)}>
                               {formatPoolStatusLabel(row, t)}
                             </Badge>
+                          </div>
+                          <div className="text-xs tabular-nums text-muted-foreground">
+                            {t("Erasure Stripe Geometry")}: {formatPoolStripeGeometry(geometry)}
                           </div>
                           <div className="grid grid-cols-2 gap-3 text-sm">
                             <div>
@@ -784,6 +858,7 @@ export default function PoolDecommissionPage() {
                         <TableRow>
                           <TableHead scope="col">{t("Pool")}</TableHead>
                           <TableHead scope="col">{t("Status")}</TableHead>
+                          <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
                           <TableHead scope="col">{t("Total Capacity")}</TableHead>
                           <TableHead scope="col">{t("Usage")}</TableHead>
                           <TableHead scope="col">{t("Progress")}</TableHead>
@@ -795,7 +870,7 @@ export default function PoolDecommissionPage() {
                       <TableBody>
                         {poolRows.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={6} className="text-center text-muted-foreground">
+                            <TableCell colSpan={7} className="text-center text-muted-foreground">
                               {t("No Data")}
                             </TableCell>
                           </TableRow>
@@ -805,6 +880,7 @@ export default function PoolDecommissionPage() {
                             const showProgress = Boolean(rowStatus) && hasDecommissionProgress(rowState)
                             const progressPercent = showProgress ? getProgressPercent(rowStatus, pool) : 0
                             const isSelected = selectedRow?.pool.id === pool.id
+                            const geometry = findPoolGeometry(pool, activePoolGeometries)
                             return (
                               <TableRow
                                 key={pool.id}
@@ -837,6 +913,9 @@ export default function PoolDecommissionPage() {
                                   <Badge variant={getPoolStatusBadgeVariant(rowState)}>
                                     {formatPoolStatusLabel(row, t)}
                                   </Badge>
+                                </TableCell>
+                                <TableCell className="tabular-nums text-xs">
+                                  {formatPoolStripeGeometry(geometry)}
                                 </TableCell>
                                 <TableCell>
                                   <p className="tabular-nums">{formatBytesValue(pool.total)}</p>
@@ -873,12 +952,6 @@ export default function PoolDecommissionPage() {
             </CardContent>
           </Card>
         ) : null}
-
-        <PoolMaintenancePanel
-          mode="decommission"
-          completedPoolNames={completedPoolNames}
-          onReloadCompleted={() => void loadData(false)}
-        />
       </div>
     </Page>
   )

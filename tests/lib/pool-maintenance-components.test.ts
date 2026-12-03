@@ -735,7 +735,7 @@ test("noop exit renders neutral Maintenance Mode Exited (No Topology Changes) in
   assert.equal(ui.container.textContent?.includes("Zero-Downtime Hot-Reload Succeeded"), false)
 })
 
-test("PoolExpandPage shows Supported for a single-pool cluster and gates /rebalance link", async (t) => {
+test("PoolExpandPage shows Supported for a single-pool cluster, renders actual erasure stripe geometry, and gates /rebalance link", async (t) => {
   const ui = await mountTest(t, {
     page: true,
     allowedPaths: ["/pool-expand"],
@@ -743,8 +743,42 @@ test("PoolExpandPage shows Supported for a single-pool cluster and gates /rebala
 
   assert.equal(ui.container.textContent?.includes("Supported"), true)
   assert.equal(ui.container.textContent?.includes("Unsupported"), false)
+  assert.equal(ui.container.textContent?.includes("Erasure Stripe Geometry"), true)
+  assert.equal(ui.container.textContent?.includes("1 x 16 (EC:12+4)"), true)
   assert.equal(ui.container.querySelector('a[href="/rebalance"]'), null)
   void PoolsOverviewCard
+})
+
+test("PoolMaintenancePanel renders visible destructive alerts on check, preflight, and hot-reload backend errors", async (t) => {
+  const ui = await mountTest(t, {
+    props: { mode: "expand" },
+    statusResponse: baseStatus({ active: true, mode: "expand", configLocked: true }),
+    checkCode: 400,
+    checkResponse: { Code: "InvalidArgument", Message: "stripe width mismatch: expected 16, got 4" },
+  })
+
+  await ui.clickButton("Check Configuration")
+  const checkAlert = Array.from(ui.container.querySelectorAll('[role="alert"][data-variant="destructive"]')).find(
+    (el) => el.textContent?.includes("stripe width mismatch: expected 16, got 4"),
+  )
+  assert.ok(checkAlert, "expected visible destructive alert for check configuration error")
+
+  ui.setPreflightResponse({ Code: "Conflict", Message: "peer node2 parity mismatch" }, 409)
+  await ui.clickButton("Run Preflight Check")
+  const preflightAlert = Array.from(ui.container.querySelectorAll('[role="alert"][data-variant="destructive"]')).find(
+    (el) => el.textContent?.includes("peer node2 parity mismatch"),
+  )
+  assert.ok(preflightAlert, "expected visible destructive alert for preflight error")
+
+  ui.setPreflightResponse(readyPreflight(), 200)
+  await ui.clickButton("Run Preflight Check")
+  ui.setExitResponse({ Code: "InternalError", Message: "failed to persist config file on disk" }, 500)
+  await ui.clickButton("Exit Maintenance & Hot-Reload")
+  await ui.confirmDialog()
+  const reloadAlert = Array.from(ui.container.querySelectorAll('[role="alert"][data-variant="destructive"]')).find(
+    (el) => el.textContent?.includes("failed to persist config file on disk"),
+  )
+  assert.ok(reloadAlert, "expected visible destructive alert for hot-reload error")
 })
 
 test("PoolExpandPage hides zero-state overview on load error and renders /rebalance link when permitted", async (t) => {

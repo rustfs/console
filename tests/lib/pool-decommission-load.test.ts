@@ -96,3 +96,17 @@ test("page source keeps unsupported data separate from locked load failures", ()
   )
   assert.match(source, /overview\.supportState === "unsupported"[\s\S]*?t\("Unsupported"\)/)
 })
+
+test("maintenance status failure degrades gracefully without blocking decommission load", async () => {
+  const result = await loadPoolDecommissionData({
+    getPoolsOverview: async () => multiPoolOverview,
+    getRebalanceStatus: async () => null,
+    getDecommissionStatuses: async () => [],
+    getMaintenanceStatus: async () => {
+      throw new Error("maintenance endpoint unavailable")
+    },
+  })
+
+  assert.equal(result.overview.poolCount, 2)
+  assert.equal(result.maintenanceStatus, null)
+})

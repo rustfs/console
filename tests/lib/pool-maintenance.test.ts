@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import {
   buildSuggestedDecommissionVolumes,
   deriveSuggestedDecommissionVolumes,
+  findPoolGeometry,
+  formatPoolStripeGeometry,
   formatVolumesSpec,
   normalizePoolConfigCheckReport,
   normalizePoolHotReloadOutcome,
@@ -274,4 +276,48 @@ test("normalizePoolHotReloadOutcome and deriveSuggestedDecommissionVolumes handl
   ])
   assert.equal(remaining, "https://node{5...8}:9000/data/rustfs{1...8}")
   assert.equal(formatVolumesSpec([" a ", "", "b"]), "a b")
+})
+
+test("formatPoolStripeGeometry and findPoolGeometry format actual multi-set and single-set pool stripes", () => {
+  const activePools = [
+    {
+      poolIndex: 0,
+      cmdLine: "http://n{1...4}:9000/data/rustfs{1...4}",
+      setCount: 1,
+      drivesPerSet: 16,
+      dataDrives: 12,
+      parityDrives: 4,
+      endpointCount: 16,
+      localEndpointCount: 4,
+      hosts: ["n1:9000", "n2:9000", "n3:9000", "n4:9000"],
+      decommissioned: false,
+      decommissionComplete: false,
+      unresolvedEntries: 0,
+      hostFailureRisk: false,
+    },
+    {
+      poolIndex: 1,
+      cmdLine: "http://n{5...8}:9000/data/rustfs{1...8}",
+      setCount: 2,
+      drivesPerSet: 16,
+      dataDrives: 12,
+      parityDrives: 4,
+      endpointCount: 32,
+      localEndpointCount: 0,
+      hosts: ["n5:9000", "n6:9000", "n7:9000", "n8:9000"],
+      decommissioned: false,
+      decommissionComplete: false,
+      unresolvedEntries: 0,
+      hostFailureRisk: false,
+    },
+  ]
+
+  const byCmd = findPoolGeometry({ id: "99", name: "http://n{5...8}:9000/data/rustfs{1...8}" }, activePools)
+  assert.equal(formatPoolStripeGeometry(byCmd), "2 x 16 (EC:12+4)")
+
+  const byIndex = findPoolGeometry({ id: "0", name: "Pool 0" }, activePools)
+  assert.equal(formatPoolStripeGeometry(byIndex), "1 x 16 (EC:12+4)")
+
+  assert.equal(formatPoolStripeGeometry(undefined), "--")
+  assert.equal(formatPoolStripeGeometry({ setCount: 0, drivesPerSet: 0, dataDrives: 0, parityDrives: 0 }), "--")
 })

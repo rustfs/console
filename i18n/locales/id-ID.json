@@ -2537,5 +2537,12 @@
   "Version Check": "Pemeriksaan Versi",
   "Latest Version": "Versi Terbaru",
   "latest": "terbaru",
-  "update available": "pembaruan tersedia"
+  "update available": "pembaruan tersedia",
+  "Pool decommission completed": "Penonaktifan pool selesai",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "Pool yang telah dikosongkan kini dapat dihapus dari konfigurasi klaster dengan tetap menjaga urutan pool yang tersisa.",
+  "Cluster maintenance mode is active": "Mode pemeliharaan klaster sedang aktif",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "Selesaikan atau batalkan mode pemeliharaan klaster sebelum memulai penonaktifan pool.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "Selesaikan atau batalkan mode pemeliharaan klaster sebelum memulai penyeimbangan ulang.",
+  "Pool decommission is in progress": "Penonaktifan pool sedang berlangsung",
+  "Wait for pool decommission to finish before starting rebalance.": "Tunggu hingga penonaktifan pool selesai sebelum memulai penyeimbangan ulang."
 }

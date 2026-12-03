@@ -3,7 +3,7 @@
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { RiPauseCircleLine, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
+import { RiAlertLine, RiPauseCircleLine, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { PoolsOverviewCard } from "@/components/pools/overview"
@@ -15,7 +15,15 @@ import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { usePoolOperations } from "@/hooks/use-pool-operations"
-import type { PoolSummary, PoolsOverview, RebalanceDisplayState, RebalanceStatus } from "@/lib/pool-operations"
+import {
+  findPoolGeometry,
+  formatPoolStripeGeometry,
+  type PoolMaintenanceStatus,
+  type PoolSummary,
+  type PoolsOverview,
+  type RebalanceDisplayState,
+  type RebalanceStatus,
+} from "@/lib/pool-operations"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatInteger, niceBytes } from "@/lib/functions"
@@ -61,12 +69,14 @@ export default function RebalancePage() {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
-  const { getRebalanceViewModel, startRebalance, stopRebalance } = usePoolOperations()
+  const { getRebalanceViewModel, getMaintenanceStatus, startRebalance, stopRebalance } = usePoolOperations()
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [dataReady, setDataReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [maintenanceStatus, setMaintenanceStatus] = useState<PoolMaintenanceStatus | null>(null)
   const [overview, setOverview] = useState<PoolsOverview>(() => ({
     pools: [] as PoolSummary[],
     totalCapacity: 0,
@@ -98,12 +108,20 @@ export default function RebalancePage() {
       else setRefreshing(true)
       setError(null)
       try {
-        const view = await getRebalanceViewModel()
+        const [viewResult, maintenanceResult] = await Promise.allSettled([
+          getRebalanceViewModel(),
+          getMaintenanceStatus(),
+        ])
         if (!mountedRef.current || requestId !== requestVersionRef.current) return false
+        if (viewResult.status === "rejected") {
+          throw viewResult.reason
+        }
+        const view = viewResult.value
         setOverview(view.overview)
         setStatus(view.status)
         setDisplayState(view.displayState)
         displayStateRef.current = view.displayState
+        setMaintenanceStatus(maintenanceResult.status === "fulfilled" ? maintenanceResult.value : null)
         setDataReady(true)
         return true
       } catch (loadError) {
@@ -118,7 +136,7 @@ export default function RebalancePage() {
         }
       }
     },
-    [getRebalanceViewModel, t],
+    [getMaintenanceStatus, getRebalanceViewModel, t],
   )
 
   useEffect(() => {
@@ -155,13 +173,19 @@ export default function RebalancePage() {
   }, [dataReady, displayState, loadData])
 
   const interactionLocked = loading || refreshing || submitting || Boolean(error) || !dataReady
+  const maintenanceActive = Boolean(maintenanceStatus?.active)
+  const activePoolGeometries = maintenanceStatus?.activePools ?? []
+  const decommissionBlockingRebalance = overview.pools.some(
+    (pool) =>
+      pool.status.trim().toLowerCase() === "decommissioning" ||
+      ["decommissioning", "queued", "running"].includes(pool.decommissionStatus.trim().toLowerCase()),
+  )
   const canStart =
     !interactionLocked &&
+    !maintenanceActive &&
     overview.supportState === "supported" &&
     overview.pools.filter((pool) => pool.status.trim().toLowerCase() === "active").length > 1 &&
-    !overview.pools.some((pool) =>
-      ["decommissioning", "queued", "running"].includes(pool.decommissionStatus.trim().toLowerCase()),
-    ) &&
+    !decommissionBlockingRebalance &&
     ["idle", "completed", "failed", "stopped"].includes(displayState)
   const canStop = !interactionLocked && ["starting", "running"].includes(displayState)
   const showStop = ["starting", "running", "stopping"].includes(displayState)
@@ -177,6 +201,7 @@ export default function RebalancePage() {
     requestVersionRef.current += 1
     setSubmitting(true)
     setError(null)
+    setActionError(null)
     try {
       const nextStatus = await startRebalance()
       if (!mountedRef.current) return
@@ -186,7 +211,9 @@ export default function RebalancePage() {
       message.success(t("Rebalance started"))
       await loadData(false)
     } catch (startError) {
-      message.error((startError as Error).message || t("Failed to start rebalance"))
+      const errorMessage = (startError as Error).message || t("Failed to start rebalance")
+      if (mountedRef.current) setActionError(errorMessage)
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setSubmitting(false)
@@ -206,6 +233,7 @@ export default function RebalancePage() {
         requestVersionRef.current += 1
         setSubmitting(true)
         setError(null)
+        setActionError(null)
         try {
           const nextStatus = await stopRebalance()
           if (!mountedRef.current) return
@@ -215,7 +243,9 @@ export default function RebalancePage() {
           message.success(t("Rebalance stop requested"))
           await loadData(false)
         } catch (stopError) {
-          message.error((stopError as Error).message || t("Failed to stop rebalance"))
+          const errorMessage = (stopError as Error).message || t("Failed to stop rebalance")
+          if (mountedRef.current) setActionError(errorMessage)
+          message.error(errorMessage)
         } finally {
           mutationRef.current = false
           if (mountedRef.current) setSubmitting(false)
@@ -296,6 +326,14 @@ export default function RebalancePage() {
           </Alert>
         ) : null}
 
+        {actionError ? (
+          <Alert variant="destructive">
+            <RiAlertLine className="size-4" aria-hidden />
+            <AlertTitle>{t("Operation Failed")}</AlertTitle>
+            <AlertDescription className="break-words">{actionError}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {initialLoading ? (
           <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
             <Spinner className="size-5" aria-hidden />
@@ -335,6 +373,34 @@ export default function RebalancePage() {
               <Alert>
                 <AlertTitle>{t("Single pool rebalance is not supported")}</AlertTitle>
                 <AlertDescription>{t("Rebalance requires more than one pool in the cluster.")}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            {dataReady && maintenanceActive ? (
+              <Alert variant="destructive">
+                <RiAlertLine className="size-4" aria-hidden />
+                <AlertTitle>{t("Cluster maintenance mode is active")}</AlertTitle>
+                <AlertDescription>
+                  {t("Complete or abort cluster maintenance mode before starting rebalance.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {dataReady && decommissionBlockingRebalance ? (
+              <Alert>
+                <RiAlertLine className="size-4" aria-hidden />
+                <AlertTitle>{t("Pool decommission is in progress")}</AlertTitle>
+                <AlertDescription>
+                  {t("Wait for pool decommission to finish before starting rebalance.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {dataReady && displayState === "failed" && status?.message ? (
+              <Alert variant="destructive">
+                <RiAlertLine className="size-4" aria-hidden />
+                <AlertTitle>{t("Failed Status")}</AlertTitle>
+                <AlertDescription className="break-words">{status.message}</AlertDescription>
               </Alert>
             ) : null}
 
@@ -389,42 +455,51 @@ export default function RebalancePage() {
                     />
 
                     <div className="space-y-3 md:hidden">
-                      {pools.map((pool) => (
-                        <div
-                          key={pool.id}
-                          className={cn("space-y-3 border p-3", isFailedRebalancePool(pool) && "border-destructive/40")}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <p className="min-w-0 break-all text-sm font-medium">{pool.name}</p>
-                            <Badge variant={isFailedRebalancePool(pool) ? "destructive" : "secondary"}>
-                              {pool.rebalanceStatus || "--"}
-                            </Badge>
+                      {pools.map((pool) => {
+                        const geometry = findPoolGeometry(pool, activePoolGeometries)
+                        return (
+                          <div
+                            key={pool.id}
+                            className={cn(
+                              "space-y-3 border p-3",
+                              isFailedRebalancePool(pool) && "border-destructive/40",
+                            )}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <p className="min-w-0 break-all text-sm font-medium">{pool.name}</p>
+                              <Badge variant={isFailedRebalancePool(pool) ? "destructive" : "secondary"}>
+                                {pool.rebalanceStatus || "--"}
+                              </Badge>
+                            </div>
+                            <div className="text-xs tabular-nums text-muted-foreground">
+                              {t("Erasure Stripe Geometry")}: {formatPoolStripeGeometry(geometry)}
+                            </div>
+                            <div className="grid grid-cols-2 gap-3 text-sm">
+                              <div>
+                                <p className="text-xs text-muted-foreground">{t("Used Capacity")}</p>
+                                <p className="tabular-nums">{formatBytesValue(pool.used)}</p>
+                              </div>
+                              <div>
+                                <p className="text-xs text-muted-foreground">{t("Bytes Moved")}</p>
+                                <p className="tabular-nums">{formatBytesValue(pool.progress.bytes)}</p>
+                              </div>
+                              <div>
+                                <p className="text-xs text-muted-foreground">{t("Objects")}</p>
+                                <p className="tabular-nums">{formatNumberValue(pool.progress.objects)}</p>
+                              </div>
+                              <div>
+                                <p className="text-xs text-muted-foreground">{t("Versions")}</p>
+                                <p className="tabular-nums">{formatNumberValue(pool.progress.versions)}</p>
+                              </div>
+                            </div>
+                            {pool.cleanupWarnings.count > 0 ? (
+                              <p className="text-xs text-amber-700 dark:text-amber-300">
+                                {t("Cleanup Warnings")}: {pool.cleanupWarnings.count}
+                              </p>
+                            ) : null}
                           </div>
-                          <div className="grid grid-cols-2 gap-3 text-sm">
-                            <div>
-                              <p className="text-xs text-muted-foreground">{t("Used Capacity")}</p>
-                              <p className="tabular-nums">{formatBytesValue(pool.used)}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">{t("Bytes Moved")}</p>
-                              <p className="tabular-nums">{formatBytesValue(pool.progress.bytes)}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">{t("Objects")}</p>
-                              <p className="tabular-nums">{formatNumberValue(pool.progress.objects)}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">{t("Versions")}</p>
-                              <p className="tabular-nums">{formatNumberValue(pool.progress.versions)}</p>
-                            </div>
-                          </div>
-                          {pool.cleanupWarnings.count > 0 ? (
-                            <p className="text-xs text-amber-700 dark:text-amber-300">
-                              {t("Cleanup Warnings")}: {pool.cleanupWarnings.count}
-                            </p>
-                          ) : null}
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
 
                     <div className="hidden md:block">
@@ -434,6 +509,7 @@ export default function RebalancePage() {
                           <TableRow>
                             <TableHead scope="col">{t("Pool")}</TableHead>
                             <TableHead scope="col">{t("Status")}</TableHead>
+                            <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
                             <TableHead scope="col">{t("Used Capacity")}</TableHead>
                             <TableHead scope="col">{t("Bytes Moved")}</TableHead>
                             <TableHead scope="col">{t("Objects")}</TableHead>
@@ -443,47 +519,53 @@ export default function RebalancePage() {
                         <TableBody>
                           {pools.length === 0 ? (
                             <TableRow>
-                              <TableCell colSpan={6} className="text-center text-muted-foreground">
+                              <TableCell colSpan={7} className="text-center text-muted-foreground">
                                 {t("No Data")}
                               </TableCell>
                             </TableRow>
                           ) : (
-                            pools.map((pool) => (
-                              <TableRow
-                                key={pool.id}
-                                className={cn(
-                                  isFailedRebalancePool(pool) && "bg-destructive/15 hover:bg-destructive/20",
-                                )}
-                              >
-                                <TableHead scope="row" className="max-w-[28rem] whitespace-normal">
-                                  <span className="break-all font-medium">{pool.name}</span>
-                                </TableHead>
-                                <TableCell>
-                                  <Badge variant={isFailedRebalancePool(pool) ? "destructive" : "secondary"}>
-                                    {pool.rebalanceStatus || "--"}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell>{formatBytesValue(pool.used)}</TableCell>
-                                <TableCell>{formatBytesValue(pool.progress.bytes)}</TableCell>
-                                <TableCell>
-                                  {formatNumberValue(pool.progress.objects)} /{" "}
-                                  {formatNumberValue(pool.progress.versions)}
-                                </TableCell>
-                                <TableCell>
-                                  {pool.cleanupWarnings.count > 0 ? (
-                                    <Badge
-                                      variant="secondary"
-                                      className="bg-amber-100 text-amber-900 hover:bg-amber-100"
-                                      title={formatCleanupWarnings(pool)}
-                                    >
-                                      {pool.cleanupWarnings.count}
-                                    </Badge>
-                                  ) : (
-                                    formatCleanupWarnings(pool)
+                            pools.map((pool) => {
+                              const geometry = findPoolGeometry(pool, activePoolGeometries)
+                              return (
+                                <TableRow
+                                  key={pool.id}
+                                  className={cn(
+                                    isFailedRebalancePool(pool) && "bg-destructive/15 hover:bg-destructive/20",
                                   )}
-                                </TableCell>
-                              </TableRow>
-                            ))
+                                >
+                                  <TableHead scope="row" className="max-w-[28rem] whitespace-normal">
+                                    <span className="break-all font-medium">{pool.name}</span>
+                                  </TableHead>
+                                  <TableCell>
+                                    <Badge variant={isFailedRebalancePool(pool) ? "destructive" : "secondary"}>
+                                      {pool.rebalanceStatus || "--"}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="tabular-nums text-xs">
+                                    {formatPoolStripeGeometry(geometry)}
+                                  </TableCell>
+                                  <TableCell>{formatBytesValue(pool.used)}</TableCell>
+                                  <TableCell>{formatBytesValue(pool.progress.bytes)}</TableCell>
+                                  <TableCell>
+                                    {formatNumberValue(pool.progress.objects)} /{" "}
+                                    {formatNumberValue(pool.progress.versions)}
+                                  </TableCell>
+                                  <TableCell>
+                                    {pool.cleanupWarnings.count > 0 ? (
+                                      <Badge
+                                        variant="secondary"
+                                        className="bg-amber-100 text-amber-900 hover:bg-amber-100"
+                                        title={formatCleanupWarnings(pool)}
+                                      >
+                                        {pool.cleanupWarnings.count}
+                                      </Badge>
+                                    ) : (
+                                      formatCleanupWarnings(pool)
+                                    )}
+                                  </TableCell>
+                                </TableRow>
+                              )
+                            })
                           )}
                         </TableBody>
                       </Table>

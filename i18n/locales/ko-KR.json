@@ -2537,5 +2537,12 @@
   "Version Check": "버전 확인",
   "Latest Version": "최신 버전",
   "latest": "최신",
-  "update available": "업데이트 가능"
+  "update available": "업데이트 가능",
+  "Pool decommission completed": "풀 해제가 완료되었습니다",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "데이터 이동이 완료된 풀은 남은 풀의 순서를 유지한 채 클러스터 구성에서 제거할 수 있습니다.",
+  "Cluster maintenance mode is active": "클러스터 유지보수 모드가 활성화되어 있습니다",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "풀 해제를 시작하기 전에 클러스터 유지보수 모드를 완료하거나 중단하세요.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "리밸런스를 시작하기 전에 클러스터 유지보수 모드를 완료하거나 중단하세요.",
+  "Pool decommission is in progress": "풀 해제가 진행 중입니다",
+  "Wait for pool decommission to finish before starting rebalance.": "리밸런스를 시작하기 전에 풀 해제가 완료될 때까지 기다리세요."
 }

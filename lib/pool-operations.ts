@@ -1058,6 +1058,33 @@ export function formatVolumesSpec(volumes: string[]): string {
     .join(" ")
 }
 
+export function formatPoolStripeGeometry(
+  geometry?: Pick<PoolGeometrySummary, "setCount" | "drivesPerSet" | "dataDrives" | "parityDrives"> | null,
+): string {
+  if (!geometry || geometry.setCount <= 0 || geometry.drivesPerSet <= 0) return "--"
+  return `${geometry.setCount} x ${geometry.drivesPerSet} (EC:${geometry.dataDrives}+${geometry.parityDrives})`
+}
+
+export function findPoolGeometry(
+  pool: Pick<PoolSummary, "id" | "name">,
+  activePools: PoolGeometrySummary[],
+): PoolGeometrySummary | undefined {
+  if (activePools.length === 0) return undefined
+  const normalizedName = pool.name.trim()
+  if (normalizedName) {
+    const byCmdLine = activePools.find((item) => item.cmdLine.trim() === normalizedName)
+    if (byCmdLine) return byCmdLine
+  }
+  const normalizedId = pool.id.trim()
+  if (normalizedId !== "") {
+    const numericId = Number(normalizedId)
+    if (Number.isInteger(numericId)) {
+      return activePools.find((item) => item.poolIndex === numericId)
+    }
+  }
+  return undefined
+}
+
 export function buildSuggestedDecommissionVolumes(activeVolumes: string[], completedPoolCmdLines: string[]): string {
   const removed = new Set(completedPoolCmdLines.map((item) => item.trim()).filter(Boolean))
   return formatVolumesSpec(activeVolumes.filter((volume) => !removed.has(volume.trim())))

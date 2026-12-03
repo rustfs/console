@@ -25,7 +25,7 @@ export async function getStsToken(
   secondFactor?: StsSecondFactor,
 ) {
   const stsClient = new STSClient({
-    endpoint: customConfig.s3.endpoint,
+    endpoint: customConfig.stsEndpoint ?? customConfig.s3.endpoint,
     region: customConfig.s3.region || "us-east-1",
     credentials: credentials,
   })

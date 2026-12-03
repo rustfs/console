@@ -51,6 +51,15 @@ test("config: createDefaultConfig adds the prefix to api.baseURL only (browser-f
   })
 })
 
+test("existing explicit server and S3 build settings preserve the configured STS endpoint", () => {
+  withEnv({ [HOST_ENV]: "https://admin.example.com", NEXT_PUBLIC_S3_ENDPOINT: "https://data.example.com" }, () => {
+    const cfg = configManager.loadRuntimeConfig()
+    assert.ok(cfg)
+    assert.equal(cfg.stsEndpoint, "https://data.example.com")
+    assert.equal(cfg.s3.endpoint, "https://data.example.com")
+  })
+})
+
 test("config: createDefaultConfig with empty prefix yields the original URLs", () => {
   withEnv({ [PREFIX_ENV]: "" }, () => {
     const cfg = createDefaultConfig("https://app.example.com")

@@ -1,9 +1,9 @@
 import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { S3Client, ListBucketsCommand } from "@aws-sdk/client-s3"
+import { S3Client, ListBucketsCommand, S3ServiceException } from "@aws-sdk/client-s3"
 import { addS3ErrorMiddleware } from "../../lib/s3-error-middleware"
 
-function createClient(t: TestContext, statusCode: number, body: string) {
+function createClient(t: TestContext, statusCode: number, body: string | ReadableStream<Uint8Array>) {
   const onSessionExpired = t.mock.fn<() => void>()
   const client = new S3Client({
     region: "us-east-1",
@@ -20,7 +20,7 @@ function createClient(t: TestContext, statusCode: number, body: string) {
           response: {
             statusCode,
             headers: { "content-type": "application/xml" },
-            body: new TextEncoder().encode(body),
+            body: typeof body === "string" ? new TextEncoder().encode(body) : body,
           },
         }
       },
@@ -66,6 +66,17 @@ test("an empty S3 401 response expires the session without resolving a fabricate
     return (error as Error & { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 401
   })
   assert.equal(onSessionExpired.mock.callCount(), 1)
+})
+
+test("an empty streamed 404 preserves the SDK service exception and HTTP status", async (t) => {
+  const { client, onSessionExpired } = createClient(t, 404, new Blob([]).stream())
+
+  await assert.rejects(client.send(new ListBucketsCommand({})), (error: unknown) => {
+    assert.ok(error instanceof S3ServiceException)
+    assert.equal(error.$metadata.httpStatusCode, 404)
+    return true
+  })
+  assert.equal(onSessionExpired.mock.callCount(), 0)
 })
 
 for (const [statusCode, code] of [

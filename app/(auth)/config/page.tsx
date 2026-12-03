@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, Suspense } from "react"
+import { useRef, useState, Suspense } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
@@ -15,9 +15,14 @@ import { AuthHeroStatic } from "@/components/auth/heroes/hero-static"
 import { useMessage } from "@/lib/feedback/message"
 import { getLoginRoute } from "@/lib/routes"
 import { configManager } from "@/lib/config"
-import { checkServerHealth } from "@/lib/config-helpers"
+import { checkServerHealth, getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "@/lib/config-helpers"
 import { getThemeManifest } from "@/lib/theme/manifest"
 import { withUtm } from "@/lib/utm"
+
+function saveServerHost(host: string | null) {
+  if (host) window.localStorage.setItem("rustfs-server-host", host)
+  else window.localStorage.removeItem("rustfs-server-host")
+}
 
 export default function ConfigPage() {
   return (
@@ -34,49 +39,66 @@ function ConfigPageContent() {
   const theme = getThemeManifest()
   const docs = withUtm(theme.links.documentation ?? "https://docs.rustfs.com/?ref=console", "config-page")
 
-  const [serverHost, setServerHost] = useState(() =>
-    typeof window !== "undefined" ? (localStorage.getItem("rustfs-server-host") ?? "") : "",
+  const configuredHost = configManager.loadRuntimeConfig()?.serverHost
+  const configuredS3 = process.env.NEXT_PUBLIC_S3_ENDPOINT
+  const [serverHost, setServerHost] = useState(
+    () => configuredHost || (typeof window !== "undefined" && window.localStorage.getItem("rustfs-server-host")) || "",
   )
+  const [s3Endpoint, setS3Endpoint] = useState(
+    () =>
+      configuredS3 ||
+      (typeof window !== "undefined" && getStoredS3Endpoint(serverHost || window.location.origin)) ||
+      "",
+  )
+  const s3Input = useRef<HTMLInputElement>(null)
   const [isSaving, setIsSaving] = useState(false)
+
+  const updateServerHost = (value: string) => {
+    setServerHost(value)
+    if (!configuredS3) {
+      setS3Endpoint(getStoredS3Endpoint(value || window.location.origin))
+      s3Input.current?.setCustomValidity("")
+    }
+  }
 
   const validateAndSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setIsSaving(true)
 
     try {
-      if (serverHost) {
-        let urlToValidate = serverHost.trim()
+      let endpoint: string
+      try {
+        endpoint = configuredS3 || normalizeS3Endpoint(s3Endpoint)
+      } catch {
+        s3Input.current?.setCustomValidity(t("Enter an absolute HTTP or HTTPS endpoint."))
+        s3Input.current?.reportValidity()
+        return
+      }
 
-        if (!urlToValidate.match(/^https?:\/\//)) {
-          urlToValidate = "https://" + urlToValidate
-        }
-
-        new URL(urlToValidate)
-
-        const urlToSave = urlToValidate
-
-        const healthResult = await checkServerHealth(urlToSave)
+      let host = serverHost.trim()
+      if (host && !configuredHost) {
+        host = normalizeS3Endpoint(host.includes("://") ? host : "https://" + host)
+        const healthResult = await checkServerHealth(host)
         if (!healthResult.healthy) {
           message.error(
             `${t("Unable to reach RustFS server health endpoint")}: ${healthResult.error ?? t("Request failed")}`,
           )
           return
         }
-
-        localStorage.setItem("rustfs-server-host", urlToSave)
-
-        if (!serverHost.match(/^https?:\/\//)) {
-          setServerHost(urlToValidate)
-        }
-      } else {
-        localStorage.removeItem("rustfs-server-host")
       }
 
+      const previousHost = window.localStorage.getItem("rustfs-server-host")
+      if (!configuredHost) saveServerHost(host)
+      try {
+        if (!configuredS3) setStoredS3Endpoint(host || window.location.origin, endpoint)
+      } catch (error) {
+        if (!configuredHost) saveServerHost(previousHost)
+        throw error
+      }
       configManager.clearCache()
-
       message.success(t("Server configuration saved successfully"))
 
-      setTimeout(() => {
+      window.setTimeout(() => {
         window.location.href = getLoginRoute()
       }, 200)
     } catch (error) {
@@ -86,13 +108,22 @@ function ConfigPageContent() {
     }
   }
 
-  const resetToCurrentHost = async () => {
-    localStorage.removeItem("rustfs-server-host")
+  const resetToCurrentHost = () => {
+    const defaultHost = configuredHost || window.location.origin
+    const savedHost = window.localStorage.getItem("rustfs-server-host")
+    if (!configuredS3) {
+      if (!configuredHost && savedHost && savedHost !== defaultHost && getStoredS3Endpoint(savedHost)) {
+        setStoredS3Endpoint(savedHost, "")
+      }
+      setStoredS3Endpoint(defaultHost, "")
+    }
+    saveServerHost(null)
     configManager.clearCache()
-    setServerHost("")
+    setServerHost(configuredHost || "")
+    setS3Endpoint(configuredS3 || "")
     message.success(t("Reset to default successfully"))
 
-    setTimeout(() => {
+    window.setTimeout(() => {
       window.location.href = getLoginRoute()
     }, 200)
   }
@@ -122,23 +153,58 @@ function ConfigPageContent() {
                 <div className="grid gap-y-6">
                   <Field>
                     <FieldLabel htmlFor="serverHost">{t("Server Address")}</FieldLabel>
-                    <FieldDescription>{t("Leave empty to use current host as default")}</FieldDescription>
+                    <FieldDescription>
+                      {t(configuredHost ? "Read-only settings" : "Leave empty to use current host as default")}
+                    </FieldDescription>
                     <FieldContent>
                       <Input
                         id="serverHost"
                         name="serverHost"
                         value={serverHost}
-                        onChange={(e) => setServerHost(e.target.value)}
+                        onChange={(e) => updateServerHost(e.target.value)}
+                        readOnly={!!configuredHost}
+                        disabled={isSaving}
                         type="url"
                         autoComplete="off"
                         spellCheck={false}
                         className="h-11 text-base sm:h-10 sm:text-sm"
-                        placeholder={t("Please enter server address (e.g., http://localhost:9000)")}
+                        placeholder="http://localhost:9001"
                       />
                     </FieldContent>
-                    <FieldDescription>
-                      {t("Example: http://localhost:9000 or https://your-domain.com")}
-                    </FieldDescription>
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="s3Endpoint">
+                      {t("S3 Endpoint")}
+                      <span className="font-normal text-muted-foreground">
+                        {t(configuredS3 ? "Read-only settings" : "Optional")}
+                      </span>
+                    </FieldLabel>
+                    <FieldContent>
+                      <Input
+                        id="s3Endpoint"
+                        name="s3Endpoint"
+                        ref={s3Input}
+                        aria-describedby={configuredS3 ? undefined : "s3EndpointHelp"}
+                        type="url"
+                        value={s3Endpoint}
+                        onChange={(e) => {
+                          e.target.setCustomValidity("")
+                          setS3Endpoint(e.target.value)
+                        }}
+                        readOnly={!!configuredS3}
+                        disabled={isSaving}
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="h-11 text-base sm:h-10 sm:text-sm"
+                        placeholder="http://localhost:9000"
+                      />
+                    </FieldContent>
+                    {!configuredS3 && (
+                      <FieldDescription id="s3EndpointHelp">
+                        {t("Use the remote RustFS API endpoint, including protocol and port if needed.")}
+                      </FieldDescription>
+                    )}
                   </Field>
 
                   <div className="flex flex-col gap-3 sm:flex-row">

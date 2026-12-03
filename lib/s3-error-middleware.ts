@@ -5,9 +5,10 @@ import { isSessionError } from "./auth-session"
 type StreamCollector = (streamBody: unknown) => Promise<Uint8Array>
 
 const readResponseBodyText = async (
-  body: unknown,
+  response: { body?: unknown },
   streamCollector: StreamCollector | undefined,
 ): Promise<string | null> => {
+  const { body } = response
   if (typeof body === "string") {
     return body
   }
@@ -21,6 +22,7 @@ const readResponseBodyText = async (
   }
 
   const bytes = await streamCollector(body)
+  response.body = bytes
   return new TextDecoder("utf-8").decode(bytes)
 }
 
@@ -45,7 +47,7 @@ export function addS3ErrorMiddleware(client: S3Client, onSessionExpired: () => v
 
       if (typeof statusCode === "number" && statusCode >= 300) {
         const streamCollector = client.config.streamCollector as StreamCollector | undefined
-        const bodyText = await readResponseBodyText(response.body, streamCollector)
+        const bodyText = await readResponseBodyText(response, streamCollector)
         const errorCode = bodyText ? getXmlErrorCode(bodyText) : null
         const errorMessage = bodyText ? (getXmlErrorMessage(bodyText) ?? bodyText.trim()) : null
 

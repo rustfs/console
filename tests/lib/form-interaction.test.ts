@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
+import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
 
@@ -35,7 +36,7 @@ async function load(file: string) {
       const exports = names
         .map((name) => {
           if (name === "configManager")
-            return 'export const configManager = { loadConfig: (...args) => globalThis[Symbol.for("console-login-interaction")].configManager.loadConfig(...args) };'
+            return 'export const configManager = new Proxy({}, { get: (_, name) => globalThis[Symbol.for("console-login-interaction")].configManager[name] });'
           const implementation = `(...args) => globalThis[Symbol.for("console-login-interaction")]["${name}"](...args)`
           return name === "default" ? `export default ${implementation};` : `export const ${name} = ${implementation};`
         })
@@ -50,6 +51,7 @@ const { LoginForm } = await load("../../components/auth/login-form.tsx")
 const { BucketNewForm } = await load("../../components/buckets/new-form.tsx")
 const { SiteReplicationNewForm } = await load("../../components/site-replication/new-form.tsx")
 const { ObjectUploadPicker } = await load("../../components/object/upload-picker.tsx")
+const { default: ConfigPage } = await load("../../app/(auth)/config/page.tsx")
 const { default: LoginPage } = await load("../../app/(auth)/auth/login/page.tsx")
 
 async function mount(t: TestContext, component: React.ReactElement, overrides: Record<string, unknown>) {
@@ -544,4 +546,79 @@ test("upload file removal names its target and clearing selection preserves the 
     uploadProps.prefix,
   )
   assert.equal(browser.document.activeElement?.textContent, "Select File")
+})
+
+test("server configuration switches the S3 endpoint with the selected host and validates before saving", async (t) => {
+  const firstHost = "https://one.example"
+  const secondHost = "https://two.example"
+  const endpoints = new Map([[firstHost, "https://data.one.example"]])
+  const inputs = new Map<string, React.ComponentProps<"input">>()
+  const { container, browser } = await mount(t, React.createElement(ConfigPage), {
+    Input: (props: React.ComponentProps<"input">) => {
+      inputs.set(props.id!, props)
+      return React.createElement("input", props)
+    },
+    Button: (props: Props) => React.createElement("button", props),
+    useRouter: () => ({}),
+    configManager: { loadRuntimeConfig: () => null, clearCache: () => {} },
+    checkServerHealth: async () => ({ healthy: true }),
+    getStoredS3Endpoint: (host: string) => endpoints.get(host) ?? "",
+    setStoredS3Endpoint: (host: string, value: string) => endpoints.set(host, value),
+    normalizeS3Endpoint,
+    getLoginRoute: () => "/auth/login/",
+    useMessage: () => ({ success: () => {}, error: () => {} }),
+  })
+  const change = async (id: string, value: string) => {
+    const input = container.querySelector(`#${id}`)!
+    Object.assign(input, { value })
+    await React.act(() =>
+      inputs.get(id)!.onChange!({ target: input } as unknown as React.ChangeEvent<HTMLInputElement>),
+    )
+  }
+  const submit = () =>
+    React.act(async () => {
+      container.querySelector("form")!.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+    })
+  await change("serverHost", firstHost)
+  assert.equal(inputs.get("s3Endpoint")!.value, endpoints.get(firstHost))
+  await change("serverHost", secondHost)
+  assert.equal(inputs.get("s3Endpoint")!.value, "")
+  await change("s3Endpoint", "https://person:password@two.example")
+  await submit()
+  assert.equal(browser.localStorage.getItem("rustfs-server-host"), null)
+  assert.equal(endpoints.has(secondHost), false)
+  await change("s3Endpoint", "https://data.two.example:9443/")
+  await submit()
+  assert.equal(browser.localStorage.getItem("rustfs-server-host"), secondHost)
+  assert.equal(endpoints.get(secondHost), "https://data.two.example:9443")
+  await React.act(() =>
+    [...container.querySelectorAll("button")].find((button) => button.textContent === "Reset")!.click(),
+  )
+  assert.equal(browser.localStorage.getItem("rustfs-server-host"), null)
+  assert.equal(endpoints.get(secondHost), "")
+})
+
+test("server configuration shows deployment endpoints as read-only", async (t) => {
+  const server = "https://admin.example"
+  const endpoint = "https://objects.example:9443"
+  const previous = process.env.NEXT_PUBLIC_S3_ENDPOINT
+  process.env.NEXT_PUBLIC_S3_ENDPOINT = endpoint
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_S3_ENDPOINT
+    else process.env.NEXT_PUBLIC_S3_ENDPOINT = previous
+  })
+  const { container } = await mount(t, React.createElement(ConfigPage), {
+    Input: (props: Props) => React.createElement("input", props),
+    useRouter: () => ({}),
+    useMessage: () => ({}),
+    configManager: { loadRuntimeConfig: () => ({ serverHost: server }) },
+  })
+  for (const [id, value] of [
+    ["serverHost", server],
+    ["s3Endpoint", endpoint],
+  ]) {
+    const input = [...container.querySelectorAll("input")].find((input) => input.name === id)!
+    assert.equal(input.value, value)
+    assert.equal(input.readOnly, true)
+  }
 })

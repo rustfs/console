@@ -102,10 +102,11 @@ const mocks: Record<string, unknown> = {
   }) =>
     React.createElement("input", { type: "checkbox", checked, id, onChange: (e) => onCheckedChange(e.target.checked) }),
   PageHeader: ({ children, actions }: UiProps) => React.createElement("header", null, actions, children),
-  DataTable: ({ table }: { table: MockTable }) =>
+  DataTable: ({ table, toolbar }: { table: MockTable; toolbar?: React.ReactNode }) =>
     React.createElement(
       "section",
       null,
+      toolbar,
       table.data.map((row) =>
         React.createElement(
           "div",
@@ -219,6 +220,7 @@ async function mount(
   }[][] = []
   let forceAllowed = true
   let submissionAllowed = true
+  let versionDeletionAllowed = options.allowAllVersions === true
   const canCapability = (
     capability: string,
     target: { bucket?: string; objectKey?: string; targetObjectKey?: string },
@@ -226,7 +228,7 @@ async function mount(
     capability === "objects.forceCleanup"
       ? forceAllowed && isForceCleanupTarget(target)
       : capability === "objects.version.list" || capability === "objects.version.delete"
-        ? options.allowAllVersions === true
+        ? versionDeletionAllowed
         : capability === "objects.rename"
           ? options.allowRename === true && target.targetObjectKey !== options.deniedTarget
           : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
@@ -241,7 +243,11 @@ async function mount(
     },
   }
   const versioningApi = {
-    getBucketVersioning: versioning === "unknown" ? () => new Promise(() => {}) : async () => ({ Status: versioning }),
+    getBucketVersioning: async () => {
+      if (versioning === "unknown") return new Promise<never>(() => {})
+      if (versioning === "denied") throw new Error("AccessDenied")
+      return { Status: versioning }
+    },
   }
   const translate = (key: string) => key
   const tasks: never[] = []
@@ -343,6 +349,10 @@ async function mount(
       forceAllowed = false
       await render()
     },
+    async denyVersionDeletion() {
+      versionDeletionAllowed = false
+      await render()
+    },
   }
 }
 const props: ObjectListProps = { bucket, path: "", onOpenInfo() {}, onUploadClick() {}, onPreview() {} }
@@ -408,12 +418,34 @@ test("bulk deletion is unavailable when any explicitly selected object is denied
   assert.deepEqual(ui.objectTasks, [])
 })
 
+for (const versioning of ["unknown", "denied", "Suspended"]) {
+  test(`row and bulk deletion can proceed when bucket versioning is ${versioning}`, async (t) => {
+    const selectedKeys = ["file.txt", "literal-object/"]
+    const ui = await mount(t, props, versioning, { selectedKeys, allowAllVersions: true })
+    const row = await ui.openMenu("file.txt")
+    for (const trigger of [ui.findButton("Delete", row), ui.findButton("Delete Selected")]) {
+      await ui.click(trigger)
+      const dialog = ui.container.querySelector('[role="alertdialog"]')
+      assert.ok(dialog)
+      assert.equal(dialog.querySelector("#object-list-delete-all-versions"), null)
+      await ui.click(ui.findButton("Delete", dialog))
+    }
+    assert.deepEqual(ui.objectTasks, [
+      [["file.txt"], bucket, undefined],
+      [selectedKeys, bucket, undefined],
+    ])
+    assert.deepEqual(ui.folderTasks, [])
+  })
+}
+
 test("an ordinary delete dialog rechecks permission before enqueueing its task", async (t) => {
-  const ui = await mount(t, props)
+  const ui = await mount(t, props, "unknown")
   const row = await ui.openMenu("file.txt")
   await ui.click(ui.findButton("Delete", row))
   ui.denySubmission()
-  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  const dialog = ui.container.querySelector('[role="alertdialog"]')
+  assert.ok(dialog)
+  await ui.click(ui.findButton("Delete", dialog))
   assert.deepEqual(ui.objectTasks, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
 })
@@ -434,6 +466,37 @@ test("ordinary delete permission alone does not expose deletion of all versions"
   const row = await ui.openMenu("file.txt")
   await ui.click(ui.findButton("Delete", row))
   assert.equal(ui.container.querySelector("#object-list-delete-all-versions"), null)
+})
+
+test("deletion in a versioned bucket only removes all versions when explicitly selected", async (t) => {
+  const ui = await mount(t, props, "Enabled", { allowAllVersions: true })
+  for (const deleteAllVersions of [false, true]) {
+    const row = await ui.openMenu("file.txt")
+    await ui.click(ui.findButton("Delete", row))
+    const dialog = ui.container.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    const option = dialog.querySelector("#object-list-delete-all-versions")
+    assert.ok(option)
+    if (deleteAllVersions) await ui.click(option)
+    await ui.click(ui.findButton("Delete", dialog))
+  }
+  assert.deepEqual(ui.objectTasks, [
+    [["file.txt"], bucket, undefined],
+    [["file.txt"], bucket, undefined, { deleteAllVersions: true }],
+  ])
+})
+
+test("losing all-version permission blocks a selected all-version deletion", async (t) => {
+  const ui = await mount(t, props, "Enabled", { allowAllVersions: true })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Delete", row))
+  const dialog = ui.container.querySelector('[role="alertdialog"]')
+  assert.ok(dialog)
+  await ui.click(dialog.querySelector("#object-list-delete-all-versions"))
+  await ui.denyVersionDeletion()
+  await ui.click(ui.findButton("Delete", dialog))
+  assert.deepEqual(ui.objectTasks, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
 test("renaming rechecks the real destination and creates no copy when that key is denied", async (t) => {
@@ -503,7 +566,7 @@ test("an account without force cleanup permission retains ordinary deletion only
 })
 
 test("ordinary folder deletion does not opt into force cleanup", async (t) => {
-  const ui = await mount(t, props)
+  const ui = await mount(t, props, "unknown")
   const row = await ui.openMenu(fullKey)
   await ui.click(ui.findButton("Delete", row))
   const dialog = ui.container.querySelector('[role="alertdialog"]')

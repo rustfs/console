@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "有効期限の単位",
   "Enter a whole number of hours from 1 to {max}.": "時間数を1から{max}までの整数で入力してください。",
-  "Hourly lifecycle rules unavailable": "時間単位のライフサイクルルールを利用できません"
+  "Hourly lifecycle rules unavailable": "時間単位のライフサイクルルールを利用できません",
+  "Version Check": "バージョン確認",
+  "Latest Version": "最新バージョン",
+  "latest": "最新",
+  "update available": "アップデートが利用可能"
 }

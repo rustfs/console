@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "만료 단위",
   "Enter a whole number of hours from 1 to {max}.": "1에서 {max} 사이의 정수로 시간을 입력하세요.",
-  "Hourly lifecycle rules unavailable": "시간 단위 수명 주기 규칙을 사용할 수 없음"
+  "Hourly lifecycle rules unavailable": "시간 단위 수명 주기 규칙을 사용할 수 없음",
+  "Version Check": "버전 확인",
+  "Latest Version": "최신 버전",
+  "latest": "최신",
+  "update available": "업데이트 가능"
 }

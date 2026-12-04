@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "Expiration unit",
   "Enter a whole number of hours from 1 to {max}.": "Enter a whole number of hours from 1 to {max}.",
-  "Hourly lifecycle rules unavailable": "Hourly lifecycle rules unavailable"
+  "Hourly lifecycle rules unavailable": "Hourly lifecycle rules unavailable",
+  "Version Check": "Version Check",
+  "Latest Version": "Latest Version",
+  "latest": "latest",
+  "update available": "update available"
 }

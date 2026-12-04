@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "近 24 小時遷移統計不完整（{reporting}/{expected} 個節點回報）。",
   "Expiration unit": "到期單位",
   "Enter a whole number of hours from 1 to {max}.": "請輸入 1 到 {max} 之間的整數小時數。",
-  "Hourly lifecycle rules unavailable": "小時級生命週期規則無法使用"
+  "Hourly lifecycle rules unavailable": "小時級生命週期規則無法使用",
+  "Version Check": "版本檢查",
+  "Latest Version": "最新版本",
+  "latest": "最新",
+  "update available": "升級至最新版本"
 }

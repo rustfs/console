@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "Sona erme birimi",
   "Enter a whole number of hours from 1 to {max}.": "1 ile {max} arasında bir tam saat sayısı girin.",
-  "Hourly lifecycle rules unavailable": "Saatlik yaşam döngüsü kuralları kullanılamıyor"
+  "Hourly lifecycle rules unavailable": "Saatlik yaşam döngüsü kuralları kullanılamıyor",
+  "Version Check": "Sürüm Kontrolü",
+  "Latest Version": "En Son Sürüm",
+  "latest": "güncel",
+  "update available": "güncelleme mevcut"
 }

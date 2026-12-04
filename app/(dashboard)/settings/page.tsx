@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { RiRefreshLine, RiSave3Line } from "@remixicon/react"
+import { RiExternalLinkLine, RiRefreshLine, RiSave3Line } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,8 @@ import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useVersionCheck } from "@/hooks/use-version-check"
+import { configManager } from "@/lib/config"
 import {
   getModuleSwitchEnvKey,
   isEnvManagedSource,
@@ -24,6 +26,12 @@ import {
 } from "@/lib/module-switches"
 import { CONSOLE_SCOPES } from "@/lib/console-permissions"
 import { useMessage } from "@/lib/feedback/message"
+import {
+  formatDisplayVersion,
+  getUpgradeDocsUrl,
+  getVersionCheckDisplayState,
+  type VersionCheckSnapshot,
+} from "@/lib/version-check"
 
 function getSourceLabel(source: ModuleSwitchSource, t: (key: string) => string) {
   if (source === "env") return t("ENV")
@@ -32,9 +40,10 @@ function getSourceLabel(source: ModuleSwitchSource, t: (key: string) => string) 
 }
 
 export default function SettingsPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const message = useMessage()
   const { getModuleSwitches, saveModuleSwitches } = useModuleSwitches()
+  const { getVersionCheck } = useVersionCheck()
   const { isAdmin, hasPermission } = usePermissions()
   const canUpdateModuleSwitches = isAdmin || hasPermission(["admin:ConfigUpdate", CONSOLE_SCOPES.CONSOLE_ADMIN], false)
 
@@ -46,6 +55,9 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [versionSnapshot, setVersionSnapshot] = useState<VersionCheckSnapshot | null>(null)
+  const [fallbackCurrentVersion, setFallbackCurrentVersion] = useState<string | null>(null)
+  const [versionLoading, setVersionLoading] = useState(true)
 
   const applySnapshot = useCallback((nextSnapshot: ModuleSwitchSnapshot) => {
     setSnapshot(nextSnapshot)
@@ -54,6 +66,26 @@ export default function SettingsPage() {
       audit_enabled: nextSnapshot.audit_enabled,
     })
   }, [])
+
+  const loadVersionInfo = useCallback(async () => {
+    setVersionLoading(true)
+    const [versionResult, configResult] = await Promise.allSettled([
+      getVersionCheck({ suppress403Redirect: true }),
+      configManager.loadConfig(),
+    ])
+
+    if (configResult.status === "fulfilled") {
+      setFallbackCurrentVersion(configResult.value.release?.version ?? null)
+    }
+
+    if (versionResult.status === "fulfilled") {
+      setVersionSnapshot(versionResult.value)
+    } else {
+      setVersionSnapshot(null)
+    }
+
+    setVersionLoading(false)
+  }, [getVersionCheck])
 
   const loadSwitches = useCallback(async () => {
     setLoading(true)
@@ -69,9 +101,13 @@ export default function SettingsPage() {
     }
   }, [applySnapshot, getModuleSwitches, message, t])
 
+  const handleSync = useCallback(async () => {
+    await Promise.all([loadSwitches(), loadVersionInfo()])
+  }, [loadSwitches, loadVersionInfo])
+
   useEffect(() => {
-    void loadSwitches()
-  }, [loadSwitches])
+    void handleSync()
+  }, [handleSync])
 
   const hasEnvManagedSwitch = snapshot
     ? isEnvManagedSource(snapshot.notify_source) || isEnvManagedSource(snapshot.audit_source)
@@ -135,6 +171,11 @@ export default function SettingsPage() {
     [formValues, snapshot, t],
   )
 
+  const currentVersionLabel = formatDisplayVersion(versionSnapshot?.current_version ?? fallbackCurrentVersion)
+  const latestVersionLabel = formatDisplayVersion(versionSnapshot?.latest_version)
+  const versionDisplayState = getVersionCheckDisplayState(versionSnapshot, versionLoading)
+  const upgradeDocsUrl = getUpgradeDocsUrl(i18n.resolvedLanguage ?? i18n.language)
+
   if (loading && !snapshot) {
     return (
       <Page>
@@ -153,7 +194,7 @@ export default function SettingsPage() {
       <PageHeader
         actions={
           <>
-            <Button type="button" variant="outline" onClick={loadSwitches} disabled={loading || saving}>
+            <Button type="button" variant="outline" onClick={handleSync} disabled={loading || versionLoading || saving}>
               <RiRefreshLine className="me-2 size-4" aria-hidden />
               {t("Sync")}
             </Button>
@@ -225,6 +266,47 @@ export default function SettingsPage() {
               </Field>
             )
           })}
+          <section
+            aria-labelledby="version-check-heading"
+            className="grid grid-cols-1 items-center gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto]"
+          >
+            <div className="space-y-1.5">
+              <h2 id="version-check-heading" className="text-sm font-medium">
+                {t("Version Check")}
+              </h2>
+              <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <dt>{t("Current Version")}</dt>
+                  <dd className="font-mono text-foreground">{currentVersionLabel}</dd>
+                </div>
+                <div className="flex items-center gap-2">
+                  <dt>{t("Latest Version")}</dt>
+                  <dd className="font-mono text-foreground">{latestVersionLabel}</dd>
+                </div>
+              </dl>
+            </div>
+            <div className="sm:justify-self-end">
+              {versionDisplayState === "loading" ? (
+                <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+                  <Spinner className="size-4" />
+                  {t("Checking...")}
+                </span>
+              ) : null}
+              {versionDisplayState === "up_to_date" ? <Badge variant="secondary">{t("latest")}</Badge> : null}
+              {versionDisplayState === "update_available" ? (
+                <a
+                  href={upgradeDocsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  <span>{t("update available")}</span>
+                  <RiExternalLinkLine className="size-4 shrink-0" aria-hidden />
+                </a>
+              ) : null}
+              {versionDisplayState === "unavailable" ? <Badge variant="outline">{t("Unavailable")}</Badge> : null}
+            </div>
+          </section>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3 border-t pt-5">
           {canUpdateModuleSwitches ? (

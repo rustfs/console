@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "Satuan kedaluwarsa",
   "Enter a whole number of hours from 1 to {max}.": "Masukkan jumlah jam dalam bilangan bulat dari 1 hingga {max}.",
-  "Hourly lifecycle rules unavailable": "Aturan siklus hidup per jam tidak tersedia"
+  "Hourly lifecycle rules unavailable": "Aturan siklus hidup per jam tidak tersedia",
+  "Version Check": "Pemeriksaan Versi",
+  "Latest Version": "Versi Terbaru",
+  "latest": "terbaru",
+  "update available": "pembaruan tersedia"
 }

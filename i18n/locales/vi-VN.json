@@ -2533,5 +2533,9 @@
   "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
   "Expiration unit": "Đơn vị hết hạn",
   "Enter a whole number of hours from 1 to {max}.": "Nhập số giờ là số nguyên từ 1 đến {max}.",
-  "Hourly lifecycle rules unavailable": "Không thể sử dụng quy tắc vòng đời theo giờ"
+  "Hourly lifecycle rules unavailable": "Không thể sử dụng quy tắc vòng đời theo giờ",
+  "Version Check": "Kiểm tra phiên bản",
+  "Latest Version": "Phiên bản mới nhất",
+  "latest": "mới nhất",
+  "update available": "có bản cập nhật mới"
 }

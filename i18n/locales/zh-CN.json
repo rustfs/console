@@ -2530,5 +2530,8 @@
   "Tier statistics unavailable": "分层统计不可用",
   "Failed to load tier usage statistics. Tier configurations remain available.": "加载分层用量统计失败，分层配置仍可正常查看与管理。",
   "Tier inventory is not yet accounted in the usage snapshot.": "当前用量快照尚未包含分层存量统计。",
-  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "近 24 小时迁移统计不完整（{reporting}/{expected} 个节点上报）。"
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "近 24 小时迁移统计不完整（{reporting}/{expected} 个节点上报）。",
+  "Expiration unit": "过期单位",
+  "Enter a whole number of hours from 1 to {max}.": "请输入 1 到 {max} 之间的整数小时数。",
+  "Hourly lifecycle rules unavailable": "小时级生命周期规则不可用"
 }

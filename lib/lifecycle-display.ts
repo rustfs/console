@@ -1,10 +1,11 @@
 export interface LifecycleRule {
   ID?: string
   Status?: string
+  hourlyHours?: number
   Filter?: {
     Prefix?: string
-    Tag?: { Key: string; Value: string }
-    And?: { Prefix?: string; Tags?: Array<{ Key: string; Value: string }> }
+    Tag?: { Key?: string; Value?: string }
+    And?: { Prefix?: string; Tags?: Array<{ Key?: string; Value?: string }> }
   }
   Expiration?: {
     Days?: number
@@ -23,6 +24,7 @@ export interface LifecycleAction {
   type: "Expire" | "Transition"
   version: "Current Version" | "Non-current Version"
   days?: number
+  hours?: number
   date?: string | Date
   tier?: string
   deleteMarker?: boolean
@@ -45,6 +47,9 @@ function hasNoncurrentExpirationAction(expiration?: LifecycleRule["NoncurrentVer
 }
 
 export function getLifecycleActions(rule: LifecycleRule): LifecycleAction[] {
+  if (rule.hourlyHours !== undefined) {
+    return [{ type: "Expire", version: "Current Version", hours: rule.hourlyHours }]
+  }
   const actions: LifecycleAction[] = []
   if (hasExpirationAction(rule.Expiration)) {
     actions.push({
@@ -84,4 +89,8 @@ export function getLifecycleActions(rule: LifecycleRule): LifecycleAction[] {
     })
   }
   return actions
+}
+
+export function lifecycleRowKey(rule: LifecycleRule) {
+  return `${rule.hourlyHours === undefined ? "standard" : "hourly"}:${rule.ID ?? JSON.stringify(rule)}`
 }

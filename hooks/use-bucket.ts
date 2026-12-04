@@ -40,6 +40,7 @@ import { useS3 } from "@/contexts/s3-context"
 import { useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
+import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
 let listBucketsCache: ListBucketsCommandOutput | null = null
@@ -253,6 +254,14 @@ export function useBucket() {
     [client],
   )
 
+  const getBucketHourlyLifecycle = useCallback((bucket: string) => getHourlyLifecycle(api, bucket), [api])
+
+  const putBucketHourlyLifecycle = useCallback(
+    (bucket: string, revision: string, rules: HourlyLifecycleRule[]) =>
+      putHourlyLifecycle(api, bucket, revision, rules),
+    [api],
+  )
+
   const putObjectRetention = useCallback(
     async (bucket: string, key: string, retention: unknown) => {
       return client.send(
@@ -425,6 +434,8 @@ export function useBucket() {
     putObjectLockConfiguration,
     getBucketLifecycleConfiguration,
     putBucketLifecycleConfiguration,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
     deleteBucketLifecycle,
     putObjectRetention,
     getObjectRetention,

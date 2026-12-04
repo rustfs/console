@@ -14,7 +14,12 @@ import { LifecycleNewForm } from "@/components/lifecycle/new-form"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { isMissingBucketConfiguration, removeMatchingBucketRule } from "@/lib/bucket-configuration"
-import { getLifecycleActions, type LifecycleRule, type LifecycleAction } from "@/lib/lifecycle-display"
+import { getLifecycleActions, lifecycleRowKey, type LifecycleRule, type LifecycleAction } from "@/lib/lifecycle-display"
+import {
+  getHourlyLifecycleError,
+  toHourlyLifecycleRow,
+  type HourlyLifecycleConfiguration,
+} from "@/lib/hourly-lifecycle"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface BucketLifecycleTabProps {
@@ -28,13 +33,22 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, checkCapability } = usePermissions()
-  const { getBucketLifecycleConfiguration, deleteBucketLifecycle, putBucketLifecycleConfiguration } = useBucket()
+  const {
+    getBucketLifecycleConfiguration,
+    deleteBucketLifecycle,
+    putBucketLifecycleConfiguration,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
+  } = useBucket()
   const lifecycleContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const canEditLifecycle = canCapability("bucket.lifecycle.edit", lifecycleContext)
 
-  const [data, setData] = React.useState<LifecycleRule[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [standardRules, setStandardRules] = React.useState<LifecycleRule[]>([])
+  const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState("")
+  const [hourlyConfig, setHourlyConfig] = React.useState<HourlyLifecycleConfiguration | null>(null)
+  const [hourlyLoading, setHourlyLoading] = React.useState(true)
+  const [hourlyLoadError, setHourlyLoadError] = React.useState("")
   const [mutatingRuleId, setMutatingRuleId] = React.useState<string | null>(null)
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const requestVersionRef = React.useRef(0)
@@ -42,26 +56,47 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const loadData = React.useCallback(async () => {
     const requestVersion = ++requestVersionRef.current
     setLoading(true)
-    try {
-      const response = await getBucketLifecycleConfiguration(bucketName)
-      const rules = [...(response?.Rules ?? [])]
-        .map((r) => r as LifecycleRule)
-        .sort((a, b) => (a.ID ?? "").localeCompare(b.ID ?? ""))
-      if (requestVersion !== requestVersionRef.current) return
-      setData(rules)
-      setLoadError("")
-    } catch (error) {
-      if (requestVersion !== requestVersionRef.current) return
-      if (isMissingBucketConfiguration(error, "lifecycle")) {
-        setData([])
-        setLoadError("")
-      } else {
-        setLoadError(t("Unable to load lifecycle rules. Refresh before making changes."))
-      }
-    } finally {
-      if (requestVersion === requestVersionRef.current) setLoading(false)
-    }
-  }, [bucketName, getBucketLifecycleConfiguration, t])
+    setHourlyLoading(true)
+    const isCurrent = () => requestVersion === requestVersionRef.current
+
+    await Promise.all([
+      getBucketLifecycleConfiguration(bucketName)
+        .then((response) => {
+          if (!isCurrent()) return
+          setStandardRules(response?.Rules ?? [])
+          setLoadError("")
+        })
+        .catch((error) => {
+          if (!isCurrent()) return
+          if (isMissingBucketConfiguration(error, "lifecycle")) {
+            setStandardRules([])
+            setLoadError("")
+          } else {
+            setLoadError(t("Unable to load lifecycle rules. Refresh before making changes."))
+          }
+        })
+        .finally(() => {
+          if (isCurrent()) setLoading(false)
+        }),
+      getBucketHourlyLifecycle(bucketName)
+        .then((config) => {
+          if (!isCurrent()) return
+          setHourlyConfig(config)
+          setHourlyLoadError("")
+        })
+        .catch((error) => {
+          if (!isCurrent()) return
+          setHourlyLoadError(
+            getHourlyLifecycleError(error) === "forbidden"
+              ? t("Permission required")
+              : t("Unable to load lifecycle rules. Refresh before making changes."),
+          )
+        })
+        .finally(() => {
+          if (isCurrent()) setHourlyLoading(false)
+        }),
+    ])
+  }, [bucketName, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, t])
 
   React.useEffect(() => {
     loadData()
@@ -70,46 +105,74 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     }
   }, [loadData])
 
+  const data = React.useMemo(
+    () =>
+      [...standardRules, ...(hourlyConfig?.rules ?? []).map(toHourlyLifecycleRow)].sort((a, b) =>
+        (a.ID ?? "").localeCompare(b.ID ?? ""),
+      ),
+    [standardRules, hourlyConfig],
+  )
+  const hourlyAvailable = !hourlyLoading && !hourlyLoadError && !!hourlyConfig
+  const standardAvailable = !loading && !loadError
+  const canDeleteRule = React.useCallback(
+    (row: LifecycleRule) =>
+      canEditLifecycle &&
+      mutatingRuleId === null &&
+      (row.hourlyHours === undefined ? standardAvailable : hourlyAvailable),
+    [canEditLifecycle, standardAvailable, hourlyAvailable, mutatingRuleId],
+  )
+
   const handleRowDelete = React.useCallback(
     async (row: LifecycleRule) => {
-      if (!canEditLifecycle || loadError || loading || mutatingRuleId) return
-      const mutationKey = row.ID ?? JSON.stringify(row)
-      setMutatingRuleId(mutationKey)
+      if (!canDeleteRule(row)) return
+      setMutatingRuleId(lifecycleRowKey(row))
 
       try {
         if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
           throw new Error(t("Permission required"))
-        const current = await getBucketLifecycleConfiguration(bucketName)
-        const currentRules = (current?.Rules ?? []).map((rule) => rule as LifecycleRule)
-        const remaining = removeMatchingBucketRule(currentRules, row)
-        if (!remaining) throw new Error(t("Configuration changed. Refresh and try again."))
-
-        if (remaining.length === 0) {
-          await deleteBucketLifecycle(bucketName)
+        if (row.hourlyHours !== undefined) {
+          if (!hourlyConfig) throw new Error(t("Hourly lifecycle rules unavailable"))
+          const remaining = hourlyConfig.rules.filter(({ id }) => id !== row.ID)
+          await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, remaining)
         } else {
-          await putBucketLifecycleConfiguration(bucketName, {
-            Rules: remaining,
-          })
+          const current = await getBucketLifecycleConfiguration(bucketName)
+          const remaining = removeMatchingBucketRule<LifecycleRule>(current?.Rules ?? [], row)
+          if (!remaining) throw new Error(t("Configuration changed. Refresh and try again."))
+
+          if (remaining.length === 0) {
+            await deleteBucketLifecycle(bucketName)
+          } else {
+            await putBucketLifecycleConfiguration(bucketName, { Rules: remaining })
+          }
         }
         message.success(t("Delete Success"))
         await loadData()
       } catch (error) {
-        message.error((error as Error).message || t("Delete Failed"))
+        const hourlyError = row.hourlyHours !== undefined ? getHourlyLifecycleError(error) : "failed"
+        if (hourlyError === "conflict") {
+          message.error(t("Configuration changed. Refresh and try again."))
+          await loadData()
+        } else if (hourlyError === "forbidden") {
+          message.error(t("Permission required"))
+        } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {
+          message.error(t("Hourly lifecycle rules unavailable"))
+        } else {
+          message.error((error as Error).message || t("Delete Failed"))
+        }
       } finally {
         setMutatingRuleId(null)
       }
     },
     [
       bucketName,
-      canEditLifecycle,
+      canDeleteRule,
       checkCapability,
       deleteBucketLifecycle,
       getBucketLifecycleConfiguration,
       loadData,
-      loadError,
-      loading,
+      hourlyConfig,
       message,
-      mutatingRuleId,
+      putBucketHourlyLifecycle,
       putBucketLifecycleConfiguration,
       t,
     ],
@@ -140,6 +203,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         case "tier":
           return action.tier ?? "--"
         default:
+          if (action.hours != null) return `${action.hours} ${t("Hours")}`
           return action.days != null
             ? `${action.days} ${t("Days")}`
             : ((action.date instanceof Date ? action.date.toISOString() : action.date) ?? "--")
@@ -217,7 +281,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
                 variant="outline"
                 size="sm"
                 onClick={() => confirmDelete(row.original)}
-                disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
+                disabled={!canDeleteRule(row.original)}
                 aria-label={`${t("Delete Rule")} ${row.original.ID ?? t("Unnamed rule")}`}
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
@@ -228,13 +292,13 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         ),
       },
     ],
-    [actionValue, canEditLifecycle, confirmDelete, loadError, loading, mutatingRuleId, t],
+    [actionValue, canDeleteRule, canEditLifecycle, confirmDelete, t],
   )
 
   const { table } = useDataTable<LifecycleRule>({
     data,
     columns,
-    getRowId: (row) => row.ID ?? JSON.stringify(row),
+    getRowId: lifecycleRowKey,
   })
 
   const actions = (
@@ -242,13 +306,13 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
       {canEditLifecycle ? (
         <Button
           onClick={() => setNewFormOpen(true)}
-          disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
+          disabled={(!standardAvailable && !hourlyAvailable) || mutatingRuleId !== null}
         >
           <RiAddLine className="size-4" aria-hidden />
           <span>{t("Add Lifecycle Rule")}</span>
         </Button>
       ) : null}
-      <Button variant="outline" onClick={loadData} disabled={loading || mutatingRuleId !== null}>
+      <Button variant="outline" onClick={loadData} disabled={loading || hourlyLoading || mutatingRuleId !== null}>
         <RiRefreshLine className="size-4" aria-hidden />
         <span>{t("Refresh")}</span>
       </Button>
@@ -272,20 +336,30 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
           <AlertDescription>{loadError}</AlertDescription>
         </Alert>
       ) : null}
+      {hourlyLoadError ? (
+        <Alert variant="destructive">
+          <AlertTitle>{t("Hourly lifecycle rules unavailable")}</AlertTitle>
+          <AlertDescription>{hourlyLoadError}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <div className="hidden md:block">
         <DataTable
           table={table}
-          isLoading={loading}
+          isLoading={loading || hourlyLoading}
+          keepPreviousData
+          errorTitle={
+            data.length === 0 && (loadError || hourlyLoadError) ? t("Lifecycle rules unavailable") : undefined
+          }
           emptyTitle={t("No lifecycle rules")}
           emptyDescription={t("Create lifecycle rules to automate object transitions and expiration.")}
         />
       </div>
 
       <div className="space-y-3 md:hidden" aria-live="polite">
-        {loading && data.length === 0 ? (
+        {(loading || hourlyLoading) && data.length === 0 ? (
           <div className="border p-4 text-sm text-muted-foreground">{t("Loading")}</div>
-        ) : data.length === 0 && !loadError ? (
+        ) : data.length === 0 && !loadError && !hourlyLoadError ? (
           <div className="border p-4">
             <p className="text-sm font-medium">{t("No lifecycle rules")}</p>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -294,7 +368,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
           </div>
         ) : (
           data.map((rule) => {
-            const identity = rule.ID ?? JSON.stringify(rule)
+            const identity = lifecycleRowKey(rule)
             return (
               <article key={identity} className="space-y-4 border p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -336,7 +410,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
                     variant="outline"
                     className="min-h-11 w-full whitespace-normal break-all"
                     onClick={() => confirmDelete(rule)}
-                    disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
+                    disabled={!canDeleteRule(rule)}
                   >
                     <RiDeleteBin5Line className="size-4" aria-hidden />
                     {`${t("Delete Rule")}: ${rule.ID ?? t("Unnamed rule")}`}
@@ -348,7 +422,14 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         )}
       </div>
 
-      <LifecycleNewForm open={newFormOpen} onOpenChange={setNewFormOpen} bucketName={bucketName} onSuccess={loadData} />
+      <LifecycleNewForm
+        open={newFormOpen}
+        onOpenChange={setNewFormOpen}
+        bucketName={bucketName}
+        standardAvailable={standardAvailable}
+        hourlyConfig={hourlyAvailable ? hourlyConfig : null}
+        onSuccess={loadData}
+      />
     </div>
   )
 }

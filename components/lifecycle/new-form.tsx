@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useEffectEvent, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -26,6 +26,12 @@ import { useMessage } from "@/lib/feedback/message"
 import { randomUUID } from "@/lib/functions"
 import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
 import {
+  getHourlyLifecycleError,
+  isPositiveLifecycleHours,
+  MAX_LIFECYCLE_HOURS,
+  type HourlyLifecycleConfiguration,
+} from "@/lib/hourly-lifecycle"
+import {
   buildCurrentVersionExpirationRules,
   buildLifecycleFilter,
   buildNoncurrentVersionExpirationRule,
@@ -40,6 +46,8 @@ interface LifecycleNewFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   bucketName: string | null
+  standardAvailable: boolean
+  hourlyConfig: HourlyLifecycleConfiguration | null
   onSuccess?: () => void
 }
 
@@ -48,16 +56,30 @@ interface Tag {
   value: string
 }
 
-export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: LifecycleNewFormProps) {
+export function LifecycleNewForm({
+  open,
+  onOpenChange,
+  bucketName,
+  standardAvailable,
+  hourlyConfig,
+  onSuccess,
+}: LifecycleNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { putBucketLifecycleConfiguration, getBucketVersioning, getBucketLifecycleConfiguration } = useBucket()
+  const {
+    putBucketLifecycleConfiguration,
+    getBucketVersioning,
+    getBucketLifecycleConfiguration,
+    putBucketHourlyLifecycle,
+  } = useBucket()
   const { checkCapability } = usePermissions()
   const { listTiers } = useTiers()
 
   const [activeTab, setActiveTab] = useState<"expire" | "transition">("expire")
   const [versionType, setVersionType] = useState("current")
   const [days, setDays] = useState(1)
+  const [hours, setHours] = useState(1)
+  const [expirationUnit, setExpirationUnit] = useState<"days" | "hours">("days")
   const [storageType, setStorageType] = useState("")
   const [prefix, setPrefix] = useState("")
   const [expiredDeleteMark, setExpiredDeleteMark] = useState(false)
@@ -80,6 +102,9 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
   }>({})
 
   const hasVersionHistory = versioningMode !== "unversioned"
+  const hourlyExpiration = activeTab === "expire" && versionType === "current" && expirationUnit === "hours"
+  const sourceAvailable = hourlyExpiration ? !!hourlyConfig : standardAvailable
+  const waitingForVersioning = !hourlyExpiration && (versioningLoading || Boolean(versioningError))
 
   const versionOptions = useMemo(
     () => [
@@ -93,7 +118,7 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
     setTiersLoading(true)
     setTiersError("")
     try {
-      const res = await listTiers()
+      const res = await listTiers({ suppress403Redirect: true })
       if (res) {
         const tierOptions = res.map((item: TierRow) => {
           const config = item[item.type] as { name?: string } | undefined
@@ -132,11 +157,12 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
   }, [bucketName, getBucketVersioning, t])
 
   useEffect(() => {
-    if (open) {
-      loadTiers()
-      loadVersioningStatus()
-    }
-  }, [open, loadTiers, loadVersioningStatus, tiersReloadVersion, versioningReloadVersion])
+    if (open && standardAvailable) void loadVersioningStatus()
+  }, [open, standardAvailable, loadVersioningStatus, versioningReloadVersion])
+
+  useEffect(() => {
+    if (open && standardAvailable && activeTab === "transition") void loadTiers()
+  }, [open, standardAvailable, activeTab, loadTiers, tiersReloadVersion])
 
   useEffect(() => {
     if (!hasVersionHistory) {
@@ -145,25 +171,25 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
     }
   }, [hasVersionHistory])
 
-  const resetForm = useCallback(() => {
+  const resetForm = useEffectEvent(() => {
     setActiveTab("expire")
     setVersionType("current")
     setDays(1)
+    setHours(1)
+    setExpirationUnit(standardAvailable ? "days" : "hours")
     setStorageType("")
     setPrefix("")
     setExpiredDeleteMark(false)
     setTags([{ key: "", value: "" }])
     setSaveError("")
     setFieldErrors({})
-  }, [])
+  })
 
   const selectedTierType = tiers.find((tier) => tier.value === storageType)?.type
 
   useEffect(() => {
-    if (open) {
-      resetForm()
-    }
-  }, [open, resetForm])
+    if (open) resetForm()
+  }, [open])
 
   const addTag = () => {
     setTags((prev) => [...prev, { key: "", value: "" }])
@@ -182,7 +208,9 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
 
   const validate = () => {
     const errors: typeof fieldErrors = {}
-    if (!days || days < 1) {
+    if (hourlyExpiration && !isPositiveLifecycleHours(hours)) {
+      errors.days = t("Enter a whole number of hours from 1 to {max}.", { max: MAX_LIFECYCLE_HOURS })
+    } else if (!hourlyExpiration && (!Number.isInteger(days) || days < 1)) {
       errors.days = t("Please enter valid days")
     }
     if (activeTab === "transition" && !storageType) {
@@ -193,7 +221,7 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
     if (incompleteTagIndex >= 0) {
       errors.tags = tags[incompleteTagIndex].key.trim() ? t("Please enter tag value") : t("Please enter key name")
     }
-    if (activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
+    if (!hourlyExpiration && activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
       errors.deleteMarker = `${t("Delete Marker Handling")}: ${t("Tags")} ${t("Unsupported")}`
     }
 
@@ -224,8 +252,8 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
   }
 
   const handleSave = async () => {
-    if (submitting) return
-    if (versioningLoading || versioningError || (activeTab === "transition" && (tiersLoading || tiersError))) return
+    if (submitting || !sourceAvailable) return
+    if (waitingForVersioning || (activeTab === "transition" && (tiersLoading || tiersError))) return
     if (!validate()) return
     if (!bucketName) {
       message.error(t("Bucket name is required"))
@@ -234,58 +262,85 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
     setSubmitting(true)
     setSaveError("")
     try {
-      let currentConfig: { Rules?: unknown[] } | null = null
-      try {
-        currentConfig = (await getBucketLifecycleConfiguration(bucketName)) as {
-          Rules?: unknown[]
+      if (hourlyExpiration) {
+        if (!hourlyConfig) throw new Error(t("Hourly lifecycle rules unavailable"))
+        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
+          throw new Error(t("Permission required"))
+        if (hourlyConfig.rules.length >= MAX_LIFECYCLE_RULES) {
+          throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
         }
-      } catch (error) {
-        if (!isMissingBucketConfiguration(error, "lifecycle")) {
-          throw error
-        }
-      }
-
-      const filter = buildLifecycleFilter(prefix, tags)
-      const baseId = randomUUID()
-      const baseRule: Record<string, unknown> = {
-        ID: baseId,
-        Status: "Enabled",
-        Filter: filter,
-      }
-
-      const daysValue = Number(days)
-      let newRules: Record<string, unknown>[]
-
-      if (activeTab === "expire") {
-        if (versionType === "non-current") {
-          newRules = [buildNoncurrentVersionExpirationRule(baseId, daysValue, filter, expiredDeleteMark)]
-        } else {
-          newRules = buildCurrentVersionExpirationRules(baseId, daysValue, filter, expiredDeleteMark)
-        }
+        const completeTags = tags.filter((tag) => tag.key.trim() && tag.value.trim())
+        await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, [
+          ...hourlyConfig.rules,
+          {
+            id: `${randomUUID()}-expiration`,
+            status: "Enabled",
+            hours,
+            filter: { ...(prefix ? { prefix } : {}), ...(completeTags.length > 0 ? { tags: completeTags } : {}) },
+          },
+        ])
       } else {
-        if (versionType === "non-current") {
-          baseRule.NoncurrentVersionTransitions = [{ NoncurrentDays: daysValue, StorageClass: storageType }]
-        } else {
-          baseRule.Transitions = [{ Days: daysValue, StorageClass: storageType }]
+        let currentConfig: { Rules?: unknown[] } | null = null
+        try {
+          currentConfig = (await getBucketLifecycleConfiguration(bucketName)) as {
+            Rules?: unknown[]
+          }
+        } catch (error) {
+          if (!isMissingBucketConfiguration(error, "lifecycle")) {
+            throw error
+          }
         }
-        newRules = [baseRule]
-      }
 
-      const existingRules = currentConfig?.Rules ?? []
-      if (existingRules.length + newRules.length > MAX_LIFECYCLE_RULES) {
-        throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
-      }
-      const payload = { Rules: [...existingRules, ...newRules] }
+        const filter = buildLifecycleFilter(prefix, tags)
+        const baseId = randomUUID()
+        const baseRule: Record<string, unknown> = {
+          ID: baseId,
+          Status: "Enabled",
+          Filter: filter,
+        }
 
-      if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      await putBucketLifecycleConfiguration(bucketName, payload)
+        const daysValue = Number(days)
+        let newRules: Record<string, unknown>[]
+
+        if (activeTab === "expire") {
+          if (versionType === "non-current") {
+            newRules = [buildNoncurrentVersionExpirationRule(baseId, daysValue, filter, expiredDeleteMark)]
+          } else {
+            newRules = buildCurrentVersionExpirationRules(baseId, daysValue, filter, expiredDeleteMark)
+          }
+        } else {
+          if (versionType === "non-current") {
+            baseRule.NoncurrentVersionTransitions = [{ NoncurrentDays: daysValue, StorageClass: storageType }]
+          } else {
+            baseRule.Transitions = [{ Days: daysValue, StorageClass: storageType }]
+          }
+          newRules = [baseRule]
+        }
+
+        const existingRules = currentConfig?.Rules ?? []
+        if (existingRules.length + newRules.length > MAX_LIFECYCLE_RULES) {
+          throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
+        }
+        const payload = { Rules: [...existingRules, ...newRules] }
+
+        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
+          throw new Error(t("Permission required"))
+        await putBucketLifecycleConfiguration(bucketName, payload)
+      }
       message.success(t("Create Success"))
       onSuccess?.()
       onOpenChange(false)
-      resetForm()
     } catch (error) {
-      const errorMessage = (error as Error).message || t("Failed to create rule")
+      const hourlyError = hourlyExpiration ? getHourlyLifecycleError(error) : "failed"
+      let errorMessage = (error as Error).message || t("Failed to create rule")
+      if (hourlyError === "conflict") {
+        errorMessage = t("Configuration changed. Refresh and try again.")
+        onSuccess?.()
+      } else if (hourlyError === "forbidden") {
+        errorMessage = t("Permission required")
+      } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {
+        errorMessage = t("Hourly lifecycle rules unavailable")
+      }
       setSaveError(errorMessage)
       message.error(errorMessage)
     } finally {
@@ -296,7 +351,6 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
   const handleCancel = () => {
     if (submitting) return
     onOpenChange(false)
-    resetForm()
   }
 
   return (
@@ -319,6 +373,7 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
 
         <form
           className="contents"
+          noValidate
           aria-busy={submitting}
           onSubmit={(event) => {
             event.preventDefault()
@@ -331,7 +386,7 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
                 {saveError}
               </div>
             ) : null}
-            {versioningError ? (
+            {standardAvailable && versioningError ? (
               <Alert variant="destructive">
                 <AlertTitle>{t("Unable to load versioning status.")}</AlertTitle>
                 <AlertDescription>{t("Refresh to try again.")}</AlertDescription>
@@ -368,12 +423,14 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
             >
               <TabsList className="justify-start overflow-x-auto overflow-y-hidden">
                 <TabsTrigger value="expire">{t("Expiration")}</TabsTrigger>
-                <TabsTrigger value="transition">{t("Transition")}</TabsTrigger>
+                <TabsTrigger value="transition" disabled={!standardAvailable}>
+                  {t("Transition")}
+                </TabsTrigger>
               </TabsList>
 
               <TabsContent value="expire" className="mt-0 space-y-6">
                 <div className="space-y-4">
-                  {hasVersionHistory && (
+                  {standardAvailable && hasVersionHistory && (
                     <Field>
                       <FieldLabel>{t("Object Version")}</FieldLabel>
                       <FieldContent>
@@ -406,18 +463,44 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
                           type="number"
                           inputMode="numeric"
                           min={1}
-                          aria-label={t("Days")}
+                          max={hourlyExpiration ? MAX_LIFECYCLE_HOURS : undefined}
+                          aria-label={t(hourlyExpiration ? "Hours" : "Days")}
                           aria-invalid={Boolean(fieldErrors.days)}
                           aria-describedby={fieldErrors.days ? "lifecycle-expire-days-error" : undefined}
-                          value={days}
+                          value={hourlyExpiration ? hours : days}
                           onChange={(e) => {
-                            setDays(Number(e.target.value))
+                            const value = Number(e.target.value)
+                            if (hourlyExpiration) setHours(value)
+                            else setDays(value)
                             setFieldErrors((current) => ({ ...current, days: undefined }))
                           }}
                           className="w-32"
-                          placeholder={t("Days")}
+                          placeholder={t(hourlyExpiration ? "Hours" : "Days")}
                         />
-                        <span className="text-sm text-muted-foreground">{t("Days After")}</span>
+                        {versionType === "current" && (hourlyConfig || hourlyExpiration) ? (
+                          <Select
+                            value={expirationUnit}
+                            onValueChange={(value) => {
+                              if (value !== "days" && value !== "hours") return
+                              setExpirationUnit(value)
+                              setFieldErrors((current) => ({ ...current, days: undefined, deleteMarker: undefined }))
+                            }}
+                          >
+                            <SelectTrigger className="min-w-24" aria-label={t("Expiration unit")}>
+                              <SelectValue>{t(hourlyExpiration ? "Hours" : "Days")}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="days" disabled={!standardAvailable}>
+                                {t("Days")}
+                              </SelectItem>
+                              <SelectItem value="hours" disabled={!hourlyConfig}>
+                                {t("Hours")}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <span className="text-sm text-muted-foreground">{t("Days After")}</span>
+                        )}
                       </div>
                     </FieldContent>
                     <FieldError id="lifecycle-expire-days-error">{fieldErrors.days}</FieldError>
@@ -507,7 +590,7 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
                   </div>
                 </details>
 
-                {hasVersionHistory && (
+                {hasVersionHistory && !hourlyExpiration && (
                   <details>
                     <summary className="cursor-pointer text-sm font-medium text-primary">
                       {t("Advanced Settings")}
@@ -556,14 +639,14 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
                   </Alert>
                 ) : null}
 
-                {activeTab === "expire" && versionType === "current" && expiredDeleteMark ? (
+                {!hourlyExpiration && activeTab === "expire" && versionType === "current" && expiredDeleteMark ? (
                   <p className="text-sm text-muted-foreground">{t("2 lifecycle rules will be created.")}</p>
                 ) : null}
               </TabsContent>
 
               <TabsContent value="transition" className="mt-0 space-y-6">
                 <div className="space-y-4">
-                  {hasVersionHistory && (
+                  {standardAvailable && hasVersionHistory && (
                     <Field>
                       <FieldLabel>{t("Object Version")}</FieldLabel>
                       <FieldContent>
@@ -759,8 +842,8 @@ export function LifecycleNewForm({ open, onOpenChange, bucketName, onSuccess }: 
               className="w-full sm:w-auto"
               disabled={
                 submitting ||
-                versioningLoading ||
-                Boolean(versioningError) ||
+                waitingForVersioning ||
+                !sourceAvailable ||
                 (activeTab === "transition" && (tiersLoading || Boolean(tiersError)))
               }
             >

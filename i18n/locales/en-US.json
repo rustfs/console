@@ -2530,5 +2530,8 @@
   "Tier statistics unavailable": "Tier statistics unavailable",
   "Failed to load tier usage statistics. Tier configurations remain available.": "Failed to load tier usage statistics. Tier configurations remain available.",
   "Tier inventory is not yet accounted in the usage snapshot.": "Tier inventory is not yet accounted in the usage snapshot.",
-  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting)."
+  "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).": "Last 24h transitions are partial ({reporting}/{expected} nodes reporting).",
+  "Expiration unit": "Expiration unit",
+  "Enter a whole number of hours from 1 to {max}.": "Enter a whole number of hours from 1 to {max}.",
+  "Hourly lifecycle rules unavailable": "Hourly lifecycle rules unavailable"
 }

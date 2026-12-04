@@ -89,12 +89,6 @@ import {
   resolveObjectListPageSize,
 } from "@/lib/object-list-pagination"
 import {
-  resolveBucketVersioningState,
-  shouldDeleteAllVersions,
-  shouldShowDeleteAllVersions,
-  type BucketVersioningState,
-} from "@/lib/object-delete"
-import {
   buildObjectZipDownloadPayload,
   normalizeObjectZipDownloadUrl,
   type CreateObjectZipDownloadResponse,
@@ -193,7 +187,7 @@ export function ObjectList({
   const [data, setData] = React.useState<ObjectRow[]>([])
   const [nextToken, setNextToken] = React.useState<string | undefined>()
   const [showScrollShortcuts, setShowScrollShortcuts] = React.useState(false)
-  const [bucketVersioningState, setBucketVersioningState] = React.useState<BucketVersioningState>("unknown")
+  const [versioningEnabledBucket, setVersioningEnabledBucket] = React.useState<string | null>(null)
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
   const [deleteDialogKeys, setDeleteDialogKeys] = React.useState<string[]>([])
   const actionScope = `${bucket}\0${path}`
@@ -202,6 +196,8 @@ export function ObjectList({
     actionScopeRef.current = actionScope
   }, [actionScope])
   const [deleteDialogScope, setDeleteDialogScope] = React.useState(actionScope)
+  const deleteDialogForVersionedBucket =
+    deleteDialogOpen && deleteDialogScope === actionScope && versioningEnabledBucket === bucket
   const deleteCheckRef = React.useRef(false)
   const [checkingDelete, setCheckingDelete] = React.useState(false)
   const [deleteAllVersions, setDeleteAllVersions] = React.useState(false)
@@ -264,7 +260,7 @@ export function ObjectList({
         { capability: "objects.delete" as const, context },
       ]
     }),
-    ...(deleteDialogOpen && bucketVersioningState === "enabled"
+    ...(deleteDialogForVersionedBucket
       ? deleteDialogKeys
           .filter((key) => rowsByKey.get(key)?.type !== "prefix")
           .flatMap<CapabilityCheck>((key) => [
@@ -460,18 +456,15 @@ export function ObjectList({
     let cancelled = false
 
     const loadBucketVersioningStatus = async () => {
-      setBucketVersioningState("unknown")
+      setVersioningEnabledBucket(null)
 
       try {
-        const resp = await getBucketVersioning(bucket)
-        if (!cancelled) {
-          setBucketVersioningState(resolveBucketVersioningState((resp as { Status?: string })?.Status))
+        const { Status } = await getBucketVersioning(bucket)
+        if (!cancelled && Status === "Enabled") {
+          setVersioningEnabledBucket(bucket)
         }
       } catch (error) {
         console.error("Failed to load bucket versioning status:", error)
-        if (!cancelled) {
-          setBucketVersioningState("unknown")
-        }
       }
     }
 
@@ -576,18 +569,13 @@ export function ObjectList({
 
   const openDeleteDialog = React.useCallback(
     (keys: string[], trigger: HTMLElement | null = null) => {
-      if (bucketVersioningState === "unknown") {
-        message.error(t("Failed to get data"))
-        return
-      }
-
       actionTriggerRef.current = trigger
       setDeleteDialogKeys(keys)
       setDeleteDialogScope(actionScope)
       setDeleteAllVersions(false)
       setDeleteDialogOpen(true)
     },
-    [actionScope, bucketVersioningState, message, t],
+    [actionScope],
   )
 
   const columns: ColumnDef<ObjectRow>[] = React.useMemo(
@@ -744,7 +732,6 @@ export function ObjectList({
                     className={OBJECT_ACTION_MENU_ITEM_CLASS}
                     variant="destructive"
                     onClick={() => openDeleteDialog([key], getRowActionTrigger(row.id))}
-                    disabled={bucketVersioningState === "unknown"}
                   >
                     <RiDeleteBin5Line className="size-4" aria-hidden />
                     {t("Delete")}
@@ -781,7 +768,6 @@ export function ObjectList({
       openRenameDialog,
       onPreview,
       prefix,
-      bucketVersioningState,
       openDeleteDialog,
       nextToken,
       setRowActionTrigger,
@@ -823,8 +809,7 @@ export function ObjectList({
         : canCapability("objects.download", { bucket, objectKey: key, authType: "REST-HEADER" }),
     )
   const canDeleteAllVersions =
-    deleteDialogOpen &&
-    bucketVersioningState === "enabled" &&
+    deleteDialogForVersionedBucket &&
     deleteDialogKeys.length > 0 &&
     deleteDialogKeys.every((key) =>
       rowsByKey.get(key)?.type === "prefix"
@@ -926,31 +911,23 @@ export function ObjectList({
   }
 
   const handleConfirmDelete = async () => {
-    if (deleteCheckRef.current) return
+    if (deleteCheckRef.current || deleteDialogScope !== actionScope || !deleteDialogKeys.length) return
     deleteCheckRef.current = true
     setCheckingDelete(true)
     try {
-      if (bucketVersioningState === "unknown") {
-        message.error(t("Failed to get data"))
-        return
-      }
-
-      if (deleteDialogScope !== actionScope) return
       const keys = [...deleteDialogKeys]
-      if (!keys.length) return
-      const allVersions = shouldDeleteAllVersions(bucketVersioningState, deleteAllVersions)
-      if (allVersions && !canDeleteAllVersions) {
+      if (deleteAllVersions && !canDeleteAllVersions) {
         message.error(t("Access Denied"))
         return
       }
       const checks = await Promise.all(
         keys.map((key) => {
           if (rowsByKey.get(key)?.type === "prefix") {
-            return allVersions
+            return deleteAllVersions
               ? checkCapability("objects.forceCleanup", { bucket, objectKey: key })
               : Promise.resolve(mayCapability("objects.bulkDelete", { bucket, prefix: key }))
           }
-          return allVersions
+          return deleteAllVersions
             ? checkCapability("objects.version.list", { bucket, prefix: key })
             : checkCapability("objects.delete", { bucket, objectKey: key })
         }),
@@ -962,7 +939,7 @@ export function ObjectList({
       if (actionScopeRef.current !== deleteDialogScope) return
       setDeleteDialogOpen(false)
 
-      if (allVersions) {
+      if (deleteAllVersions) {
         await handleDeleteAllVersions(keys)
       } else {
         await handleDelete(keys)
@@ -1167,7 +1144,6 @@ export function ObjectList({
                       variant="outline"
                       className="border-destructive text-destructive"
                       onClick={(event) => handleBatchDelete(event.currentTarget)}
-                      disabled={bucketVersioningState === "unknown"}
                     >
                       <RiDeleteBin5Line className="size-4" aria-hidden />
                       <span>{t("Delete Selected")}</span>
@@ -1278,7 +1254,7 @@ export function ObjectList({
                   <bdi>{deleteDialogKeys[0]}</bdi>
                 </span>
               ) : null}
-              {shouldShowDeleteAllVersions(bucketVersioningState) && canDeleteAllVersions && (
+              {canDeleteAllVersions && (
                 <label htmlFor="object-list-delete-all-versions" className="mt-4 flex items-center gap-2">
                   <Checkbox
                     id="object-list-delete-all-versions"
@@ -1301,7 +1277,7 @@ export function ObjectList({
                 event.preventDefault()
                 void handleConfirmDelete()
               }}
-              disabled={bucketVersioningState === "unknown" || checkingDelete || deleteDialogScope !== actionScope}
+              disabled={checkingDelete || deleteDialogScope !== actionScope}
             >
               {t("Delete")}
             </AlertDialogAction>

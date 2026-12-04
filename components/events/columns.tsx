@@ -31,8 +31,8 @@ export function getEventsColumns(
     {
       id: "arn",
       header: () => t("ARN"),
-      cell: ({ row }) => <span className="break-all font-mono text-xs">{row.original.arn}</span>,
-      meta: { maxWidth: "180px" },
+      cell: ({ row }) => <span className="whitespace-normal break-all font-mono text-xs">{row.original.arn}</span>,
+      meta: { minWidth: "10rem", maxWidth: "180px" },
     },
     {
       id: "events",

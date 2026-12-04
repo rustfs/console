@@ -91,6 +91,15 @@ test("bucket rule actions share the page header with bucket navigation", () => {
   }
 })
 
+test("bucket event subscription ARNs can wrap inside table cells", () => {
+  const source = fs.readFileSync("components/events/columns.tsx", "utf8")
+  const arn = source.match(/<span className="([^"]+)"\s*>\s*\{row\.original\.arn\}/)
+  assert.ok(arn, "Expected the ARN text in the subscription row")
+  const classes = arn[1].split(/\s+/)
+  assert.ok(classes.includes("whitespace-normal"), "The ARN must override the table cell's nowrap")
+  assert.ok(classes.includes("break-all"), "An ARN without spaces must be able to wrap")
+})
+
 test("shared page headers wrap actions into reachable rows on narrow screens", () => {
   const source = fs.readFileSync("components/page-header.tsx", "utf8")
 

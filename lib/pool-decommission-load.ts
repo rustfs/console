@@ -26,6 +26,6 @@ export async function loadPoolDecommissionData({
     overview,
     rebalanceResult,
     decommissionStatuses: decommissionResult.value,
-    maintenanceStatus: maintenanceResult.status === "fulfilled" ? maintenanceResult.value : null,
+    maintenanceResult,
   }
 }

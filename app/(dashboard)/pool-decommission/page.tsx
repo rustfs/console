@@ -202,6 +202,7 @@ export default function PoolDecommissionPage() {
   })
   const [statuses, setStatuses] = useState<Record<string, DecommissionInfo | null>>({})
   const [maintenanceStatus, setMaintenanceStatus] = useState<PoolMaintenanceStatus | null>(null)
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null)
   const [rebalanceState, setRebalanceState] = useState<RebalanceDisplayState>("idle")
   const pollRef = useRef<number | null>(null)
   const requestVersionRef = useRef(0)
@@ -209,6 +210,7 @@ export default function PoolDecommissionPage() {
   const mountedRef = useRef(true)
   const shouldPollRef = useRef(false)
   const interactionLockedRef = useRef(true)
+  const maintenanceConfirmedInactiveRef = useRef(false)
   const poolRowsRef = useRef<PoolRow[]>([])
 
   const clearPoll = () => {
@@ -230,7 +232,7 @@ export default function PoolDecommissionPage() {
           overview: nextOverview,
           rebalanceResult,
           decommissionStatuses,
-          maintenanceStatus: nextMaintenanceStatus,
+          maintenanceResult,
         } = await loadPoolDecommissionData({
           getPoolsOverview,
           getRebalanceStatus,
@@ -243,7 +245,18 @@ export default function PoolDecommissionPage() {
 
         setOverview(nextOverview)
         setStatuses(Object.fromEntries(statusEntries) as Record<string, DecommissionInfo | null>)
-        setMaintenanceStatus(nextMaintenanceStatus)
+        if (maintenanceResult.status === "fulfilled") {
+          setMaintenanceStatus(maintenanceResult.value)
+          setMaintenanceError(null)
+          maintenanceConfirmedInactiveRef.current = Boolean(maintenanceResult.value && !maintenanceResult.value.active)
+        } else {
+          setMaintenanceError(
+            maintenanceResult.reason instanceof Error
+              ? maintenanceResult.reason.message
+              : t("Failed to load maintenance status"),
+          )
+          maintenanceConfirmedInactiveRef.current = false
+        }
         if (rebalanceResult.status === "fulfilled") {
           setRebalanceState(deriveRebalanceDisplayState(rebalanceResult.value, nextOverview.supportState))
         } else {
@@ -261,6 +274,7 @@ export default function PoolDecommissionPage() {
         if (!mountedRef.current || requestId !== requestVersionRef.current) return false
         setError((loadError as Error).message || t("Load Failed"))
         setDataReady(false)
+        maintenanceConfirmedInactiveRef.current = false
         return false
       } finally {
         if (mountedRef.current && requestId === requestVersionRef.current) {
@@ -312,6 +326,7 @@ export default function PoolDecommissionPage() {
   const selectionLocked = isTaskLocked(activeTask)
   const activePoolCount = poolRows.filter((row) => isActivePool(row.pool)).length
   const maintenanceActive = Boolean(maintenanceStatus?.active)
+  const maintenanceConfirmedInactive = Boolean(maintenanceStatus && !maintenanceStatus.active && !maintenanceError)
   const activePoolGeometries = maintenanceStatus?.activePools ?? []
   const trackedProgress = trackedTask ? getProgressPercent(trackedTask.status, trackedTask.pool) : 0
   const interactionLocked =
@@ -325,6 +340,10 @@ export default function PoolDecommissionPage() {
   useEffect(() => {
     interactionLockedRef.current = interactionLocked
   }, [interactionLocked])
+
+  useEffect(() => {
+    maintenanceConfirmedInactiveRef.current = maintenanceConfirmedInactive
+  }, [maintenanceConfirmedInactive])
 
   useEffect(() => {
     clearPoll()
@@ -351,6 +370,7 @@ export default function PoolDecommissionPage() {
     const currentRow = currentRows.find((row) => row.pool.id === poolId)
     if (
       interactionLockedRef.current ||
+      !maintenanceConfirmedInactiveRef.current ||
       !currentRow ||
       !canStartDecommission(
         currentRow,
@@ -471,7 +491,9 @@ export default function PoolDecommissionPage() {
           size="sm"
           className={className}
           disabled={
-            !canStartDecommission(row, selectionLocked, activePoolCount) || interactionLocked || maintenanceActive
+            !canStartDecommission(row, selectionLocked, activePoolCount) ||
+            interactionLocked ||
+            !maintenanceConfirmedInactive
           }
           onClick={(event) => {
             event.stopPropagation()
@@ -699,6 +721,26 @@ export default function PoolDecommissionPage() {
           </Alert>
         ) : null}
 
+        {dataReady && maintenanceError ? (
+          <Alert variant="destructive">
+            <RiAlertLine className="size-4" aria-hidden />
+            <AlertTitle>{t("Maintenance Status Unavailable")}</AlertTitle>
+            <AlertDescription className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <span className="break-words">{maintenanceError}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadData(false)}
+                disabled={loading || refreshing || submitting}
+              >
+                <RiRefreshLine className="size-4" aria-hidden />
+                {t("Refresh")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {dataReady && isRebalanceBlockingDecommission(rebalanceState) ? (
           <Alert>
             <RiAlertLine className="size-4" aria-hidden />
@@ -740,7 +782,11 @@ export default function PoolDecommissionPage() {
                     ? t("Unsupported")
                     : selectionLocked
                       ? t("Running")
-                      : t("Ready")}
+                      : maintenanceActive
+                        ? t("Blocked")
+                        : maintenanceError
+                          ? t("Unknown")
+                          : t("Ready")}
               </Badge>
             </CardHeader>
             <CardContent className="space-y-5">

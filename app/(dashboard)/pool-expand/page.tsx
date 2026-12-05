@@ -89,7 +89,9 @@ export default function PoolExpandPage() {
           throw overviewResult.reason
         }
         setOverview(overviewResult.value)
-        setActivePoolGeometries(maintenanceResult.status === "fulfilled" ? maintenanceResult.value.activePools : [])
+        if (maintenanceResult.status === "fulfilled") {
+          setActivePoolGeometries(maintenanceResult.value.activePools)
+        }
         setDataReady(true)
       } catch (loadError) {
         if (!mountedRef.current || requestId !== requestVersionRef.current) return

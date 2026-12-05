@@ -102,10 +102,19 @@ const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
   "@/components/pools/overview": overviewUrl,
   "@/components/pools/maintenance-panel": panelUrl,
 })
+const rebalancePageUrl = moduleUrl("app/(dashboard)/rebalance/page.tsx", {
+  "@/hooks/use-pool-operations": hookUrl,
+  "@/components/pools/overview": overviewUrl,
+})
+const decommissionPageUrl = moduleUrl("app/(dashboard)/pool-decommission/page.tsx", {
+  "@/hooks/use-pool-operations": hookUrl,
+})
 
 const { PoolMaintenancePanel } = (await import(panelUrl)) as { PoolMaintenancePanel: typeof PanelComponent }
 const { PoolsOverviewCard } = (await import(overviewUrl)) as { PoolsOverviewCard: typeof OverviewComponent }
 const { default: PoolExpandPage } = (await import(expandPageUrl)) as { default: React.ComponentType }
+const { default: RebalancePage } = (await import(rebalancePageUrl)) as { default: React.ComponentType }
+const { default: PoolDecommissionPage } = (await import(decommissionPageUrl)) as { default: React.ComponentType }
 
 function baseStatus(overrides: Record<string, unknown> = {}) {
   return {
@@ -234,12 +243,16 @@ function readyPreflight(overrides: Record<string, unknown> = {}) {
 async function mountTest(
   t: TestContext,
   options: {
-    page?: boolean
+    page?: boolean | "expand" | "rebalance" | "decommission"
     props?: PanelProps
     statusResponse?: unknown
     statusCode?: number
     poolsListResponse?: unknown
     poolsListCode?: number
+    rebalanceStatusResponse?: unknown
+    rebalanceStatusCode?: number
+    decommissionStatusResponse?: unknown
+    decommissionStatusCode?: number
     enterResponse?: unknown
     enterCode?: number
     checkResponse?: unknown
@@ -272,6 +285,10 @@ async function mountTest(
       ],
     } as unknown)
   const poolsHttp = options.poolsListCode ?? 200
+  let rebalanceStatusPayload: unknown = options.rebalanceStatusResponse ?? { status: "idle" }
+  let rebalanceStatusHttp = options.rebalanceStatusCode ?? 200
+  let decommissionStatusPayload: unknown = options.decommissionStatusResponse ?? { pools: [] }
+  let decommissionStatusHttp = options.decommissionStatusCode ?? 200
   let checkPayload: unknown = options.checkResponse ?? readyPreflight().configCheck
   let checkHttp = options.checkCode ?? 200
   let preflightPayload: unknown = options.preflightResponse ?? readyPreflight()
@@ -337,6 +354,12 @@ async function mountTest(
         } else if (path.endsWith("/pools/list")) {
           data = poolsPayload
           code = poolsHttp
+        } else if (path.endsWith("/rebalance/status")) {
+          data = rebalanceStatusPayload
+          code = rebalanceStatusHttp
+        } else if (path.includes("/decommission/status")) {
+          data = decommissionStatusPayload
+          code = decommissionStatusHttp
         } else if (path.endsWith("/pools/maintenance/enter")) {
           data = enterPayload
           code = enterHttp
@@ -377,6 +400,9 @@ async function mountTest(
   }
   const dialogApi = {
     warning: (dlg: { title?: string; content?: string; onPositiveClick?: () => Promise<void> }) => {
+      lastWarningDialog = dlg
+    },
+    error: (dlg: { title?: string; content?: string; onPositiveClick?: () => Promise<void> }) => {
       lastWarningDialog = dlg
     },
   }
@@ -439,10 +465,16 @@ async function mountTest(
 
   const render = async (nextProps?: Partial<PanelProps>) => {
     if (nextProps) currentProps = { ...currentProps, ...nextProps }
+    const element =
+      options.page === "rebalance"
+        ? React.createElement(RebalancePage)
+        : options.page === "decommission"
+          ? React.createElement(PoolDecommissionPage)
+          : options.page
+            ? React.createElement(PoolExpandPage)
+            : React.createElement(PoolMaintenancePanel, currentProps)
     await React.act(async () => {
-      root.render(
-        options.page ? React.createElement(PoolExpandPage) : React.createElement(PoolMaintenancePanel, currentProps),
-      )
+      root.render(element)
     })
   }
 
@@ -503,9 +535,19 @@ async function mountTest(
       assert.ok(btn, `expected button "${label}"`)
       return btn.disabled
     },
+    buttonsByLabel: (label: string) =>
+      Array.from(container.querySelectorAll("button")).filter((b) => b.textContent?.trim() === label),
     setStatusResponse: (next: unknown, code = 200) => {
       statusPayload = next
       statusHttp = code
+    },
+    setRebalanceStatusResponse: (next: unknown, code = 200) => {
+      rebalanceStatusPayload = next
+      rebalanceStatusHttp = code
+    },
+    setDecommissionStatusResponse: (next: unknown, code = 200) => {
+      decommissionStatusPayload = next
+      decommissionStatusHttp = code
     },
     setCheckResponse: (next: unknown, code = 200) => {
       checkPayload = next
@@ -977,4 +1019,207 @@ test("usePoolOperations reloadPools posts to /pools/reload with suppress403Redir
     if (prevAct) Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevAct)
     else Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT")
   }
+})
+
+const multiPoolList = {
+  pools: [
+    { id: "0", cmdline: "https://node{1...4}:9000/data/rustfs{1...4}", total: 1024, used: 256, status: "active" },
+    { id: "1", cmdline: "https://node{5...8}:9000/data/rustfs{1...4}", total: 1024, used: 128, status: "active" },
+  ],
+}
+
+test("PoolExpandPage suppresses 403 redirect on maintenance status read and keeps pool overview visible", async (t) => {
+  const ui = await mountTest(t, {
+    page: "expand",
+    statusCode: 403,
+    poolsListResponse: multiPoolList,
+  })
+
+  const statusCalls = ui.calls.filter((c) => c.path.endsWith("/pools/maintenance/status"))
+  assert.ok(statusCalls.length >= 1)
+  assert.equal(
+    statusCalls.every((c) => c.suppress403Redirect === true),
+    true,
+  )
+  assert.equal(ui.forbiddenRedirects(), 0)
+  assert.equal(ui.container.textContent?.includes("Active Storage Pools"), true)
+  assert.equal(ui.container.textContent?.includes("https://node{1...4}:9000/data/rustfs{1...4}"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), true)
+})
+
+test("RebalancePage suppresses 403 redirect, keeps overview visible, fails closed when maintenance status fails, and recovers on refresh", async (t) => {
+  const ui = await mountTest(t, {
+    page: "rebalance",
+    statusCode: 403,
+    poolsListResponse: multiPoolList,
+  })
+
+  const statusCall = ui.calls.find((c) => c.path.endsWith("/pools/maintenance/status"))
+  assert.ok(statusCall)
+  assert.equal(statusCall.suppress403Redirect, true)
+  assert.equal(ui.forbiddenRedirects(), 0)
+  assert.equal(ui.container.textContent?.includes("https://node{1...4}:9000/data/rustfs{1...4}"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(ui.container.textContent?.includes("Forbidden by IAM"), true)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), true)
+
+  ui.setStatusResponse(baseStatus({ active: false }), 200)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), false)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), false)
+})
+
+test("RebalancePage preserves active maintenance blocker across failed refresh and fails closed if refresh fails after inactive", async (t) => {
+  const ui = await mountTest(t, {
+    page: "rebalance",
+    statusResponse: baseStatus({ active: true, mode: "expand", configLocked: true }),
+    poolsListResponse: multiPoolList,
+  })
+
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), true)
+  assert.equal(ui.container.textContent?.includes("1 x 16 (EC:12+4)"), true)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), true)
+
+  ui.setStatusResponse({ Code: "InternalError", Message: "maintenance service unavailable" }, 500)
+  await ui.clickButton("Sync")
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(ui.container.textContent?.includes("1 x 16 (EC:12+4)"), true)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), true)
+
+  ui.setStatusResponse(baseStatus({ active: false }), 200)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), false)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), false)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), false)
+
+  ui.setStatusResponse({ Code: "InternalError", Message: "transient poll error" }, 500)
+  await ui.clickButton("Sync")
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(ui.isButtonDisabled("Start Rebalance"), true)
+})
+
+test("PoolDecommissionPage suppresses 403 redirect, fails closed on unknown maintenance status, preserves active blocker across failed refresh, and recovers", async (t) => {
+  const ui = await mountTest(t, {
+    page: "decommission",
+    statusCode: 403,
+    poolsListResponse: multiPoolList,
+  })
+
+  const statusCall = ui.calls.find((c) => c.path.endsWith("/pools/maintenance/status"))
+  assert.ok(statusCall)
+  assert.equal(statusCall.suppress403Redirect, true)
+  assert.equal(ui.forbiddenRedirects(), 0)
+  assert.equal(ui.container.textContent?.includes("https://node{1...4}:9000/data/rustfs{1...4}"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  const initialStartButtons = ui.buttonsByLabel("Start Decommission")
+  assert.ok(initialStartButtons.length > 0)
+  assert.equal(
+    initialStartButtons.every((b) => b.disabled),
+    true,
+  )
+
+  ui.setStatusResponse(baseStatus({ active: true, mode: "expand", configLocked: true }), 200)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), false)
+  assert.equal(ui.container.textContent?.includes("1 x 16 (EC:12+4)"), true)
+  assert.equal(
+    ui.buttonsByLabel("Start Decommission").every((b) => b.disabled),
+    true,
+  )
+
+  ui.setStatusResponse({ Code: "InternalError", Message: "maintenance timeout" }, 500)
+  await ui.clickButton("Sync")
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(
+    ui.buttonsByLabel("Start Decommission").every((b) => b.disabled),
+    true,
+  )
+
+  ui.setStatusResponse(baseStatus({ active: false }), 200)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.container.textContent?.includes("Cluster maintenance mode is active"), false)
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), false)
+  assert.equal(
+    ui.buttonsByLabel("Start Decommission").some((b) => !b.disabled),
+    true,
+  )
+
+  ui.setStatusResponse({ Code: "InternalError", Message: "transient poll error" }, 500)
+  await ui.clickButton("Sync")
+  assert.equal(ui.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(
+    ui.buttonsByLabel("Start Decommission").every((b) => b.disabled),
+    true,
+  )
+})
+
+test("PoolDecommissionPage imperative handleStart aborts if maintenance becomes unavailable while confirmation dialog is open", async (t) => {
+  const ui = await mountTest(t, {
+    page: "decommission",
+    statusResponse: baseStatus({ active: false }),
+    poolsListResponse: multiPoolList,
+  })
+
+  await ui.clickButton("Start Decommission")
+  assert.ok(ui.lastDialog()?.onPositiveClick)
+
+  ui.setStatusResponse({ Code: "InternalError", Message: "maintenance read failed" }, 500)
+  await ui.clickButton("Sync")
+
+  await ui.confirmDialog()
+  assert.equal(
+    ui.calls.some((c) => c.path.includes("/pools/decommission")),
+    false,
+  )
+})
+
+test("in-progress Stop rebalance stays enabled while maintenance status is unavailable", async (t) => {
+  const rebalanceUi = await mountTest(t, {
+    page: "rebalance",
+    statusCode: 403,
+    poolsListResponse: multiPoolList,
+    rebalanceStatusResponse: {
+      id: "reb-1",
+      status: "running",
+      pools: [
+        { id: "0", status: "Running", progress: { bytes: 64, objects: 2, versions: 2, elapsed: 5, eta: 10 } },
+        { id: "1", status: "Running", progress: { bytes: 64, objects: 2, versions: 2, elapsed: 5, eta: 10 } },
+      ],
+    },
+  })
+  assert.equal(rebalanceUi.forbiddenRedirects(), 0)
+  assert.equal(rebalanceUi.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(rebalanceUi.isButtonDisabled("Stop rebalance"), false)
+})
+
+test("in-progress Cancel decommission stays enabled while maintenance status is unavailable", async (t) => {
+  const decommissionUi = await mountTest(t, {
+    page: "decommission",
+    statusCode: 403,
+    poolsListResponse: multiPoolList,
+    decommissionStatusResponse: {
+      pools: [
+        {
+          id: "0",
+          status: "running",
+          decommissionInfo: {
+            startTime: "2026-12-05T00:00:00Z",
+            totalSize: 1024,
+            currentSize: 512,
+            bytesDecommissioned: 512,
+          },
+        },
+      ],
+    },
+  })
+  assert.equal(decommissionUi.forbiddenRedirects(), 0)
+  assert.equal(decommissionUi.container.textContent?.includes("Maintenance Status Unavailable"), true)
+  assert.equal(
+    decommissionUi.buttonsByLabel("Cancel").some((b) => !b.disabled),
+    true,
+  )
 })

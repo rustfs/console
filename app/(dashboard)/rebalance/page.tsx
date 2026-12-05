@@ -77,6 +77,7 @@ export default function RebalancePage() {
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [maintenanceStatus, setMaintenanceStatus] = useState<PoolMaintenanceStatus | null>(null)
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null)
   const [overview, setOverview] = useState<PoolsOverview>(() => ({
     pools: [] as PoolSummary[],
     totalCapacity: 0,
@@ -93,6 +94,7 @@ export default function RebalancePage() {
   const mountedRef = useRef(true)
   const displayStateRef = useRef<RebalanceDisplayState>("idle")
   const interactionLockedRef = useRef(true)
+  const maintenanceConfirmedInactiveRef = useRef(false)
 
   const clearPoll = () => {
     if (pollRef.current) {
@@ -121,13 +123,25 @@ export default function RebalancePage() {
         setStatus(view.status)
         setDisplayState(view.displayState)
         displayStateRef.current = view.displayState
-        setMaintenanceStatus(maintenanceResult.status === "fulfilled" ? maintenanceResult.value : null)
+        if (maintenanceResult.status === "fulfilled") {
+          setMaintenanceStatus(maintenanceResult.value)
+          setMaintenanceError(null)
+          maintenanceConfirmedInactiveRef.current = !maintenanceResult.value.active
+        } else {
+          setMaintenanceError(
+            maintenanceResult.reason instanceof Error
+              ? maintenanceResult.reason.message
+              : t("Failed to load maintenance status"),
+          )
+          maintenanceConfirmedInactiveRef.current = false
+        }
         setDataReady(true)
         return true
       } catch (loadError) {
         if (!mountedRef.current || requestId !== requestVersionRef.current) return false
         setError((loadError as Error).message || t("Load Failed"))
         setDataReady(false)
+        maintenanceConfirmedInactiveRef.current = false
         return false
       } finally {
         if (mountedRef.current && requestId === requestVersionRef.current) {
@@ -174,6 +188,7 @@ export default function RebalancePage() {
 
   const interactionLocked = loading || refreshing || submitting || Boolean(error) || !dataReady
   const maintenanceActive = Boolean(maintenanceStatus?.active)
+  const maintenanceConfirmedInactive = Boolean(maintenanceStatus && !maintenanceStatus.active && !maintenanceError)
   const activePoolGeometries = maintenanceStatus?.activePools ?? []
   const decommissionBlockingRebalance = overview.pools.some(
     (pool) =>
@@ -182,7 +197,7 @@ export default function RebalancePage() {
   )
   const canStart =
     !interactionLocked &&
-    !maintenanceActive &&
+    maintenanceConfirmedInactive &&
     overview.supportState === "supported" &&
     overview.pools.filter((pool) => pool.status.trim().toLowerCase() === "active").length > 1 &&
     !decommissionBlockingRebalance &&
@@ -194,9 +209,13 @@ export default function RebalancePage() {
     interactionLockedRef.current = interactionLocked
   }, [interactionLocked])
 
+  useEffect(() => {
+    maintenanceConfirmedInactiveRef.current = maintenanceConfirmedInactive
+  }, [maintenanceConfirmedInactive])
+
   const handleStart = async () => {
     if (mutationRef.current) return
-    if (interactionLockedRef.current) return
+    if (interactionLockedRef.current || !maintenanceConfirmedInactiveRef.current) return
     mutationRef.current = true
     requestVersionRef.current += 1
     setSubmitting(true)
@@ -382,6 +401,26 @@ export default function RebalancePage() {
                 <AlertTitle>{t("Cluster maintenance mode is active")}</AlertTitle>
                 <AlertDescription>
                   {t("Complete or abort cluster maintenance mode before starting rebalance.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {dataReady && maintenanceError ? (
+              <Alert variant="destructive">
+                <RiAlertLine className="size-4" aria-hidden />
+                <AlertTitle>{t("Maintenance Status Unavailable")}</AlertTitle>
+                <AlertDescription className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <span className="break-words">{maintenanceError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void loadData(false)}
+                    disabled={loading || refreshing || submitting}
+                  >
+                    <RiRefreshLine className="size-4" aria-hidden />
+                    {t("Refresh")}
+                  </Button>
                 </AlertDescription>
               </Alert>
             ) : null}

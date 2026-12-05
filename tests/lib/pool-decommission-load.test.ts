@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import { loadPoolDecommissionData } from "../../lib/pool-decommission-load"
-import { normalizePoolsOverview } from "../../lib/pool-operations"
+import { normalizePoolMaintenanceStatus, normalizePoolsOverview } from "../../lib/pool-operations"
 
 const singlePoolOverview = normalizePoolsOverview({ pools: [{ id: 1, status: "active" }] })
 const multiPoolOverview = normalizePoolsOverview({
@@ -97,7 +97,7 @@ test("page source keeps unsupported data separate from locked load failures", ()
   assert.match(source, /overview\.supportState === "unsupported"[\s\S]*?t\("Unsupported"\)/)
 })
 
-test("maintenance status failure degrades gracefully without blocking decommission load", async () => {
+test("maintenance status failure preserves rejection without blocking decommission load", async () => {
   const result = await loadPoolDecommissionData({
     getPoolsOverview: async () => multiPoolOverview,
     getRebalanceStatus: async () => null,
@@ -108,5 +108,21 @@ test("maintenance status failure degrades gracefully without blocking decommissi
   })
 
   assert.equal(result.overview.poolCount, 2)
-  assert.equal(result.maintenanceStatus, null)
+  assert.equal(result.maintenanceResult.status, "rejected")
+  assert.match(String(result.maintenanceResult.reason), /maintenance endpoint unavailable/)
+})
+
+test("maintenance status success returns fulfilled maintenanceResult", async () => {
+  const maintenance = normalizePoolMaintenanceStatus({ active: true, mode: "expand" })
+  const result = await loadPoolDecommissionData({
+    getPoolsOverview: async () => multiPoolOverview,
+    getRebalanceStatus: async () => null,
+    getDecommissionStatuses: async () => [],
+    getMaintenanceStatus: async () => maintenance,
+  })
+
+  assert.equal(result.overview.poolCount, 2)
+  assert.equal(result.maintenanceResult.status, "fulfilled")
+  assert.equal(result.maintenanceResult.value?.active, true)
+  assert.equal(result.maintenanceResult.value?.mode, "expand")
 })

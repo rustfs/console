@@ -146,7 +146,7 @@ export function usePoolOperations() {
   )
 
   const getMaintenanceStatus = useCallback(async (): Promise<PoolMaintenanceStatus> => {
-    const response = await api.get("/pools/maintenance/status")
+    const response = await api.get("/pools/maintenance/status", { suppress403Redirect: true })
     return normalizePoolMaintenanceStatus(response)
   }, [api])
 

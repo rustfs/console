@@ -6,6 +6,7 @@ import { useAuth } from "@/contexts/auth-context"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
 import { addDeleteReplicationMiddleware } from "@/lib/bucket-replication-delete"
 import { configManager } from "@/lib/config"
+import { getStoredS3Endpoint } from "@/lib/config-helpers"
 import { addS3ErrorMiddleware } from "@/lib/s3-error-middleware"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import type { SiteConfig } from "@/types/config"
@@ -14,16 +15,22 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 interface S3ContextValue {
   client: S3Client | null
   isReady: boolean
+  usesDefaultEndpoint: boolean
 }
 
 const S3Context = createContext<S3ContextValue>({
   client: null,
   isReady: false,
+  usesDefaultEndpoint: false,
 })
 
 export function S3Provider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession } = useAuth()
-  const [s3Client, setS3Client] = useState<{ client: S3Client; credentials: SessionCredentials } | null>(null)
+  const [s3Client, setS3Client] = useState<{
+    client: S3Client
+    credentials: SessionCredentials
+    usesDefaultEndpoint: boolean
+  } | null>(null)
   const [isReady, setIsReady] = useState(false)
 
   useEffect(() => {
@@ -60,7 +67,11 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
 
       addS3ErrorMiddleware(client, () => expireSession(credentials))
 
-      setS3Client({ client, credentials })
+      const usesDefaultEndpoint =
+        siteConfig.s3.endpoint === siteConfig.serverHost &&
+        !process.env.NEXT_PUBLIC_S3_ENDPOINT &&
+        !getStoredS3Endpoint(siteConfig.serverHost)
+      setS3Client({ client, credentials, usesDefaultEndpoint })
       setIsReady(true)
     })
 
@@ -70,9 +81,15 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, credentials, expireSession])
 
   const currentClient =
-    isAuthenticated && s3Client && isSameSession(credentials, s3Client.credentials) ? s3Client.client : null
+    isAuthenticated && s3Client && isSameSession(credentials, s3Client.credentials) ? s3Client : null
   return (
-    <S3Context.Provider value={{ client: currentClient, isReady: isReady && (!isAuthenticated || !!currentClient) }}>
+    <S3Context.Provider
+      value={{
+        client: currentClient?.client ?? null,
+        isReady: isReady && (!isAuthenticated || !!currentClient),
+        usesDefaultEndpoint: currentClient?.usesDefaultEndpoint ?? false,
+      }}
+    >
       {children}
     </S3Context.Provider>
   )
@@ -92,6 +109,5 @@ export function useS3Optional() {
 }
 
 export function useS3Ready() {
-  const { client, isReady } = useContext(S3Context)
-  return { client, isReady }
+  return useContext(S3Context)
 }

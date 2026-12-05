@@ -1,10 +1,11 @@
 "use client"
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiSettings5Line, RiDeleteBin5Line } from "@remixicon/react"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
@@ -13,6 +14,7 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { BucketNewForm } from "@/components/buckets/new-form"
 import { BucketUsageOverview } from "@/components/buckets/usage-overview"
 import { Spinner } from "@/components/ui/spinner"
+import { useS3Ready } from "@/contexts/s3-context"
 import { useBucket } from "@/hooks/use-bucket"
 import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -55,16 +57,18 @@ function BrowserBucketsPage() {
     fetchUserPolicy,
   } = usePermissions()
   const { listBuckets, deleteBucket, getBucketPolicyStatus } = useBucket()
+  const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [data, setData] = useState<BucketRow[]>([])
-  const [loadError, setLoadError] = useState(false)
+  const [loadError, setLoadError] = useState<"request" | "endpoint" | null>(null)
   const [pending, setPending] = useState(true)
   const [policyLoading, setPolicyLoading] = useState(false)
   const fetchIdRef = useRef(0)
 
   const canCreateBucket = mayCapability("bucket.create")
+  const endpointNotFound = loadError === "endpoint"
 
   const loadPolicyStatus = useCallback(
     async (fetchId: number, bucketNames: string[]) => {
@@ -99,7 +103,7 @@ function BrowserBucketsPage() {
       const fetchId = fetchIdRef.current + 1
       fetchIdRef.current = fetchId
       setPending(true)
-      setLoadError(false)
+      setLoadError(null)
       try {
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
@@ -134,14 +138,15 @@ function BrowserBucketsPage() {
       } catch (error) {
         if (fetchId !== fetchIdRef.current) return
         console.error("Failed to fetch buckets:", error)
-        setLoadError(true)
+        const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
+        setLoadError(usesDefaultEndpoint && status === 404 ? "endpoint" : "request")
       } finally {
         if (fetchId === fetchIdRef.current) {
           setPending(false)
         }
       }
     },
-    [fetchUserPolicy, listBuckets, loadPolicyStatus],
+    [fetchUserPolicy, listBuckets, loadPolicyStatus, usesDefaultEndpoint],
   )
 
   useEffect(() => {
@@ -319,7 +324,11 @@ function BrowserBucketsPage() {
       <PageHeader
         actions={
           <>
-            {canCreateBucket ? (
+            {endpointNotFound ? (
+              <Link href="/config" className={buttonVariants({ variant: "outline" })}>
+                {t("Server Configuration")}
+              </Link>
+            ) : canCreateBucket ? (
               <Button onClick={() => setFormVisible(true)}>
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("Create Bucket")}</span>
@@ -339,7 +348,7 @@ function BrowserBucketsPage() {
         names={data.map((bucket) => bucket.Name)}
         usage={bucketUsage}
         initialUsage={initialUsage}
-        unavailable={pending || loadError}
+        unavailable={pending || loadError !== null}
         usageLoading={pending || usageLoading}
         usageAvailable={Array.isArray(userInfo?.buckets)}
       />
@@ -359,12 +368,15 @@ function BrowserBucketsPage() {
         isLoading={pending}
         caption={t("Buckets")}
         errorTitle={loadError ? t("Failed to load bucket list") : undefined}
+        errorDescription={
+          endpointNotFound ? t("Use the remote RustFS API endpoint, including protocol and port if needed.") : undefined
+        }
         onRetry={() => void fetchBuckets({ force: true })}
         emptyTitle={searchTerm ? t("No buckets match your search") : t("No Buckets")}
         emptyDescription={searchTerm ? "" : t("Create a bucket to start storing objects.")}
       />
 
-      <BucketNewForm show={formVisible} onShowChange={handleFormClosed} />
+      <BucketNewForm show={formVisible && !endpointNotFound} onShowChange={handleFormClosed} />
     </Page>
   )
 }

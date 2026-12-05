@@ -17,7 +17,7 @@ const mockExports: Record<string, string[]> = {
   "next/navigation": ["useRouter", "usePathname", "useSearchParams"],
   "react-i18next": ["useTranslation"],
   "@remixicon/react": ["RiAddLine", "RiRefreshLine", "RiArchiveLine", "RiSettings5Line", "RiDeleteBin5Line"],
-  "@/components/ui/button": ["Button"],
+  "@/components/ui/button": ["Button", "buttonVariants"],
   "@/components/ui/spinner": ["Spinner"],
   "@/components/search-input": ["SearchInput"],
   "@/components/page": ["Page"],
@@ -149,6 +149,8 @@ async function mountBrowser(
     search?: string
     effective?: (check: PermissionRequest) => PermissionResult | Promise<PermissionResult>
     deferOwners?: boolean
+    usesDefaultS3Endpoint?: boolean
+    listBucketsError?: Error
   } = {},
 ) {
   const browser = new Window()
@@ -192,9 +194,10 @@ async function mountBrowser(
   }
   const getIsLoggingOut = () => false
   const router = { replace: t.mock.fn(), push: t.mock.fn() }
-  const listBuckets = t.mock.fn<(options?: { force?: boolean }) => Promise<unknown>>(async () => ({
-    Buckets: [{ Name: options.bucketName ?? "test-bucket" }],
-  }))
+  const listBuckets = t.mock.fn<(options?: { force?: boolean }) => Promise<unknown>>(async () => {
+    if (options.listBucketsError) throw options.listBucketsError
+    return { Buckets: [{ Name: options.bucketName ?? "test-bucket" }] }
+  })
   const getBucketPolicyStatus = t.mock.fn(async () => {
     if (options.deniedPolicyStatus) throw new Error("AccessDenied")
     return { PolicyStatus: { IsPublic: false } }
@@ -208,7 +211,7 @@ async function mountBrowser(
     useAuth: () => ({ isAuthenticated: !!credentials, credentials, isAdmin, setIsAdmin, getIsLoggingOut }),
     useApiOptional: () => api,
     useApiReady: () => ({ isReady: apiReady }),
-    useS3Ready: () => ({ isReady: s3Ready }),
+    useS3Ready: () => ({ isReady: s3Ready, usesDefaultEndpoint: options.usesDefaultS3Endpoint ?? false }),
     useRouter: () => router,
     usePathname: () => pathname,
     useSearchParams: () => searchParams,
@@ -223,10 +226,11 @@ async function mountBrowser(
       createElement("button", { onClick }, children),
     PageHeader: ({ children, actions }: { children: ReactNode; actions: ReactNode }) =>
       createElement("header", null, children, actions),
-    DataTable: ({ table }: { table: UsageTable }) =>
+    DataTable: ({ table, errorDescription }: { table: UsageTable; errorDescription?: string }) =>
       createElement(
         "div",
         null,
+        errorDescription ? createElement("p", null, errorDescription) : null,
         createElement("output", null, JSON.stringify(table.data)),
         createElement(
           "table",
@@ -508,6 +512,31 @@ test("manual refresh and returning to Browser still force fresh buckets and acco
   )
   assert.deepEqual([mounted.mounts, mounted.unmounts, mounted.requests.length], [2, 1, 4])
 })
+
+for (const [usesDefaultS3Endpoint, status, showsConfiguration] of [
+  [true, 404, true],
+  [false, 404, false],
+  [true, 403, false],
+] as const) {
+  test(`Browser ${showsConfiguration ? "shows" : "omits"} S3 configuration after ${status} with ${usesDefaultS3Endpoint ? "the default" : "an explicit"} endpoint`, async (t) => {
+    t.mock.method(console, "error", () => {})
+    const listBucketsError = Object.assign(new Error(`ListBuckets returned ${status}`), {
+      $metadata: { httpStatusCode: status },
+    })
+    const mounted = await mountBrowser(t, { isAdmin: true, usesDefaultS3Endpoint, listBucketsError })
+    await mounted.resolve(0)
+
+    const configLink = mounted.container.querySelector('a[href="/config"]')
+    assert.equal(configLink?.textContent, showsConfiguration ? "Server Configuration" : undefined)
+    assert.equal(
+      mounted.container.textContent.includes(
+        "Use the remote RustFS API endpoint, including protocol and port if needed.",
+      ),
+      showsConfiguration,
+    )
+    assert.equal(mounted.container.textContent.includes("Create Bucket"), !showsConfiguration)
+  })
+}
 
 for (const surface of ["Browser", "BucketList"] as const) {
   for (const olderOutcome of ["success", "failure"] as const) {

@@ -2537,5 +2537,12 @@
   "Version Check": "Kiểm tra phiên bản",
   "Latest Version": "Phiên bản mới nhất",
   "latest": "mới nhất",
-  "update available": "có bản cập nhật mới"
+  "update available": "có bản cập nhật mới",
+  "Pool decommission completed": "Đã hoàn tất ngừng hoạt động pool",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "Các pool đã chuyển hết dữ liệu hiện có thể xóa khỏi cấu hình cụm trong khi vẫn giữ nguyên thứ tự các pool còn lại.",
+  "Cluster maintenance mode is active": "Chế độ bảo trì cụm đang hoạt động",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "Hoàn tất hoặc hủy chế độ bảo trì cụm trước khi bắt đầu ngừng hoạt động pool.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "Hoàn tất hoặc hủy chế độ bảo trì cụm trước khi bắt đầu cân bằng lại.",
+  "Pool decommission is in progress": "Quá trình ngừng hoạt động pool đang diễn ra",
+  "Wait for pool decommission to finish before starting rebalance.": "Đợi quá trình ngừng hoạt động pool hoàn tất trước khi bắt đầu cân bằng lại."
 }

@@ -2537,5 +2537,12 @@
   "Version Check": "Sürüm Kontrolü",
   "Latest Version": "En Son Sürüm",
   "latest": "güncel",
-  "update available": "güncelleme mevcut"
+  "update available": "güncelleme mevcut",
+  "Pool decommission completed": "Havuz devre dışı bırakma tamamlandı",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "Boşaltılan havuzlar artık kalan havuzların sırası korunarak küme yapılandırmasından kaldırılabilir.",
+  "Cluster maintenance mode is active": "Küme bakım modu etkin",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "Havuz devre dışı bırakmayı başlatmadan önce küme bakım modunu tamamlayın veya iptal edin.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "Yeniden dengelemeyi başlatmadan önce küme bakım modunu tamamlayın veya iptal edin.",
+  "Pool decommission is in progress": "Havuz devre dışı bırakma devam ediyor",
+  "Wait for pool decommission to finish before starting rebalance.": "Yeniden dengelemeyi başlatmadan önce havuz devre dışı bırakmanın tamamlanmasını bekleyin."
 }

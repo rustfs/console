@@ -2537,5 +2537,12 @@
   "Version Check": "التحقق من الإصدار",
   "Latest Version": "أحدث إصدار",
   "latest": "الأحدث",
-  "update available": "يتوفر تحديث"
+  "update available": "يتوفر تحديث",
+  "Pool decommission completed": "اكتمل إخراج المجمع من الخدمة",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "يمكن الآن إزالة المجمعات المفرغة من إعدادات العنقود مع الحفاظ على ترتيب المجمعات المتبقية.",
+  "Cluster maintenance mode is active": "وضع صيانة العنقود نشط",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "أكمل وضع صيانة العنقود أو ألغِه قبل بدء إخراج المجمع من الخدمة.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "أكمل وضع صيانة العنقود أو ألغِه قبل بدء إعادة التوازن.",
+  "Pool decommission is in progress": "إخراج المجمع من الخدمة قيد التنفيذ",
+  "Wait for pool decommission to finish before starting rebalance.": "انتظر حتى يكتمل إخراج المجمع من الخدمة قبل بدء إعادة التوازن."
 }

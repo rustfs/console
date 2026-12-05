@@ -2537,5 +2537,12 @@
   "Version Check": "バージョン確認",
   "Latest Version": "最新バージョン",
   "latest": "最新",
-  "update available": "アップデートが利用可能"
+  "update available": "アップデートが利用可能",
+  "Pool decommission completed": "プールの廃止が完了しました",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "データ移行が完了したプールは、残存プールの順序を保ったままクラスター構成から削除できます。",
+  "Cluster maintenance mode is active": "クラスターのメンテナンスモードが有効です",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "プールの廃止を開始する前に、クラスターのメンテナンスモードを完了または中止してください。",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "リバランスを開始する前に、クラスターのメンテナンスモードを完了または中止してください。",
+  "Pool decommission is in progress": "プールの廃止が進行中です",
+  "Wait for pool decommission to finish before starting rebalance.": "リバランスを開始する前に、プールの廃止が完了するまでお待ちください。"
 }

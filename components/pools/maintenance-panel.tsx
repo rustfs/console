@@ -31,6 +31,7 @@ import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import {
   deriveSuggestedDecommissionVolumes,
+  formatPoolStripeGeometry,
   formatVolumesSpec,
   type CheckSeverity,
   type PoolConfigCheckReport,
@@ -105,7 +106,7 @@ function formatDiffChangeLabel(change: DiffPoolChange, t: (key: string) => strin
 }
 
 function formatGeometryLabel(pool: PoolGeometrySummary) {
-  return `${pool.setCount} x ${pool.drivesPerSet} (EC:${pool.dataDrives}+${pool.parityDrives})`
+  return formatPoolStripeGeometry(pool)
 }
 
 export function PoolMaintenancePanel({
@@ -127,6 +128,7 @@ export function PoolMaintenancePanel({
   const [refreshing, setRefreshing] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<{ title: string; message: string } | null>(null)
   const [status, setStatus] = useState<PoolMaintenanceStatus | null>(null)
   const [reason, setReason] = useState("")
   const [volumesSpec, setVolumesSpec] = useState("")
@@ -322,6 +324,7 @@ export function PoolMaintenancePanel({
         requestVersionRef.current += 1
         setRefreshing(false)
         setBusyAction("enter")
+        setActionError(null)
         setReloadOutcome(null)
         try {
           if (!(await checkAction("admin:Decommission"))) {
@@ -339,7 +342,9 @@ export function PoolMaintenancePanel({
           message.success(t("Entered pool maintenance mode; active configuration is locked in memory"))
         } catch (err) {
           if (!mountedRef.current) return
-          message.error(err instanceof Error ? err.message : t("Failed to enter maintenance mode"))
+          const errorMessage = err instanceof Error ? err.message : t("Failed to enter maintenance mode")
+          setActionError({ title: t("Failed to enter maintenance mode"), message: errorMessage })
+          message.error(errorMessage)
         } finally {
           mutationRef.current = false
           if (mountedRef.current) setBusyAction(null)
@@ -363,6 +368,7 @@ export function PoolMaintenancePanel({
         requestVersionRef.current += 1
         setRefreshing(false)
         setBusyAction("abort")
+        setActionError(null)
         try {
           if (!(await checkAction("admin:Decommission"))) {
             throw new Error(t("Access Denied"))
@@ -372,7 +378,9 @@ export function PoolMaintenancePanel({
           await applyReloadOutcome(outcome)
         } catch (err) {
           if (!mountedRef.current) return
-          message.error(err instanceof Error ? err.message : t("Failed to abort maintenance mode"))
+          const errorMessage = err instanceof Error ? err.message : t("Failed to abort maintenance mode")
+          setActionError({ title: t("Failed to abort maintenance mode"), message: errorMessage })
+          message.error(errorMessage)
           await loadStatus(false)
         } finally {
           mutationRef.current = false
@@ -388,6 +396,7 @@ export function PoolMaintenancePanel({
     requestVersionRef.current += 1
     setRefreshing(false)
     setBusyAction("check")
+    setActionError(null)
     setConfigReport(null)
     setPreflightReport(null)
     setReloadOutcome(null)
@@ -407,9 +416,11 @@ export function PoolMaintenancePanel({
       await loadStatus(false)
     } catch (err) {
       if (!mountedRef.current) return
+      const errorMessage = err instanceof Error ? err.message : t("Configuration check failed")
       setConfigReport(null)
       setPreflightReport(null)
-      message.error(err instanceof Error ? err.message : t("Configuration check failed"))
+      setActionError({ title: t("Configuration Check Failed"), message: errorMessage })
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setBusyAction(null)
@@ -422,6 +433,7 @@ export function PoolMaintenancePanel({
     requestVersionRef.current += 1
     setRefreshing(false)
     setBusyAction("preflight")
+    setActionError(null)
     setConfigReport(null)
     setPreflightReport(null)
     setReloadOutcome(null)
@@ -441,9 +453,11 @@ export function PoolMaintenancePanel({
       await loadStatus(false)
     } catch (err) {
       if (!mountedRef.current) return
+      const errorMessage = err instanceof Error ? err.message : t("Preflight check failed")
       setConfigReport(null)
       setPreflightReport(null)
-      message.error(err instanceof Error ? err.message : t("Preflight check failed"))
+      setActionError({ title: t("Preflight Verification Blocked Hot-Reload"), message: errorMessage })
+      message.error(errorMessage)
     } finally {
       mutationRef.current = false
       if (mountedRef.current) setBusyAction(null)
@@ -472,6 +486,7 @@ export function PoolMaintenancePanel({
         requestVersionRef.current += 1
         setRefreshing(false)
         setBusyAction("reload")
+        setActionError(null)
         try {
           if (!(await checkAction("admin:Decommission"))) {
             throw new Error(t("Access Denied"))
@@ -484,7 +499,10 @@ export function PoolMaintenancePanel({
           await applyReloadOutcome(outcome)
         } catch (err) {
           if (!mountedRef.current) return
-          message.error(err instanceof Error ? err.message : t("Hot-reload failed; original topology remains active"))
+          const errorMessage =
+            err instanceof Error ? err.message : t("Hot-reload failed; original topology remains active")
+          setActionError({ title: t("Hot-reload failed; original topology remains active"), message: errorMessage })
+          message.error(errorMessage)
           await loadStatus(false)
         } finally {
           mutationRef.current = false
@@ -500,6 +518,7 @@ export function PoolMaintenancePanel({
     requestVersionRef.current += 1
     setRefreshing(false)
     setBusyAction("retry")
+    setActionError(null)
     try {
       if (!(await checkAction("admin:Decommission"))) {
         throw new Error(t("Access Denied"))
@@ -509,7 +528,9 @@ export function PoolMaintenancePanel({
       await applyReloadOutcome(outcome)
     } catch (err) {
       if (!mountedRef.current) return
-      message.error(err instanceof Error ? err.message : t("Failed to retry unacknowledged peers"))
+      const errorMessage = err instanceof Error ? err.message : t("Failed to retry unacknowledged peers")
+      setActionError({ title: t("Failed to retry unacknowledged peers"), message: errorMessage })
+      message.error(errorMessage)
       await loadStatus(false)
     } finally {
       mutationRef.current = false
@@ -521,6 +542,7 @@ export function PoolMaintenancePanel({
     if (!suggestedDecommissionSpec || controlsDisabled) return
     userEditedSpecRef.current = true
     setVolumesSpec(suggestedDecommissionSpec)
+    setActionError(null)
     setConfigReport(null)
     setPreflightReport(null)
     setReloadOutcome(null)
@@ -561,7 +583,15 @@ export function PoolMaintenancePanel({
                 )}
           </CardDescription>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadStatus(false)} disabled={isBusy}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setActionError(null)
+            void loadStatus(false)
+          }}
+          disabled={isBusy}
+        >
           <RiRefreshLine className={refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
           <span>{t("Refresh")}</span>
         </Button>
@@ -585,6 +615,14 @@ export function PoolMaintenancePanel({
             <RiAlertLine className="size-4" aria-hidden="true" />
             <AlertTitle>{t("Maintenance Status Unavailable")}</AlertTitle>
             <AlertDescription>{loadError}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {actionError ? (
+          <Alert variant="destructive">
+            <RiAlertLine className="size-4" aria-hidden="true" />
+            <AlertTitle>{actionError.title}</AlertTitle>
+            <AlertDescription className="break-words">{actionError.message}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -862,6 +900,7 @@ export function PoolMaintenancePanel({
                   onChange={(event) => {
                     userEditedSpecRef.current = true
                     setVolumesSpec(event.target.value)
+                    setActionError(null)
                     setConfigReport(null)
                     setPreflightReport(null)
                     setReloadOutcome(null)
@@ -918,7 +957,18 @@ export function PoolMaintenancePanel({
                       ? t("Ready to Exit Maintenance Mode & Hot-Reload")
                       : t("Preflight Verification Blocked Hot-Reload")}
                   </AlertTitle>
-                  <AlertDescription>{preflightReport.summary}</AlertDescription>
+                  <AlertDescription className="space-y-1.5">
+                    {preflightReport.summary ? <p>{preflightReport.summary}</p> : null}
+                    {!preflightReport.readyForHotReload && preflightReport.errors.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 ps-4 text-xs">
+                        {preflightReport.errors.map((err, idx) => (
+                          <li key={`preflight-err-${idx}`} className="break-words">
+                            {err}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </AlertDescription>
                 </Alert>
               ) : configReport ? (
                 <Alert variant={configReport.valid ? "default" : "destructive"}>
@@ -933,7 +983,18 @@ export function PoolMaintenancePanel({
                   <AlertTitle>
                     {configReport.valid ? t("Configuration Check Passed") : t("Configuration Check Failed")}
                   </AlertTitle>
-                  <AlertDescription>{configReport.summary}</AlertDescription>
+                  <AlertDescription className="space-y-1.5">
+                    {configReport.summary ? <p>{configReport.summary}</p> : null}
+                    {!configReport.valid && configReport.errors.length > 0 ? (
+                      <ul className="list-disc space-y-0.5 ps-4 text-xs">
+                        {configReport.errors.map((err, idx) => (
+                          <li key={`config-err-${idx}`} className="break-words">
+                            {err}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </AlertDescription>
                 </Alert>
               ) : null}
 

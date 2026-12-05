@@ -2537,5 +2537,12 @@
   "Version Check": "Controllo versione",
   "Latest Version": "Ultima versione",
   "latest": "aggiornata",
-  "update available": "aggiornamento disponibile"
+  "update available": "aggiornamento disponibile",
+  "Pool decommission completed": "Dismissione del pool completata",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "I pool svuotati possono ora essere rimossi dalla configurazione del cluster mantenendo l'ordine dei pool rimanenti.",
+  "Cluster maintenance mode is active": "La modalità di manutenzione del cluster è attiva",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "Completa o annulla la modalità di manutenzione del cluster prima di avviare la dismissione del pool.",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "Completa o annulla la modalità di manutenzione del cluster prima di avviare il ribilanciamento.",
+  "Pool decommission is in progress": "Dismissione del pool in corso",
+  "Wait for pool decommission to finish before starting rebalance.": "Attendi il completamento della dismissione del pool prima di avviare il ribilanciamento."
 }

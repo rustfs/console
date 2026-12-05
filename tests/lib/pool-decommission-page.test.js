@@ -57,3 +57,16 @@ test("locked mobile pool cards keep a default cursor without disabling task acti
   assert.doesNotMatch(card, /aria-disabled=/)
   assert.match(card, /tabIndex=\{selectionLocked \? undefined : 0\}/)
 })
+
+test("pool decommission page excludes hot-expansion maintenance panel and surfaces stripe geometry and conflict alerts", () => {
+  const source = fs.readFileSync("app/(dashboard)/pool-decommission/page.tsx", "utf8")
+
+  assert.doesNotMatch(source, /PoolMaintenancePanel/)
+  assert.doesNotMatch(source, /components\/pools\/maintenance-panel/)
+  assert.match(source, /Pool decommission completed/)
+  assert.match(source, /Erasure Stripe Geometry/)
+  assert.match(source, /formatPoolStripeGeometry\(/)
+  assert.match(source, /Cluster maintenance mode is active/)
+  assert.match(source, /const \[actionError, setActionError\] = useState<string \| null>\(null\)/)
+  assert.match(source, /\{actionError \? \(\s*<Alert variant="destructive">/)
+})

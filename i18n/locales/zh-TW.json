@@ -2537,5 +2537,12 @@
   "Version Check": "版本檢查",
   "Latest Version": "最新版本",
   "latest": "最新",
-  "update available": "升級至最新版本"
+  "update available": "升級至最新版本",
+  "Pool decommission completed": "儲存池退役已完成",
+  "Drained pools can now be removed from the cluster configuration while keeping surviving pools in order.": "已排空的儲存池現在可以從叢集設定中移除，請保持其餘活躍儲存池順序不變。",
+  "Cluster maintenance mode is active": "叢集維護模式正在進行中",
+  "Complete or abort cluster maintenance mode before starting pool decommission.": "請先完成或中止叢集維護模式，再啟動儲存池退役。",
+  "Complete or abort cluster maintenance mode before starting rebalance.": "請先完成或中止叢集維護模式，再啟動再平衡。",
+  "Pool decommission is in progress": "儲存池退役正在進行中",
+  "Wait for pool decommission to finish before starting rebalance.": "請等待儲存池退役完成後再啟動再平衡。"
 }

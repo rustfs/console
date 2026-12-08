@@ -426,7 +426,7 @@ export function ObjectPreviewModal({ show, bucketName, onShowChange, onDownload,
           <iframe src={previewUrl} className="min-h-0 w-full flex-1" frameBorder={0} title={t("Preview")} sandbox="" />
         )
       case "pdf":
-        return <PdfViewer url={previewUrl} />
+        return show ? <PdfViewer url={previewUrl} sizeBytes={objectSize} onDownload={onDownload} /> : null
       case "parquet":
         return <ParquetViewer url={previewUrl} sizeBytes={objectSize} />
       case "tiff":

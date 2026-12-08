@@ -81,6 +81,24 @@ test("object preview modal only uses the PDF viewer for application/pdf content"
   assert.doesNotMatch(source, /keyLower\.endsWith\("\.pdf"\)/)
 })
 
+test("GHSA-qfcc-546r-4946: PDF viewer frames only a verified Blob URL from a single fetch instead of the raw presigned URL", () => {
+  const previewSource = fs.readFileSync("components/object/preview-modal.tsx", "utf8")
+  const pdfSource = fs.readFileSync("components/object/pdf-viewer.tsx", "utf8")
+  const hookSource = fs.readFileSync("hooks/use-object-preview-pdf.ts", "utf8")
+
+  assert.match(
+    previewSource,
+    /case "pdf":\s+return show \? <PdfViewer url=\{previewUrl\} sizeBytes=\{objectSize\} onDownload=\{onDownload\} \/> : null/,
+  )
+  assert.match(pdfSource, /const \{ status, blobUrl \} = useObjectPreviewPdf\(\{ url, sizeBytes \}\)/)
+  assert.match(pdfSource, /status === "ready" && blobUrl \? \(\s*<iframe[\s\S]*?src=\{blobUrl\}/)
+  assert.doesNotMatch(pdfSource, /<iframe[^>]*src=\{url\}/)
+  assert.match(hookSource, /fetch\(url, \{ signal: controller\.signal, credentials: "omit" \}\)/)
+  assert.match(hookSource, /readObjectPreviewPdf\(response\)/)
+  assert.match(hookSource, /URL\.createObjectURL\(parsed\.blob\)/)
+  assert.match(hookSource, /URL\.revokeObjectURL\(objectUrl\)/)
+})
+
 test("object text preview aborts stale requests and rejects non-success responses", () => {
   const source = fs.readFileSync("hooks/use-object-preview-text.ts", "utf8")
 

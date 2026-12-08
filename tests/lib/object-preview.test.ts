@@ -3,8 +3,11 @@ import assert from "node:assert/strict"
 import {
   getObjectPreviewMode,
   createObjectPreviewInfo,
+  hasPdfSignature,
   isSafeTextPreview,
+  MAX_PDF_PREVIEW_BYTES,
   MAX_TEXT_PREVIEW_BYTES,
+  readObjectPreviewPdf,
   readObjectPreviewText,
 } from "../../lib/object-preview"
 
@@ -187,4 +190,102 @@ test("network stream failures remain errors rather than unsupported content", as
     },
   })
   await assert.rejects(readObjectPreviewText(new Response(body)), failure)
+})
+
+test("hasPdfSignature accepts %PDF- headers and rejects HTML or polyglot prefixes", () => {
+  const encode = (value: string) => new TextEncoder().encode(value)
+  assert.equal(hasPdfSignature(encode("%PDF-1.7\n%%EOF")), true)
+  assert.equal(hasPdfSignature(encode("\uFEFF\n  %PDF-1.4\n%%EOF")), true)
+  assert.equal(hasPdfSignature(encode("%PDF")), false)
+  assert.equal(hasPdfSignature(encode("<!DOCTYPE html><script>alert(1)</script>")), false)
+  assert.equal(hasPdfSignature(encode("<html><script>alert(1)</script></html>%PDF-1.4")), false)
+  assert.equal(hasPdfSignature(encode(" ".repeat(1024) + "%PDF-1.4")), false)
+})
+
+test("GHSA-qfcc-546r-4946: readObjectPreviewPdf returns an application/pdf Blob for verified PDF responses", async () => {
+  const pdf = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+  const response = new Response(pdf, { headers: { "Content-Type": "Application/PDF; charset=binary" } })
+  const result = await readObjectPreviewPdf(response)
+  assert.equal(result.status, "ready")
+  assert.equal(result.blob.type, "application/pdf")
+  assert.equal(await result.blob.text(), pdf)
+})
+
+test("GHSA-qfcc-546r-4946: readObjectPreviewPdf cancels and rejects non-PDF Content-Type responses even with %PDF- bytes", async () => {
+  for (const contentType of ["text/html", "image/svg+xml", "application/xhtml+xml", "application/octet-stream", ""]) {
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("%PDF-1.4\n<script>alert(1)</script>"))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const headers: Record<string, string> = contentType ? { "Content-Type": contentType } : {}
+    const result = await readObjectPreviewPdf(new Response(body, { headers }))
+    assert.deepEqual(result, { status: "invalid" })
+    assert.equal(cancelled, true)
+  }
+})
+
+test("GHSA-qfcc-546r-4946: readObjectPreviewPdf cancels large non-PDF streams served as application/pdf after scanning the header", async () => {
+  let cancelled = false
+  let pulls = 0
+  const chunk = new TextEncoder().encode("<html><script>alert(1)</script>" + "a".repeat(2048))
+  const body = new ReadableStream({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(chunk)
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const result = await readObjectPreviewPdf(new Response(body, { headers: { "Content-Type": "application/pdf" } }))
+  assert.deepEqual(result, { status: "invalid" })
+  assert.equal(cancelled, true)
+  assert.equal(pulls, 1)
+})
+
+test("readObjectPreviewPdf enforces Content-Length and streaming size bounds", async () => {
+  let headerCancelled = false
+  const headerBody = new ReadableStream({
+    cancel() {
+      headerCancelled = true
+    },
+  })
+  const headerResult = await readObjectPreviewPdf(
+    new Response(headerBody, {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(MAX_PDF_PREVIEW_BYTES + 1),
+      },
+    }),
+  )
+  assert.deepEqual(headerResult, { status: "too-large" })
+  assert.equal(headerCancelled, true)
+
+  let streamCancelled = false
+  const limit = 4096
+  const streamBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("%PDF-1.4\n"))
+      controller.enqueue(new Uint8Array(limit))
+    },
+    cancel() {
+      streamCancelled = true
+    },
+  })
+  const streamResult = await readObjectPreviewPdf(
+    new Response(streamBody, {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": "16",
+      },
+    }),
+    limit,
+  )
+  assert.deepEqual(streamResult, { status: "too-large" })
+  assert.equal(streamCancelled, true)
 })

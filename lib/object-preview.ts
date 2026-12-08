@@ -182,16 +182,10 @@ export async function readObjectPreviewPdf(
   }
   if (!size) return { status: "invalid" }
 
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  if (!headerVerified && !hasPdfSignature(bytes)) {
+  if (!headerVerified && !hasPdfSignature(copyLeadingBytes(chunks, size))) {
     return { status: "invalid" }
   }
-  return { status: "ready", blob: new Blob([bytes], { type: "application/pdf" }) }
+  return { status: "ready", blob: new Blob(chunks as BlobPart[], { type: "application/pdf" }) }
 }
 
 export function getObjectPreviewMode({

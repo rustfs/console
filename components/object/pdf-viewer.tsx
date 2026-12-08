@@ -15,13 +15,11 @@ interface PdfViewerProps {
 export function PdfViewer({ url, sizeBytes, onDownload }: PdfViewerProps) {
   const { t } = useTranslation()
   const { status, blobUrl } = useObjectPreviewPdf({ url, sizeBytes })
-  const [frameLoading, setFrameLoading] = React.useState(true)
-  const [frameError, setFrameError] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    setFrameLoading(true)
-    setFrameError(null)
-  }, [blobUrl])
+  const [frameState, setFrameState] = React.useState<{
+    blobUrl: string
+    loading: boolean
+    error: string | null
+  } | null>(null)
 
   if (!url) {
     return (
@@ -30,6 +28,11 @@ export function PdfViewer({ url, sizeBytes, onDownload }: PdfViewerProps) {
       </div>
     )
   }
+
+  const isReadyFrame = status === "ready" && Boolean(blobUrl)
+  const activeFrame = isReadyFrame && frameState?.blobUrl === blobUrl ? frameState : null
+  const frameLoading = isReadyFrame ? (activeFrame?.loading ?? true) : false
+  const frameError = isReadyFrame ? (activeFrame?.error ?? null) : null
 
   const errorMessage =
     status === "too-large"
@@ -66,12 +69,10 @@ export function PdfViewer({ url, sizeBytes, onDownload }: PdfViewerProps) {
           title={t("Preview")}
           className="h-full w-full border-0 bg-background"
           onLoad={() => {
-            setFrameLoading(false)
-            setFrameError(null)
+            setFrameState({ blobUrl, loading: false, error: null })
           }}
-          onError={() => {
-            setFrameLoading(false)
-            setFrameError(t("Preview unavailable"))
+          onErrorCapture={() => {
+            setFrameState({ blobUrl, loading: false, error: t("Preview unavailable") })
           }}
         >
           <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">

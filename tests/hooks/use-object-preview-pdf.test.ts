@@ -150,7 +150,7 @@ test("oversized PDF metadata short-circuits to too-large without fetching", asyn
   assert.equal(fetcher.mock.callCount(), 0)
 })
 
-test("switching preview URLs revokes the previous Blob URL and ignores stale responses", async (t) => {
+test("switching preview URLs revokes the previous Blob URL", async (t) => {
   const first = Promise.withResolvers<Response>()
   const second = Promise.withResolvers<Response>()
   const preview = await mountPdfPreview(
@@ -164,15 +164,87 @@ test("switching preview URLs revokes the previous Blob URL and ignores stale res
   const firstBlobUrl = preview.result().blobUrl
   assert.match(firstBlobUrl, /^blob:/)
 
-  const staleFirst = Promise.withResolvers<Response>()
   await preview.render({ url: "https://s3.example/bucket/second.pdf" })
   assert.deepEqual(preview.revokedUrls, [firstBlobUrl])
   assert.deepEqual(preview.result(), { status: "loading", blobUrl: "" })
 
   await act(async () => second.resolve(pdfResponse(VALID_PDF)))
-  await act(async () => staleFirst.resolve(pdfResponse(VALID_PDF)))
   assert.equal(preview.result().status, "ready")
   assert.notEqual(preview.result().blobUrl, firstBlobUrl)
+})
+
+test("switching preview URLs while in-flight ignores out-of-order stale responses without leaking a Blob URL", async (t) => {
+  const first = Promise.withResolvers<Response>()
+  const second = Promise.withResolvers<Response>()
+  const firstPdf = "%PDF-1.4\n%first\n%%EOF\n"
+  const secondPdf = "%PDF-1.4\n%second\n%%EOF\n"
+  const preview = await mountPdfPreview(
+    t,
+    (url) => (String(url).includes("first.pdf") ? first.promise : second.promise),
+    { url: "https://s3.example/bucket/first.pdf" },
+  )
+
+  assert.equal(preview.result().status, "loading")
+
+  // Switch while first.pdf is still pending.
+  await preview.render({ url: "https://s3.example/bucket/second.pdf" })
+  assert.deepEqual(preview.result(), { status: "loading", blobUrl: "" })
+  assert.equal(preview.createdBlobs.size, 0)
+
+  await act(async () => second.resolve(pdfResponse(secondPdf)))
+  assert.equal(preview.result().status, "ready")
+  const secondBlobUrl = preview.result().blobUrl
+  assert.match(secondBlobUrl, /^blob:/)
+  assert.equal(preview.createdBlobs.size, 1)
+  assert.equal(await preview.createdBlobs.get(secondBlobUrl)?.text(), secondPdf)
+
+  // Resolve the stale first.pdf response out of order after second.pdf is active.
+  await act(async () => first.resolve(pdfResponse(firstPdf)))
+  assert.deepEqual(preview.result(), { status: "ready", blobUrl: secondBlobUrl })
+  assert.equal(preview.createdBlobs.size, 1)
+  assert.deepEqual(preview.revokedUrls, [])
+  assert.equal(await preview.createdBlobs.get(secondBlobUrl)?.text(), secondPdf)
+})
+
+test("aborting or unmounting mid-stream stops reading chunks cleanly without creating a Blob URL", async (t) => {
+  const secondPullStarted = Promise.withResolvers<void>()
+  const pendingChunk = Promise.withResolvers<Uint8Array | null>()
+  let streamAborted = false
+  let signal: AbortSignal | null | undefined
+
+  const preview = await mountPdfPreview(t, async (_url, init) => {
+    signal = init?.signal
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("%PDF-1.4\n"))
+        signal?.addEventListener(
+          "abort",
+          () => {
+            streamAborted = true
+            controller.error(new DOMException("The operation was aborted.", "AbortError"))
+            pendingChunk.resolve(null)
+          },
+          { once: true },
+        )
+      },
+      async pull(controller) {
+        secondPullStarted.resolve()
+        const chunk = await pendingChunk.promise
+        if (chunk) controller.enqueue(chunk)
+      },
+    })
+    return new Response(body, { status: 200, headers: { "Content-Type": "application/pdf" } })
+  })
+
+  await secondPullStarted.promise
+  assert.equal(preview.result().status, "loading")
+  assert.equal(preview.createdBlobs.size, 0)
+
+  await preview.unmount()
+  assert.equal(signal?.aborted, true)
+  assert.equal(streamAborted, true)
+  assert.equal(preview.createdBlobs.size, 0)
+  assert.deepEqual(preview.revokedUrls, [])
 })
 
 test("closing the preview aborts an in-flight PDF fetch and never leaks a late Blob URL", async (t) => {

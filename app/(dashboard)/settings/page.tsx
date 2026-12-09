@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
+import { StorageUnitsSetting } from "@/components/settings/storage-units-setting"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useStorageUnitSystem } from "@/contexts/storage-unit-context"
 import { useVersionCheck } from "@/hooks/use-version-check"
 import { configManager } from "@/lib/config"
 import {
@@ -44,6 +46,7 @@ export default function SettingsPage() {
   const message = useMessage()
   const { getModuleSwitches, saveModuleSwitches } = useModuleSwitches()
   const { getVersionCheck } = useVersionCheck()
+  const { refresh: refreshStorageUnits } = useStorageUnitSystem()
   const { isAdmin, hasPermission } = usePermissions()
   const canUpdateModuleSwitches = isAdmin || hasPermission(["admin:ConfigUpdate", CONSOLE_SCOPES.CONSOLE_ADMIN], false)
 
@@ -91,7 +94,7 @@ export default function SettingsPage() {
     setLoading(true)
     setLoadError(null)
     try {
-      applySnapshot(await getModuleSwitches())
+      applySnapshot(await getModuleSwitches({ suppress403Redirect: true }))
     } catch (error) {
       const description = (error as Error).message || t("Failed to load module switches")
       setLoadError(description)
@@ -102,8 +105,8 @@ export default function SettingsPage() {
   }, [applySnapshot, getModuleSwitches, message, t])
 
   const handleSync = useCallback(async () => {
-    await Promise.all([loadSwitches(), loadVersionInfo()])
-  }, [loadSwitches, loadVersionInfo])
+    await Promise.all([loadSwitches(), loadVersionInfo(), refreshStorageUnits()])
+  }, [loadSwitches, loadVersionInfo, refreshStorageUnits])
 
   useEffect(() => {
     void handleSync()
@@ -266,6 +269,7 @@ export default function SettingsPage() {
               </Field>
             )
           })}
+          <StorageUnitsSetting />
           <section
             aria-labelledby="version-check-heading"
             className="grid grid-cols-1 items-center gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto]"

@@ -486,7 +486,7 @@ const uploadMocks = {
   useTaskPanelOpen: () => ({ setTaskPanelOpen: () => {} }),
   useMessage: () => ({ error: () => {}, warning: () => {} }),
   formatInteger: String,
-  formatBytes: (size: number) => `${size} B`,
+  useFormatBytes: () => (size: number) => `${size} B`,
   normalizeUploadPrefix: (prefix: string) => prefix.replace(/^\/+|\/+$/g, ""),
   useVirtualizer: ({ count }: { count: number }) => ({
     getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, size: 56, start: index * 56 })),

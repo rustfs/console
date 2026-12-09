@@ -13,6 +13,9 @@ const imports: Record<string, string> = {
     export default props => React.createElement("a", props);`),
   "react-i18next": moduleUrl('export const useTranslation = () => ({t: key => key, i18n: {language: "en-US"}});'),
   "@/lib/account-bucket-usage": new URL("../../lib/account-bucket-usage.js", import.meta.url).href,
+  "@/contexts/storage-unit-context":
+    moduleUrl(`import { createByteFormatter } from "${new URL("../../lib/storage-units.ts", import.meta.url).href}";
+    export const useFormatBytes = () => createByteFormatter(undefined, "en-US");`),
   "@/lib/functions": new URL("../../lib/functions.ts", import.meta.url).href,
 }
 const source = ts
@@ -96,7 +99,7 @@ test("buckets beyond the first four have an explicit combined legend", async () 
     (document) => {
       const rows = [...document.querySelectorAll("li")]
       assert.equal(rows.length, 5)
-      assert.equal(rows[4].textContent, "Other buckets15.0 B15%")
+      assert.equal(rows[4].textContent, "Other buckets15 B15%")
       assert.equal(rows[4].querySelector("a"), null)
       assert.equal(document.querySelectorAll("div[aria-hidden] > span").length, 5)
     },
@@ -112,7 +115,7 @@ test("tiny nonzero buckets are not rounded to zero or hidden behind a 100 percen
     (document) => {
       assert.deepEqual(
         [...document.querySelectorAll("li")].map((row) => row.textContent),
-        ["datasets4.8 MiB>99.9%", "tiny46.0 B<0.1%"],
+        ["datasets4.8 MiB>99.9%", "tiny46 B<0.1%"],
       )
     },
   )
@@ -140,7 +143,7 @@ test("distribution excludes buckets outside the visible account scope", async ()
       ["hidden", 80],
     ],
     (document) => {
-      assert.equal(document.querySelector("li")?.textContent, "visible20.0 B100%")
+      assert.equal(document.querySelector("li")?.textContent, "visible20 B100%")
       assert.equal(document.body.textContent.includes("hidden"), false)
     },
     { names: ["visible"] },

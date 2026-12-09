@@ -5,6 +5,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 
 type Context = { bucket?: string; objectKey?: string; keyId?: string }
 type Check = { action: string; context?: Context }
@@ -30,6 +31,7 @@ function moduleUrl(path: string) {
         specifier.startsWith("@/components/") ||
         specifier.startsWith("@/hooks/") ||
         specifier === "react-i18next" ||
+        specifier === "@/contexts/storage-unit-context" ||
         specifier === "@/lib/feedback/message" ||
         (specifier.startsWith(".") && specifier !== "./permission-context")
       ) {
@@ -203,6 +205,7 @@ async function mount(
       if (name === "usePermissions") return permissions
       if (name === "useActionChecks") return
       if (name === "useMessage") return feedback
+      if (name === "useFormatBytes") return createByteFormatter(undefined, "en-US")
       if (name === "useTranslation") return { t: translate }
       if (
         ["useGroups", "useTiers", "useTableCatalog", "useUsers", "usePolicies", "useSSE", "useImportExport"].includes(

@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -18,7 +19,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { usePermissions } from "@/hooks/use-permissions"
 import { usePoolOperations } from "@/hooks/use-pool-operations"
-import { niceBytes } from "@/lib/functions"
 import {
   findPoolGeometry,
   formatPoolStripeGeometry,
@@ -26,10 +26,6 @@ import {
   type PoolSummary,
   type PoolsOverview,
 } from "@/lib/pool-operations"
-
-function formatBytesValue(value?: number | null) {
-  return typeof value === "number" ? niceBytes(String(value)) : "--"
-}
 
 function formatPoolLifecycleStatus(status: string, t: (key: string) => string) {
   switch (status.trim().toLowerCase()) {
@@ -48,6 +44,7 @@ function formatPoolLifecycleStatus(status: string, t: (key: string) => string) {
 
 export default function PoolExpandPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const { canAccessPath } = usePermissions()
   const { getPoolsOverview, getMaintenanceStatus } = usePoolOperations()
 
@@ -188,10 +185,10 @@ export default function PoolExpandPage() {
                             </div>
                             <div className="flex items-center justify-between text-xs text-muted-foreground">
                               <span>
-                                {t("Total Capacity")}: {formatBytesValue(pool.total)}
+                                {t("Total Capacity")}: {formatBytes(pool.total)}
                               </span>
                               <span>
-                                {t("Available")}: {formatBytesValue(pool.available)}
+                                {t("Available")}: {formatBytes(pool.available)}
                               </span>
                             </div>
                             <Progress value={pool.usagePercent} aria-label={`${pool.name} ${t("Usage")}`} />
@@ -235,9 +232,9 @@ export default function PoolExpandPage() {
                                   {formatPoolStripeGeometry(geometry)}
                                 </TableCell>
                                 <TableCell>
-                                  <p className="tabular-nums">{formatBytesValue(pool.total)}</p>
+                                  <p className="tabular-nums">{formatBytes(pool.total)}</p>
                                   <p className="text-xs text-muted-foreground">
-                                    {t("Available")}: {formatBytesValue(pool.available)}
+                                    {t("Available")}: {formatBytes(pool.available)}
                                   </p>
                                 </TableCell>
                                 <TableCell>

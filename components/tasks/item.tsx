@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiCloseCircleLine, RiDeleteBinLine } from "@remixicon/react"
@@ -22,6 +23,7 @@ const statusMap: Record<string, string> = {
 
 export function TaskItem({ task }: TaskItemProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const taskManager = useTaskManager()
 
   const statusKey = statusMap[task.status] ?? "in progress"
@@ -58,7 +60,7 @@ export function TaskItem({ task }: TaskItemProps) {
       </div>
       <Progress value={task.progress} className="h-[2px]" />
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <div>{task.subInfo}</div>
+        <div>{task.kind === "upload" ? formatBytes(task.file.size) : task.subInfo}</div>
         <div>{statusText}</div>
       </div>
       {task.status === "failed" && task.error ? (

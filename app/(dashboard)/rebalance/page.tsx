@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -26,7 +27,7 @@ import {
 } from "@/lib/pool-operations"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatInteger, niceBytes } from "@/lib/functions"
+import { formatInteger } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 
 const POLL_MS = 5000
@@ -43,10 +44,6 @@ function formatDuration(seconds?: number) {
 
 function shouldPoll(state: RebalanceDisplayState) {
   return ["starting", "running", "stopping"].includes(state)
-}
-
-function formatBytesValue(value?: number) {
-  return value === undefined ? "--" : niceBytes(String(value))
 }
 
 function formatNumberValue(value?: number) {
@@ -67,6 +64,7 @@ function formatCleanupWarnings(pool: PoolSummary) {
 
 export default function RebalancePage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const dialog = useDialog()
   const message = useMessage()
   const { getRebalanceViewModel, getMaintenanceStatus, startRebalance, stopRebalance } = usePoolOperations()
@@ -475,7 +473,7 @@ export default function RebalancePage() {
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Bytes Moved")}</p>
-                        <p className="text-sm font-medium">{formatBytesValue(status?.totals?.bytes)}</p>
+                        <p className="text-sm font-medium">{formatBytes(status?.totals?.bytes)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Elapsed")}</p>
@@ -516,11 +514,11 @@ export default function RebalancePage() {
                             <div className="grid grid-cols-2 gap-3 text-sm">
                               <div>
                                 <p className="text-xs text-muted-foreground">{t("Used Capacity")}</p>
-                                <p className="tabular-nums">{formatBytesValue(pool.used)}</p>
+                                <p className="tabular-nums">{formatBytes(pool.used)}</p>
                               </div>
                               <div>
                                 <p className="text-xs text-muted-foreground">{t("Bytes Moved")}</p>
-                                <p className="tabular-nums">{formatBytesValue(pool.progress.bytes)}</p>
+                                <p className="tabular-nums">{formatBytes(pool.progress.bytes)}</p>
                               </div>
                               <div>
                                 <p className="text-xs text-muted-foreground">{t("Objects")}</p>
@@ -583,8 +581,8 @@ export default function RebalancePage() {
                                   <TableCell className="tabular-nums text-xs">
                                     {formatPoolStripeGeometry(geometry)}
                                   </TableCell>
-                                  <TableCell>{formatBytesValue(pool.used)}</TableCell>
-                                  <TableCell>{formatBytesValue(pool.progress.bytes)}</TableCell>
+                                  <TableCell>{formatBytes(pool.used)}</TableCell>
+                                  <TableCell>{formatBytes(pool.progress.bytes)}</TableCell>
                                   <TableCell>
                                     {formatNumberValue(pool.progress.objects)} /{" "}
                                     {formatNumberValue(pool.progress.versions)}

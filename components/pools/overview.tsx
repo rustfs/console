@@ -1,9 +1,9 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useMemo, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
-import { niceBytes } from "@/lib/functions"
 import type { PoolsOverview } from "@/lib/pool-operations"
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -27,6 +27,7 @@ export function PoolsOverviewCard({
   allowSinglePool?: boolean
 }) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const usedPercent = useMemo(() => {
     if (!overview.totalCapacity) return 0
     return Math.round((overview.totalUsedCapacity / overview.totalCapacity) * 100)
@@ -45,8 +46,8 @@ export function PoolsOverviewCard({
       {actions ? <div className="flex flex-wrap items-start gap-2">{actions}</div> : null}
       <div className="grid grid-cols-2 items-end gap-x-10 gap-y-6 sm:grid-cols-4 lg:col-span-2">
         <Stat label={t("Pool Count")} value={String(overview.poolCount)} />
-        <Stat label={t("Total Capacity")} value={niceBytes(String(overview.totalCapacity))} />
-        <Stat label={t("Used Capacity")} value={niceBytes(String(overview.totalUsedCapacity))} />
+        <Stat label={t("Total Capacity")} value={formatBytes(overview.totalCapacity)} />
+        <Stat label={t("Used Capacity")} value={formatBytes(overview.totalUsedCapacity)} />
         <Stat label={t("Usage")} value={`${usedPercent}%`} />
       </div>
     </section>

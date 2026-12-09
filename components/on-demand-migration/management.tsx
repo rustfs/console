@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import {
@@ -26,7 +27,7 @@ import { useOnDemandMigration } from "@/hooks/use-on-demand-migration"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatBytes, formatDateTime, formatInteger } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import {
   getOnDemandMigrationErrorKind,
   isOnDemandMigrationBackfillActive,
@@ -69,6 +70,7 @@ function Metric({
 
 export function OnDemandMigrationManagement({ bucketName, renderHeader }: ManagementProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, hasFetchedPolicy, hasResolvedAdmin, isAdmin, isLoading: permissionsLoading } = usePermissions()

@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
@@ -13,7 +14,7 @@ import {
   localScannerView,
   scannerAttemptLabels,
 } from "@/lib/performance-data"
-import { formatDateTimeWithOffset, formatDuration, niceBytes } from "@/lib/functions"
+import { formatDateTimeWithOffset, formatDuration } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 import {
   RiArchiveDrawerFill,
@@ -35,6 +36,7 @@ import { PerformanceUsageCard } from "../_components/performance-usage-card"
 
 export default function PerformancePage() {
   const { t, i18n } = useTranslation()
+  const formatBytes = useFormatBytes()
   const { canAccessPath } = usePermissions()
   const {
     systemInfo,
@@ -90,7 +92,7 @@ export default function PerformancePage() {
         { label: t("Measured objects"), display: count(inventory.measuredObjects), icon: RiStackLine, caption: null },
         {
           label: t("Measured size"),
-          display: inventory.measuredBytes === undefined ? t("Unknown") : niceBytes(String(inventory.measuredBytes)),
+          display: formatBytes(inventory.measuredBytes, t("Unknown")),
           icon: RiStackLine,
           caption: null,
         },

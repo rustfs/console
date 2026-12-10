@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Attendez la fin de la mise hors service du pool avant de démarrer le rééquilibrage.",
   "Storage unit configuration is unavailable.": "Le réglage des unités de stockage est indisponible.",
   "Storage units saved": "Unités de stockage enregistrées",
-  "Failed to save storage units": "Impossible d’enregistrer les unités de stockage",
-  "Save storage units": "Enregistrer les unités de stockage"
+  "Failed to save storage units": "Impossible d’enregistrer les unités de stockage"
 }

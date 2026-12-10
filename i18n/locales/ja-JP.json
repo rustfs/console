@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "リバランスを開始する前に、プールの廃止が完了するまでお待ちください。",
   "Storage unit configuration is unavailable.": "ストレージ単位の設定を利用できません。",
   "Storage units saved": "ストレージ単位を保存しました",
-  "Failed to save storage units": "ストレージ単位を保存できませんでした",
-  "Save storage units": "ストレージ単位を保存"
+  "Failed to save storage units": "ストレージ単位を保存できませんでした"
 }

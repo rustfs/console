@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Đợi quá trình ngừng hoạt động pool hoàn tất trước khi bắt đầu cân bằng lại.",
   "Storage unit configuration is unavailable.": "Không thể truy cập cấu hình đơn vị lưu trữ.",
   "Storage units saved": "Đã lưu đơn vị lưu trữ",
-  "Failed to save storage units": "Không thể lưu đơn vị lưu trữ",
-  "Save storage units": "Lưu đơn vị lưu trữ"
+  "Failed to save storage units": "Không thể lưu đơn vị lưu trữ"
 }

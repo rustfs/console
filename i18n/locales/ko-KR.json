@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "리밸런스를 시작하기 전에 풀 해제가 완료될 때까지 기다리세요.",
   "Storage unit configuration is unavailable.": "저장 단위 설정을 사용할 수 없습니다.",
   "Storage units saved": "저장 단위를 저장했습니다",
-  "Failed to save storage units": "저장 단위를 저장하지 못했습니다",
-  "Save storage units": "저장 단위 저장"
+  "Failed to save storage units": "저장 단위를 저장하지 못했습니다"
 }

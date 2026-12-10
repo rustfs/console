@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Aguarde a conclusão do descomissionamento do pool antes de iniciar o rebalanceamento.",
   "Storage unit configuration is unavailable.": "A configuração das unidades de armazenamento não está disponível.",
   "Storage units saved": "Unidades de armazenamento salvas",
-  "Failed to save storage units": "Não foi possível salvar as unidades de armazenamento",
-  "Save storage units": "Salvar unidades de armazenamento"
+  "Failed to save storage units": "Não foi possível salvar as unidades de armazenamento"
 }

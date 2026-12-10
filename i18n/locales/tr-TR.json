@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Yeniden dengelemeyi başlatmadan önce havuz devre dışı bırakmanın tamamlanmasını bekleyin.",
   "Storage unit configuration is unavailable.": "Depolama birimi ayarı kullanılamıyor.",
   "Storage units saved": "Depolama birimleri kaydedildi",
-  "Failed to save storage units": "Depolama birimleri kaydedilemedi",
-  "Save storage units": "Depolama birimlerini kaydet"
+  "Failed to save storage units": "Depolama birimleri kaydedilemedi"
 }

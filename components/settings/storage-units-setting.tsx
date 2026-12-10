@@ -1,36 +1,22 @@
 "use client"
 
-import { useState } from "react"
-import { RiSave3Line } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
-import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldTitle } from "@/components/ui/field"
 import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { useStorageUnitSystem } from "@/contexts/storage-unit-context"
-import { useMessage } from "@/lib/feedback/message"
+import type { StorageUnitSnapshot } from "@/lib/storage-unit-settings"
 import type { StorageUnitSystem } from "@/lib/storage-units"
 
-export function StorageUnitsSetting() {
-  const { t } = useTranslation()
-  const message = useMessage()
-  const { mode, canUpdate, status, saving, save, refresh } = useStorageUnitSystem()
-  const [draft, setDraft] = useState<{ baseline: StorageUnitSystem; mode: StorageUnitSystem } | null>(null)
-  const editable = status === "ready" && canUpdate
-  const selected = editable && draft?.baseline === mode ? draft.mode : mode
+interface StorageUnitsSettingProps {
+  selected: StorageUnitSystem
+  status: StorageUnitSnapshot["status"]
+  editable: boolean
+  disabled: boolean
+  onChange: (mode: StorageUnitSystem) => void
+}
 
-  async function handleSave() {
-    if (!editable || saving || selected === mode) return
-    try {
-      await save(selected)
-      setDraft(null)
-      message.success(t("Storage units saved"))
-    } catch {
-      setDraft(null)
-      message.error(t("Failed to save storage units"))
-      void refresh()
-    }
-  }
+export function StorageUnitsSetting({ selected, status, editable, disabled, onChange }: StorageUnitsSettingProps) {
+  const { t } = useTranslation()
 
   return (
     <Field className="grid items-center gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto]">
@@ -54,38 +40,26 @@ export function StorageUnitsSetting() {
             {t("Loading…")}
           </span>
         ) : editable ? (
-          <>
-            <ToggleGroup
-              variant="outline"
-              className="flex-wrap"
-              aria-labelledby="storage-units-label"
-              aria-describedby="storage-units-description"
-              value={[selected]}
-              disabled={saving}
-              onValueChange={([next]) => {
-                if (next === "decimal" || next === "binary") setDraft({ baseline: mode, mode: next })
-              }}
-            >
-              <ToggleGroupItem value="decimal" className="min-h-11 sm:min-h-0">
-                {t("Decimal (SI)")}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="binary" className="min-h-11 sm:min-h-0">
-                {t("Binary (IEC)")}
-              </ToggleGroupItem>
-            </ToggleGroup>
-            <Button
-              type="button"
-              variant="outline"
-              aria-label={t("Save storage units")}
-              onClick={handleSave}
-              disabled={saving || selected === mode}
-            >
-              {saving ? <Spinner className="me-2 size-4" /> : <RiSave3Line className="me-2 size-4" aria-hidden />}
-              {t("Save")}
-            </Button>
-          </>
+          <ToggleGroup
+            variant="outline"
+            className="flex-wrap"
+            aria-labelledby="storage-units-label"
+            aria-describedby="storage-units-description"
+            value={[selected]}
+            disabled={disabled}
+            onValueChange={([next]) => {
+              if (next === "decimal" || next === "binary") onChange(next)
+            }}
+          >
+            <ToggleGroupItem value="decimal" className="min-h-11 sm:min-h-0">
+              {t("Decimal (SI)")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="binary" className="min-h-11 sm:min-h-0">
+              {t("Binary (IEC)")}
+            </ToggleGroupItem>
+          </ToggleGroup>
         ) : (
-          <span className="text-sm font-medium">{mode === "decimal" ? t("Decimal (SI)") : t("Binary (IEC)")}</span>
+          <span className="text-sm font-medium">{selected === "decimal" ? t("Decimal (SI)") : t("Binary (IEC)")}</span>
         )}
       </div>
     </Field>

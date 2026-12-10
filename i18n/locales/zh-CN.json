@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "请等待存储池退役完成后再启动再平衡。",
   "Storage unit configuration is unavailable.": "存储单位设置不可用。",
   "Storage units saved": "存储单位已保存",
-  "Failed to save storage units": "无法保存存储单位",
-  "Save storage units": "保存存储单位"
+  "Failed to save storage units": "无法保存存储单位"
 }

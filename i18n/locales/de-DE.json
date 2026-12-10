@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Warten Sie, bis die Pool-Stilllegung abgeschlossen ist, bevor Sie das Rebalancing starten.",
   "Storage unit configuration is unavailable.": "Die Einstellung für Speichereinheiten ist nicht verfügbar.",
   "Storage units saved": "Speichereinheiten gespeichert",
-  "Failed to save storage units": "Speichereinheiten konnten nicht gespeichert werden",
-  "Save storage units": "Speichereinheiten speichern"
+  "Failed to save storage units": "Speichereinheiten konnten nicht gespeichert werden"
 }

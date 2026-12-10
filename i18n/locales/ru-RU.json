@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Дождитесь завершения вывода пула из эксплуатации перед запуском ребалансировки.",
   "Storage unit configuration is unavailable.": "Настройка единиц хранения недоступна.",
   "Storage units saved": "Единицы хранения сохранены",
-  "Failed to save storage units": "Не удалось сохранить единицы хранения",
-  "Save storage units": "Сохранить единицы хранения"
+  "Failed to save storage units": "Не удалось сохранить единицы хранения"
 }

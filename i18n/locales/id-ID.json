@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Tunggu hingga penonaktifan pool selesai sebelum memulai penyeimbangan ulang.",
   "Storage unit configuration is unavailable.": "Konfigurasi satuan penyimpanan tidak tersedia.",
   "Storage units saved": "Satuan penyimpanan disimpan",
-  "Failed to save storage units": "Gagal menyimpan satuan penyimpanan",
-  "Save storage units": "Simpan satuan penyimpanan"
+  "Failed to save storage units": "Gagal menyimpan satuan penyimpanan"
 }

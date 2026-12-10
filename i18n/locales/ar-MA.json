@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "انتظر حتى يكتمل إخراج المجمع من الخدمة قبل بدء إعادة التوازن.",
   "Storage unit configuration is unavailable.": "إعداد وحدات التخزين غير متاح.",
   "Storage units saved": "تم حفظ وحدات التخزين",
-  "Failed to save storage units": "تعذر حفظ وحدات التخزين",
-  "Save storage units": "حفظ وحدات التخزين"
+  "Failed to save storage units": "تعذر حفظ وحدات التخزين"
 }

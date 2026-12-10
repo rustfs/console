@@ -2552,6 +2552,5 @@
   "Wait for pool decommission to finish before starting rebalance.": "Wait for pool decommission to finish before starting rebalance.",
   "Storage unit configuration is unavailable.": "Storage unit configuration is unavailable.",
   "Storage units saved": "Storage units saved",
-  "Failed to save storage units": "Failed to save storage units",
-  "Save storage units": "Save storage units"
+  "Failed to save storage units": "Failed to save storage units"
 }

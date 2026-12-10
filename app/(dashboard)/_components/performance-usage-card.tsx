@@ -3,7 +3,12 @@
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { niceBytes } from "@/lib/functions"
-import type { StatusDiagnostic } from "@/lib/performance-data"
+import {
+  capacityUsedPercent,
+  type CapacityObservationStatus,
+  type DataUsageInfo,
+  type StatusDiagnostic,
+} from "@/lib/performance-data"
 
 export interface UsageStat {
   label: string
@@ -11,23 +16,26 @@ export interface UsageStat {
 }
 
 export function PerformanceUsageCard({
-  totalCapacity,
-  totalFreeCapacity,
-  totalUsedCapacity,
-  usedPercent,
+  capacity,
   usageStats,
   usageFreshness,
   t,
 }: {
-  totalCapacity?: number
-  totalFreeCapacity?: number
-  totalUsedCapacity?: number
-  usedPercent?: number
+  capacity: DataUsageInfo
   usageStats: UsageStat[]
   usageFreshness?: StatusDiagnostic
   t: (key: string) => string
 }) {
+  const totalStatus = capacity.total_capacity_status
+  const usageStatus = capacity.used_free_capacity_status
+  const totalCapacity = totalStatus === "unknown" ? undefined : capacity.total_capacity
+  const totalUsedCapacity = usageStatus === "unknown" ? undefined : capacity.total_used_capacity
+  const totalFreeCapacity = usageStatus === "unknown" ? undefined : capacity.total_free_capacity
+  const usedPercent = capacityUsedPercent(capacity)
   const formatCapacity = (value?: number) => (value === undefined ? t("Unknown") : niceBytes(String(value)))
+  const capacityLabel = (label: string, status?: CapacityObservationStatus) =>
+    status === "partial" ? `${label} · ${t("Partial")}` : status === "cached" ? `${label} · ${t("Stale")}` : label
+  const usedLabel = capacityLabel(t("Usable Capacity Used"), usageStatus)
   const freshnessNeedsAttention = usageFreshness?.state === "degraded" || usageFreshness?.state === "stale"
 
   return (
@@ -42,7 +50,7 @@ export function PerformanceUsageCard({
         <div className="space-y-4" aria-labelledby="storage-usage-title">
           <div className="flex items-center gap-4">
             <div className="min-w-0">
-              <p className="text-sm text-muted-foreground">{t("Usable Capacity Used")}</p>
+              <p className="text-sm text-muted-foreground">{usedLabel}</p>
               <p className="mt-2 font-heading text-4xl font-semibold tracking-tight text-foreground tabular-nums">
                 {formatCapacity(totalUsedCapacity)}
               </p>
@@ -51,7 +59,7 @@ export function PerformanceUsageCard({
           <div className="space-y-2">
             <div
               role={usedPercent === undefined ? "img" : "meter"}
-              aria-label={`${t("Usable Capacity Used")}${usedPercent === undefined ? `: ${t("Unknown")}` : ""}`}
+              aria-label={`${usedLabel}${usedPercent === undefined ? `: ${t("Unknown")}` : ""}`}
               aria-valuemin={usedPercent === undefined ? undefined : 0}
               aria-valuemax={usedPercent === undefined ? undefined : 100}
               aria-valuenow={usedPercent}
@@ -77,17 +85,17 @@ export function PerformanceUsageCard({
 
         <dl className="grid grid-cols-3 gap-3 border-b pb-5">
           <div>
-            <dt className="text-xs text-muted-foreground">{t("Used")}</dt>
+            <dt className="text-xs text-muted-foreground">{capacityLabel(t("Used"), usageStatus)}</dt>
             <dd className="mt-1 text-sm font-medium tabular-nums">{formatCapacity(totalUsedCapacity)}</dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">{t("Available")}</dt>
+            <dt className="text-xs text-muted-foreground">{capacityLabel(t("Available"), usageStatus)}</dt>
             <dd className="mt-1 text-sm font-medium tabular-nums">
-              {totalFreeCapacity === undefined ? "--" : formatCapacity(totalFreeCapacity)}
+              {totalFreeCapacity === undefined && usageStatus === undefined ? "--" : formatCapacity(totalFreeCapacity)}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">{t("Total Capacity")}</dt>
+            <dt className="text-xs text-muted-foreground">{capacityLabel(t("Total Capacity"), totalStatus)}</dt>
             <dd className="mt-1 text-sm font-medium tabular-nums">{formatCapacity(totalCapacity)}</dd>
           </div>
         </dl>

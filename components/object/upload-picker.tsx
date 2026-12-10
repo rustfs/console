@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -14,7 +15,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { useAddUploadFiles, useTaskPanelOpen } from "@/contexts/task-context"
-import { formatBytes, formatInteger } from "@/lib/functions"
+import { formatInteger } from "@/lib/functions"
 import { useMessage } from "@/lib/feedback/message"
 import { buildUploadObjectKey, normalizeUploadPrefix } from "@/lib/object-upload"
 import {
@@ -219,6 +220,7 @@ export function ObjectUploadPicker({
   onSuccess,
 }: ObjectUploadPickerProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const addUploadFiles = useAddUploadFiles()
   const { setTaskPanelOpen } = useTaskPanelOpen()

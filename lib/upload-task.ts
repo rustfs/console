@@ -6,7 +6,6 @@ import {
   UploadPartCommand,
 } from "@aws-sdk/client-s3"
 import type { ManagedTask, TaskHandler, TaskLifecycleStatus } from "./task-manager"
-import { formatBytes } from "./functions"
 import { createTaskId } from "./task-id"
 import { getUploadContentType } from "./upload-content-type"
 import { logger } from "./logger"
@@ -23,7 +22,6 @@ export interface UploadTask extends ManagedTask<UploadStatus> {
   key: string
   actionLabel: string
   displayName: string
-  subInfo: string
   uploadId?: string
   completedParts?: { ETag: string; PartNumber: number }[]
 }
@@ -127,7 +125,6 @@ export function createUploadTaskHelpers(s3Client: S3Client, config: UploadTaskCo
           progress: 0,
           actionLabel: "Upload",
           displayName,
-          subInfo: formatBytes(item.file.size),
           retryCount: 0,
         }
       })

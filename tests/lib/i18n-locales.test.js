@@ -126,6 +126,13 @@ test("login hero marketing copy uses the updated English and Chinese wording", (
   assert.equal(zhCN["Rust-based"], "Rust 语言 · Apache 2.0")
 })
 
+test("System Settings uses the Storage Units title without a deployment tagline", () => {
+  const enUS = readLocale("en-US.json")
+
+  assert.equal(enUS["Storage Units"], "Storage Units")
+  assert.equal(Object.hasOwn(enUS, "Applies to everyone using this deployment."), false)
+})
+
 test("default SSE key description is translated for every locale", () => {
   const key = "This key is used as the platform default SSE key for SSE-KMS and SSE-S3."
   const enUS = readLocale("en-US.json")

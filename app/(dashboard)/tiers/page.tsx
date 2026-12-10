@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
@@ -17,7 +18,7 @@ import { TiersChangeKey } from "@/components/tiers/change-key"
 import { TierDeletionDialog } from "@/components/tiers/deletion-dialog"
 import { isTierDeletionBlocked } from "@/lib/tier-deletion"
 import { findTierStatsEntry, parseTierStatsResponse, type TierStatsSnapshot } from "@/lib/tier-stats"
-import { formatBytes, formatInteger } from "@/lib/functions"
+import { formatInteger } from "@/lib/functions"
 import { TiersTransitionJob } from "@/components/tiers/transition-job"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -53,6 +54,7 @@ function getConfig(row: TierRow): TierConfig | undefined {
 
 export default function TiersPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const { listTiers, getTierStats, removeTiers } = useTiers()
@@ -306,7 +308,7 @@ export default function TiersPage() {
         ),
       },
     ],
-    [canManageAction, t, confirmDelete, statsError, tierStats],
+    [formatBytes, canManageAction, t, confirmDelete, statsError, tierStats],
   )
 
   const statsNotices = useMemo(() => {

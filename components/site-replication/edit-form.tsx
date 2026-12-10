@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -45,6 +46,7 @@ export function SiteReplicationEditForm({
   onSuccess,
 }: SiteReplicationEditFormProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const { editSiteReplication } = useSiteReplication()
 
@@ -294,7 +296,9 @@ export function SiteReplicationEditForm({
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground">{t("Default Bandwidth")}</p>
               <p className="text-xs">
-                {peer.defaultBandwidth.set ? `${peer.defaultBandwidth.limit || 0}` : t("Not configured")}
+                {peer.defaultBandwidth.set
+                  ? formatBytes(peer.defaultBandwidth.limit ?? 0, "--", "/s")
+                  : t("Not configured")}
               </p>
             </div>
           </div>

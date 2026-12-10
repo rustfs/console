@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiFileCopyLine, RiEyeLine, RiDownloadCloud2Line, RiDeleteBin5Line, RiLoopLeftLine } from "@remixicon/react"
@@ -16,7 +17,7 @@ import { useMessage } from "@/lib/feedback/message"
 import { copyToClipboard } from "@/lib/clipboard"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
-import { formatBytes, formatDateTime } from "@/lib/functions"
+import { formatDateTime } from "@/lib/functions"
 import { GetObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
@@ -48,6 +49,7 @@ export function ObjectVersions({
   onRefreshParent,
 }: ObjectVersionsProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const { listObjectVersions, deleteObject, restoreObjectVersion } = useObject(bucketName)
@@ -310,6 +312,7 @@ export function ObjectVersions({
       },
     ],
     [
+      formatBytes,
       t,
       onPreview,
       copyVersionId,

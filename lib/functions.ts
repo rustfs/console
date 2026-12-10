@@ -4,21 +4,6 @@ const UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"]
 const K8S_UNITS = ["B", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi"]
 const DATE_TIME_FORMAT = "YYYY-MM-DD HH:mm:ss"
 
-export function niceBytes(x: string, isK8sUnits = false): string {
-  const n = Number.parseInt(x, 10) || 0
-  return formatBytes(n, isK8sUnits)
-}
-
-export function formatBytes(n: number, isK8sUnits = false): string {
-  const l = Math.floor(Math.log(n) / Math.log(1024)) || 0
-
-  if (l < 0) {
-    return "0 B"
-  }
-  const value = n / 1024 ** l
-  return `${value.toFixed(1)} ${isK8sUnits ? K8S_UNITS[l] : UNITS[l]}`
-}
-
 function getRuntimeLocale() {
   if (typeof document !== "undefined") {
     return document.documentElement.lang || undefined

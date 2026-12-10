@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -16,7 +17,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { usePoolOperations } from "@/hooks/use-pool-operations"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import { loadPoolDecommissionData } from "@/lib/pool-decommission-load"
 import {
   deriveDecommissionDisplayState,
@@ -43,10 +44,6 @@ interface PoolRow {
 
 function shouldPoll(state: DecommissionDisplayState) {
   return ["running", "canceling"].includes(state)
-}
-
-function formatBytesValue(value?: number | null) {
-  return typeof value === "number" ? niceBytes(String(value)) : "--"
 }
 
 function getPoolDisplayState(
@@ -173,6 +170,7 @@ function UsageMeter({
 
 export default function PoolDecommissionPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const dialog = useDialog()
   const message = useMessage()
   const {
@@ -645,12 +643,12 @@ export default function PoolDecommissionPage() {
               <div className="grid gap-x-8 gap-y-4 md:grid-cols-4 xl:grid-cols-7">
                 <div>
                   <p className="text-xs text-muted-foreground">{t("Bytes Moved")}</p>
-                  <p className="text-sm font-medium">{formatBytesValue(trackedTask.status?.bytes)}</p>
+                  <p className="text-sm font-medium">{formatBytes(trackedTask.status?.bytes)}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">{t("Remaining Bytes")}</p>
                   <p className="text-sm font-medium">
-                    {formatBytesValue(getRemainingBytes(trackedTask.status, trackedTask.pool))}
+                    {formatBytes(getRemainingBytes(trackedTask.status, trackedTask.pool))}
                   </p>
                 </div>
                 <div>
@@ -663,7 +661,7 @@ export default function PoolDecommissionPage() {
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">{t("Bytes Failed")}</p>
-                  <p className="text-sm font-medium">{formatBytesValue(trackedTask.status?.bytesFailed)}</p>
+                  <p className="text-sm font-medium">{formatBytes(trackedTask.status?.bytesFailed)}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">{t("Start Time")}</p>
@@ -812,17 +810,15 @@ export default function PoolDecommissionPage() {
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Total Capacity")}</p>
-                        <p className="text-sm font-medium tabular-nums">{formatBytesValue(selectedRow.pool.total)}</p>
+                        <p className="text-sm font-medium tabular-nums">{formatBytes(selectedRow.pool.total)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Used Capacity")}</p>
-                        <p className="text-sm font-medium tabular-nums">{formatBytesValue(selectedRow.pool.used)}</p>
+                        <p className="text-sm font-medium tabular-nums">{formatBytes(selectedRow.pool.used)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Available")}</p>
-                        <p className="text-sm font-medium tabular-nums">
-                          {formatBytesValue(selectedRow.pool.available)}
-                        </p>
+                        <p className="text-sm font-medium tabular-nums">{formatBytes(selectedRow.pool.available)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">{t("Updated At")}</p>
@@ -872,11 +868,11 @@ export default function PoolDecommissionPage() {
                           <div className="grid grid-cols-2 gap-3 text-sm">
                             <div>
                               <p className="text-xs text-muted-foreground">{t("Used Capacity")}</p>
-                              <p className="tabular-nums">{formatBytesValue(row.pool.used)}</p>
+                              <p className="tabular-nums">{formatBytes(row.pool.used)}</p>
                             </div>
                             <div>
                               <p className="text-xs text-muted-foreground">{t("Available")}</p>
-                              <p className="tabular-nums">{formatBytesValue(row.pool.available)}</p>
+                              <p className="tabular-nums">{formatBytes(row.pool.available)}</p>
                             </div>
                           </div>
                           <div className="space-y-2">
@@ -964,9 +960,9 @@ export default function PoolDecommissionPage() {
                                   {formatPoolStripeGeometry(geometry)}
                                 </TableCell>
                                 <TableCell>
-                                  <p className="tabular-nums">{formatBytesValue(pool.total)}</p>
+                                  <p className="tabular-nums">{formatBytes(pool.total)}</p>
                                   <p className="text-xs text-muted-foreground">
-                                    {t("Available")}: {formatBytesValue(pool.available)}
+                                    {t("Available")}: {formatBytes(pool.available)}
                                   </p>
                                 </TableCell>
                                 <TableCell>

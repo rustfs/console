@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
@@ -23,7 +24,7 @@ import { Switch } from "@/components/ui/switch"
 import { useOnDemandMigration } from "@/hooks/use-on-demand-migration"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatBytes, formatInteger } from "@/lib/functions"
+import { formatInteger } from "@/lib/functions"
 import { getOnDemandMigrationErrorKind, isOnDemandMigrationBackfillActive } from "@/lib/on-demand-migration"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import type { OnDemandMigrationBackfillJob, OnDemandMigrationSkipExisting } from "@/types/on-demand-migration"
@@ -50,6 +51,7 @@ export function OnDemandMigrationBackfillDialog({
   onChanged,
 }: BackfillDialogProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const { startBackfill, cancelBackfill } = useOnDemandMigration()

@@ -1,8 +1,8 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { niceBytes } from "@/lib/functions"
 import type { StatusDiagnostic } from "@/lib/performance-data"
 
 export interface UsageStat {
@@ -27,7 +27,8 @@ export function PerformanceUsageCard({
   usageFreshness?: StatusDiagnostic
   t: (key: string) => string
 }) {
-  const formatCapacity = (value?: number) => (value === undefined ? t("Unknown") : niceBytes(String(value)))
+  const formatBytes = useFormatBytes()
+  const formatCapacity = (value?: number) => formatBytes(value, t("Unknown"))
   const freshnessNeedsAttention = usageFreshness?.state === "degraded" || usageFreshness?.state === "stale"
 
   return (

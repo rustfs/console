@@ -103,10 +103,14 @@ export interface RunningStatusView {
   topology: RunningStatusTopology
 }
 
+export type CapacityObservationStatus = "live" | "cached" | "partial" | "unknown"
+
 export interface DataUsageInfo {
   total_capacity?: number
   total_free_capacity?: number
   total_used_capacity?: number
+  total_capacity_status?: CapacityObservationStatus
+  used_free_capacity_status?: CapacityObservationStatus
 }
 
 export interface StorageInfo {
@@ -661,6 +665,11 @@ export function normalizeStorageInfo(value: unknown): StorageInfo {
   }
 }
 
+function normalizeCapacityStatus(value: unknown): CapacityObservationStatus | undefined {
+  if (value === undefined) return undefined
+  return value === "live" || value === "cached" || value === "partial" ? value : "unknown"
+}
+
 export function normalizeDataUsageInfo(value: unknown): DataUsageInfo {
   const source = unwrapInfoRecord(value)
   const totalCapacity = asNonNegativeNumber(source.total_capacity ?? source.totalCapacity ?? source.TotalCapacity)
@@ -670,12 +679,31 @@ export function normalizeDataUsageInfo(value: unknown): DataUsageInfo {
   const totalUsedCapacity = asNonNegativeNumber(
     source.total_used_capacity ?? source.totalUsedCapacity ?? source.TotalUsedCapacity,
   )
+  const totalCapacityStatus = normalizeCapacityStatus(source.total_capacity_status)
+  const usageCapacityStatus = normalizeCapacityStatus(source.used_free_capacity_status)
 
   return {
     ...(totalCapacity !== undefined ? { total_capacity: totalCapacity } : {}),
     ...(totalFreeCapacity !== undefined ? { total_free_capacity: totalFreeCapacity } : {}),
     ...(totalUsedCapacity !== undefined ? { total_used_capacity: totalUsedCapacity } : {}),
+    ...(totalCapacityStatus !== undefined ? { total_capacity_status: totalCapacityStatus } : {}),
+    ...(usageCapacityStatus !== undefined ? { used_free_capacity_status: usageCapacityStatus } : {}),
   }
+}
+
+export function capacityUsedPercent(usage: DataUsageInfo): number | undefined {
+  const { total_capacity: total, total_used_capacity: used } = usage
+  if (total === undefined || used === undefined) return undefined
+  if (
+    usage.total_capacity_status === "partial" ||
+    usage.total_capacity_status === "unknown" ||
+    usage.used_free_capacity_status === "partial" ||
+    usage.used_free_capacity_status === "unknown"
+  ) {
+    return undefined
+  }
+  if (total === 0) return used === 0 ? 0 : undefined
+  return Math.min(100, Math.max(0, (used / total) * 100))
 }
 
 function normalizeClusterScanner(value: unknown): ClusterScanner | undefined {

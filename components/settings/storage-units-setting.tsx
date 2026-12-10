@@ -35,8 +35,7 @@ export function StorageUnitsSetting() {
   return (
     <Field className="grid items-center gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto]">
       <div className="space-y-1">
-        <FieldTitle id="storage-units-label">{t("Storage units")}</FieldTitle>
-        <FieldDescription id="storage-units-scope">{t("Applies to everyone using this deployment.")}</FieldDescription>
+        <FieldTitle id="storage-units-label">{t("Storage Units")}</FieldTitle>
         <FieldDescription id="storage-units-description" aria-live="polite">
           {selected === "decimal"
             ? t("Uses powers of 1,000 (KB, MB, GB).")
@@ -60,7 +59,7 @@ export function StorageUnitsSetting() {
               variant="outline"
               className="flex-wrap"
               aria-labelledby="storage-units-label"
-              aria-describedby="storage-units-scope storage-units-description"
+              aria-describedby="storage-units-description"
               value={[selected]}
               disabled={saving}
               onValueChange={([next]) => {

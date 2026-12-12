@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
@@ -137,6 +138,7 @@ export function OnDemandMigrationConfigDialog({
   onSaved,
 }: ConfigDialogProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const { setConfig } = useOnDemandMigration()
@@ -837,14 +839,18 @@ export function OnDemandMigrationConfigDialog({
                         "inlineMaxBytes",
                         t("Inline object limit (bytes)"),
                         t(
-                          "0–268435456 bytes (256 MiB). Larger objects are served first and queued for background pull.",
+                          "0–268435456 bytes ({maximum}). Larger objects are served first and queued for background pull.",
+                          { maximum: formatBytes(268435456) },
                         ),
                         { type: "number", min: 0, max: 268435456, step: 1, inputMode: "numeric" },
                       )}
                       {renderTextField(
                         "multipartPartSizeBytes",
                         t("Multipart part size (bytes)"),
-                        t("5242880–5368709120 bytes (5 MiB–5 GiB)."),
+                        t("5242880–5368709120 bytes ({minimum}–{maximum}).", {
+                          minimum: formatBytes(5242880),
+                          maximum: formatBytes(5368709120),
+                        }),
                         { type: "number", min: 5242880, max: 5368709120, step: 1, inputMode: "numeric" },
                       )}
                       {renderTextField(

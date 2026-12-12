@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
 
@@ -16,6 +17,7 @@ const mockExports: Record<string, string[]> = {
   "@/contexts/s3-context": ["useS3Ready"],
   "next/navigation": ["useRouter", "usePathname", "useSearchParams"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiRefreshLine", "RiArchiveLine", "RiSettings5Line", "RiDeleteBin5Line"],
   "@/components/ui/button": ["Button", "buttonVariants"],
   "@/components/ui/spinner": ["Spinner"],
@@ -215,6 +217,7 @@ async function mountBrowser(
     useRouter: () => router,
     usePathname: () => pathname,
     useSearchParams: () => searchParams,
+    useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({
       t: (key: string, values: Record<string, unknown> = {}) =>
         Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
@@ -642,7 +645,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
     assert.deepEqual([row.Count, row.SizeBytes], [90, 900])
     assert.equal(name.textContent, "test-bucket")
     assert.equal(count.textContent, "90")
-    assert.equal(capacity.textContent, "900.0 B")
+    assert.equal(capacity.textContent, "900 B")
     assert.equal(name.querySelector('[role="status"]'), null)
     assert.doesNotMatch(mounted.container.textContent, /scanned|Scan progress|Checkpoint|Last complete scan/)
     assert.equal(

@@ -87,7 +87,8 @@ test("SettingsPage displays read-only server version check below module switches
   assert.match(source, /t\("Latest Version"\)/)
   assert.match(source, /t\("update available"\)/)
   assert.match(source, /t\("latest"\)/)
-  assert.match(source, /disabled=\{loading \|\| versionLoading \|\| saving\}/)
+  assert.match(source, /disabled=\{loading \|\| versionLoading \|\| isSaving\}/)
+  assert.match(source, /const isSaving = saving \|\| savingStorageUnits/)
   assert.match(source, /rel="noopener noreferrer"/)
   assert.ok(
     source.indexOf("switchItems.map") < source.indexOf('id="version-check-heading"'),

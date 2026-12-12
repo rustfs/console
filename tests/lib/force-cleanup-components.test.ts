@@ -123,7 +123,7 @@ const mocks: Record<string, unknown> = {
   }),
   useLocalStorage: (_key: string, initial: boolean) => React.useState(initial),
   useObjectListPagination() {},
-  formatBytes: (bytes: number) => String(bytes),
+  useFormatBytes: () => (bytes: number) => String(bytes),
   formatDateTime: (date: string) => date,
 }
 for (const name of [

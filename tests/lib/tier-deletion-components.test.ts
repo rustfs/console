@@ -5,6 +5,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 import { ApiClient } from "../../lib/api-client"
 import type { TierDeletionDialog as DialogComponent } from "../../components/tiers/deletion-dialog"
 
@@ -23,6 +24,7 @@ const mockExports: Record<string, string[]> = {
   "@/contexts/api-context": ["useApi"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@/lib/feedback/message": ["useMessage"],
   "@/lib/feedback/dialog": ["useDialog"],
   "@/components/ui/button": ["Button"],
@@ -200,6 +202,7 @@ async function mount(
     usePermissions: () => permissions,
     useActionChecks: () => {},
     useApi: () => api,
+    useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
     useDialog: () => ({
@@ -609,7 +612,7 @@ test("tiers page shows not-accounted and partial activity without fabricating ze
   assert.match(text, /Not accounted/)
   assert.doesNotMatch(text, /Not accounted.*(?<![\d.])0(?:\.0)? B/)
   assert.doesNotMatch(text, /ARCHIVE0(?:\.0)? B/)
-  assert.match(text, /512\.0 B/)
+  assert.match(text, /512 B/)
   assert.match(text, /Partial/)
   assert.match(text, /Last 24h transitions are partial \(2\/3 nodes reporting\)/)
 })

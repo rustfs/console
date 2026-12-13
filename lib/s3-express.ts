@@ -10,7 +10,6 @@ import {
   type CreateBucketCommandOutput,
   type CreateSessionCommandOutput,
   type HeadBucketCommandOutput,
-  type ListBucketsCommandOutput,
   type ListDirectoryBucketsCommandOutput,
   type PutObjectCommandOutput,
   type RenameObjectCommandOutput,
@@ -84,13 +83,6 @@ export interface MergedBucketRecord {
   bucketArn?: string
   dataRedundancy?: string
   legacyExpressSuffix?: boolean
-}
-
-export interface MergedBucketsResult {
-  Buckets: MergedBucketRecord[]
-  Owner?: ListBucketsCommandOutput["Owner"]
-  directoryBucketsLoaded: boolean
-  directoryBucketsError?: string
 }
 
 export interface S3ExpressSessionSummary {
@@ -345,14 +337,6 @@ export function isValidAccessPointAlias(alias: string, expectedZoneId?: string):
 
 export function buildDirectoryBucketArn(bucketName: string, region = "us-east-1", accountId = "000000000000"): string {
   return `arn:aws:s3express:${region}:${accountId}:bucket/${bucketName.trim()}`
-}
-
-export function buildDirectoryAccessPointArn(
-  accessPointName: string,
-  region = "us-east-1",
-  accountId = "000000000000",
-): string {
-  return `arn:aws:s3express:${region}:${accountId}:accesspoint/${accessPointName.trim()}`
 }
 
 export function isValidClientToken(token: string): boolean {

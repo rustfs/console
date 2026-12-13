@@ -120,8 +120,12 @@ test("status sections expose semantic headings and named progress", () => {
 })
 
 test("running status uses backend usable free capacity without synthesizing it", () => {
-  assert.match(pageSource, /totalFreeCapacity=\{totalFreeCapacity\}/)
-  assert.match(usageSource, /totalFreeCapacity === undefined \? "--" : formatCapacity\(totalFreeCapacity\)/)
+  assert.match(pageSource, /capacity=\{datausageinfo\}/)
+  assert.match(
+    usageSource,
+    /const totalFreeCapacity = usageStatus === "unknown" \? undefined : capacity\.total_free_capacity/,
+  )
+  assert.match(usageSource, /totalFreeCapacity === undefined && usageStatus === undefined \? "--"/)
   assert.match(usageSource, /Usable Capacity Used/)
   assert.doesNotMatch(usageSource, /totalCapacity\s*-\s*totalUsedCapacity/)
 })

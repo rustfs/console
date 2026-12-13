@@ -10,6 +10,7 @@ import { usePermissions } from "@/hooks/use-permissions"
 import {
   buildRunningStatusView,
   formatRelativeTime,
+  hasUsageSnapshot,
   resolveUsageFreshness,
   localScannerView,
   scannerAttemptLabels,
@@ -58,15 +59,6 @@ export default function PerformancePage() {
 
   const numberFormatter = useMemo(() => new Intl.NumberFormat(i18n.resolvedLanguage), [i18n.resolvedLanguage])
   const storageBackend = storageinfo.backend
-
-  const totalCapacity = datausageinfo.total_capacity
-  const totalFreeCapacity = datausageinfo.total_free_capacity
-  const totalUsedCapacity = datausageinfo.total_used_capacity
-  const usedPercent = useMemo(() => {
-    if (totalCapacity === undefined || totalUsedCapacity === undefined) return undefined
-    if (totalCapacity === 0) return totalUsedCapacity === 0 ? 0 : undefined
-    return Math.min(100, Math.max(0, (totalUsedCapacity / totalCapacity) * 100))
-  }, [totalCapacity, totalUsedCapacity])
 
   const inventory = systemInfo.inventory
   const count = (value: number | undefined) => (value === undefined ? t("Unknown") : numberFormatter.format(value))
@@ -174,10 +166,7 @@ export default function PerformancePage() {
   const usageFreshness = useMemo(
     () =>
       resolveUsageFreshness(diagnosticsInfo?.usageFreshness, {
-        hasData:
-          datausageinfo.total_capacity !== undefined ||
-          datausageinfo.total_free_capacity !== undefined ||
-          datausageinfo.total_used_capacity !== undefined,
+        hasData: hasUsageSnapshot(datausageinfo),
         error: sourceErrors.usage,
         lastUpdatedAt: usageUpdatedAt,
       }),
@@ -333,10 +322,7 @@ export default function PerformancePage() {
           </div>
           <aside className="min-w-0 space-y-8" aria-label={t("Storage Usage Statistics")}>
             <PerformanceUsageCard
-              totalCapacity={totalCapacity}
-              totalFreeCapacity={totalFreeCapacity}
-              totalUsedCapacity={totalUsedCapacity}
-              usedPercent={usedPercent}
+              capacity={datausageinfo}
               usageStats={usageStats}
               usageFreshness={diagnosticsInfo ? usageFreshness : undefined}
               t={t}

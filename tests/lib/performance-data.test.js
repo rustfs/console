@@ -3,7 +3,9 @@ import assert from "node:assert/strict"
 
 import {
   buildRunningStatusView,
+  capacityUsedPercent,
   formatRelativeTime,
+  hasUsageSnapshot,
   localScannerView,
   scannerAttemptLabels,
   normalizeClusterDiagnostics,
@@ -201,6 +203,69 @@ test("normalizeDataUsageInfo keeps real zero values distinct from unavailable da
   assert.deepEqual(normalizeDataUsageInfo(undefined), {})
   assert.deepEqual(normalizeDataUsageInfo({ total_capacity: "invalid" }), {})
   assert.deepEqual(normalizeDataUsageInfo({ total_capacity: -1, total_used_capacity: -2 }), {})
+})
+
+test("capacity usage keeps known provisioning and avoids a percentage from partial usage", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_free_capacity: 30,
+    total_capacity_status: "cached",
+    used_free_capacity_status: "partial",
+  })
+  assert.deepEqual(usage, {
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_free_capacity: 30,
+    total_capacity_status: "cached",
+    used_free_capacity_status: "partial",
+  })
+  assert.equal(capacityUsedPercent(usage), undefined)
+  assert.equal(
+    capacityUsedPercent({ ...usage, total_capacity_status: "partial", used_free_capacity_status: "live" }),
+    undefined,
+  )
+  assert.equal(capacityUsedPercent({ ...usage, used_free_capacity_status: "cached" }), 20)
+  assert.equal(capacityUsedPercent({ total_capacity: 100, total_used_capacity: 20 }), 20)
+})
+
+test("capacity usage preserves explicit unknown and treats future status values conservatively", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 0,
+    total_used_capacity: 0,
+    total_capacity_status: "unknown",
+    used_free_capacity_status: "future-status",
+  })
+  assert.equal(usage.total_capacity_status, "unknown")
+  assert.equal(usage.used_free_capacity_status, "unknown")
+  assert.equal(capacityUsedPercent(usage), undefined)
+  assert.equal(capacityUsedPercent({ total_capacity: 0, total_used_capacity: 0 }), 0)
+})
+
+test("nullable capacity statuses preserve legacy values", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_capacity_status: null,
+    used_free_capacity_status: null,
+  })
+  assert.deepEqual(usage, { total_capacity: 100, total_used_capacity: 20 })
+  assert.equal(capacityUsedPercent(usage), 20)
+})
+
+test("a capacity observation can be present without quantities", () => {
+  assert.equal(hasUsageSnapshot({}), false)
+  for (const field of ["total_capacity_status", "used_free_capacity_status"]) {
+    assert.equal(hasUsageSnapshot(normalizeDataUsageInfo({ [field]: "unknown" })), true)
+    assert.equal(hasUsageSnapshot(normalizeDataUsageInfo({ [field]: null })), false)
+  }
+})
+
+test("invalid direct capacity inputs have no utilization", () => {
+  for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+    assert.equal(capacityUsedPercent({ total_capacity: invalid, total_used_capacity: 1 }), undefined)
+    assert.equal(capacityUsedPercent({ total_capacity: 10, total_used_capacity: invalid }), undefined)
+  }
 })
 
 test("normalizeDataUsageInfo preserves backend usable capacity fields without deriving free capacity", () => {

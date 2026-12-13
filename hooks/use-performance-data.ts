@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useSystem } from "@/hooks/use-system"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import {
+  hasUsageSnapshot,
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
@@ -35,14 +36,6 @@ function getErrorMessage(error: unknown, fallback: string) {
 
 function hasSystemSnapshot(value: SystemInfo) {
   return Boolean(value.inventory || value.buckets || value.objects || value.servers || value.backend)
-}
-
-function hasUsageSnapshot(value: DataUsageInfo) {
-  return (
-    value.total_capacity !== undefined ||
-    value.total_free_capacity !== undefined ||
-    value.total_used_capacity !== undefined
-  )
 }
 
 function hasStorageSnapshot(value: StorageInfo) {

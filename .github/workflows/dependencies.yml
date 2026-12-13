@@ -27,7 +27,7 @@ jobs:
   # ============================================================================
   security-audit:
     name: 🔒 Security Audit
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     permissions:
       contents: read
 
@@ -128,7 +128,7 @@ jobs:
   # ============================================================================
   report-security-issue:
     name: 🚨 Report Security Issue
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     needs: security-audit
     if: needs.security-audit.outputs.create-security-issue == 'true'
     permissions:
@@ -173,7 +173,7 @@ jobs:
   # ============================================================================
   check-updates:
     name: 📋 Check for Updates
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     needs: security-audit
     permissions:
       contents: read
@@ -260,7 +260,7 @@ jobs:
   # ============================================================================
   prepare-update:
     name: 🔄 Prepare Dependency Update Patch
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     needs: [security-audit, check-updates]
     if: github.event_name == 'workflow_dispatch' && inputs.update_type != 'check-only'
     permissions:
@@ -358,7 +358,7 @@ jobs:
   # ============================================================================
   dependency-analysis:
     name: 📊 Dependency Analysis
-    runs-on: sm-standard-2
+    runs-on: ubuntu-latest
     needs: [security-audit, check-updates]
     permissions:
       contents: read

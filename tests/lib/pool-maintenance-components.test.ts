@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import i18next from "i18next"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 import { ApiClient } from "../../lib/api-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
 import type { PoolMaintenancePanel as PanelComponent } from "../../components/pools/maintenance-panel"
@@ -43,6 +44,7 @@ const mockExports: Record<string, string[]> = {
   "@/contexts/api-context": ["useApi"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/storage-unit-context": ["useFormatBytes"],
   "next/link": ["default"],
   "@/lib/feedback/message": ["useMessage"],
   "@/lib/feedback/dialog": ["useDialog"],
@@ -411,6 +413,7 @@ async function mountTest(
     useApi: () => api,
     usePermissions: () => permissions,
     useActionChecks: () => {},
+    useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => messageApi,
     useDialog: () => dialogApi,

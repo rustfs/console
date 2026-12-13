@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -20,7 +21,7 @@ import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import { normalizeDateToIso } from "@/lib/safe-date"
 import {
   getAccountBucketUsage,
@@ -36,7 +37,6 @@ interface BucketRow {
   Name: string
   CreationDate: string
   Count?: number
-  Size?: string
   SizeBytes?: number
   IsPublic?: boolean
 }
@@ -45,6 +45,7 @@ type BucketViewRow = BucketRow & BucketNameRow & { InitialUsage?: boolean }
 
 function BrowserBucketsPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const router = useRouter()
   const message = useMessage()
   const dialog = useDialog()
@@ -175,7 +176,6 @@ function BrowserBucketsPage() {
           ...row,
           BucketHref,
           Count: usage.objectsCount,
-          Size: niceBytes(String(usage.sizeBytes)),
           SizeBytes: usage.sizeBytes,
           InitialUsage: usage.initial,
         }
@@ -231,7 +231,11 @@ function BrowserBucketsPage() {
       // use numeric bytes for sorting via accessorFn, but display the formatted string
       accessorFn: (row) => (typeof row.SizeBytes === "number" ? row.SizeBytes : undefined),
       cell: ({ row }) =>
-        row.original.Size ?? (usageLoading ? <Spinner className="size-3 text-muted-foreground" /> : "--"),
+        row.original.SizeBytes === undefined && usageLoading ? (
+          <Spinner className="size-3 text-muted-foreground" />
+        ) : (
+          formatBytes(row.original.SizeBytes)
+        ),
     },
   )
 

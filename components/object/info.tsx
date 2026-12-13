@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine, RiEyeLine, RiPriceTag3Line, RiFileList2Line, RiLockLine, RiCloseLine } from "@remixicon/react"
@@ -67,6 +68,7 @@ interface ObjectInfoProps {
 
 export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPreview }: ObjectInfoProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const objectApi = useObject(bucketName)
@@ -617,7 +619,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                     <div className="flex items-center justify-between gap-3 min-w-0">
                       <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
                       <span className="max-w-[60%] truncate text-end" title={String(object?.ContentLength ?? "-")}>
-                        {String(object?.ContentLength ?? "-")}
+                        {formatBytes(typeof object?.ContentLength === "number" ? object.ContentLength : undefined, "-")}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-3 min-w-0">

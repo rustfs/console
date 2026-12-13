@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import { useState, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
@@ -24,20 +25,9 @@ import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { useImportExport } from "@/hooks/use-import-export"
 import { useMessage } from "@/lib/feedback/message"
 
-function formatSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ["KB", "MB", "GB"]
-  let size = bytes
-  let unitIndex = -1
-  do {
-    size /= 1024
-    unitIndex++
-  } while (size >= 1024 && unitIndex < units.length - 1)
-  return `${size.toFixed(1)} ${units[unitIndex]}`
-}
-
 export default function ImportExportPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const { isLoading, exportIamConfig, importIamConfig } = useImportExport()
   const { canAction, checkAction } = usePermissions()
@@ -47,7 +37,7 @@ export default function ImportExportPage() {
 
   const [activeTab, setActiveTab] = useState<"export" | "import">("export")
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [uploadError, setUploadError] = useState("")
+  const [uploadError, setUploadError] = useState<"type" | "size" | null>(null)
   const [pendingOperation, setPendingOperation] = useState<"export" | "import" | null>(null)
   const operationLock = useRef(false)
   const isBusy = isLoading || pendingOperation !== null
@@ -76,10 +66,13 @@ export default function ImportExportPage() {
   )
 
   const MAX_SIZE = 10 * 1024 * 1024
+  const zipLimitHint = t("Only ZIP files are supported, and file size should not exceed {size}", {
+    size: formatBytes(MAX_SIZE),
+  })
 
   const resetSelectedFile = () => {
     setSelectedFile(null)
-    setUploadError("")
+    setUploadError(null)
   }
 
   const clearSelectedFile = () => {
@@ -90,14 +83,14 @@ export default function ImportExportPage() {
   const validateFile = (file: File | null) => {
     if (!file) return false
     if (!file.name.toLowerCase().endsWith(".zip")) {
-      setUploadError(t("Only ZIP files are supported, and file size should not exceed 10MB"))
+      setUploadError("type")
       return false
     }
     if (file.size > MAX_SIZE) {
-      setUploadError(t("File size exceeds limit (10MB)"))
+      setUploadError("size")
       return false
     }
-    setUploadError("")
+    setUploadError(null)
     return true
   }
 
@@ -241,13 +234,13 @@ export default function ImportExportPage() {
                     onChange={handleFileSelect}
                   >
                     <p className="text-base font-medium">{t("Click or drag ZIP file to this area to upload")}</p>
-                    <p className="text-sm text-muted-foreground">
-                      {t("Only ZIP files are supported, and file size should not exceed 10MB")}
-                    </p>
+                    <p className="text-sm text-muted-foreground">{zipLimitHint}</p>
                   </UploadZone>
                   {uploadError && (
                     <p className="text-sm text-destructive" role="alert">
-                      {uploadError}
+                      {uploadError === "type"
+                        ? zipLimitHint
+                        : t("File size exceeds limit ({size})", { size: formatBytes(MAX_SIZE) })}
                     </p>
                   )}
 
@@ -255,7 +248,7 @@ export default function ImportExportPage() {
                     <div className="flex items-start justify-between gap-3 bg-muted/30 p-4">
                       <div className="min-w-0 flex-1">
                         <p className="break-all text-sm font-medium text-foreground">{selectedFile.name}</p>
-                        <p className="text-xs text-muted-foreground">{formatSize(selectedFile.size)}</p>
+                        <p className="text-xs text-muted-foreground">{formatBytes(selectedFile.size)}</p>
                       </div>
                       <Button
                         variant="ghost"

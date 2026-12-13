@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiRefreshLine } from "@remixicon/react"
@@ -11,7 +12,7 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { Spinner } from "@/components/ui/spinner"
-import { formatDateTime, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import { normalizeDateToIso } from "@/lib/safe-date"
 import { getAccountBucketDisplayUsage } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
@@ -22,7 +23,6 @@ export interface BucketListRow {
   Name: string
   CreationDate: string
   Count?: number
-  Size?: string
   SizeBytes?: number
   IsPublic?: boolean
 }
@@ -37,6 +37,7 @@ interface BucketListProps {
 
 export function BucketList({ title, emptyDescription, getBucketHref }: BucketListProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const { listBuckets, getBucketPolicyStatus } = useBucket()
   const { userInfo, isLoading: accountInfoLoading, hasFetchedPolicy, fetchUserPolicy } = usePermissions()
 
@@ -141,7 +142,6 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
           ...row,
           BucketHref,
           Count: usage.objectsCount,
-          Size: niceBytes(String(usage.sizeBytes)),
           SizeBytes: usage.sizeBytes,
           InitialUsage: usage.initial,
         }
@@ -192,7 +192,11 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         meta: { align: "end" },
         accessorFn: (row) => (typeof row.SizeBytes === "number" ? row.SizeBytes : undefined),
         cell: ({ row }) =>
-          row.original.Size ?? (usageLoading ? <Spinner className="size-3 text-muted-foreground" /> : "--"),
+          row.original.SizeBytes === undefined && usageLoading ? (
+            <Spinner className="size-3 text-muted-foreground" />
+          ) : (
+            formatBytes(row.original.SizeBytes)
+          ),
       },
       {
         header: () => t("Access Policy"),
@@ -209,7 +213,7 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         },
       },
     ],
-    [policyLoading, t, usageLoading],
+    [formatBytes, policyLoading, t, usageLoading],
   )
 
   const { table } = useDataTable<BucketListViewRow>({

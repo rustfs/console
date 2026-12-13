@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
@@ -20,6 +21,7 @@ interface ObjectViewProps {
 
 export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const objectApi = useObject(bucketName)
   const { canCapability, checkCapability } = usePermissions()
@@ -55,6 +57,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     }
   }
 
+  const objectSize = typeof object?.ContentLength === "number" ? object.ContentLength : undefined
   const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
 
   return (
@@ -81,7 +84,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
           </div>
           <div className="flex items-center justify-between">
             <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-            <span>{String(object?.ContentLength ?? "-")}</span>
+            <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
           </div>
           <div className="flex items-center justify-between">
             <span className="font-medium text-muted-foreground">{t("Object Type")}</span>

@@ -1,9 +1,10 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { summarizeBucketUsage } from "@/lib/account-bucket-usage"
-import { formatInteger, niceBytes } from "@/lib/functions"
+import { formatInteger } from "@/lib/functions"
 
 export function BucketUsageOverview({
   names,
@@ -21,6 +22,7 @@ export function BucketUsageOverview({
   initialUsage?: ReadonlyMap<string, { objectsCount: number; sizeBytes: number }>
 }) {
   const { t, i18n } = useTranslation()
+  const formatBytes = useFormatBytes()
   const complete = !unavailable && usageAvailable ? summarizeBucketUsage(names, usage) : undefined
   const initial = complete && complete.measuredBuckets === 0 ? summarizeBucketUsage(names, initialUsage) : undefined
   const showingInitial = initial && initial.measuredBuckets > 0
@@ -85,7 +87,7 @@ export function BucketUsageOverview({
                     {t(showingInitial ? "Scanned size" : "Measured size")}
                   </dt>
                   <dd className="mt-2 break-words font-heading text-4xl font-semibold tracking-tight tabular-nums lg:text-5xl">
-                    {niceBytes(String(summary.sizeBytes))}
+                    {formatBytes(summary.sizeBytes)}
                   </dd>
                 </div>
               )}
@@ -142,7 +144,7 @@ export function BucketUsageOverview({
                   <span className="min-w-0 flex-1 text-muted-foreground">{name}</span>
                 )}
                 <span className="shrink-0 font-mono tabular-nums" dir="ltr">
-                  {niceBytes(String(size))}
+                  {formatBytes(size)}
                 </span>
                 <span className="w-16 shrink-0 text-end tabular-nums">
                   <bdi>{share(size)}</bdi>

@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Badge } from "@/components/ui/badge"
@@ -7,7 +8,6 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { niceBytes } from "@/lib/functions"
 import {
   resolveServerHealth,
   type ClusterDiagnostics,
@@ -69,10 +69,6 @@ function formatUptime(seconds: number | undefined, t: Translate) {
   return parts.slice(0, 2).join(" ") || `0 ${t("Minutes")}`
 }
 
-function formatBytes(value: number | undefined, t: Translate) {
-  return value === undefined || !Number.isFinite(value) || value < 0 ? t("Unknown") : niceBytes(String(value))
-}
-
 function getDriveUsagePercent(drive: NonNullable<ServerInfo["drives"]>[number]) {
   if (!Number.isFinite(drive.totalspace) || !drive.totalspace || drive.totalspace <= 0) return undefined
   if (!Number.isFinite(drive.usedspace) || drive.usedspace === undefined || drive.usedspace < 0) return undefined
@@ -130,6 +126,7 @@ export function PerformanceServerList({
   topology: RunningStatusTopology
   t: Translate
 }) {
+  const formatBytes = useFormatBytes()
   const [sortBy, setSortBy] = React.useState<PerformanceServerSort>("attention")
   const [filterBy, setFilterBy] = React.useState<PerformanceServerFilter>("all")
   const reportedServers = React.useMemo(() => servers ?? [], [servers])
@@ -332,7 +329,8 @@ export function PerformanceServerList({
                                   <Badge variant={getStateVariant(driveState)}>{getStateLabel(driveState, t)}</Badge>
                                 </div>
                                 <CardDescription className="text-xs tabular-nums">
-                                  {formatBytes(drive.usedspace, t)} / {formatBytes(drive.totalspace, t)}
+                                  {formatBytes(drive.usedspace, t("Unknown"))} /{" "}
+                                  {formatBytes(drive.totalspace, t("Unknown"))}
                                 </CardDescription>
                               </CardHeader>
                               <CardContent className="space-y-3">
@@ -345,13 +343,13 @@ export function PerformanceServerList({
                                   <div>
                                     <dt className="text-muted-foreground">{t("Used")}</dt>
                                     <dd className="mt-1 font-medium text-foreground tabular-nums">
-                                      {formatBytes(drive.usedspace, t)}
+                                      {formatBytes(drive.usedspace, t("Unknown"))}
                                     </dd>
                                   </div>
                                   <div>
                                     <dt className="text-muted-foreground">{t("Available")}</dt>
                                     <dd className="mt-1 font-medium text-foreground tabular-nums">
-                                      {formatBytes(drive.availspace, t)}
+                                      {formatBytes(drive.availspace, t("Unknown"))}
                                     </dd>
                                   </div>
                                 </dl>

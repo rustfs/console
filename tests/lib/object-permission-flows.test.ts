@@ -250,7 +250,7 @@ async function mount(
           ),
         ),
       ),
-    formatBytes: (value: unknown) => String(value),
+    useFormatBytes: () => (value: unknown) => String(value),
     formatDateTime: (value: unknown) => String(value),
     formatDateTimeWithOffset: (value: unknown) => String(value),
   }

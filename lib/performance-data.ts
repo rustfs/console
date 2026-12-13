@@ -666,7 +666,7 @@ export function normalizeStorageInfo(value: unknown): StorageInfo {
 }
 
 function normalizeCapacityStatus(value: unknown): CapacityObservationStatus | undefined {
-  if (value === undefined) return undefined
+  if (value === undefined || value === null) return undefined
   return value === "live" || value === "cached" || value === "partial" ? value : "unknown"
 }
 
@@ -691,9 +691,27 @@ export function normalizeDataUsageInfo(value: unknown): DataUsageInfo {
   }
 }
 
+export function hasUsageSnapshot(value: DataUsageInfo): boolean {
+  return (
+    value.total_capacity !== undefined ||
+    value.total_free_capacity !== undefined ||
+    value.total_used_capacity !== undefined ||
+    value.total_capacity_status !== undefined ||
+    value.used_free_capacity_status !== undefined
+  )
+}
+
 export function capacityUsedPercent(usage: DataUsageInfo): number | undefined {
   const { total_capacity: total, total_used_capacity: used } = usage
-  if (total === undefined || used === undefined) return undefined
+  if (
+    total === undefined ||
+    used === undefined ||
+    !Number.isFinite(total) ||
+    !Number.isFinite(used) ||
+    total < 0 ||
+    used < 0
+  )
+    return undefined
   if (
     usage.total_capacity_status === "partial" ||
     usage.total_capacity_status === "unknown" ||
@@ -703,7 +721,7 @@ export function capacityUsedPercent(usage: DataUsageInfo): number | undefined {
     return undefined
   }
   if (total === 0) return used === 0 ? 0 : undefined
-  return Math.min(100, Math.max(0, (used / total) * 100))
+  return Math.min(100, (used / total) * 100)
 }
 
 function normalizeClusterScanner(value: unknown): ClusterScanner | undefined {

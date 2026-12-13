@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
+import { StorageUnitsSetting } from "@/components/settings/storage-units-setting"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useStorageUnitSystem } from "@/contexts/storage-unit-context"
 import { useVersionCheck } from "@/hooks/use-version-check"
 import { configManager } from "@/lib/config"
 import {
@@ -26,6 +28,7 @@ import {
 } from "@/lib/module-switches"
 import { CONSOLE_SCOPES } from "@/lib/console-permissions"
 import { useMessage } from "@/lib/feedback/message"
+import type { StorageUnitSystem } from "@/lib/storage-units"
 import {
   formatDisplayVersion,
   getUpgradeDocsUrl,
@@ -44,6 +47,14 @@ export default function SettingsPage() {
   const message = useMessage()
   const { getModuleSwitches, saveModuleSwitches } = useModuleSwitches()
   const { getVersionCheck } = useVersionCheck()
+  const {
+    mode: storageUnitMode,
+    canUpdate: canUpdateStorageUnits,
+    status: storageUnitsStatus,
+    saving: savingStorageUnits,
+    refresh: refreshStorageUnits,
+    save: saveStorageUnits,
+  } = useStorageUnitSystem()
   const { isAdmin, hasPermission } = usePermissions()
   const canUpdateModuleSwitches = isAdmin || hasPermission(["admin:ConfigUpdate", CONSOLE_SCOPES.CONSOLE_ADMIN], false)
 
@@ -54,6 +65,10 @@ export default function SettingsPage() {
   })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [storageUnitsDraft, setStorageUnitsDraft] = useState<{
+    baseline: StorageUnitSystem
+    mode: StorageUnitSystem
+  } | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [versionSnapshot, setVersionSnapshot] = useState<VersionCheckSnapshot | null>(null)
   const [fallbackCurrentVersion, setFallbackCurrentVersion] = useState<string | null>(null)
@@ -91,7 +106,7 @@ export default function SettingsPage() {
     setLoading(true)
     setLoadError(null)
     try {
-      applySnapshot(await getModuleSwitches())
+      applySnapshot(await getModuleSwitches({ suppress403Redirect: true }))
     } catch (error) {
       const description = (error as Error).message || t("Failed to load module switches")
       setLoadError(description)
@@ -102,8 +117,8 @@ export default function SettingsPage() {
   }, [applySnapshot, getModuleSwitches, message, t])
 
   const handleSync = useCallback(async () => {
-    await Promise.all([loadSwitches(), loadVersionInfo()])
-  }, [loadSwitches, loadVersionInfo])
+    await Promise.all([loadSwitches(), loadVersionInfo(), refreshStorageUnits()])
+  }, [loadSwitches, loadVersionInfo, refreshStorageUnits])
 
   useEffect(() => {
     void handleSync()
@@ -113,10 +128,17 @@ export default function SettingsPage() {
     ? isEnvManagedSource(snapshot.notify_source) || isEnvManagedSource(snapshot.audit_source)
     : false
 
-  const isDirty = useMemo(() => {
+  const moduleSwitchesDirty = useMemo(() => {
     if (!snapshot) return false
     return formValues.notify_enabled !== snapshot.notify_enabled || formValues.audit_enabled !== snapshot.audit_enabled
   }, [formValues, snapshot])
+  const storageUnitsEditable = storageUnitsStatus === "ready" && canUpdateStorageUnits
+  const selectedStorageUnits =
+    storageUnitsEditable && storageUnitsDraft?.baseline === storageUnitMode ? storageUnitsDraft.mode : storageUnitMode
+  const canSaveStorageUnits = storageUnitsEditable && selectedStorageUnits !== storageUnitMode
+  const canSaveModuleSwitches =
+    canUpdateModuleSwitches && Boolean(snapshot) && !loadError && !loading && moduleSwitchesDirty
+  const isSaving = saving || savingStorageUnits
 
   const updateSwitch = (moduleName: ModuleSwitchName, checked: boolean) => {
     if (!canUpdateModuleSwitches) return
@@ -127,14 +149,7 @@ export default function SettingsPage() {
     }))
   }
 
-  const handleSave = async () => {
-    if (!snapshot || loadError) return
-    if (!canUpdateModuleSwitches) {
-      message.warning(t("You do not have permission to update module switches."))
-      return
-    }
-
-    setSaving(true)
+  const saveSwitches = async () => {
     try {
       applySnapshot(await saveModuleSwitches(formValues))
       message.success(t("Module switches saved"))
@@ -145,6 +160,25 @@ export default function SettingsPage() {
       } else {
         message.error(description)
       }
+    }
+  }
+
+  const handleSave = async () => {
+    if (isSaving || (!canSaveStorageUnits && !canSaveModuleSwitches)) return
+    setSaving(true)
+    try {
+      // Save only the changed sections. Keep their writes and feedback independent.
+      if (canSaveStorageUnits) {
+        try {
+          await saveStorageUnits(selectedStorageUnits)
+          setStorageUnitsDraft(null)
+          message.success(t("Storage units saved"))
+        } catch {
+          message.error(t("Failed to save storage units"))
+          void refreshStorageUnits()
+        }
+      }
+      if (canSaveModuleSwitches) await saveSwitches()
     } finally {
       setSaving(false)
     }
@@ -194,7 +228,12 @@ export default function SettingsPage() {
       <PageHeader
         actions={
           <>
-            <Button type="button" variant="outline" onClick={handleSync} disabled={loading || versionLoading || saving}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleSync}
+              disabled={loading || versionLoading || isSaving}
+            >
               <RiRefreshLine className="me-2 size-4" aria-hidden />
               {t("Sync")}
             </Button>
@@ -216,7 +255,7 @@ export default function SettingsPage() {
 
         {!canUpdateModuleSwitches ? (
           <Alert>
-            <AlertTitle>{t("Read-only settings")}</AlertTitle>
+            {!storageUnitsEditable ? <AlertTitle>{t("Read-only settings")}</AlertTitle> : null}
             <AlertDescription>{t("You do not have permission to update module switches.")}</AlertDescription>
           </Alert>
         ) : null}
@@ -226,7 +265,7 @@ export default function SettingsPage() {
             <AlertTitle>{t("Failed to load module switches")}</AlertTitle>
             <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
               <span>{loadError}</span>
-              <Button type="button" variant="outline" size="sm" onClick={loadSwitches} disabled={loading || saving}>
+              <Button type="button" variant="outline" size="sm" onClick={loadSwitches} disabled={loading || isSaving}>
                 <RiRefreshLine className="me-2 size-4" aria-hidden />
                 {t("Sync")}
               </Button>
@@ -260,12 +299,19 @@ export default function SettingsPage() {
                     id={`${item.name}-module-switch`}
                     checked={item.checked}
                     onCheckedChange={(checked) => updateSwitch(item.name, checked)}
-                    disabled={!canUpdateModuleSwitches || isEnvManaged || Boolean(loadError) || loading || saving}
+                    disabled={!canUpdateModuleSwitches || isEnvManaged || Boolean(loadError) || loading || isSaving}
                   />
                 </FieldContent>
               </Field>
             )
           })}
+          <StorageUnitsSetting
+            selected={selectedStorageUnits}
+            status={storageUnitsStatus}
+            editable={storageUnitsEditable}
+            disabled={isSaving}
+            onChange={(mode) => setStorageUnitsDraft({ baseline: storageUnitMode, mode })}
+          />
           <section
             aria-labelledby="version-check-heading"
             className="grid grid-cols-1 items-center gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto]"
@@ -309,13 +355,13 @@ export default function SettingsPage() {
           </section>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3 border-t pt-5">
-          {canUpdateModuleSwitches ? (
+          {canUpdateModuleSwitches || storageUnitsEditable ? (
             <Button
               type="button"
               onClick={handleSave}
-              disabled={!snapshot || Boolean(loadError) || !isDirty || loading || saving}
+              disabled={isSaving || (!canSaveModuleSwitches && !canSaveStorageUnits)}
             >
-              {saving ? <Spinner className="me-2 size-4" /> : <RiSave3Line className="me-2 size-4" aria-hidden />}
+              {isSaving ? <Spinner className="me-2 size-4" /> : <RiSave3Line className="me-2 size-4" aria-hidden />}
               {t("Save")}
             </Button>
           ) : null}

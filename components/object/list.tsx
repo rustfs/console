@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
@@ -65,7 +66,7 @@ import { useApi } from "@/contexts/api-context"
 import { useMessage } from "@/lib/feedback/message"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
-import { formatBytes, formatDateTime } from "@/lib/functions"
+import { formatDateTime } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 import { normalizeDateToIso } from "@/lib/safe-date"
 import { buildBucketPath } from "@/lib/bucket-path"
@@ -162,6 +163,7 @@ export function ObjectList({
   onPreview,
 }: ObjectListProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const api = useApi()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
@@ -757,6 +759,7 @@ export function ObjectList({
       },
     ],
     [
+      formatBytes,
       t,
       displayKey,
       bucketPath,

@@ -1,8 +1,8 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { niceBytes } from "@/lib/functions"
 import {
   capacityUsedPercent,
   type CapacityObservationStatus,
@@ -32,10 +32,17 @@ export function PerformanceUsageCard({
   const totalUsedCapacity = usageStatus === "unknown" ? undefined : capacity.total_used_capacity
   const totalFreeCapacity = usageStatus === "unknown" ? undefined : capacity.total_free_capacity
   const usedPercent = capacityUsedPercent(capacity)
-  const formatCapacity = (value?: number) => (value === undefined ? t("Unknown") : niceBytes(String(value)))
+  const formatBytes = useFormatBytes()
+  const formatCapacity = (value?: number) => formatBytes(value, t("Unknown"))
   const capacityLabel = (label: string, status?: CapacityObservationStatus) =>
     status === "partial" ? `${label} · ${t("Partial")}` : status === "cached" ? `${label} · ${t("Stale")}` : label
-  const usedLabel = capacityLabel(t("Usable Capacity Used"), usageStatus)
+  const summaryStatus =
+    totalStatus === "partial" || usageStatus === "partial"
+      ? "partial"
+      : totalStatus === "cached" && usageStatus !== "unknown"
+        ? "cached"
+        : usageStatus
+  const usedLabel = capacityLabel(t("Usable Capacity Used"), summaryStatus)
   const freshnessNeedsAttention = usageFreshness?.state === "degraded" || usageFreshness?.state === "stale"
 
   return (

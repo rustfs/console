@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
 import Link from "next/link"
@@ -31,7 +32,7 @@ import {
   AlertDialogTitle,
 } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatBytes, getBytes } from "@/lib/functions"
+import { getBytes } from "@/lib/functions"
 import { detectBucketPolicy, setBucketPolicy, type BucketPolicyType } from "@/lib/bucket-policy"
 import { isMissingBucketConfiguration, type BucketConfigurationKind } from "@/lib/bucket-configuration"
 import { stringifyBucketCorsConfig, validateBucketCorsJson, type BucketCorsConfiguration } from "@/lib/bucket-cors"
@@ -72,6 +73,7 @@ function parseEncryptionLabel(
 
 export function BucketInfo({ bucketName }: BucketInfoProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const bucketApi = useBucket()
   const {

@@ -22,7 +22,7 @@ test("pool decommission page keeps status panel independent from list clicks and
   assert.match(source, /function hasDecommissionProgress\(state: DecommissionDisplayState\)/)
   assert.match(source, /const showProgress = Boolean\(rowStatus\) && hasDecommissionProgress\(rowState\)/)
   assert.match(source, /showProgress \?/)
-  assert.match(source, /\{t\("Available"\)\}: \{formatBytesValue\(pool\.available\)\}/)
+  assert.match(source, /\{t\("Available"\)\}: \{formatBytes\(pool\.available\)\}/)
   assert.match(source, /className="space-y-3 md:hidden"/)
   assert.match(source, /return row\.displayState === "ready" && !selectionLocked/)
   assert.doesNotMatch(source, /\["ready", "failed", "canceled", "completed"\]\.includes\(rowState\)/)

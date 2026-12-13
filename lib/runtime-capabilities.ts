@@ -1,5 +1,7 @@
 "use client"
 
+import { normalizeS3ExpressCapabilities, type S3ExpressCapabilities } from "@/lib/s3-express"
+
 type JsonRecord = Record<string, unknown>
 
 export type RuntimeCapabilityFieldState = "supported" | "read_only_historical" | "unsupported"
@@ -33,6 +35,7 @@ export interface RuntimeCapabilitiesSnapshot {
     unsupportedWriteError: string
     legacyLabelBehavior: string
   }
+  s3Express?: S3ExpressCapabilities
 }
 
 export interface RuntimeCapabilitiesNormalization {
@@ -145,6 +148,13 @@ export function normalizeRuntimeCapabilities(value: unknown): RuntimeCapabilitie
     }
   }
 
+  const hasExpressBlock =
+    record.s3_express !== undefined ||
+    record.s3Express !== undefined ||
+    record.express !== undefined ||
+    record.directory_buckets !== undefined ||
+    record.capabilities !== undefined
+
   return {
     capabilities: {
       replication: {
@@ -161,6 +171,7 @@ export function normalizeRuntimeCapabilities(value: unknown): RuntimeCapabilitie
         unsupportedWriteError: asString(storageClasses.unsupported_write_error),
         legacyLabelBehavior: asString(storageClasses.legacy_label_behavior),
       },
+      ...(hasExpressBlock ? { s3Express: normalizeS3ExpressCapabilities(value) } : {}),
     },
   }
 }

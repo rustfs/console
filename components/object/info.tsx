@@ -3,7 +3,16 @@
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
-import { RiDownloadLine, RiEyeLine, RiPriceTag3Line, RiFileList2Line, RiLockLine, RiCloseLine } from "@remixicon/react"
+import {
+  RiDownloadLine,
+  RiEyeLine,
+  RiPriceTag3Line,
+  RiFileList2Line,
+  RiLockLine,
+  RiCloseLine,
+  RiFileAddFill,
+} from "@remixicon/react"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -50,6 +59,10 @@ import {
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
+import { ObjectAppendDialog } from "@/components/object/append-dialog"
+import { useBucketKind } from "@/hooks/use-s3-express"
+import { useAuth } from "@/contexts/auth-context"
+import { computeEffectivePresignMaxSeconds, DIRECTORY_SESSION_TTL_SECONDS } from "@/lib/s3-express"
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
@@ -59,6 +72,7 @@ const ONE_WEEK_SECONDS = 7 * 24 * 60 * 60
 
 interface ObjectInfoProps {
   bucketName: string
+  isDirectoryBucket?: boolean
   objectKey: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -66,7 +80,15 @@ interface ObjectInfoProps {
   onPreview: (params: { key?: string; data?: Record<string, unknown> }) => void
 }
 
-export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPreview }: ObjectInfoProps) {
+export function ObjectInfo({
+  bucketName,
+  isDirectoryBucket: isDirectoryBucketProp,
+  objectKey,
+  open,
+  onOpenChange,
+  onRefresh,
+  onPreview,
+}: ObjectInfoProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
@@ -74,6 +96,18 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const objectApi = useObject(bucketName)
   const { canCapability, mayCapability, checkCapability } = usePermissions()
   const client = useS3()
+  const authState = useAuth() as { credentials?: { Expiration?: string } } | null | undefined
+  const bucketKindInfo = useBucketKind(bucketName) as { isDirectoryBucket?: boolean } | null | undefined
+  const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
+  const presignLimit = React.useMemo(
+    () =>
+      computeEffectivePresignMaxSeconds({
+        isDirectoryBucket,
+        sessionExpirationIso: authState?.credentials?.Expiration,
+      }),
+    [authState?.credentials?.Expiration, isDirectoryBucket],
+  )
+  const [showAppendDialog, setShowAppendDialog] = React.useState(false)
 
   const [object, setObject] = React.useState<Record<string, unknown> | null>(null)
   const [tags, setTags] = React.useState<Array<{ Key: string; Value: string }>>([])
@@ -183,6 +217,15 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       finalHours = 0
     }
     const totalSeconds = finalDays * 24 * 60 * 60 + finalHours * 60 * 60 + minutes * 60
+    const maxAllowedSeconds = isDirectoryBucket ? Math.max(60, presignLimit.maxSeconds) : ONE_WEEK_SECONDS
+    if (isDirectoryBucket && totalSeconds > maxAllowedSeconds) {
+      setExpirationError(
+        t("Directory bucket presigned URLs are capped by the S3 Express session lifetime (max {seconds}s).", {
+          seconds: DIRECTORY_SESSION_TTL_SECONDS,
+        }),
+      )
+      return false
+    }
     if (totalSeconds > ONE_WEEK_SECONDS) {
       setExpirationError(t("Total duration cannot exceed 7 days"))
       return false
@@ -194,7 +237,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
 
     setTotalExpirationSeconds(totalSeconds)
     return true
-  }, [expirationDays, expirationHours, expirationMinutes, t])
+  }, [expirationDays, expirationHours, expirationMinutes, isDirectoryBucket, presignLimit.maxSeconds, t])
 
   React.useEffect(() => {
     setIsExpirationValid(validateExpiration())
@@ -206,15 +249,15 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       setObject(info as Record<string, unknown>)
       setLockStatus(isObjectLegalHoldEnabled(info))
       setExpirationDays(0)
-      setExpirationHours(2)
-      setExpirationMinutes(0)
+      setExpirationHours(isDirectoryBucket ? 0 : 2)
+      setExpirationMinutes(isDirectoryBucket ? 5 : 0)
       setSignedUrl("")
       setExpirationError("")
-      setTotalExpirationSeconds(2 * 60 * 60)
+      setTotalExpirationSeconds(isDirectoryBucket ? DIRECTORY_SESSION_TTL_SECONDS : 2 * 60 * 60)
       setIsExpirationValid(true)
       setIsGeneratingUrl(false)
     },
-    [objectApi],
+    [isDirectoryBucket, objectApi],
   )
 
   const fetchTags = React.useCallback(
@@ -276,7 +319,9 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       loadObjectInfoRef
         .current(key)
         .then(() =>
-          Promise.all([fetchTagsRef.current(key), fetchRetentionRef.current(key), fetchLegalHoldRef.current(key)]),
+          isDirectoryBucket
+            ? undefined
+            : Promise.all([fetchTagsRef.current(key), fetchRetentionRef.current(key), fetchLegalHoldRef.current(key)]),
         )
         .catch(() => {
           message.error(t("Failed to fetch object info"))
@@ -285,7 +330,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     } else {
       setObject(null)
     }
-  }, [open, objectKey, message, t])
+  }, [open, objectKey, isDirectoryBucket, message, t])
 
   const download = async () => {
     if (!canDownloadObject || !resolvedObjectKey) return
@@ -536,6 +581,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         open={open}
         onOpenChange={(nextOpen) => {
           if (!nextOpen && (showTagView || showRetentionView || showVersions)) return
+          if (!nextOpen && showAppendDialog) return
           onOpenChange(nextOpen)
         }}
         swipeDirection="right"
@@ -564,19 +610,25 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                   {t("Preview")}
                 </Button>
               ) : null}
-              {canViewObjectTags || canEditObjectTags ? (
+              {isDirectoryBucket && mayCapability("objects.upload", { bucket: bucketName }) ? (
+                <Button variant="outline" size="sm" onClick={() => setShowAppendDialog(true)}>
+                  <RiFileAddFill className="size-4" aria-hidden />
+                  {t("Append Data")}
+                </Button>
+              ) : null}
+              {!isDirectoryBucket && (canViewObjectTags || canEditObjectTags) ? (
                 <Button variant="outline" size="sm" onClick={() => setShowTagView(true)}>
                   <RiPriceTag3Line className="size-4" aria-hidden />
                   {t("Set Tags")}
                 </Button>
               ) : null}
-              {canViewVersions ? (
+              {!isDirectoryBucket && canViewVersions ? (
                 <Button variant="outline" size="sm" onClick={() => setShowVersions(true)}>
                   <RiFileList2Line className="size-4" aria-hidden />
                   {t("Versions")}
                 </Button>
               ) : null}
-              {showRetentionAction ? (
+              {!isDirectoryBucket && showRetentionAction ? (
                 <Button
                   variant="outline"
                   size="sm"
@@ -645,33 +697,37 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                         {formatDateTimeWithOffset(lastModified, "-")}
                       </time>
                     </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
-                        {t("Legal Hold")}
-                      </label>
-                      <Switch
-                        id="object-legal-hold"
-                        checked={lockStatus}
-                        onCheckedChange={toggleLegalHold}
-                        disabled={!canEditLegalHold}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <span className="font-medium text-muted-foreground">
-                        {t("Retention")}
-                        {t("Policy")}
-                      </span>
-                      <div className="flex flex-col gap-1">
-                        <span className="truncate" title={retention}>
-                          {retention}
-                        </span>
-                        {retainUntilDate && (
-                          <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
-                            {retainUntilDate}
+                    {!isDirectoryBucket ? (
+                      <>
+                        <div className="flex items-center justify-between gap-3 min-w-0">
+                          <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
+                            {t("Legal Hold")}
+                          </label>
+                          <Switch
+                            id="object-legal-hold"
+                            checked={lockStatus}
+                            onCheckedChange={toggleLegalHold}
+                            disabled={!canEditLegalHold}
+                          />
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          <span className="font-medium text-muted-foreground">
+                            {t("Retention")}
+                            {t("Policy")}
                           </span>
-                        )}
-                      </div>
-                    </div>
+                          <div className="flex flex-col gap-1">
+                            <span className="truncate" title={retention}>
+                              {retention}
+                            </span>
+                            {retainUntilDate && (
+                              <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
+                                {retainUntilDate}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    ) : null}
                   </ItemContent>
                 </TabsContent>
                 <TabsContent
@@ -702,6 +758,16 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
               <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
                 <div className="border-t pt-3 flex flex-col gap-3 min-w-0">
                   <span className="font-medium text-muted-foreground">{t("Temporary URL Expiration")}</span>
+                  {isDirectoryBucket ? (
+                    <Alert>
+                      <AlertTitle>{t("Session-Capped Presigned URL")}</AlertTitle>
+                      <AlertDescription>
+                        {t(
+                          "Directory bucket presigned URLs cannot exceed the 5-minute S3 Express session or parent credential expiration.",
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <div className="flex items-center gap-1.5 shrink-0">
                       <Input
@@ -779,6 +845,20 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
           </div>
         </DrawerContent>
       </Drawer>
+
+      <ObjectAppendDialog
+        open={showAppendDialog}
+        onOpenChange={setShowAppendDialog}
+        bucketName={bucketName}
+        objectKey={resolvedObjectKey || null}
+        initialSize={typeof object?.ContentLength === "number" ? object.ContentLength : undefined}
+        onSuccess={() => {
+          if (resolvedObjectKey) {
+            void loadObjectInfoRef.current(resolvedObjectKey)
+          }
+          onRefresh?.()
+        }}
+      />
 
       <Dialog
         open={showTagView}

@@ -44,7 +44,7 @@ export function BucketSelector({
       try {
         const response = await listBuckets()
         const list = (response?.Buckets ?? [])
-          .filter((b): b is { Name: string } => Boolean(b?.Name))
+          .filter((b): b is typeof b & { Name: string } => Boolean(b?.Name))
           .map((b) => ({
             label: b.Name,
             value: b.Name,

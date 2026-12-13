@@ -10,6 +10,7 @@ import { Field, FieldContent, FieldError, FieldLabel } from "@/components/ui/fie
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { usePolicies } from "@/hooks/use-policies"
+import { S3_EXPRESS_POLICY_TEMPLATES, type S3ExpressPolicyTemplate } from "@/lib/s3-express"
 
 export interface PolicyItem {
   name: string
@@ -116,6 +117,14 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
     }
   }
 
+  const applyTemplate = (template: S3ExpressPolicyTemplate) => {
+    setContent(JSON.stringify(template.policy, null, 2))
+    if (!isEditing && !name.trim()) {
+      setName(template.id)
+    }
+    setErrors((current) => ({ ...current, content: "" }))
+  }
+
   return (
     <Dialog open={show} onOpenChange={handleOpenChange} disablePointerDismissal={submitting}>
       <DialogContent
@@ -152,6 +161,25 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
               </FieldContent>
               <FieldError id="policy-name-error">{errors.name}</FieldError>
             </Field>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">{t("S3 Express Policy Templates")}</p>
+              <div className="flex flex-wrap gap-2">
+                {S3_EXPRESS_POLICY_TEMPLATES.map((template) => (
+                  <Button
+                    key={template.id}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={() => applyTemplate(template)}
+                    title={t(template.descriptionKey)}
+                  >
+                    {t(template.labelKey)}
+                  </Button>
+                ))}
+              </div>
+            </div>
 
             <Field className="flex min-h-0 flex-1 flex-col">
               <FieldLabel htmlFor="policy-content">{t("Policy")}</FieldLabel>

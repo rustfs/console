@@ -27,6 +27,7 @@ import {
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { PerformanceBackendCard } from "../_components/performance-backend-card"
+import { PerformanceExpressCard } from "../_components/performance-express-card"
 import { PerformanceInfrastructureCard } from "../_components/performance-infrastructure-card"
 import { PerformanceServerList } from "../_components/performance-server-list"
 import { PerformanceSummaryCards } from "../_components/performance-summary-cards"
@@ -370,6 +371,8 @@ export default function PerformancePage() {
         </div>
 
         <PerformanceBackendCard items={backendInfo} t={t} />
+
+        <PerformanceExpressCard t={t} />
 
         <PerformanceStatusSources
           diagnostics={diagnosticsInfo}

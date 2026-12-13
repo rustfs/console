@@ -1,6 +1,7 @@
 import { joinURL } from "ufo"
 import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
+import { redactSensitiveUrl } from "./s3-express"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
 import { logger } from "./logger"
@@ -100,7 +101,7 @@ export class ApiClient {
     const dedupeKey = shouldDedupe ? `${method}:${url}` : null
 
     const executeRequest = async () => {
-      logger.log("[request] url:", url)
+      logger.log("[request] url:", redactSensitiveUrl(url))
       logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
 
       const response = await this.$api.fetch(url, requestOptions as ApiRequestInit)

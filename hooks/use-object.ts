@@ -24,6 +24,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
 import { encodeObjectCopySource } from "@/lib/object-rename"
 import { decodeS3UrlEncodedObjectList, decodeS3UrlEncodedObjectVersions } from "@/lib/s3-object-encoding"
+import { appendDirectoryObject, renameDirectoryObject } from "@/lib/s3-express"
 
 function attachIncludeDeletedHeader(command: ListObjectsV2Command) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -99,7 +100,27 @@ export function useObject(bucket: string) {
   )
 
   const renameObject = useCallback(
-    async (sourceKey: string, targetKey: string) => {
+    async (
+      sourceKey: string,
+      targetKey: string,
+      options?: {
+        isDirectoryBucket?: boolean
+        overwriteGuard?: boolean
+        ifMatch?: string
+        clientToken?: string
+      },
+    ) => {
+      if (options?.isDirectoryBucket) {
+        return renameDirectoryObject(client, {
+          bucket,
+          sourceKey,
+          targetKey,
+          ifNoneMatch: options.overwriteGuard === false ? undefined : "*",
+          ifMatch: options.ifMatch,
+          clientToken: options.clientToken,
+        })
+      }
+
       await client.send(
         new CopyObjectCommand({
           Bucket: bucket,
@@ -114,6 +135,19 @@ export function useObject(bucket: string) {
       return deleteObject(sourceKey)
     },
     [client, bucket, deleteObject],
+  )
+
+  const appendObject = useCallback(
+    async (key: string, body: Uint8Array | Blob | string, writeOffsetBytes: number, contentType?: string) => {
+      return appendDirectoryObject(client, {
+        bucket,
+        key,
+        body,
+        writeOffsetBytes,
+        contentType,
+      })
+    },
+    [client, bucket],
   )
 
   const restoreObjectVersion = useCallback(
@@ -336,6 +370,7 @@ export function useObject(bucket: string) {
   return {
     headObject,
     putObject,
+    appendObject,
     deleteObject,
     renameObject,
     restoreObjectVersion,

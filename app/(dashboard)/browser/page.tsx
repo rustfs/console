@@ -30,6 +30,7 @@ import {
 } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
+import type { BucketKind, MergedBucketRecord } from "@/lib/s3-express"
 import { BrowserContent } from "./content"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -39,6 +40,10 @@ interface BucketRow {
   Count?: number
   SizeBytes?: number
   IsPublic?: boolean
+  bucketKind?: BucketKind
+  zoneId?: string
+  bucketArn?: string
+  legacyExpressSuffix?: boolean
 }
 
 type BucketViewRow = BucketRow & BucketNameRow & { InitialUsage?: boolean }
@@ -109,14 +114,18 @@ function BrowserBucketsPage() {
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
 
-        const buckets = ((response as { Buckets?: Array<{ Name?: string; CreationDate?: string }> })?.Buckets ?? [])
-          .map((item) => {
+        const buckets = ((response as { Buckets?: Array<Partial<MergedBucketRecord>> })?.Buckets ?? [])
+          .map((item): BucketRow | null => {
             const name = item?.Name
             if (!name) return null
 
             const bucketRow: BucketRow = {
               Name: name,
               CreationDate: normalizeDateToIso(item?.CreationDate),
+              bucketKind: item?.bucketKind ?? "general",
+              ...(item?.zoneId ? { zoneId: item.zoneId } : {}),
+              ...(item?.bucketArn ? { bucketArn: item.bucketArn } : {}),
+              ...(item?.legacyExpressSuffix ? { legacyExpressSuffix: true } : {}),
             }
 
             return bucketRow

@@ -1,0 +1,294 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import {
+  DeleteBucketInventoryConfigurationCommand,
+  DeleteBucketMetricsConfigurationCommand,
+  GetBucketInventoryConfigurationCommand,
+  GetBucketMetricsConfigurationCommand,
+  ListBucketInventoryConfigurationsCommand,
+  ListBucketMetricsConfigurationsCommand,
+  PutBucketInventoryConfigurationCommand,
+  PutBucketMetricsConfigurationCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3"
+import {
+  S3ControlClient,
+  S3ControlError,
+  deleteBucketInventoryConfiguration,
+  deleteBucketMetricsConfiguration,
+  escapeXml,
+  getBucketInventoryConfiguration,
+  getBucketMetricsConfiguration,
+  listBucketInventoryConfigurations,
+  listBucketMetricsConfigurations,
+  parseAccessPointListXml,
+  parseAccessPointPolicyXml,
+  parseAccessPointScopeXml,
+  parseListTagsForResourceXml,
+  putBucketInventoryConfiguration,
+  putBucketMetricsConfiguration,
+  serializeCreateAccessPointXml,
+  serializePutAccessPointPolicyXml,
+  serializePutAccessPointScopeXml,
+  serializeTagResourceXml,
+  unescapeXml,
+} from "../../lib/s3-control"
+
+test("XML serialization escapes special entities and round-trips cleanly", () => {
+  const raw = `{"Condition":{"StringEquals":{"key":"a&b<c>\\"d'e"}}}`
+  const escaped = escapeXml(raw)
+  assert.equal(escaped.includes("&amp;"), true)
+  assert.equal(escaped.includes("&lt;"), true)
+  assert.equal(escaped.includes("&gt;"), true)
+  assert.equal(unescapeXml(escaped), raw)
+
+  const createXml = serializeCreateAccessPointXml({
+    bucket: "logs--use1-az4--x-s3",
+    scope: { prefixes: ["app/a&b/"], permissions: ["GetObject", "ListBucket"] },
+  })
+  assert.match(createXml, /<Bucket>logs--use1-az4--x-s3<\/Bucket>/)
+  assert.match(createXml, /<Prefix>app\/a&amp;b\/<\/Prefix>/)
+  assert.match(createXml, /<Permission>GetObject<\/Permission>/)
+
+  const policyXml = serializePutAccessPointPolicyXml(raw)
+  assert.equal(parseAccessPointPolicyXml(`<GetAccessPointPolicyResult>${policyXml}</GetAccessPointPolicyResult>`), raw)
+
+  const scopeXml = serializePutAccessPointScopeXml({
+    prefixes: ["p1/", "p2/"],
+    permissions: ["GetObject", "PutObject"],
+  })
+  assert.deepEqual(parseAccessPointScopeXml(scopeXml), {
+    prefixes: ["p1/", "p2/"],
+    permissions: ["GetObject", "PutObject"],
+  })
+
+  const tagXml = serializeTagResourceXml([{ key: "env", value: "prod&staging" }])
+  assert.deepEqual(parseListTagsForResourceXml(tagXml), [{ key: "env", value: "prod&staging" }])
+})
+
+test("S3ControlClient signs all 13 S3 Control operations with SigV4 and x-amz-account-id", async () => {
+  const requests: Array<{
+    method: string
+    url: string
+    accountId: string | null
+    authorization: string | null
+    body: string
+  }> = []
+
+  const responses: Array<{ status: number; body: string }> = [
+    // 1. createAccessPoint
+    {
+      status: 200,
+      body: `<CreateAccessPointResult><AccessPointArn>arn:aws:s3express:us-east-1:123456789012:accesspoint/ap--use1-az4--xa-s3</AccessPointArn><Alias>ap--use1-az4--xa-s3</Alias></CreateAccessPointResult>`,
+    },
+    // 2. getAccessPoint
+    {
+      status: 200,
+      body: `<GetAccessPointResult><Name>ap--use1-az4--xa-s3</Name><Bucket>logs--use1-az4--x-s3</Bucket><Alias>ap--use1-az4--xa-s3</Alias><NetworkOrigin>Internet</NetworkOrigin></GetAccessPointResult>`,
+    },
+    // 3. listAccessPointsForDirectoryBuckets
+    {
+      status: 200,
+      body: `<ListAccessPointsForDirectoryBucketsResult><AccessPointList><AccessPoint><Name>ap--use1-az4--xa-s3</Name><Bucket>logs--use1-az4--x-s3</Bucket><Alias>ap--use1-az4--xa-s3</Alias></AccessPoint></AccessPointList><NextToken>tok-2</NextToken></ListAccessPointsForDirectoryBucketsResult>`,
+    },
+    // 4. putAccessPointPolicy
+    { status: 200, body: "" },
+    // 5. getAccessPointPolicy
+    {
+      status: 200,
+      body: `<GetAccessPointPolicyResult><Policy>{"Version":"2012-10-17"}</Policy></GetAccessPointPolicyResult>`,
+    },
+    // 6. deleteAccessPointPolicy
+    { status: 204, body: "" },
+    // 7. putAccessPointScope
+    { status: 200, body: "" },
+    // 8. getAccessPointScope
+    {
+      status: 200,
+      body: `<GetAccessPointScopeResult><Scope><Prefixes><Prefix>data/</Prefix></Prefixes><Permissions><Permission>GetObject</Permission></Permissions></Scope></GetAccessPointScopeResult>`,
+    },
+    // 9. deleteAccessPointScope
+    { status: 204, body: "" },
+    // 10. tagResource
+    { status: 200, body: "" },
+    // 11. listTagsForResource
+    {
+      status: 200,
+      body: `<ListTagsForResourceResult><Tags><Tag><Key>team</Key><Value>storage</Value></Tag></Tags></ListTagsForResourceResult>`,
+    },
+    // 12. untagResource
+    { status: 204, body: "" },
+    // 13. deleteAccessPoint
+    { status: 204, body: "" },
+  ]
+
+  const client = new S3ControlClient({
+    endpoint: "https://s3control.example.test",
+    region: "us-east-1",
+    accountId: "123456789012",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    sessionToken: "SESSION_TOKEN_EXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      const body = req.method === "GET" || req.method === "DELETE" ? "" : await req.text()
+      requests.push({
+        method: req.method,
+        url: req.url,
+        accountId: req.headers.get("x-amz-account-id"),
+        authorization: req.headers.get("authorization"),
+        body,
+      })
+      const next = responses.shift()!
+      return new Response(next.status === 204 ? null : next.body, {
+        status: next.status,
+        headers: { "content-type": "application/xml" },
+      })
+    },
+  })
+
+  const apName = "ap--use1-az4--xa-s3"
+  const bucketArn = "arn:aws:s3express:us-east-1:123456789012:bucket/logs--use1-az4--x-s3"
+
+  const created = await client.createAccessPoint({
+    name: apName,
+    bucket: "logs--use1-az4--x-s3",
+    scope: { prefixes: ["data/"], permissions: ["GetObject"] },
+  })
+  assert.equal(created.alias, apName)
+
+  const got = await client.getAccessPoint(apName)
+  assert.equal(got.name, apName)
+  assert.equal(got.networkOrigin, "Internet")
+
+  const listed = await client.listAccessPointsForDirectoryBuckets({
+    directoryBucket: "logs--use1-az4--x-s3",
+    maxResults: 50,
+  })
+  assert.equal(listed.accessPoints.length, 1)
+  assert.equal(listed.nextToken, "tok-2")
+
+  await client.putAccessPointPolicy(apName, '{"Version":"2012-10-17"}')
+  assert.equal(await client.getAccessPointPolicy(apName), '{"Version":"2012-10-17"}')
+  await client.deleteAccessPointPolicy(apName)
+
+  await client.putAccessPointScope(apName, { prefixes: ["data/"], permissions: ["GetObject"] })
+  assert.deepEqual(await client.getAccessPointScope(apName), { prefixes: ["data/"], permissions: ["GetObject"] })
+  await client.deleteAccessPointScope(apName)
+
+  await client.tagResource(bucketArn, [{ key: "team", value: "storage" }])
+  assert.deepEqual(await client.listTagsForResource(bucketArn), [{ key: "team", value: "storage" }])
+  await client.untagResource(bucketArn, ["team"])
+  await client.deleteAccessPoint(apName)
+
+  assert.equal(requests.length, 13)
+  for (const req of requests) {
+    assert.equal(req.accountId, "123456789012")
+    assert.match(
+      req.authorization ?? "",
+      /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/\d{8}\/us-east-1\/s3\/aws4_request/,
+    )
+  }
+  assert.match(
+    requests[2].url,
+    /\/v20180820\/accesspointfordirectory\?directoryBucket=logs--use1-az4--x-s3&maxResults=50/,
+  )
+  assert.match(requests[11].url, /\/v20180820\/tags\/.*\?tagKeys=team/)
+})
+
+test("S3ControlClient surfaces XML service errors and redacts tokens in error messages", async () => {
+  const client = new S3ControlClient({
+    endpoint: "https://s3control.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async () =>
+      new Response(
+        `<Error><Code>AccessDenied</Code><Message>Denied with SessionToken=SENSITIVE_LEAK_TOKEN</Message></Error>`,
+        { status: 403, headers: { "content-type": "application/xml" } },
+      ),
+  })
+
+  await assert.rejects(client.getAccessPoint("ap--use1-az4--xa-s3"), (err: unknown) => {
+    assert.ok(err instanceof S3ControlError)
+    assert.equal(err.status, 403)
+    assert.equal(err.code, "AccessDenied")
+    assert.equal(err.message.includes("SENSITIVE_LEAK_TOKEN"), false)
+    return true
+  })
+
+  const parsedEmpty = parseAccessPointListXml(
+    "<ListAccessPointsForDirectoryBucketsResult></ListAccessPointsForDirectoryBucketsResult>",
+  )
+  assert.deepEqual(parsedEmpty, { accessPoints: [] })
+})
+
+test("Bucket Inventory and Metrics CRUD helpers invoke native AWS SDK v3 commands", async () => {
+  const commands: unknown[] = []
+  const mockClient = {
+    send: async (cmd: unknown) => {
+      commands.push(cmd)
+      if (cmd instanceof ListBucketInventoryConfigurationsCommand) {
+        return {
+          InventoryConfigurationList: [
+            {
+              Id: "inv-1",
+              IsEnabled: true,
+              IncludedObjectVersions: "Current",
+              Schedule: { Frequency: "Daily" },
+              Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
+            },
+          ],
+          IsTruncated: false,
+        }
+      }
+      if (cmd instanceof GetBucketInventoryConfigurationCommand) {
+        return {
+          InventoryConfiguration: {
+            Id: "inv-1",
+            IsEnabled: true,
+            IncludedObjectVersions: "Current",
+            Schedule: { Frequency: "Daily" },
+            Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
+          },
+        }
+      }
+      if (cmd instanceof ListBucketMetricsConfigurationsCommand) {
+        return {
+          MetricsConfigurationList: [{ Id: "met-1", Filter: { Prefix: "logs/" } }],
+          IsTruncated: false,
+        }
+      }
+      if (cmd instanceof GetBucketMetricsConfigurationCommand) {
+        return { MetricsConfiguration: { Id: "met-1", Filter: { Prefix: "logs/" } } }
+      }
+      return {}
+    },
+  } as unknown as S3Client
+
+  const bucket = "dir--use1-az4--x-s3"
+  await putBucketInventoryConfiguration(mockClient, bucket, {
+    Id: "inv-1",
+    IsEnabled: true,
+    IncludedObjectVersions: "Current",
+    Schedule: { Frequency: "Daily" },
+    Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
+  })
+  const invList = await listBucketInventoryConfigurations(mockClient, bucket)
+  const invOne = await getBucketInventoryConfiguration(mockClient, bucket, "inv-1")
+  await deleteBucketInventoryConfiguration(mockClient, bucket, "inv-1")
+
+  await putBucketMetricsConfiguration(mockClient, bucket, { Id: "met-1", Filter: { Prefix: "logs/" } })
+  const metList = await listBucketMetricsConfigurations(mockClient, bucket)
+  const metOne = await getBucketMetricsConfiguration(mockClient, bucket, "met-1")
+  await deleteBucketMetricsConfiguration(mockClient, bucket, "met-1")
+
+  assert.equal(invList.length, 1)
+  assert.equal(invOne?.Id, "inv-1")
+  assert.equal(metList.length, 1)
+  assert.equal(metOne?.Id, "met-1")
+  assert.ok(commands[0] instanceof PutBucketInventoryConfigurationCommand)
+  assert.ok(commands[3] instanceof DeleteBucketInventoryConfigurationCommand)
+  assert.ok(commands[4] instanceof PutBucketMetricsConfigurationCommand)
+  assert.ok(commands[7] instanceof DeleteBucketMetricsConfigurationCommand)
+})

@@ -43,6 +43,7 @@ function passthrough(tag = "div") {
 const mockExports: Record<string, string[]> = {
   "@/contexts/api-context": ["useApi"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
+  "@/hooks/use-s3-express": ["useS3ExpressCapabilities"],
   "react-i18next": ["useTranslation"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "next/link": ["default"],
@@ -413,6 +414,7 @@ async function mountTest(
     useApi: () => api,
     usePermissions: () => permissions,
     useActionChecks: () => {},
+    useS3ExpressCapabilities: () => ({ capabilities: null, isLoading: false }),
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => messageApi,

@@ -7,11 +7,13 @@ import { BucketScopedHeader } from "@/components/buckets/scoped-header"
 import { BucketList } from "@/components/buckets/list"
 import { BucketLifecycleTab } from "@/components/buckets/lifecycle-tab"
 import { buildModuleBucketPath } from "@/lib/module-bucket-route"
+import { useBucketKind } from "@/hooks/use-s3-express"
 
 export default function LifecyclePage() {
   const { t } = useTranslation()
   const searchParams = useSearchParams()
   const bucketName = searchParams.get("bucket") ?? ""
+  const { isDirectoryBucket, zoneId } = useBucketKind(bucketName)
 
   if (!bucketName) {
     return (
@@ -30,9 +32,17 @@ export default function LifecyclePage() {
       <BucketLifecycleTab
         key={bucketName}
         bucketName={bucketName}
+        isDirectoryBucket={isDirectoryBucket}
         hideTitle
         renderHeader={(actions) => (
-          <BucketScopedHeader title={t("Lifecycle")} bucketName={bucketName} href="/lifecycle" actions={actions} />
+          <BucketScopedHeader
+            title={t("Lifecycle")}
+            bucketName={bucketName}
+            href="/lifecycle"
+            actions={actions}
+            isDirectoryBucket={isDirectoryBucket}
+            zoneId={zoneId}
+          />
         )}
       />
     </Page>

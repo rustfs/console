@@ -10,6 +10,7 @@ import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useBucketKind } from "@/hooks/use-s3-express"
 import { LifecycleNewForm } from "@/components/lifecycle/new-form"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -25,14 +26,22 @@ import type { ColumnDef } from "@tanstack/react-table"
 interface BucketLifecycleTabProps {
   bucketName: string
   hideTitle?: boolean
+  isDirectoryBucket?: boolean
   renderHeader?: (actions: React.ReactNode) => React.ReactNode
 }
 
-export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader }: BucketLifecycleTabProps) {
+export function BucketLifecycleTab({
+  bucketName,
+  hideTitle = false,
+  isDirectoryBucket: isDirectoryBucketProp,
+  renderHeader,
+}: BucketLifecycleTabProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, checkCapability } = usePermissions()
+  const bucketKindInfo = useBucketKind(bucketName) as { isDirectoryBucket?: boolean } | null | undefined
+  const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
   const {
     getBucketLifecycleConfiguration,
     deleteBucketLifecycle,
@@ -78,25 +87,32 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         .finally(() => {
           if (isCurrent()) setLoading(false)
         }),
-      getBucketHourlyLifecycle(bucketName)
-        .then((config) => {
-          if (!isCurrent()) return
-          setHourlyConfig(config)
-          setHourlyLoadError("")
-        })
-        .catch((error) => {
-          if (!isCurrent()) return
-          setHourlyLoadError(
-            getHourlyLifecycleError(error) === "forbidden"
-              ? t("Permission required")
-              : t("Unable to load lifecycle rules. Refresh before making changes."),
-          )
-        })
-        .finally(() => {
-          if (isCurrent()) setHourlyLoading(false)
-        }),
+      isDirectoryBucket
+        ? Promise.resolve().then(() => {
+            if (!isCurrent()) return
+            setHourlyConfig(null)
+            setHourlyLoadError("")
+            setHourlyLoading(false)
+          })
+        : getBucketHourlyLifecycle(bucketName)
+            .then((config) => {
+              if (!isCurrent()) return
+              setHourlyConfig(config)
+              setHourlyLoadError("")
+            })
+            .catch((error) => {
+              if (!isCurrent()) return
+              setHourlyLoadError(
+                getHourlyLifecycleError(error) === "forbidden"
+                  ? t("Permission required")
+                  : t("Unable to load lifecycle rules. Refresh before making changes."),
+              )
+            })
+            .finally(() => {
+              if (isCurrent()) setHourlyLoading(false)
+            }),
     ])
-  }, [bucketName, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, t])
+  }, [bucketName, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, isDirectoryBucket, t])
 
   React.useEffect(() => {
     loadData()
@@ -330,6 +346,17 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         </div>
       )}
 
+      {isDirectoryBucket ? (
+        <Alert>
+          <AlertTitle>{t("Directory Bucket Lifecycle Restrictions")}</AlertTitle>
+          <AlertDescription>
+            {t(
+              "Directory buckets support expiration by days and aborting incomplete multipart uploads with prefix filters. Transitions, versioning, and tag filters are unsupported.",
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {loadError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Lifecycle rules unavailable")}</AlertTitle>
@@ -427,7 +454,8 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         onOpenChange={setNewFormOpen}
         bucketName={bucketName}
         standardAvailable={standardAvailable}
-        hourlyConfig={hourlyAvailable ? hourlyConfig : null}
+        hourlyConfig={!isDirectoryBucket && hourlyAvailable ? hourlyConfig : null}
+        isDirectoryBucket={isDirectoryBucket}
         onSuccess={loadData}
       />
     </div>

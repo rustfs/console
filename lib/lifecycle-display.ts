@@ -18,10 +18,11 @@ export interface LifecycleRule {
   }
   Transitions?: Array<{ Days?: number; Date?: string | Date; StorageClass?: string }>
   NoncurrentVersionTransitions?: Array<{ NoncurrentDays?: number; StorageClass?: string }>
+  AbortIncompleteMultipartUpload?: { DaysAfterInitiation?: number }
 }
 
 export interface LifecycleAction {
-  type: "Expire" | "Transition"
+  type: "Expire" | "Transition" | "Abort Incomplete Multipart Upload"
   version: "Current Version" | "Non-current Version"
   days?: number
   hours?: number
@@ -86,6 +87,13 @@ export function getLifecycleActions(rule: LifecycleRule): LifecycleAction[] {
       version: "Non-current Version",
       days: transition.NoncurrentDays,
       tier: transition.StorageClass,
+    })
+  }
+  if (rule.AbortIncompleteMultipartUpload?.DaysAfterInitiation !== undefined) {
+    actions.push({
+      type: "Abort Incomplete Multipart Upload",
+      version: "Current Version",
+      days: rule.AbortIncompleteMultipartUpload.DaysAfterInitiation,
     })
   }
   return actions

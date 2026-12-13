@@ -850,6 +850,7 @@ export function ObjectList({
         : canCapability("objects.delete", { bucket, objectKey: key }),
     )
   const canBulkDownload =
+    !isDirectoryBucket &&
     checkedKeys.length > 0 &&
     checkedKeys.every((key) =>
       rowsByKey.get(key)?.type === "prefix"
@@ -867,6 +868,10 @@ export function ObjectList({
     )
 
   const downloadMultiple = async () => {
+    if (isDirectoryBucket) {
+      message.warning(t("Bulk ZIP download is not supported for Directory Buckets"))
+      return
+    }
     if (!checkedKeys.length) {
       message.warning(t("Please select at least one item"))
       return
@@ -978,7 +983,8 @@ export function ObjectList({
     } catch (err) {
       // Preserve user input on error so they can adjust target name or overwrite guard without retyping.
       const kind = isDirectoryBucket ? classifyExpressObjectError(err) : "unknown"
-      let errMsg = (err as Error)?.message ?? t("Rename Failed")
+      const rawErrMsg = (err as Error)?.message
+      let errMsg = rawErrMsg ? t(rawErrMsg) : t("Rename Failed")
       if (kind === "preconditionFailed") {
         errMsg = t("Target object already exists (412 PreconditionFailed). Choose another name or allow overwrite.")
       } else if (kind === "idempotentMismatch") {

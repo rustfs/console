@@ -72,7 +72,7 @@ export function PerformanceExpressCard({ t }: PerformanceExpressCardProps) {
         </dl>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {caps.reason || t("No Availability Zone to pool mappings reported by this cluster.")}
+          {caps.reason ? t(caps.reason) : t("No Availability Zone to pool mappings reported by this cluster.")}
         </p>
       )}
     </section>

@@ -2607,7 +2607,7 @@
   "Destination Prefix": "Tiền tố đích",
   "Destination bucket ARN is required": "Bắt buộc nhập ARN bucket đích",
   "Directory": "Thư mục",
-  "Directory Bucket (S3 Express One Zone)": "Directory Bucket (S3 Express One Zone)",
+  "Directory Bucket (S3 Express One Zone)": "Bucket thư mục (S3 Express One Zone)",
   "Directory Bucket Capabilities": "Khả năng của Directory Bucket",
   "Directory Bucket Lifecycle Restrictions": "Giới hạn vòng đời Directory Bucket",
   "Directory bucket names can only contain lowercase letters (a-z), digits, and hyphens": "Tên Directory Bucket chỉ được chứa chữ thường (a-z), chữ số và dấu gạch nối",
@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "Sai lệch vị trí ghi (InvalidWriteOffset). Kích thước đối tượng có thể đã thay đổi đồng thời. Hãy làm mới vị trí hiện tại và thử lại.",
   "Write offset must be a non-negative integer": "Vị trí ghi phải là số nguyên không âm",
   "Zero-Copy": "Không sao chép",
-  "bytes": "byte"
+  "bytes": "byte",
+  "Daily": "Hàng ngày",
+  "Weekly": "Hàng tuần",
+  "Target object key cannot be empty or end with '/'": "Khóa đối tượng đích không được để trống hoặc kết thúc bằng '/'",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "RenameObject của bucket thư mục không hỗ trợ khóa thư mục kết thúc bằng '/'",
+  "Directory bucket name suffix must match the selected Availability Zone": "Hậu tố tên bucket thư mục phải khớp với Vùng sẵn sàng đã chọn",
+  "S3 Express One Zone capabilities are unavailable on this server.": "Khả năng S3 Express One Zone không khả dụng trên máy chủ này.",
+  "S3 Express One Zone capabilities are not reported by this server.": "Máy chủ này không báo cáo khả năng S3 Express One Zone.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "Khả năng ghi S3 Express One Zone đang bị tắt hoặc cụm đang ở trạng thái phiên bản hỗn hợp.",
+  "Failed to create directory session": "Không thể tạo phiên thư mục",
+  "Failed to load S3 Express capabilities": "Không thể tải khả năng S3 Express",
+  "Bulk ZIP download is not supported for Directory Buckets": "Tải xuống ZIP hàng loạt không được hỗ trợ cho Bucket thư mục"
 }

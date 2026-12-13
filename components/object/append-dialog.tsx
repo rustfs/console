@@ -160,7 +160,7 @@ export function ObjectAppendDialog({
       const kind = classifyExpressObjectError(error)
       setErrorKind(kind)
       const rawMessage = error instanceof Error ? error.message : ""
-      let friendly = rawMessage || t("Append Failed")
+      let friendly = rawMessage ? t(rawMessage) : t("Append Failed")
       if (kind === "invalidWriteOffset") {
         friendly = t(
           "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.",

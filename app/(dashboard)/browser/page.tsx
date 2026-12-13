@@ -140,11 +140,15 @@ function BrowserBucketsPage() {
           void fetchUserPolicy()
         }
 
-        setPolicyLoading(true)
-        void loadPolicyStatus(
-          fetchId,
-          buckets.map((bucket) => bucket.Name),
-        )
+        const generalBucketNames = buckets
+          .filter((bucket) => bucket.bucketKind !== "directory")
+          .map((bucket) => bucket.Name)
+        if (generalBucketNames.length > 0) {
+          setPolicyLoading(true)
+          void loadPolicyStatus(fetchId, generalBucketNames)
+        } else {
+          setPolicyLoading(false)
+        }
       } catch (error) {
         if (fetchId !== fetchIdRef.current) return
         console.error("Failed to fetch buckets:", error)

@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "Несовпадение смещения записи (InvalidWriteOffset). Размер объекта мог измениться параллельно. Обновите смещение и повторите попытку.",
   "Write offset must be a non-negative integer": "Смещение записи должно быть неотрицательным целым числом",
   "Zero-Copy": "Без копирования",
-  "bytes": "байт"
+  "bytes": "байт",
+  "Daily": "Ежедневно",
+  "Weekly": "Еженедельно",
+  "Target object key cannot be empty or end with '/'": "Целевой ключ объекта не может быть пустым или заканчиваться на '/'",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "Операция RenameObject для каталожных бакетов не поддерживает ключи папок, оканчивающиеся на '/'",
+  "Directory bucket name suffix must match the selected Availability Zone": "Суффикс имени каталожного бакета должен соответствовать выбранной зоне доступности",
+  "S3 Express One Zone capabilities are unavailable on this server.": "Возможности S3 Express One Zone недоступны на этом сервере.",
+  "S3 Express One Zone capabilities are not reported by this server.": "Этот сервер не сообщает о возможностях S3 Express One Zone.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "Возможность записи S3 Express One Zone отключена или кластер находится в состоянии смешанных версий.",
+  "Failed to create directory session": "Не удалось создать сессию каталожного бакета",
+  "Failed to load S3 Express capabilities": "Не удалось загрузить возможности S3 Express",
+  "Bulk ZIP download is not supported for Directory Buckets": "Массовая загрузка ZIP не поддерживается для каталожных бакетов"
 }

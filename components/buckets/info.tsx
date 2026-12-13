@@ -210,7 +210,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         isDirectoryBucket ? Promise.resolve(null) : getBucketTagging(bucketName),
         isDirectoryBucket ? Promise.resolve(null) : getObjectLockConfiguration(bucketName),
         isDirectoryBucket ? Promise.resolve(null) : getBucketVersioning(bucketName),
-        getBucketQuota(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getBucketQuota(bucketName),
       ])
       if (requestVersion !== requestVersionRef.current) return
 
@@ -899,7 +899,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               </dl>
               {expressSessionHook?.error ? (
                 <p role="alert" className="text-xs text-destructive">
-                  {expressSessionHook.error}
+                  {t(expressSessionHook.error)}
                 </p>
               ) : null}
             </BucketSettingRow>
@@ -973,7 +973,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             title={t("Access Points")}
             description={t("Create and configure S3 Express access points with prefix scopes and policies.")}
           >
-            <BucketAccessPointsTab bucketName={bucketName} zoneId={directoryZoneId} />
+            <BucketAccessPointsTab bucketName={bucketName} zoneId={directoryZoneId} bucketArn={directoryBucketArn} />
           </BucketSettingsSection>
         ) : null}
 
@@ -1440,13 +1440,13 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                   </Alert>
                 ) : null}
                 <Field>
-                  <FieldLabel htmlFor="bucket-encryption-kms-key">KMS Key ID</FieldLabel>
+                  <FieldLabel htmlFor="bucket-encryption-kms-key">{t("KMS Key ID")}</FieldLabel>
                   <FieldContent>
                     <Select value={encryptFormKmsKeyId} onValueChange={(value) => setEncryptFormKmsKeyId(value ?? "")}>
                       <SelectTrigger
                         id="bucket-encryption-kms-key"
                         className="w-full"
-                        aria-label="KMS Key ID"
+                        aria-label={t("KMS Key ID")}
                         disabled={kmsKeyLoading || Boolean(kmsKeyError) || isDirectoryKmsLocked}
                       >
                         <SelectValue placeholder={t("Please select KMS key")}>

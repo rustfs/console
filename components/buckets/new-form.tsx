@@ -358,7 +358,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
               {!canCreateDirectoryBuckets ? (
                 <FieldDescription>
                   {t("S3 Express One Zone is disabled or unavailable on this cluster")}
-                  {expressCapabilities?.reason ? ` (${expressCapabilities.reason})` : ""}
+                  {expressCapabilities?.reason ? ` (${t(expressCapabilities.reason)})` : ""}
                 </FieldDescription>
               ) : null}
             </Field>

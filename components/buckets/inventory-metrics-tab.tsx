@@ -272,7 +272,7 @@ export function BucketInventoryMetricsTab({ bucketName, isDirectoryBucket = true
                     <Badge variant={cfg.IsEnabled ? "secondary" : "outline"}>
                       {cfg.IsEnabled ? t("Enabled") : t("Disabled")}
                     </Badge>
-                    {cfg.Schedule?.Frequency ? <Badge variant="outline">{cfg.Schedule.Frequency}</Badge> : null}
+                    {cfg.Schedule?.Frequency ? <Badge variant="outline">{t(cfg.Schedule.Frequency)}</Badge> : null}
                     {cfg.Destination?.S3BucketDestination?.Format ? (
                       <Badge variant="outline">{cfg.Destination.S3BucketDestination.Format}</Badge>
                     ) : null}
@@ -415,11 +415,11 @@ export function BucketInventoryMetricsTab({ bucketName, isDirectoryBucket = true
                     onValueChange={(v) => setInvFrequency((v as InventoryFrequency) || "Daily")}
                   >
                     <SelectTrigger id="inventory-frequency" className="w-full">
-                      <SelectValue>{invFrequency}</SelectValue>
+                      <SelectValue>{t(invFrequency)}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="Daily">Daily</SelectItem>
-                      <SelectItem value="Weekly">Weekly</SelectItem>
+                      <SelectItem value="Daily">{t("Daily")}</SelectItem>
+                      <SelectItem value="Weekly">{t("Weekly")}</SelectItem>
                     </SelectContent>
                   </Select>
                 </FieldContent>

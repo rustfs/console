@@ -5,27 +5,32 @@ import test from "node:test"
 import {
   CreateBucketCommand,
   CreateSessionCommand,
+  HeadBucketCommand,
   ListDirectoryBucketsCommand,
   PutObjectCommand,
   RenameObjectCommand,
-  type S3Client,
+  S3Client,
 } from "@aws-sdk/client-s3"
 import {
   CAP_S3_EXPRESS_DIRECTORY_READ_V1,
   CAP_S3_EXPRESS_DIRECTORY_WRITE_V1,
+  DEFAULT_RUSTFS_ACCOUNT_ID,
   DIRECTORY_SESSION_TTL_SECONDS,
   MAX_APPEND_CHUNK_BYTES,
   S3_EXPRESS_POLICY_TEMPLATES,
+  addS3ExpressPathMiddleware,
   appendDirectoryObject,
   buildAccessPointAlias,
   buildDirectoryBucketArn,
   buildDirectoryBucketName,
   classifyExpressObjectError,
+  clearBucketKindCache,
   computeEffectivePresignMaxSeconds,
   createDirectoryBucket,
   createExpressSession,
   detectBucketKindFromHead,
   encodeDirectoryRenameSource,
+  getCachedBucketKind,
   getDirectoryBucketBaseNameError,
   getDirectoryBucketNameError,
   isValidAccessPointAlias,
@@ -35,8 +40,11 @@ import {
   listAllDirectoryBuckets,
   mergeGeneralAndDirectoryBuckets,
   normalizeS3ExpressCapabilities,
+  normalizeS3ExpressPath,
   parseAccessPointAlias,
   parseDirectoryBucketName,
+  parseS3ExpressArn,
+  primeBucketKindCache,
   redactS3ExpressSecrets,
   redactSensitiveUrl,
   renameDirectoryObject,
@@ -138,6 +146,25 @@ test("S3 Express capability detection normalizes capabilities and degrades clean
     { zoneId: "use1-az4", poolIds: ["0", "1"], available: true, region: "us-east-1", status: "active" },
     { zoneId: "use1-az6", poolIds: ["2"], available: false, status: "offline" },
   ])
+
+  // RustFS /rustfs/admin/v4/runtime/capabilities schema:
+  // directory_read_v1 / directory_write_v1 must take precedence over status, and pool_indices/pool_uuids/available_zones are parsed.
+  const rustfsSchema = normalizeS3ExpressCapabilities({
+    s3_express: {
+      directory_read_v1: true,
+      directory_write_v1: false,
+      status: "supported",
+      zones: [{ zone_id: "use1-az4", pool_indices: [0, 1], pool_uuids: ["u0"] }],
+      available_zones: ["use1-az4", "use1-az5"],
+    },
+  })
+  assert.equal(rustfsSchema.readEnabled, true)
+  assert.equal(rustfsSchema.writeEnabled, false)
+  assert.equal(rustfsSchema.canCreateDirectoryBuckets, false)
+  assert.deepEqual(rustfsSchema.zones, [
+    { zoneId: "use1-az4", poolIds: ["0", "1", "u0"], available: true },
+    { zoneId: "use1-az5", poolIds: [], available: true },
+  ])
 })
 
 test("CreateBucket sends native S3 Express Location and Directory Bucket configuration", async () => {
@@ -153,7 +180,18 @@ test("CreateBucket sends native S3 Express Location and Directory Bucket configu
     bucket: "fast--use1-az4--x-s3",
     zoneId: "use1-az4",
   })
-  assert.equal(res.BucketArn, "arn:aws:s3express:us-east-1:000000000000:bucket/fast--use1-az4--x-s3")
+  assert.equal(DEFAULT_RUSTFS_ACCOUNT_ID, "123456789012")
+  assert.equal(res.BucketArn, "arn:aws:s3express:us-east-1:123456789012:bucket/fast--use1-az4--x-s3")
+  assert.deepEqual(parseS3ExpressArn("arn:aws:s3express:ap-southeast-1:987654321098:bucket/fast--apse1-az1--x-s3"), {
+    region: "ap-southeast-1",
+    accountId: "987654321098",
+    resourceType: "bucket",
+    resourceName: "fast--apse1-az1--x-s3",
+  })
+  assert.deepEqual(parseS3ExpressArn("arn:aws:s3express:*:*:accesspoint/ap--use1-az4--xa-s3"), {
+    resourceType: "accesspoint",
+    resourceName: "ap--use1-az4--xa-s3",
+  })
   assert.equal(sent.length, 1)
   assert.ok(sent[0] instanceof CreateBucketCommand)
   assert.deepEqual((sent[0] as CreateBucketCommand).input, {
@@ -262,10 +300,8 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
     },
   } as unknown as S3Client
 
-  assert.equal(
-    encodeDirectoryRenameSource("dir--use1-az4--x-s3", "logs/a b+c.txt"),
-    "dir--use1-az4--x-s3/logs/a%20b%2Bc.txt",
-  )
+  assert.equal(encodeDirectoryRenameSource("logs/a b+c.txt"), "/logs/a%20b%2Bc.txt")
+  assert.equal(encodeDirectoryRenameSource("/leading/a.txt"), "//leading/a.txt")
   assert.equal(isValidClientToken("tok-123_!~"), true)
   assert.equal(isValidClientToken("has space"), false)
   assert.equal(isValidClientToken("x".repeat(65)), false)
@@ -283,7 +319,7 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
   assert.deepEqual((sent[0] as RenameObjectCommand).input, {
     Bucket: "dir--use1-az4--x-s3",
     Key: "logs/new.log",
-    RenameSource: "dir--use1-az4--x-s3/logs/old.log",
+    RenameSource: "/logs/old.log",
     DestinationIfNoneMatch: "*",
     ClientToken: "idem-token-01",
   })
@@ -400,6 +436,120 @@ test("presigned URL expiration caps directory buckets at Express session lifetim
   const logDumped = JSON.stringify(logRedacted)
   assert.equal(logDumped.includes("HDR_TOK"), false)
   assert.equal(logDumped.includes("deadbeef999"), false)
+
+  // Combined string containing BOTH a presigned URL AND XML / key-value secrets must redact ALL of them (no early return)
+  const combinedLeak = `url=${signedUrl} xml=<Credentials><SessionToken>XML_SESS_SECRET</SessionToken><SecretAccessKey>XML_KEY_SECRET</SecretAccessKey></Credentials> SessionToken=KV_SESS_SECRET`
+  const combinedRedacted = String(redactS3ExpressSecrets(combinedLeak))
+  assert.equal(combinedRedacted.includes("SECRET_TOK_123"), false)
+  assert.equal(combinedRedacted.includes("deadbeef999"), false)
+  assert.equal(combinedRedacted.includes("XML_SESS_SECRET"), false)
+  assert.equal(combinedRedacted.includes("XML_KEY_SECRET"), false)
+  assert.equal(combinedRedacted.includes("KV_SESS_SECRET"), false)
+  assert.match(combinedRedacted, /<SessionToken>\[REDACTED\]<\/SessionToken>/)
+  assert.match(combinedRedacted, /<SecretAccessKey>\[REDACTED\]<\/SecretAccessKey>/)
+})
+
+test("S3Client with disableS3ExpressSessionAuth and path normalizer avoids premature CreateSession and double slashes", async () => {
+  assert.equal(normalizeS3ExpressPath("/mybucket--use1-az4--x-s3//"), "/mybucket--use1-az4--x-s3")
+  assert.equal(
+    normalizeS3ExpressPath("/mybucket--use1-az4--x-s3//dir/file.txt"),
+    "/mybucket--use1-az4--x-s3/dir/file.txt",
+  )
+  assert.equal(
+    normalizeS3ExpressPath("/mybucket--use1-az4--x-s3///leading.txt"),
+    "/mybucket--use1-az4--x-s3//leading.txt",
+  )
+  assert.equal(normalizeS3ExpressPath("/ap--use1-az4--xa-s3//obj.bin"), "/ap--use1-az4--xa-s3/obj.bin")
+  assert.equal(normalizeS3ExpressPath("/general-bucket//obj.txt"), "/general-bucket//obj.txt")
+
+  const seen: Array<{ method: string; path: string; renameSource?: string }> = []
+  const client = new S3Client({
+    endpoint: "http://127.0.0.1:9000",
+    region: "us-east-1",
+    forcePathStyle: true,
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    disableS3ExpressSessionAuth: true,
+    credentials: { accessKeyId: "test", secretAccessKey: "test" },
+    requestHandler: {
+      async handle(request: { method: string; path: string; headers?: Record<string, string> }) {
+        seen.push({
+          method: request.method,
+          path: request.path,
+          renameSource: request.headers?.["x-amz-rename-source"],
+        })
+        return { response: { statusCode: 200, headers: {}, body: new Uint8Array() } }
+      },
+    },
+  })
+  addS3ExpressPathMiddleware(client)
+
+  await createDirectoryBucket(client, { bucket: "mybucket--use1-az4--x-s3", zoneId: "use1-az4" })
+  await client.send(new HeadBucketCommand({ Bucket: "mybucket--use1-az4--x-s3" }))
+  await renameDirectoryObject(client, {
+    bucket: "mybucket--use1-az4--x-s3",
+    sourceKey: "logs/a.txt",
+    targetKey: "logs/b.txt",
+  })
+  client.destroy()
+
+  assert.deepEqual(seen, [
+    { method: "PUT", path: "/mybucket--use1-az4--x-s3", renameSource: undefined },
+    { method: "HEAD", path: "/mybucket--use1-az4--x-s3", renameSource: undefined },
+    { method: "PUT", path: "/mybucket--use1-az4--x-s3/logs/b.txt", renameSource: "/logs/a.txt" },
+  ])
+
+  const s3ContextSrc = fs.readFileSync("contexts/s3-context.tsx", "utf8")
+  assert.match(s3ContextSrc, /disableS3ExpressSessionAuth:\s*true/)
+  assert.match(s3ContextSrc, /addS3ExpressPathMiddleware\(client\)/)
+})
+
+test("bucket kind cache, presign clamping, UI guards, and directory bucket exclusions stay consistent", () => {
+  clearBucketKindCache()
+  primeBucketKindCache([
+    {
+      Name: "dir--use1-az4--x-s3",
+      bucketKind: "directory",
+      zoneId: "use1-az4",
+      bucketArn: "arn:aws:s3express:us-east-1:123456789012:bucket/dir--use1-az4--x-s3",
+    },
+    {
+      Name: "legacy--use1-az4--x-s3",
+      bucketKind: "general",
+    },
+  ])
+  assert.equal(getCachedBucketKind("dir--use1-az4--x-s3")?.bucketKind, "directory")
+  assert.equal(getCachedBucketKind("legacy--use1-az4--x-s3")?.bucketKind, "general")
+  clearBucketKindCache("dir--use1-az4--x-s3")
+  assert.equal(getCachedBucketKind("dir--use1-az4--x-s3"), undefined)
+  clearBucketKindCache()
+
+  const useObjectSrc = fs.readFileSync("hooks/use-object.ts", "utf8")
+  assert.match(useObjectSrc, /Math\.min\(expiresIn,\s*DIRECTORY_SESSION_TTL_SECONDS\)/)
+
+  const useExpressSrc = fs.readFileSync("hooks/use-s3-express.ts", "utf8")
+  assert.match(useExpressSrc, /setInfo\(\{\s*bucketKind:\s*"general"\s*\}\)/)
+  assert.match(useExpressSrc, /setLoading\(Boolean\(bucketName\)\)/)
+  assert.match(useExpressSrc, /parseS3ExpressArn\(resolvedArn\)/)
+
+  const apTabSrc = fs.readFileSync("components/buckets/access-points-tab.tsx", "utf8")
+  assert.match(apTabSrc, /code === "NoSuchAccessPointPolicy" \|\| code === "NoSuchConfiguration"/)
+  assert.match(apTabSrc, /code !== "NoSuchAccessPointScope" && code !== "NoSuchConfiguration"/)
+
+  const objectListSrc = fs.readFileSync("components/object/list.tsx", "utf8")
+  assert.match(objectListSrc, /const canBulkDownload =\s*!isDirectoryBucket &&/)
+
+  const transferSrc = fs.readFileSync("components/object/transfer-dialog.tsx", "utf8")
+  assert.match(transferSrc, /const \{ listBuckets \} = useBucket\(\)/)
+
+  const infoSrc = fs.readFileSync("components/buckets/info.tsx", "utf8")
+  assert.match(infoSrc, /isDirectoryBucket \? Promise\.resolve\(null\) : getBucketQuota\(bucketName\)/)
+  assert.match(infoSrc, /\{t\("KMS Key ID"\)\}/)
+
+  const listSrc = fs.readFileSync("components/buckets/list.tsx", "utf8")
+  assert.match(listSrc, /bucket\.bucketKind !== "directory"/)
+
+  const browserPageSrc = fs.readFileSync("app/(dashboard)/browser/page.tsx", "utf8")
+  assert.match(browserPageSrc, /bucket\.bucketKind !== "directory"/)
 })
 
 test("navigation, lifecycle display, and IAM policy templates support S3 Express semantics", () => {
@@ -447,7 +597,15 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
     "Immutable SSE-KMS Key Binding",
     "Session-Capped Presigned URL",
     "Directory Bucket Lifecycle Restrictions",
+    "Directory Bucket (S3 Express One Zone)",
+    "Daily",
+    "Weekly",
+    "KMS Key ID",
+    "Target object key cannot be empty or end with '/'",
     "S3 Express One Zone is disabled or unavailable on this cluster",
+    "S3 Express One Zone capabilities are unavailable on this server.",
+    "S3 Express One Zone capabilities are not reported by this server.",
+    "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.",
     "Directory bucket presigned URLs are capped by the S3 Express session lifetime (max {seconds}s).",
     "Object reached the maximum append part limit ({maxParts}). Copy the object to consolidate parts before appending more data.",
   ]

@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "写入偏移量不匹配 (InvalidWriteOffset)。对象大小可能已被并发修改，请刷新当前偏移量后重试。",
   "Write offset must be a non-negative integer": "写入偏移量必须是非负整数",
   "Zero-Copy": "零拷贝",
-  "bytes": "字节"
+  "bytes": "字节",
+  "Daily": "每日",
+  "Weekly": "每周",
+  "Target object key cannot be empty or end with '/'": "目标对象键不能为空或以 '/' 结尾",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "目录存储桶的 RenameObject 不支持以 '/' 结尾的文件夹键",
+  "Directory bucket name suffix must match the selected Availability Zone": "目录存储桶名称后缀必须与所选可用区匹配",
+  "S3 Express One Zone capabilities are unavailable on this server.": "此服务器不支持 S3 Express One Zone 能力。",
+  "S3 Express One Zone capabilities are not reported by this server.": "此服务器未上报 S3 Express One Zone 能力。",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "S3 Express One Zone 写入能力已禁用，或集群处于混合版本状态。",
+  "Failed to create directory session": "创建目录会话失败",
+  "Failed to load S3 Express capabilities": "加载 S3 Express 能力失败",
+  "Bulk ZIP download is not supported for Directory Buckets": "目录存储桶不支持批量 ZIP 下载"
 }

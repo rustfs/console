@@ -8,11 +8,16 @@ import { useS3Optional } from "@/contexts/s3-context"
 import { configManager } from "@/lib/config"
 import {
   buildDirectoryBucketArn,
+  clearBucketKindCache,
   createDirectoryBucket,
   createExpressSession,
+  getCachedBucketKind,
   inspectBucketKind,
   normalizeS3ExpressCapabilities,
+  parseS3ExpressArn,
+  primeBucketKindCache,
   type BucketKind,
+  type CachedBucketKindInfo,
   type S3ExpressCapabilities,
   type S3ExpressSessionSummary,
 } from "@/lib/s3-express"
@@ -32,7 +37,6 @@ import {
 import type { ApiClient } from "@/lib/api-client"
 
 const CAPABILITIES_CACHE_MS = 30_000
-const BUCKET_KIND_CACHE_MS = 30_000
 
 const FALLBACK_CAPABILITIES: S3ExpressCapabilities = {
   readEnabled: false,
@@ -51,49 +55,7 @@ let capCacheData: S3ExpressCapabilities | null = null
 let capCacheTime = 0
 let capInflight: Promise<S3ExpressCapabilities> | null = null
 
-export interface CachedBucketKindInfo {
-  bucketKind: BucketKind
-  zoneId?: string
-  bucketArn?: string
-  bucketRegion?: string
-  updatedAt: number
-}
-
-const bucketKindCache = new Map<string, CachedBucketKindInfo>()
-
-export function primeBucketKindCache(
-  entries: Array<{ Name: string; bucketKind: BucketKind; zoneId?: string; bucketArn?: string; BucketRegion?: string }>,
-) {
-  const now = Date.now()
-  for (const entry of entries) {
-    if (!entry.Name) continue
-    bucketKindCache.set(entry.Name, {
-      bucketKind: entry.bucketKind,
-      zoneId: entry.zoneId,
-      bucketArn: entry.bucketArn,
-      bucketRegion: entry.BucketRegion,
-      updatedAt: now,
-    })
-  }
-}
-
-export function clearBucketKindCache(bucketName?: string) {
-  if (bucketName) {
-    bucketKindCache.delete(bucketName)
-  } else {
-    bucketKindCache.clear()
-  }
-}
-
-export function getCachedBucketKind(bucketName: string): CachedBucketKindInfo | undefined {
-  const cached = bucketKindCache.get(bucketName)
-  if (!cached) return undefined
-  if (Date.now() - cached.updatedAt > BUCKET_KIND_CACHE_MS) {
-    bucketKindCache.delete(bucketName)
-    return undefined
-  }
-  return cached
-}
+export { primeBucketKindCache, clearBucketKindCache, getCachedBucketKind, type CachedBucketKindInfo }
 
 export function useS3ExpressCapabilities() {
   const api = useApiOptional()
@@ -268,6 +230,7 @@ export function useBucketKind(bucketName: string) {
   }, [bucketName, client])
 
   useEffect(() => {
+    requestIdRef.current += 1
     const existing = bucketName ? getCachedBucketKind(bucketName) : undefined
     if (existing) {
       setInfo({
@@ -283,6 +246,8 @@ export function useBucketKind(bucketName: string) {
       }
       return
     }
+    setInfo({ bucketKind: "general" })
+    setLoading(Boolean(bucketName))
     void reload()
   }, [bucketName, reload])
 
@@ -299,23 +264,36 @@ export function useS3ExpressSession(bucketName: string) {
   const [session, setSession] = useState<S3ExpressSessionSummary | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const requestIdRef = useRef(0)
+
+  useEffect(() => {
+    requestIdRef.current += 1
+    setSession(null)
+    setError(null)
+    setLoading(false)
+  }, [bucketName])
 
   const inspectSession = useCallback(
     async (mode?: SessionMode) => {
       if (!client || !bucketName) return null
+      const requestId = ++requestIdRef.current
       setLoading(true)
       setError(null)
       try {
         const result = await createExpressSession(client, bucketName, mode)
+        if (requestId !== requestIdRef.current) return null
         setSession(result.summary)
         return result.summary
       } catch (err) {
+        if (requestId !== requestIdRef.current) return null
         const msg = err instanceof Error ? err.message : "Failed to create directory session"
         setError(msg)
         setSession(null)
         return null
       } finally {
-        setLoading(false)
+        if (requestId === requestIdRef.current) {
+          setLoading(false)
+        }
       }
     },
     [client, bucketName],
@@ -333,19 +311,26 @@ export function useS3ExpressActions() {
   const client = useS3Optional()
   const { credentials } = useAuth()
 
-  const getControlClient = useCallback(async (): Promise<S3ControlClient> => {
-    if (!credentials?.AccessKeyId || !credentials?.SecretAccessKey) {
-      throw new Error("Authentication required for S3 Control operations")
-    }
-    const siteConfig = await configManager.loadConfig()
-    return new S3ControlClient({
-      endpoint: siteConfig.s3.endpoint,
-      region: siteConfig.s3.region || "us-east-1",
-      accessKeyId: credentials.AccessKeyId,
-      secretAccessKey: credentials.SecretAccessKey,
-      sessionToken: credentials.SessionToken,
-    })
-  }, [credentials])
+  const getControlClient = useCallback(
+    async (hint?: { bucketName?: string; arn?: string }): Promise<S3ControlClient> => {
+      if (!credentials?.AccessKeyId || !credentials?.SecretAccessKey) {
+        throw new Error("Authentication required for S3 Control operations")
+      }
+      const siteConfig = await configManager.loadConfig()
+      const cached = hint?.bucketName ? getCachedBucketKind(hint.bucketName) : undefined
+      const resolvedArn = hint?.arn || cached?.bucketArn
+      const parsedArn = parseS3ExpressArn(resolvedArn)
+      return new S3ControlClient({
+        endpoint: siteConfig.s3.endpoint,
+        region: parsedArn?.region || cached?.bucketRegion || siteConfig.s3.region || "us-east-1",
+        accountId: parsedArn?.accountId,
+        accessKeyId: credentials.AccessKeyId,
+        secretAccessKey: credentials.SecretAccessKey,
+        sessionToken: credentials.SessionToken,
+      })
+    },
+    [credentials],
+  )
 
   return useMemo(
     () => ({
@@ -362,61 +347,71 @@ export function useS3ExpressActions() {
         ])
         return result
       },
-      listAccessPoints: async (directoryBucket: string, nextToken?: string) => {
-        const control = await getControlClient()
+      listAccessPoints: async (directoryBucket: string, nextToken?: string, bucketArn?: string) => {
+        const control = await getControlClient({ bucketName: directoryBucket, arn: bucketArn })
         return control.listAccessPointsForDirectoryBuckets({ directoryBucket, nextToken })
       },
       createAccessPoint: async (params: {
         name: string
         bucket: string
+        bucketArn?: string
         scope?: S3ControlAccessPointScope
         vpcId?: string
       }) => {
-        const control = await getControlClient()
-        return control.createAccessPoint(params)
+        const control = await getControlClient({ bucketName: params.bucket, arn: params.bucketArn })
+        return control.createAccessPoint({
+          name: params.name,
+          bucket: params.bucket,
+          scope: params.scope,
+          vpcId: params.vpcId,
+        })
       },
-      getAccessPoint: async (name: string) => {
-        const control = await getControlClient()
+      getAccessPoint: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.getAccessPoint(name)
       },
-      deleteAccessPoint: async (name: string) => {
-        const control = await getControlClient()
+      deleteAccessPoint: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.deleteAccessPoint(name)
       },
-      getAccessPointPolicy: async (name: string) => {
-        const control = await getControlClient()
+      getAccessPointPolicy: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.getAccessPointPolicy(name)
       },
-      putAccessPointPolicy: async (name: string, policyJson: string) => {
-        const control = await getControlClient()
+      putAccessPointPolicy: async (name: string, policyJson: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.putAccessPointPolicy(name, policyJson)
       },
-      deleteAccessPointPolicy: async (name: string) => {
-        const control = await getControlClient()
+      deleteAccessPointPolicy: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.deleteAccessPointPolicy(name)
       },
-      getAccessPointScope: async (name: string) => {
-        const control = await getControlClient()
+      getAccessPointScope: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.getAccessPointScope(name)
       },
-      putAccessPointScope: async (name: string, scope: S3ControlAccessPointScope) => {
-        const control = await getControlClient()
+      putAccessPointScope: async (
+        name: string,
+        scope: S3ControlAccessPointScope,
+        hint?: { bucketName?: string; arn?: string },
+      ) => {
+        const control = await getControlClient(hint)
         return control.putAccessPointScope(name, scope)
       },
-      deleteAccessPointScope: async (name: string) => {
-        const control = await getControlClient()
+      deleteAccessPointScope: async (name: string, hint?: { bucketName?: string; arn?: string }) => {
+        const control = await getControlClient(hint)
         return control.deleteAccessPointScope(name)
       },
       listResourceTags: async (resourceArn: string) => {
-        const control = await getControlClient()
+        const control = await getControlClient({ arn: resourceArn })
         return control.listTagsForResource(resourceArn)
       },
       tagResource: async (resourceArn: string, tags: S3ControlTag[]) => {
-        const control = await getControlClient()
+        const control = await getControlClient({ arn: resourceArn })
         return control.tagResource(resourceArn, tags)
       },
       untagResource: async (resourceArn: string, tagKeys: string[]) => {
-        const control = await getControlClient()
+        const control = await getControlClient({ arn: resourceArn })
         return control.untagResource(resourceArn, tagKeys)
       },
       listInventoryConfigurations: async (bucket: string) => {

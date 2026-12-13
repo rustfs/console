@@ -43,6 +43,25 @@ import { cn } from "@/lib/utils"
 interface BucketAccessPointsTabProps {
   bucketName: string
   zoneId?: string
+  bucketArn?: string
+}
+
+function buildStarterAccessPointPolicy(ap: S3ControlAccessPointSummary): string {
+  return JSON.stringify(
+    {
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: { AWS: "*" },
+          Action: ["s3express:CreateSession"],
+          Resource: ap.accessPointArn || `arn:aws:s3express:*:*:accesspoint/${ap.name}`,
+        },
+      ],
+    },
+    null,
+    2,
+  )
 }
 
 function parsePrefixesInput(raw: string): string[] {
@@ -56,7 +75,7 @@ function parsePrefixesInput(raw: string): string[] {
   )
 }
 
-export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPointsTabProps) {
+export function BucketAccessPointsTab({ bucketName, zoneId, bucketArn }: BucketAccessPointsTabProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const expressActions = useS3ExpressActions()
@@ -105,7 +124,7 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
       let nextToken: string | undefined
       const seen = new Set<string>()
       for (;;) {
-        const res = await expressActions.listAccessPoints(bucketName, nextToken)
+        const res = await expressActions.listAccessPoints(bucketName, nextToken, bucketArn)
         if (requestId !== requestIdRef.current) return
         items.push(...res.accessPoints)
         if (!res.nextToken || seen.has(res.nextToken)) break
@@ -123,7 +142,7 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     } finally {
       if (requestId === requestIdRef.current) setLoading(false)
     }
-  }, [bucketName, expressActions, t])
+  }, [bucketArn, bucketName, expressActions, t])
 
   React.useEffect(() => {
     void loadAccessPoints()
@@ -162,6 +181,7 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
       await expressActions.createAccessPoint({
         name: previewAlias,
         bucket: bucketName,
+        bucketArn,
         scope,
       })
       message.success(t("Create Success"))
@@ -185,7 +205,10 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     setPolicyJson("{}")
     setPolicyLoading(true)
     try {
-      const existing = await expressActions.getAccessPointPolicy(ap.name)
+      const existing = await expressActions.getAccessPointPolicy(ap.name, {
+        bucketName,
+        arn: ap.accessPointArn || bucketArn,
+      })
       if (existing) {
         try {
           setPolicyJson(JSON.stringify(JSON.parse(existing), null, 2))
@@ -193,27 +216,13 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
           setPolicyJson(existing)
         }
       } else {
-        setPolicyJson(
-          JSON.stringify(
-            {
-              Version: "2012-10-17",
-              Statement: [
-                {
-                  Effect: "Allow",
-                  Principal: { AWS: "*" },
-                  Action: ["s3express:CreateSession"],
-                  Resource: ap.accessPointArn || `arn:aws:s3express:*:*:accesspoint/${ap.name}`,
-                },
-              ],
-            },
-            null,
-            2,
-          ),
-        )
+        setPolicyJson(buildStarterAccessPointPolicy(ap))
       }
     } catch (error) {
       const code = (error as { code?: string })?.code
-      if (code !== "NoSuchAccessPointPolicy") {
+      if (code === "NoSuchAccessPointPolicy" || code === "NoSuchConfiguration") {
+        setPolicyJson(buildStarterAccessPointPolicy(ap))
+      } else {
         setPolicyError(error instanceof Error ? error.message : t("Failed to load access point policy"))
       }
     } finally {
@@ -235,7 +244,10 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     setPolicyError("")
     setMutating(true)
     try {
-      await expressActions.putAccessPointPolicy(policyTarget.name, policyJson)
+      await expressActions.putAccessPointPolicy(policyTarget.name, policyJson, {
+        bucketName,
+        arn: policyTarget.accessPointArn || bucketArn,
+      })
       message.success(t("Save Policy"))
       setPolicyTarget(null)
     } catch (error) {
@@ -251,7 +263,10 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     if (!policyTarget || mutating) return
     setMutating(true)
     try {
-      await expressActions.deleteAccessPointPolicy(policyTarget.name)
+      await expressActions.deleteAccessPointPolicy(policyTarget.name, {
+        bucketName,
+        arn: policyTarget.accessPointArn || bucketArn,
+      })
       message.success(t("Delete Success"))
       setPolicyTarget(null)
     } catch (error) {
@@ -270,12 +285,15 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     setScopePermissions([])
     setScopeLoading(true)
     try {
-      const current = await expressActions.getAccessPointScope(ap.name)
+      const current = await expressActions.getAccessPointScope(ap.name, {
+        bucketName,
+        arn: ap.accessPointArn || bucketArn,
+      })
       setScopePrefixes(current.prefixes.join("\n"))
       setScopePermissions(current.permissions)
     } catch (error) {
       const code = (error as { code?: string })?.code
-      if (code !== "NoSuchAccessPointScope") {
+      if (code !== "NoSuchAccessPointScope" && code !== "NoSuchConfiguration") {
         setScopeError(error instanceof Error ? error.message : t("Failed to load access point scope"))
       }
     } finally {
@@ -288,10 +306,17 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     setScopeError("")
     setMutating(true)
     try {
-      await expressActions.putAccessPointScope(scopeTarget.name, {
-        prefixes: parsePrefixesInput(scopePrefixes),
-        permissions: scopePermissions,
-      })
+      await expressActions.putAccessPointScope(
+        scopeTarget.name,
+        {
+          prefixes: parsePrefixesInput(scopePrefixes),
+          permissions: scopePermissions,
+        },
+        {
+          bucketName,
+          arn: scopeTarget.accessPointArn || bucketArn,
+        },
+      )
       message.success(t("Edit Success"))
       setScopeTarget(null)
     } catch (error) {
@@ -307,7 +332,10 @@ export function BucketAccessPointsTab({ bucketName, zoneId }: BucketAccessPoints
     if (!deleteTarget || mutating) return
     setMutating(true)
     try {
-      await expressActions.deleteAccessPoint(deleteTarget.name)
+      await expressActions.deleteAccessPoint(deleteTarget.name, {
+        bucketName,
+        arn: deleteTarget.accessPointArn || bucketArn,
+      })
       message.success(t("Delete Success"))
       setDeleteTarget(null)
       await loadAccessPoints()

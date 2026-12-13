@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "Décalage d'écriture incorrect (InvalidWriteOffset). La taille de l'objet a peut-être changé en parallèle. Actualisez le décalage et réessayez.",
   "Write offset must be a non-negative integer": "Le décalage d'écriture doit être un entier non négatif",
   "Zero-Copy": "Sans copie",
-  "bytes": "octets"
+  "bytes": "octets",
+  "Daily": "Quotidien",
+  "Weekly": "Hebdomadaire",
+  "Target object key cannot be empty or end with '/'": "La clé d'objet cible ne peut pas être vide ni se terminer par '/'",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "RenameObject pour les compartiments de répertoire ne prend pas en charge les clés de dossier se terminant par '/'",
+  "Directory bucket name suffix must match the selected Availability Zone": "Le suffixe du nom du compartiment de répertoire doit correspondre à la zone de disponibilité sélectionnée",
+  "S3 Express One Zone capabilities are unavailable on this server.": "Les capacités S3 Express One Zone ne sont pas disponibles sur ce serveur.",
+  "S3 Express One Zone capabilities are not reported by this server.": "Les capacités S3 Express One Zone ne sont pas signalées par ce serveur.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "La capacité d'écriture S3 Express One Zone est désactivée ou le cluster est dans un état de versions mixtes.",
+  "Failed to create directory session": "Échec de la création de la session de répertoire",
+  "Failed to load S3 Express capabilities": "Échec du chargement des capacités S3 Express",
+  "Bulk ZIP download is not supported for Directory Buckets": "Le téléchargement ZIP en masse n'est pas pris en charge pour les compartiments de répertoire"
 }

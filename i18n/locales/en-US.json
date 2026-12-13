@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.",
   "Write offset must be a non-negative integer": "Write offset must be a non-negative integer",
   "Zero-Copy": "Zero-Copy",
-  "bytes": "bytes"
+  "bytes": "bytes",
+  "Daily": "Daily",
+  "Weekly": "Weekly",
+  "Target object key cannot be empty or end with '/'": "Target object key cannot be empty or end with '/'",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "Directory bucket RenameObject does not support folder keys ending with '/'",
+  "Directory bucket name suffix must match the selected Availability Zone": "Directory bucket name suffix must match the selected Availability Zone",
+  "S3 Express One Zone capabilities are unavailable on this server.": "S3 Express One Zone capabilities are unavailable on this server.",
+  "S3 Express One Zone capabilities are not reported by this server.": "S3 Express One Zone capabilities are not reported by this server.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.",
+  "Failed to create directory session": "Failed to create directory session",
+  "Failed to load S3 Express capabilities": "Failed to load S3 Express capabilities",
+  "Bulk ZIP download is not supported for Directory Buckets": "Bulk ZIP download is not supported for Directory Buckets"
 }

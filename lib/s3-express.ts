@@ -32,6 +32,86 @@ export const CLIENT_TOKEN_MAX_LENGTH = 64
 
 export const CAP_S3_EXPRESS_DIRECTORY_READ_V1 = "CAP_S3_EXPRESS_DIRECTORY_READ_V1"
 export const CAP_S3_EXPRESS_DIRECTORY_WRITE_V1 = "CAP_S3_EXPRESS_DIRECTORY_WRITE_V1"
+export const DEFAULT_RUSTFS_ACCOUNT_ID = "123456789012"
+
+interface S3ExpressMiddlewareClient {
+  middlewareStack: {
+    addRelativeTo: (
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mw: any,
+      opts: { name: string; relation: "before" | "after"; toMiddleware: string; override?: boolean },
+    ) => void
+  }
+}
+
+export function normalizeS3ExpressPath(path: string): string {
+  return path.replace(/^(\/[^/]+--x(?:a)?-s3)\/\/(.*)$/, (_, b: string, rest: string) => (rest ? `${b}/${rest}` : b))
+}
+
+export function addS3ExpressPathMiddleware(client: S3ExpressMiddlewareClient): void {
+  client.middlewareStack.addRelativeTo(
+    (next: (args: { request?: { path?: string } & Record<string, unknown> }) => Promise<unknown>) =>
+      async (args: { request?: { path?: string } & Record<string, unknown> }) => {
+        const request = args?.request
+        if (request && typeof request.path === "string") {
+          request.path = normalizeS3ExpressPath(request.path)
+        }
+        return next(args)
+      },
+    {
+      name: "normalizeS3ExpressPath",
+      relation: "before",
+      toMiddleware: "awsAuthMiddleware",
+      override: true,
+    },
+  )
+}
+
+const BUCKET_KIND_CACHE_MS = 30_000
+
+export interface CachedBucketKindInfo {
+  bucketKind: BucketKind
+  zoneId?: string
+  bucketArn?: string
+  bucketRegion?: string
+  updatedAt: number
+}
+
+const bucketKindCache = new Map<string, CachedBucketKindInfo>()
+
+export function primeBucketKindCache(
+  entries: Array<{ Name: string; bucketKind: BucketKind; zoneId?: string; bucketArn?: string; BucketRegion?: string }>,
+) {
+  const now = Date.now()
+  for (const entry of entries) {
+    if (!entry.Name) continue
+    bucketKindCache.set(entry.Name, {
+      bucketKind: entry.bucketKind,
+      zoneId: entry.zoneId,
+      bucketArn: entry.bucketArn,
+      bucketRegion: entry.BucketRegion,
+      updatedAt: now,
+    })
+  }
+}
+
+export function clearBucketKindCache(bucketName?: string) {
+  if (bucketName) {
+    bucketKindCache.delete(bucketName)
+  } else {
+    bucketKindCache.clear()
+  }
+}
+
+export function getCachedBucketKind(bucketName: string): CachedBucketKindInfo | undefined {
+  const cached = bucketKindCache.get(bucketName)
+  if (!cached) return undefined
+  if (Date.now() - cached.updatedAt > BUCKET_KIND_CACHE_MS) {
+    bucketKindCache.delete(bucketName)
+    return undefined
+  }
+  return cached
+}
 
 const DIRECTORY_BUCKET_NAME_REGEX = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)--([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)--x-s3$/
 const ACCESS_POINT_ALIAS_REGEX = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)--([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)--xa-s3$/
@@ -335,8 +415,31 @@ export function isValidAccessPointAlias(alias: string, expectedZoneId?: string):
   return true
 }
 
-export function buildDirectoryBucketArn(bucketName: string, region = "us-east-1", accountId = "000000000000"): string {
+export function buildDirectoryBucketArn(
+  bucketName: string,
+  region = "us-east-1",
+  accountId = DEFAULT_RUSTFS_ACCOUNT_ID,
+): string {
   return `arn:aws:s3express:${region}:${accountId}:bucket/${bucketName.trim()}`
+}
+
+export function parseS3ExpressArn(arn?: string): {
+  region?: string
+  accountId?: string
+  resourceType: "bucket" | "accesspoint"
+  resourceName: string
+} | null {
+  if (!arn) return null
+  const match = /^arn:[^:]+:s3express:([^:]*):([^:]*):(bucket|accesspoint)\/(.+)$/.exec(arn.trim())
+  if (!match) return null
+  const region = match[1]?.trim()
+  const accountId = match[2]?.trim()
+  return {
+    ...(region && region !== "*" ? { region } : {}),
+    ...(accountId && accountId !== "*" ? { accountId } : {}),
+    resourceType: match[3] as "bucket" | "accesspoint",
+    resourceName: match[4],
+  }
 }
 
 export function isValidClientToken(token: string): boolean {
@@ -347,11 +450,8 @@ export function isValidClientToken(token: string): boolean {
   )
 }
 
-export function encodeDirectoryRenameSource(bucket: string, sourceKey: string): string {
-  const trimmedBucket = bucket.trim()
-  const trimmedKey = sourceKey.replace(/^\/+/, "")
-  const encodedKey = trimmedKey.split("/").map(encodeURIComponent).join("/")
-  return `${encodeURIComponent(trimmedBucket)}/${encodedKey}`
+export function encodeDirectoryRenameSource(sourceKey: string): string {
+  return "/" + sourceKey.split("/").map(encodeURIComponent).join("/")
 }
 
 type JsonRecord = Record<string, unknown>
@@ -450,10 +550,16 @@ function extractZonesFromList(raw: unknown): S3ExpressZonePool[] {
           if (typeof item === "string" || typeof item === "number") return String(item)
           const poolRec = asRecord(item)
           return (
-            asString(poolRec.id ?? poolRec.pool_id ?? poolRec.poolId ?? poolRec.name) ||
+            asString(poolRec.id ?? poolRec.pool_id ?? poolRec.poolId ?? poolRec.uuid ?? poolRec.name) ||
             (typeof poolRec.pool_index === "number" ? String(poolRec.pool_index) : "")
           )
         }),
+        ...asArray(record.pool_indices ?? record.poolIndices).map((item) =>
+          typeof item === "string" || typeof item === "number" ? String(item) : "",
+        ),
+        ...asArray(record.pool_uuids ?? record.poolUuids).map((item) =>
+          typeof item === "string" || typeof item === "number" ? String(item) : "",
+        ),
         ...(record.pool_id !== undefined ? [String(record.pool_id)] : []),
         ...(record.poolId !== undefined ? [String(record.poolId)] : []),
         ...(record.pool_index !== undefined ? [String(record.pool_index)] : []),
@@ -486,7 +592,13 @@ function extractZonesFromList(raw: unknown): S3ExpressZonePool[] {
         upsert(key, poolIds, poolIds.length > 0)
       } else if (value && typeof value === "object") {
         const rec = asRecord(value)
-        const poolIds = asArray(rec.pool_ids ?? rec.poolIds ?? rec.pools).map(String)
+        const poolIds = [
+          ...asArray(rec.pool_ids ?? rec.poolIds ?? rec.pools),
+          ...asArray(rec.pool_indices ?? rec.poolIndices),
+          ...asArray(rec.pool_uuids ?? rec.poolUuids),
+        ]
+          .map((item) => (typeof item === "string" || typeof item === "number" ? String(item) : ""))
+          .filter(Boolean)
         const status = asString(rec.status ?? rec.state)
         const available =
           typeof rec.available === "boolean"
@@ -603,6 +715,8 @@ export function normalizeS3ExpressCapabilities(
   const readCandidates = [
     expressBlock[CAP_S3_EXPRESS_DIRECTORY_READ_V1],
     capMap[CAP_S3_EXPRESS_DIRECTORY_READ_V1],
+    expressBlock.directory_read_v1,
+    expressBlock.directoryReadV1,
     expressBlock.directory_read,
     expressBlock.directoryRead,
     expressBlock.read,
@@ -612,6 +726,8 @@ export function normalizeS3ExpressCapabilities(
   const writeCandidates = [
     expressBlock[CAP_S3_EXPRESS_DIRECTORY_WRITE_V1],
     capMap[CAP_S3_EXPRESS_DIRECTORY_WRITE_V1],
+    expressBlock.directory_write_v1,
+    expressBlock.directoryWriteV1,
     expressBlock.directory_write,
     expressBlock.directoryWrite,
     expressBlock.write,
@@ -659,8 +775,11 @@ export function normalizeS3ExpressCapabilities(
       root.availability_zones ??
       root.zone_pools,
   )
+  const fallbackAvailableZones = extractZonesFromList(
+    expressBlock.available_zones ?? expressBlock.availableZones ?? root.available_zones,
+  )
   const infoZones = systemInfoPayload ? extractZonesFromSystemInfo(systemInfoPayload) : []
-  const zones = mergeZonePools(capZones, infoZones)
+  const zones = mergeZonePools(capZones, fallbackAvailableZones, infoZones)
 
   const readEnabled = readState === "supported"
   const writeEnabled = writeState === "supported"
@@ -937,7 +1056,7 @@ export function createRenameDirectoryObjectInput(params: RenameDirectoryObjectPa
   return {
     Bucket: bucket,
     Key: targetKey,
-    RenameSource: encodeDirectoryRenameSource(bucket, sourceKey),
+    RenameSource: encodeDirectoryRenameSource(sourceKey),
     ...(params.ifNoneMatch ? { DestinationIfNoneMatch: params.ifNoneMatch } : {}),
     ...(params.ifMatch ? { DestinationIfMatch: params.ifMatch } : {}),
     ...(params.sourceIfMatch ? { SourceIfMatch: params.sourceIfMatch } : {}),
@@ -1100,14 +1219,17 @@ export function redactS3ExpressSecrets(input: unknown, keyName?: string): unknow
     return "[REDACTED]"
   }
   if (typeof input === "string") {
-    if (/https?:\/\/[^\s]*X-Amz-(?:Signature|Security-Token|S3session-Token|Credential)=/i.test(input)) {
-      return input.replace(/https?:\/\/[^\s"'<>]+/g, (url) => redactSensitiveUrl(url))
+    let redacted = input
+    if (/https?:\/\/[^\s]*X-Amz-(?:Signature|Security-Token|S3session-Token|Credential)=/i.test(redacted)) {
+      redacted = redacted.replace(/https?:\/\/[^\s"'<>]+/g, (url) => redactSensitiveUrl(url))
     }
-    return input
+    return redacted
+      .replace(/(<SessionToken(?:\s[^>]*)?>)[\s\S]*?(<\/SessionToken>)/gi, "$1[REDACTED]$2")
+      .replace(/(<SecretAccessKey(?:\s[^>]*)?>)[\s\S]*?(<\/SecretAccessKey>)/gi, "$1[REDACTED]$2")
       .replace(/(X-Amz-S3session-Token\s*[:=]\s*)[^\s,;]+/gi, "$1[REDACTED]")
       .replace(/(X-Amz-Security-Token\s*[:=]\s*)[^\s,;]+/gi, "$1[REDACTED]")
-      .replace(/(SecretAccessKey\s*[:=]\s*["']?)[^"'\s,}]+/gi, "$1[REDACTED]")
-      .replace(/(SessionToken\s*[:=]\s*["']?)[^"'\s,}]+/gi, "$1[REDACTED]")
+      .replace(/(SecretAccessKey\s*[:=]\s*["']?)[^"'\s,}<]+/gi, "$1[REDACTED]")
+      .replace(/(SessionToken\s*[:=]\s*["']?)[^"'\s,}<]+/gi, "$1[REDACTED]")
   }
   if (Array.isArray(input)) {
     return input.map((item) => redactS3ExpressSecrets(item))

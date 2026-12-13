@@ -108,13 +108,19 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
 
         setData(buckets)
 
-        const bucketNames = buckets.map((bucket) => bucket.Name)
+        const generalBucketNames = buckets
+          .filter((bucket) => bucket.bucketKind !== "directory")
+          .map((bucket) => bucket.Name)
         if (options?.force) {
           void fetchUserPolicy()
         }
 
-        setPolicyLoading(true)
-        void loadPolicyStatus(fetchId, bucketNames)
+        if (generalBucketNames.length > 0) {
+          setPolicyLoading(true)
+          void loadPolicyStatus(fetchId, generalBucketNames)
+        } else {
+          setPolicyLoading(false)
+        }
       } catch {
         if (fetchId !== fetchIdRef.current) return
         setLoadError(true)

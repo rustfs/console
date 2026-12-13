@@ -24,7 +24,13 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
 import { encodeObjectCopySource } from "@/lib/object-rename"
 import { decodeS3UrlEncodedObjectList, decodeS3UrlEncodedObjectVersions } from "@/lib/s3-object-encoding"
-import { appendDirectoryObject, renameDirectoryObject } from "@/lib/s3-express"
+import {
+  DIRECTORY_SESSION_TTL_SECONDS,
+  appendDirectoryObject,
+  getCachedBucketKind,
+  isValidDirectoryBucketName,
+  renameDirectoryObject,
+} from "@/lib/s3-express"
 
 function attachIncludeDeletedHeader(command: ListObjectsV2Command) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,13 +57,16 @@ export function useObject(bucket: string) {
 
   const getSignedUrlFn = useCallback(
     async (key: string, expiresIn = 3600, responseContentDisposition?: string, versionId?: string) => {
+      const cachedKind = getCachedBucketKind(bucket)
+      const isDirectory = cachedKind ? cachedKind.bucketKind === "directory" : isValidDirectoryBucketName(bucket)
+      const effectiveExpiresIn = isDirectory ? Math.min(expiresIn, DIRECTORY_SESSION_TTL_SECONDS) : expiresIn
       const command = new GetObjectCommand({
         Bucket: bucket,
         Key: key,
         ResponseContentDisposition: responseContentDisposition,
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
       })
-      return getSignedUrl(client, command, { expiresIn })
+      return getSignedUrl(client, command, { expiresIn: effectiveExpiresIn })
     },
     [client, bucket],
   )

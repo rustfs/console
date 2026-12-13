@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import crypto from "node:crypto"
 import test from "node:test"
 import {
   DeleteBucketInventoryConfigurationCommand,
@@ -12,6 +13,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3"
 import {
+  DEFAULT_S3_CONTROL_ACCOUNT_ID,
   S3ControlClient,
   S3ControlError,
   deleteBucketInventoryConfiguration,
@@ -64,6 +66,20 @@ test("XML serialization escapes special entities and round-trips cleanly", () =>
 
   const tagXml = serializeTagResourceXml([{ key: "env", value: "prod&staging" }])
   assert.deepEqual(parseListTagsForResourceXml(tagXml), [{ key: "env", value: "prod&staging" }])
+})
+
+test("XML parsers resist injection via escaped tags and preserve leaf whitespace on Prefix and Tag Value", () => {
+  const maliciousScopeXml =
+    "<GetAccessPointScopeResult><Scope><Prefixes><Prefix>  team/&lt;/Prefix&gt;&lt;Permission&gt;DeleteObject&lt;/Permission&gt;  </Prefix></Prefixes><Permissions><Permission>GetObject</Permission></Permissions></Scope></GetAccessPointScopeResult>"
+  const parsedScope = parseAccessPointScopeXml(maliciousScopeXml)
+  assert.deepEqual(parsedScope, {
+    prefixes: ["  team/</Prefix><Permission>DeleteObject</Permission>  "],
+    permissions: ["GetObject"],
+  })
+
+  const spacedTagXml =
+    "<ListTagsForResourceResult><Tags><Tag><Key>note</Key><Value>  keep spaces &amp; &lt;tags&gt;  </Value></Tag></Tags></ListTagsForResourceResult>"
+  assert.deepEqual(parseListTagsForResourceXml(spacedTagXml), [{ key: "note", value: "  keep spaces & <tags>  " }])
 })
 
 test("S3ControlClient signs all 13 S3 Control operations with SigV4 and x-amz-account-id", async () => {
@@ -178,35 +194,111 @@ test("S3ControlClient signs all 13 S3 Control operations with SigV4 and x-amz-ac
 
   await client.tagResource(bucketArn, [{ key: "team", value: "storage" }])
   assert.deepEqual(await client.listTagsForResource(bucketArn), [{ key: "team", value: "storage" }])
-  await client.untagResource(bucketArn, ["team"])
+  await client.untagResource(bucketArn, ["team alpha", "env!prod*(1)'"])
   await client.deleteAccessPoint(apName)
 
+  assert.equal(DEFAULT_S3_CONTROL_ACCOUNT_ID, "123456789012")
   assert.equal(requests.length, 13)
   for (const req of requests) {
     assert.equal(req.accountId, "123456789012")
     assert.match(
       req.authorization ?? "",
-      /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/\d{8}\/us-east-1\/s3\/aws4_request/,
+      /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/\d{8}\/us-east-1\/s3control\/aws4_request/,
     )
   }
   assert.match(
     requests[2].url,
     /\/v20180820\/accesspointfordirectory\?directoryBucket=logs--use1-az4--x-s3&maxResults=50/,
   )
-  assert.match(requests[11].url, /\/v20180820\/tags\/.*\?tagKeys=team/)
+  // Verify multi-tagKeys query uses RFC 3986 percent-encoding (no '+' for spaces, encodes !*'())
+  assert.match(
+    requests[11].url,
+    /\/v20180820\/tags\/arn%3Aaws%3As3express%3Aus-east-1%3A123456789012%3Abucket%2Flogs--use1-az4--x-s3\?tagKeys=team%20alpha&tagKeys=env%21prod%2A%281%29%27$/,
+  )
+  assert.equal(requests[11].url.includes("+"), false)
 })
 
-test("S3ControlClient surfaces XML service errors and redacts tokens in error messages", async () => {
+test("S3ControlClient SigV4 signature matches RustFS single-encode canonical URI and multi-tagKeys query verification", async () => {
+  let capturedReq: Request | null = null
+  const secretAccessKey = "SECRETEXAMPLE"
+  const client = new S3ControlClient({
+    endpoint: "https://s3control.example.test",
+    region: "us-east-1",
+    accountId: "123456789012",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey,
+    fetchImpl: async (input) => {
+      capturedReq = input as Request
+      return new Response(null, { status: 204 })
+    },
+  })
+
+  const arn = "arn:aws:s3express:us-east-1:123456789012:bucket/logs--use1-az4--x-s3"
+  await client.untagResource(arn, ["z key", "a!b*(c)'"])
+  assert.ok(capturedReq)
+  const req: Request = capturedReq
+
+  const auth = req.headers.get("authorization") ?? ""
+  const match =
+    /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/(\d{8})\/us-east-1\/s3control\/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$/.exec(
+      auth,
+    )
+  assert.ok(match, `unexpected auth header: ${auth}`)
+  const [, dateStamp, signedHeadersStr, actualSig] = match
+
+  const url = new URL(req.url)
+  const amzDate = req.headers.get("x-amz-date")!
+  // Replicate RustFS s3express_control.rs verify_sigv4_signature canonical request
+  const queryPairs = url.search
+    .slice(1)
+    .split("&")
+    .filter(Boolean)
+    .map((pair) => {
+      const idx = pair.indexOf("=")
+      return idx >= 0 ? ([pair.slice(0, idx), pair.slice(idx + 1)] as const) : ([pair, ""] as const)
+    })
+    .sort((a, b) => (a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))
+  const canonicalQuery = queryPairs.map(([k, v]) => `${k}=${v}`).join("&")
+  const signedHeaders = signedHeadersStr.split(";")
+  const canonicalHeaders = signedHeaders
+    .map((h) => `${h}:${h === "host" ? url.host : (req.headers.get(h) ?? "").trim()}\n`)
+    .join("")
+  const bodyHash = crypto.createHash("sha256").update("").digest("hex")
+  const canonicalRequest = [
+    req.method.toUpperCase(),
+    url.pathname,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeadersStr,
+    bodyHash,
+  ].join("\n")
+  const canonicalHash = crypto.createHash("sha256").update(canonicalRequest).digest("hex")
+  const scope = `${dateStamp}/us-east-1/s3control/aws4_request`
+  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${canonicalHash}`
+  const hmac = (key: string | Buffer, data: string) => crypto.createHmac("sha256", key).update(data).digest()
+  const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp)
+  const kRegion = hmac(kDate, "us-east-1")
+  const kService = hmac(kRegion, "s3control")
+  const kSigning = hmac(kService, "aws4_request")
+  const expectedSig = hmac(kSigning, stringToSign).toString("hex")
+
+  assert.equal(actualSig, expectedSig)
+})
+
+test("S3ControlClient defaults x-amz-account-id to 123456789012 and surfaces redacted XML errors", async () => {
+  let capturedAccountId: string | null = null
   const client = new S3ControlClient({
     endpoint: "https://s3control.example.test",
     region: "us-east-1",
     accessKeyId: "AKIAEXAMPLE",
     secretAccessKey: "SECRETEXAMPLE",
-    fetchImpl: async () =>
-      new Response(
+    fetchImpl: async (input) => {
+      capturedAccountId = (input as Request).headers.get("x-amz-account-id")
+      return new Response(
         `<Error><Code>AccessDenied</Code><Message>Denied with SessionToken=SENSITIVE_LEAK_TOKEN</Message></Error>`,
         { status: 403, headers: { "content-type": "application/xml" } },
-      ),
+      )
+    },
   })
 
   await assert.rejects(client.getAccessPoint("ap--use1-az4--xa-s3"), (err: unknown) => {
@@ -216,6 +308,7 @@ test("S3ControlClient surfaces XML service errors and redacts tokens in error me
     assert.equal(err.message.includes("SENSITIVE_LEAK_TOKEN"), false)
     return true
   })
+  assert.equal(capturedAccountId, "123456789012")
 
   const parsedEmpty = parseAccessPointListXml(
     "<ListAccessPointsForDirectoryBucketsResult></ListAccessPointsForDirectoryBucketsResult>",

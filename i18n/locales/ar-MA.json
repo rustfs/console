@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "عدم تطابق إزاحة الكتابة (InvalidWriteOffset). ربما تغير حجم الكائن بالتوازي. حدّث الإزاحة الحالية وأعد المحاولة.",
   "Write offset must be a non-negative integer": "يجب أن تكون إزاحة الكتابة عددًا صحيحًا غير سالب",
   "Zero-Copy": "بدون نسخ",
-  "bytes": "بايت"
+  "bytes": "بايت",
+  "Daily": "يومي",
+  "Weekly": "أسبوعي",
+  "Target object key cannot be empty or end with '/'": "لا يمكن أن يكون مفتاح الكائن الهدف فارغاً أو ينتهي بـ '/'",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "لا يدعم RenameObject في حاوية الدليل مفاتيح المجلدات التي تنتهي بـ '/'",
+  "Directory bucket name suffix must match the selected Availability Zone": "يجب أن تتطابق لاحقة اسم حاوية الدليل مع منطقة التوفر المحددة",
+  "S3 Express One Zone capabilities are unavailable on this server.": "قدرات S3 Express One Zone غير متوفرة على هذا الخادم.",
+  "S3 Express One Zone capabilities are not reported by this server.": "لم يبلّغ هذا الخادم عن قدرات S3 Express One Zone.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "قدرة الكتابة لـ S3 Express One Zone معطّلة أو أن المجموعة في حالة إصدارات مختلطة.",
+  "Failed to create directory session": "فشل إنشاء جلسة الدليل",
+  "Failed to load S3 Express capabilities": "فشل تحميل قدرات S3 Express",
+  "Bulk ZIP download is not supported for Directory Buckets": "التنزيل المجمع بصيغة ZIP غير مدعوم لحاويات الدليل"
 }

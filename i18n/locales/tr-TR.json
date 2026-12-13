@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "Yazma ofseti uyuşmazlığı (InvalidWriteOffset). Nesne boyutu eşzamanlı değişmiş olabilir. Geçerli ofseti yenileyip tekrar deneyin.",
   "Write offset must be a non-negative integer": "Yazma ofseti negatif olmayan bir tam sayı olmalıdır",
   "Zero-Copy": "Kopyasız",
-  "bytes": "bayt"
+  "bytes": "bayt",
+  "Daily": "Günlük",
+  "Weekly": "Haftalık",
+  "Target object key cannot be empty or end with '/'": "Hedef nesne anahtarı boş olamaz veya '/' ile bitemez",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "Dizin paketi RenameObject işlemi '/' ile biten klasör anahtarlarını desteklemez",
+  "Directory bucket name suffix must match the selected Availability Zone": "Dizin paketi adı son eki seçilen Erişilebilirlik Bölgesi ile eşleşmelidir",
+  "S3 Express One Zone capabilities are unavailable on this server.": "S3 Express One Zone yetenekleri bu sunucuda kullanılamıyor.",
+  "S3 Express One Zone capabilities are not reported by this server.": "S3 Express One Zone yetenekleri bu sunucu tarafından bildirilmiyor.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "S3 Express One Zone yazma yeteneği devre dışı veya küme karma sürüm durumunda.",
+  "Failed to create directory session": "Dizin oturumu oluşturulamadı",
+  "Failed to load S3 Express capabilities": "S3 Express yetenekleri yüklenemedi",
+  "Bulk ZIP download is not supported for Directory Buckets": "Toplu ZIP indirme Dizin Paketleri için desteklenmiyor"
 }

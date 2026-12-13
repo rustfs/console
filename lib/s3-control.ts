@@ -16,7 +16,7 @@ import { getXmlErrorCode, getXmlErrorMessage } from "@/lib/error-handler"
 import { redactS3ExpressSecrets } from "@/lib/s3-express"
 
 export const S3_CONTROL_XMLNS = "http://awss3control.amazonaws.com/doc/2018-08-20/"
-export const DEFAULT_S3_CONTROL_ACCOUNT_ID = "000000000000"
+export const DEFAULT_S3_CONTROL_ACCOUNT_ID = "123456789012"
 
 export const ACCESS_POINT_SCOPE_PERMISSIONS = [
   "GetObject",
@@ -92,10 +92,20 @@ export function unescapeXml(value: string): string {
     .replace(/&amp;/g, "&")
 }
 
-function extractSingleTag(xml: string, tagName: string): string | undefined {
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+function extractRawSingleTag(xml: string, tagName: string): string | undefined {
   const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)</${tagName}>`, "i")
   const match = re.exec(xml)
-  return match ? unescapeXml(match[1].trim()) : undefined
+  return match ? match[1] : undefined
+}
+
+function extractLeafTag(xml: string, tagName: string, options?: { trim?: boolean }): string | undefined {
+  const raw = extractRawSingleTag(xml, tagName)
+  if (raw === undefined) return undefined
+  return unescapeXml(options?.trim === false ? raw : raw.trim())
 }
 
 function extractAllTags(xml: string, tagName: string): string[] {
@@ -110,7 +120,7 @@ function extractAllTags(xml: string, tagName: string): string[] {
 
 function buildScopeXml(scope?: S3ControlAccessPointScope): string {
   if (!scope) return ""
-  const prefixes = scope.prefixes.map((p) => p.trim()).filter(Boolean)
+  const prefixes = scope.prefixes.filter((p) => p.length > 0)
   const permissions = scope.permissions.filter(Boolean)
   if (prefixes.length === 0 && permissions.length === 0) return ""
   const prefixesXml =
@@ -159,59 +169,62 @@ export function parseAccessPointListXml(xml: string): {
   accessPoints: S3ControlAccessPointSummary[]
   nextToken?: string
 } {
-  const blocks = extractAllTags(xml, "AccessPoint")
+  const listBlock = extractRawSingleTag(xml, "AccessPointList") ?? xml
+  const blocks = extractAllTags(listBlock, "AccessPoint")
   const accessPoints: S3ControlAccessPointSummary[] = blocks
     .map((block): S3ControlAccessPointSummary | null => {
-      const name = extractSingleTag(block, "Name") ?? ""
-      const bucket = extractSingleTag(block, "Bucket") ?? ""
+      const name = extractLeafTag(block, "Name") ?? ""
+      const bucket = extractLeafTag(block, "Bucket") ?? ""
       if (!name) return null
       return {
         name,
         bucket,
-        alias: extractSingleTag(block, "Alias"),
-        accessPointArn: extractSingleTag(block, "AccessPointArn"),
-        networkOrigin: extractSingleTag(block, "NetworkOrigin"),
-        creationDate: extractSingleTag(block, "CreationDate"),
-        dataSourceId: extractSingleTag(block, "DataSourceId"),
-        dataSourceType: extractSingleTag(block, "DataSourceType"),
+        alias: extractLeafTag(block, "Alias"),
+        accessPointArn: extractLeafTag(block, "AccessPointArn"),
+        networkOrigin: extractLeafTag(block, "NetworkOrigin"),
+        creationDate: extractLeafTag(block, "CreationDate"),
+        dataSourceId: extractLeafTag(block, "DataSourceId"),
+        dataSourceType: extractLeafTag(block, "DataSourceType"),
       }
     })
     .filter((item): item is S3ControlAccessPointSummary => item !== null)
-  const nextToken = extractSingleTag(xml, "NextToken")
+  const nextToken = extractLeafTag(xml, "NextToken")
   return { accessPoints, ...(nextToken ? { nextToken } : {}) }
 }
 
 export function parseGetAccessPointXml(xml: string): S3ControlAccessPointSummary {
   return {
-    name: extractSingleTag(xml, "Name") ?? "",
-    bucket: extractSingleTag(xml, "Bucket") ?? "",
-    alias: extractSingleTag(xml, "Alias"),
-    accessPointArn: extractSingleTag(xml, "AccessPointArn"),
-    networkOrigin: extractSingleTag(xml, "NetworkOrigin"),
-    creationDate: extractSingleTag(xml, "CreationDate"),
-    dataSourceId: extractSingleTag(xml, "DataSourceId"),
-    dataSourceType: extractSingleTag(xml, "DataSourceType"),
+    name: extractLeafTag(xml, "Name") ?? "",
+    bucket: extractLeafTag(xml, "Bucket") ?? "",
+    alias: extractLeafTag(xml, "Alias"),
+    accessPointArn: extractLeafTag(xml, "AccessPointArn"),
+    networkOrigin: extractLeafTag(xml, "NetworkOrigin"),
+    creationDate: extractLeafTag(xml, "CreationDate"),
+    dataSourceId: extractLeafTag(xml, "DataSourceId"),
+    dataSourceType: extractLeafTag(xml, "DataSourceType"),
   }
 }
 
 export function parseCreateAccessPointXml(xml: string): { accessPointArn?: string; alias?: string } {
   return {
-    accessPointArn: extractSingleTag(xml, "AccessPointArn"),
-    alias: extractSingleTag(xml, "Alias"),
+    accessPointArn: extractLeafTag(xml, "AccessPointArn"),
+    alias: extractLeafTag(xml, "Alias"),
   }
 }
 
 export function parseAccessPointPolicyXml(xml: string): string | null {
-  return extractSingleTag(xml, "Policy") ?? null
+  return extractLeafTag(xml, "Policy", { trim: false }) ?? null
 }
 
 export function parseAccessPointScopeXml(xml: string): S3ControlAccessPointScope {
-  const scopeBlock = extractSingleTag(xml, "Scope") ?? xml
-  const rawPrefixes = extractAllTags(scopeBlock, "Prefix")
-    .map((v) => unescapeXml(v.trim()))
-    .filter(Boolean)
+  const scopeBlock = extractRawSingleTag(xml, "Scope") ?? xml
+  const prefixesBlock = extractRawSingleTag(scopeBlock, "Prefixes") ?? scopeBlock
+  const permissionsBlock = extractRawSingleTag(scopeBlock, "Permissions") ?? scopeBlock
+  const rawPrefixes = extractAllTags(prefixesBlock, "Prefix")
+    .map((v) => unescapeXml(v))
+    .filter((p) => p.length > 0)
   const validPermissionSet = new Set<string>(ACCESS_POINT_SCOPE_PERMISSIONS)
-  const rawPermissions = extractAllTags(scopeBlock, "Permission")
+  const rawPermissions = extractAllTags(permissionsBlock, "Permission")
     .map((v) => unescapeXml(v.trim()))
     .filter((p): p is AccessPointScopePermission => validPermissionSet.has(p))
   return {
@@ -221,14 +234,15 @@ export function parseAccessPointScopeXml(xml: string): S3ControlAccessPointScope
 }
 
 export function parseListTagsForResourceXml(xml: string): S3ControlTag[] {
-  const tagBlocks = extractAllTags(xml, "Tag")
+  const tagsBlock = extractRawSingleTag(xml, "Tags") ?? xml
+  const tagBlocks = extractAllTags(tagsBlock, "Tag")
   return tagBlocks
     .map((block) => {
-      const key = extractSingleTag(block, "Key")
+      const key = extractLeafTag(block, "Key", { trim: false })
       if (!key) return null
       return {
         key,
-        value: extractSingleTag(block, "Value") ?? "",
+        value: extractLeafTag(block, "Value", { trim: false }) ?? "",
       }
     })
     .filter((item): item is S3ControlTag => item !== null)
@@ -248,7 +262,7 @@ export class S3ControlClient {
       secretAccessKey: config.secretAccessKey,
       sessionToken: config.sessionToken,
       region: config.region || "us-east-1",
-      service: "s3",
+      service: "s3control",
     })
     this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init))
   }
@@ -258,12 +272,12 @@ export class S3ControlClient {
     path: string,
     options?: { body?: string; query?: Array<[string, string]> },
   ): Promise<string> {
-    const url = new URL(`${this.endpoint}${path.startsWith("/") ? path : `/${path}`}`)
-    if (options?.query) {
-      for (const [k, v] of options.query) {
-        url.searchParams.append(k, v)
-      }
-    }
+    const baseUrl = `${this.endpoint}${path.startsWith("/") ? path : `/${path}`}`
+    const queryString =
+      options?.query && options.query.length > 0
+        ? options.query.map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join("&")
+        : ""
+    const targetUrl = queryString ? `${baseUrl}?${queryString}` : baseUrl
 
     const headers: Record<string, string> = {
       "x-amz-account-id": this.accountId,
@@ -272,10 +286,11 @@ export class S3ControlClient {
       headers["Content-Type"] = "application/xml"
     }
 
-    const signedRequest = await this.awsClient.sign(url.toString(), {
+    const signedRequest = await this.awsClient.sign(targetUrl, {
       method,
       headers,
       ...(options?.body !== undefined ? { body: options.body } : {}),
+      aws: { singleEncode: true },
     })
 
     const response = await this.fetchImpl(signedRequest)
@@ -305,19 +320,19 @@ export class S3ControlClient {
       scope: params.scope,
       vpcId: params.vpcId,
     })
-    const xml = await this.sendXml("PUT", `/v20180820/accesspoint/${encodeURIComponent(params.name.trim())}`, {
+    const xml = await this.sendXml("PUT", `/v20180820/accesspoint/${encodeRfc3986(params.name.trim())}`, {
       body,
     })
     return parseCreateAccessPointXml(xml)
   }
 
   async getAccessPoint(name: string): Promise<S3ControlAccessPointSummary> {
-    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}`)
+    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}`)
     return parseGetAccessPointXml(xml)
   }
 
   async deleteAccessPoint(name: string): Promise<void> {
-    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}`)
+    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}`)
   }
 
   async listAccessPointsForDirectoryBuckets(params?: {
@@ -335,47 +350,44 @@ export class S3ControlClient {
 
   async putAccessPointPolicy(name: string, policyJson: string): Promise<void> {
     const body = serializePutAccessPointPolicyXml(policyJson)
-    await this.sendXml("PUT", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/policy`, { body })
+    await this.sendXml("PUT", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/policy`, { body })
   }
 
   async getAccessPointPolicy(name: string): Promise<string | null> {
-    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/policy`)
+    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/policy`)
     return parseAccessPointPolicyXml(xml)
   }
 
   async deleteAccessPointPolicy(name: string): Promise<void> {
-    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/policy`)
+    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/policy`)
   }
 
   async putAccessPointScope(name: string, scope: S3ControlAccessPointScope): Promise<void> {
     const body = serializePutAccessPointScopeXml(scope)
-    await this.sendXml("PUT", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/scope`, { body })
+    await this.sendXml("PUT", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/scope`, { body })
   }
 
   async getAccessPointScope(name: string): Promise<S3ControlAccessPointScope> {
-    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/scope`)
+    const xml = await this.sendXml("GET", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/scope`)
     return parseAccessPointScopeXml(xml)
   }
 
   async deleteAccessPointScope(name: string): Promise<void> {
-    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeURIComponent(name.trim())}/scope`)
+    await this.sendXml("DELETE", `/v20180820/accesspoint/${encodeRfc3986(name.trim())}/scope`)
   }
 
   async tagResource(resourceArn: string, tags: S3ControlTag[]): Promise<void> {
     const body = serializeTagResourceXml(tags)
-    await this.sendXml("POST", `/v20180820/tags/${encodeURIComponent(resourceArn.trim())}`, { body })
+    await this.sendXml("POST", `/v20180820/tags/${encodeRfc3986(resourceArn.trim())}`, { body })
   }
 
   async untagResource(resourceArn: string, tagKeys: string[]): Promise<void> {
-    const query: Array<[string, string]> = tagKeys
-      .map((k) => k.trim())
-      .filter(Boolean)
-      .map((k) => ["tagKeys", k])
-    await this.sendXml("DELETE", `/v20180820/tags/${encodeURIComponent(resourceArn.trim())}`, { query })
+    const query: Array<[string, string]> = tagKeys.filter((k) => k.length > 0).map((k) => ["tagKeys", k])
+    await this.sendXml("DELETE", `/v20180820/tags/${encodeRfc3986(resourceArn.trim())}`, { query })
   }
 
   async listTagsForResource(resourceArn: string): Promise<S3ControlTag[]> {
-    const xml = await this.sendXml("GET", `/v20180820/tags/${encodeURIComponent(resourceArn.trim())}`)
+    const xml = await this.sendXml("GET", `/v20180820/tags/${encodeRfc3986(resourceArn.trim())}`)
     return parseListTagsForResourceXml(xml)
   }
 }

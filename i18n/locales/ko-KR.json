@@ -2691,5 +2691,16 @@
   "Write offset mismatch (InvalidWriteOffset). The object size may have changed concurrently. Refresh the current offset and retry.": "쓰기 오프셋이 일치하지 않습니다 (InvalidWriteOffset). 객체 크기가 동시에 변경되었을 수 있습니다. 오프셋을 새로고침한 후 다시 시도하세요.",
   "Write offset must be a non-negative integer": "쓰기 오프셋은 음이 아닌 정수여야 합니다",
   "Zero-Copy": "제로카피",
-  "bytes": "바이트"
+  "bytes": "바이트",
+  "Daily": "매일",
+  "Weekly": "매주",
+  "Target object key cannot be empty or end with '/'": "대상 객체 키는 비어 있거나 '/'로 끝날 수 없습니다",
+  "Directory bucket RenameObject does not support folder keys ending with '/'": "디렉터리 버킷 RenameObject는 '/'로 끝나는 폴더 키를 지원하지 않습니다",
+  "Directory bucket name suffix must match the selected Availability Zone": "디렉터리 버킷 이름 접미사는 선택한 가용 영역과 일치해야 합니다",
+  "S3 Express One Zone capabilities are unavailable on this server.": "이 서버에서는 S3 Express One Zone 기능을 사용할 수 없습니다.",
+  "S3 Express One Zone capabilities are not reported by this server.": "이 서버에서 S3 Express One Zone 기능을 보고하지 않았습니다.",
+  "S3 Express One Zone write capability is disabled or cluster is in a mixed-version state.": "S3 Express One Zone 쓰기 기능이 비활성화되었거나 클러스터가 혼합 버전 상태입니다.",
+  "Failed to create directory session": "디렉터리 세션 생성에 실패했습니다",
+  "Failed to load S3 Express capabilities": "S3 Express 기능을 불러오지 못했습니다",
+  "Bulk ZIP download is not supported for Directory Buckets": "디렉터리 버킷에서는 일괄 ZIP 다운로드를 지원하지 않습니다"
 }

@@ -2404,6 +2404,7 @@
   "Checkpoint: {time}": "Kontrol noktası: {time}",
   "Scan progress for {bucket}": "Scan progress for {bucket}",
   "Expansion": "Genişletme",
+  "Beta": "Beta",
   "Pool Expansion": "Havuz Genişletme",
   "Active Storage Pools": "Etkin Depolama Havuzları",
   "Active cluster storage pools": "Etkin küme depolama havuzları",

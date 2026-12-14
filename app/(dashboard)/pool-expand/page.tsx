@@ -132,7 +132,10 @@ export default function PoolExpandPage() {
         }
       >
         <div className="space-y-1">
-          <h1 className="text-2xl font-bold">{t("Pool Expansion")}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold">{t("Pool Expansion")}</h1>
+            <Badge variant="outline">{t("Beta")}</Badge>
+          </div>
           <p className="text-sm text-muted-foreground">
             {t(
               "Expand cluster storage capacity with zero-downtime maintenance lock, preflight verification, and live configuration hot-reload.",

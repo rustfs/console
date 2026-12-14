@@ -4,6 +4,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   DropdownMenu,
@@ -56,6 +57,19 @@ function NavIcon({ name }: { name?: string }) {
   )
 }
 
+function NavBadge({ label }: { label?: string }) {
+  const { t } = useTranslation()
+  if (!label) return null
+  return (
+    <Badge
+      variant="outline"
+      className="h-4 shrink-0 px-1.5 py-0 text-[10px] leading-none font-medium text-muted-foreground"
+    >
+      {t(label)}
+    </Badge>
+  )
+}
+
 function NavigationLink({ item, sub = false }: { item: NavItem; sub?: boolean }) {
   const { t } = useTranslation()
   const pathname = usePathname()
@@ -66,6 +80,7 @@ function NavigationLink({ item, sub = false }: { item: NavItem; sub?: boolean })
     <>
       <NavIcon name={item.icon} />
       <span className="flex-1 truncate">{t(item.label)}</span>
+      <NavBadge label={item.badge} />
       {external ? <RiExternalLinkLine className="size-3.5 text-muted-foreground" aria-hidden /> : null}
     </>
   )
@@ -127,9 +142,11 @@ function NavigationGroup({ item }: { item: NavItem }) {
                       href={child.to!}
                       aria-current={isNavigationItemActive(child, pathname) ? "page" : undefined}
                       onNavigate={() => setOpenMobile(false)}
+                      className="flex w-full items-center gap-2"
                     >
                       <NavIcon name={child.icon} />
-                      {t(child.label)}
+                      <span className="flex-1 truncate">{t(child.label)}</span>
+                      <NavBadge label={child.badge} />
                     </Link>
                   }
                 />

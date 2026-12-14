@@ -8,6 +8,7 @@ import { addDeleteReplicationMiddleware } from "@/lib/bucket-replication-delete"
 import { configManager } from "@/lib/config"
 import { getStoredS3Endpoint } from "@/lib/config-helpers"
 import { addS3ErrorMiddleware } from "@/lib/s3-error-middleware"
+import { addS3ExpressPathMiddleware } from "@/lib/s3-express"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import type { SiteConfig } from "@/types/config"
 import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
@@ -54,12 +55,17 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         forcePathStyle: true,
         // https://github.com/aws/aws-sdk-js-v3/issues/6834#issuecomment-2611346849
         requestChecksumCalculation: "WHEN_REQUIRED",
+        // Prevent @aws-sdk/client-s3 from issuing premature CreateSession calls before
+        // CreateBucket, legacy --x-s3 general buckets, or regional control-plane operations.
+        disableS3ExpressSessionAuth: true,
         credentials: {
           accessKeyId: credentials?.AccessKeyId || "",
           secretAccessKey: credentials?.SecretAccessKey || "",
           sessionToken: credentials?.SessionToken || "",
         },
       })
+
+      addS3ExpressPathMiddleware(client)
 
       addApiPrefixMiddleware(client)
 

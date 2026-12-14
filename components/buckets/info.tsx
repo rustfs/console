@@ -9,8 +9,13 @@ import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiEdit2Line } from "@remixic
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useSSE } from "@/hooks/use-sse"
+import { useBucketKind, useS3ExpressSession } from "@/hooks/use-s3-express"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
+import { BucketAccessPointsTab } from "@/components/buckets/access-points-tab"
+import { BucketInventoryMetricsTab } from "@/components/buckets/inventory-metrics-tab"
+import { BucketTagsTab } from "@/components/buckets/tags-tab"
 import { OnDemandMigrationSettingsRow } from "@/components/on-demand-migration/settings-row"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Switch } from "@/components/ui/switch"
@@ -87,6 +92,28 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   } = bucketApi
   const { canCapability, checkCapability, fetchUserPolicy } = usePermissions()
   const { getKeyList } = useSSE()
+  const kindInfo = useBucketKind(bucketName) as
+    | { isDirectoryBucket?: boolean; zoneId?: string; bucketArn?: string }
+    | null
+    | undefined
+  const isDirectoryBucket = Boolean(kindInfo?.isDirectoryBucket)
+  const directoryZoneId = kindInfo?.zoneId
+  const directoryBucketArn = kindInfo?.bucketArn
+  const expressSessionHook = useS3ExpressSession(bucketName) as
+    | {
+        session?: {
+          mode: "ReadWrite" | "ReadOnly"
+          accessKeyIdPrefix: string
+          expiration?: string
+          remainingSeconds: number
+          isExpired: boolean
+        } | null
+        loading?: boolean
+        error?: string | null
+        inspectSession?: (mode?: "ReadWrite" | "ReadOnly") => Promise<unknown>
+      }
+    | null
+    | undefined
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const canPutBucketPolicy = canCapability("bucket.policy.put", bucketContext)
   const canDeleteBucketPolicy = canCapability("bucket.policy.delete", bucketContext)
@@ -179,11 +206,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       const results = await Promise.allSettled([
         getBucketPolicy(bucketName),
         getBucketEncryption(bucketName),
-        getBucketCors(bucketName),
-        getBucketTagging(bucketName),
-        getObjectLockConfiguration(bucketName),
-        getBucketVersioning(bucketName),
-        getBucketQuota(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getBucketCors(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getBucketTagging(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getObjectLockConfiguration(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getBucketVersioning(bucketName),
+        isDirectoryBucket ? Promise.resolve(null) : getBucketQuota(bucketName),
       ])
       if (requestVersion !== requestVersionRef.current) return
 
@@ -293,6 +320,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     getBucketTagging,
     getBucketVersioning,
     getObjectLockConfiguration,
+    isDirectoryBucket,
     t,
   ])
 
@@ -386,7 +414,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (rule?.SSEAlgorithm === "aws:kms") {
       setEncryptFormType("SSE-KMS")
       setEncryptFormKmsKeyId(rule.KMSMasterKeyID ?? "")
-    } else if (rule?.SSEAlgorithm === "AES256") {
+    } else if (rule?.SSEAlgorithm === "AES256" || isDirectoryBucket) {
       setEncryptFormType("SSE-S3")
       setEncryptFormKmsKeyId("")
     } else {
@@ -449,6 +477,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 SSEAlgorithm: "aws:kms",
                 KMSMasterKeyID: encryptFormKmsKeyId,
               },
+              ...(isDirectoryBucket ? { BucketKeyEnabled: true } : {}),
             },
           ],
         })
@@ -736,6 +765,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
           : policyType
 
   const encryptionLabel = parseEncryptionLabel(encryption as Parameters<typeof parseEncryptionLabel>[0])
+  const boundKmsKeyId =
+    (
+      encryption as {
+        ServerSideEncryptionConfiguration?: {
+          Rules?: Array<{ ApplyServerSideEncryptionByDefault?: { SSEAlgorithm?: string; KMSMasterKeyID?: string } }>
+        }
+      } | null
+    )?.ServerSideEncryptionConfiguration?.Rules?.[0]?.ApplyServerSideEncryptionByDefault?.KMSMasterKeyID ?? ""
+  const isDirectoryKmsLocked = isDirectoryBucket && encryptionLabel === "aws:kms" && Boolean(boundKmsKeyId)
   const corsRules = corsConfig?.CORSRules ?? []
   const corsMethods = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedMethods ?? [])))
   const corsOrigins = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedOrigins ?? [])))
@@ -749,12 +787,21 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
           onRetry: loading ? undefined : fetchData,
         }
       : {}
-  const settingsNav = [
-    { href: "#access-sharing", label: t("Access & Sharing") },
-    { href: "#data-protection", label: t("Data Protection") },
-    { href: "#capacity-metadata", label: t("Capacity & Metadata") },
-    { href: "#automation", label: t("Automation") },
-  ]
+  const settingsNav = isDirectoryBucket
+    ? [
+        { href: "#access-sharing", label: t("Access & Sharing") },
+        { href: "#access-points", label: t("Access Points") },
+        { href: "#data-protection", label: t("Data Protection") },
+        { href: "#express-tags", label: t("Resource Tags") },
+        { href: "#inventory-metrics", label: t("Inventory & Metrics") },
+        { href: "#automation", label: t("Automation") },
+      ]
+    : [
+        { href: "#access-sharing", label: t("Access & Sharing") },
+        { href: "#data-protection", label: t("Data Protection") },
+        { href: "#capacity-metadata", label: t("Capacity & Metadata") },
+        { href: "#automation", label: t("Automation") },
+      ]
 
   const policyLabels: Partial<Record<BucketPolicyType | "custom", string>> = {
     public: t("Public"),
@@ -785,6 +832,78 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
           title={t("Access & Sharing")}
           description={t("Control who can access this bucket and which browser origins are allowed.")}
         >
+          {isDirectoryBucket ? (
+            <BucketSettingRow
+              title={t("S3 Express Session Status")}
+              description={t(
+                "Inspect ephemeral directory session access without exposing raw session tokens or secret keys.",
+              )}
+              status={
+                expressSessionHook?.session
+                  ? `${expressSessionHook.session.mode} (${expressSessionHook.session.remainingSeconds}s)`
+                  : t("Directory")
+              }
+              statusVariant={expressSessionHook?.session ? "secondary" : "outline"}
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(expressSessionHook?.loading)}
+                    onClick={() => void expressSessionHook?.inspectSession?.("ReadOnly")}
+                  >
+                    {t("Inspect ReadOnly Session")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(expressSessionHook?.loading)}
+                    onClick={() => void expressSessionHook?.inspectSession?.("ReadWrite")}
+                  >
+                    {t("Inspect ReadWrite Session")}
+                  </Button>
+                </div>
+              }
+            >
+              <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">{t("Availability Zone")}</dt>
+                  <dd className="font-mono">
+                    <bdi dir="ltr">{directoryZoneId || "-"}</bdi>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("Data Redundancy")}</dt>
+                  <dd>SingleAvailabilityZone</dd>
+                </div>
+                {directoryBucketArn ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">{t("Bucket ARN")}</dt>
+                    <dd className="break-all font-mono text-xs">
+                      <bdi dir="ltr">{directoryBucketArn}</bdi>
+                    </dd>
+                  </div>
+                ) : null}
+                {expressSessionHook?.session ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">{t("Active Session")}</dt>
+                    <dd className="flex flex-wrap items-center gap-2 text-xs">
+                      <Badge variant="secondary">{expressSessionHook.session.mode}</Badge>
+                      <span className="font-mono">{expressSessionHook.session.accessKeyIdPrefix}</span>
+                      {expressSessionHook.session.expiration ? (
+                        <span className="text-muted-foreground">{expressSessionHook.session.expiration}</span>
+                      ) : null}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+              {expressSessionHook?.error ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {t(expressSessionHook.error)}
+                </p>
+              ) : null}
+            </BucketSettingRow>
+          ) : null}
           <BucketSettingRow
             title={t("Access Policy")}
             description={t("Controls anonymous and authenticated access to objects in this bucket.")}
@@ -806,45 +925,57 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             }
             {...readErrorProps("policy")}
           />
-          <BucketSettingRow
-            title={t("Bucket CORS")}
-            description={t("Controls which web origins can send cross-origin requests to this bucket.")}
-            status={readErrors.cors ? t("Unavailable") : corsRules.length > 0 ? t("Configured") : t("Not configured")}
-            statusVariant={readErrors.cors ? "destructive" : corsRules.length > 0 ? "secondary" : "outline"}
-            action={
-              canEditCors ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={openCorsModal}
-                  disabled={Boolean(readErrors.cors) || loading || mutation !== null}
-                  aria-label={`${t("Edit")} ${t("Bucket CORS")}`}
-                >
-                  <RiEdit2Line className="size-4" aria-hidden />
-                  {t("Edit")}
-                </Button>
-              ) : null
-            }
-            {...readErrorProps("cors")}
-          >
-            {!readErrors.cors && corsRules.length > 0 ? (
-              <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-muted-foreground">{t("CORS Rules")}</dt>
-                  <dd className="tabular-nums">{corsRules.length}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Allowed Methods")}</dt>
-                  <dd>{corsMethods.join(", ") || "-"}</dd>
-                </div>
-                <div className="sm:col-span-2">
-                  <dt className="text-muted-foreground">{t("Allowed Origins")}</dt>
-                  <dd className="break-all">{corsOrigins.slice(0, 2).join(", ") || "-"}</dd>
-                </div>
-              </dl>
-            ) : null}
-          </BucketSettingRow>
+          {!isDirectoryBucket ? (
+            <BucketSettingRow
+              title={t("Bucket CORS")}
+              description={t("Controls which web origins can send cross-origin requests to this bucket.")}
+              status={readErrors.cors ? t("Unavailable") : corsRules.length > 0 ? t("Configured") : t("Not configured")}
+              statusVariant={readErrors.cors ? "destructive" : corsRules.length > 0 ? "secondary" : "outline"}
+              action={
+                canEditCors ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={openCorsModal}
+                    disabled={Boolean(readErrors.cors) || loading || mutation !== null}
+                    aria-label={`${t("Edit")} ${t("Bucket CORS")}`}
+                  >
+                    <RiEdit2Line className="size-4" aria-hidden />
+                    {t("Edit")}
+                  </Button>
+                ) : null
+              }
+              {...readErrorProps("cors")}
+            >
+              {!readErrors.cors && corsRules.length > 0 ? (
+                <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">{t("CORS Rules")}</dt>
+                    <dd className="tabular-nums">{corsRules.length}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t("Allowed Methods")}</dt>
+                    <dd>{corsMethods.join(", ") || "-"}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">{t("Allowed Origins")}</dt>
+                    <dd className="break-all">{corsOrigins.slice(0, 2).join(", ") || "-"}</dd>
+                  </div>
+                </dl>
+              ) : null}
+            </BucketSettingRow>
+          ) : null}
         </BucketSettingsSection>
+
+        {isDirectoryBucket ? (
+          <BucketSettingsSection
+            id="access-points"
+            title={t("Access Points")}
+            description={t("Create and configure S3 Express access points with prefix scopes and policies.")}
+          >
+            <BucketAccessPointsTab bucketName={bucketName} zoneId={directoryZoneId} bucketArn={directoryBucketArn} />
+          </BucketSettingsSection>
+        ) : null}
 
         <BucketSettingsSection
           id="data-protection"
@@ -853,11 +984,29 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         >
           <BucketSettingRow
             title={t("Encryption")}
-            description={t("Encrypts new objects at rest by default.")}
-            status={
-              readErrors.encryption ? t("Unavailable") : encryptionLabel === "-" ? t("Not configured") : encryptionLabel
+            description={
+              isDirectoryBucket
+                ? t(
+                    "Directory buckets default to SSE-S3 and support a single immutable symmetric SSE-KMS key for the bucket instance lifetime.",
+                  )
+                : t("Encrypts new objects at rest by default.")
             }
-            statusVariant={readErrors.encryption ? "destructive" : encryptionLabel === "-" ? "outline" : "secondary"}
+            status={
+              readErrors.encryption
+                ? t("Unavailable")
+                : encryptionLabel === "-"
+                  ? isDirectoryBucket
+                    ? "SSE-S3 (AES256)"
+                    : t("Not configured")
+                  : encryptionLabel
+            }
+            statusVariant={
+              readErrors.encryption
+                ? "destructive"
+                : encryptionLabel === "-" && !isDirectoryBucket
+                  ? "outline"
+                  : "secondary"
+            }
             action={
               canEditEncryption ? (
                 <Button
@@ -873,214 +1022,269 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               ) : null
             }
             {...readErrorProps("encryption")}
-          />
-          <BucketSettingRow
-            title={t("Versioning")}
-            description={
-              (objectLock ?? false)
-                ? t("Versioning stays enabled while Object Lock is active.")
-                : t("Keep previous object versions and recover from overwrites or deletes.")
-            }
-            status={
-              readErrors.versioning
-                ? t("Unavailable")
-                : versioning === "Enabled"
-                  ? t("Enabled")
-                  : versioning === "Suspended"
-                    ? t("Suspended")
-                    : t("Not Configured")
-            }
-            statusVariant={readErrors.versioning ? "destructive" : versioning === "Enabled" ? "secondary" : "outline"}
-            action={
-              canEditVersioning ? (
-                <div className="flex min-h-9 items-center gap-2">
-                  <Switch
-                    id="bucket-info-versioning"
-                    ref={versioningSwitchRef}
-                    checked={versioning === "Enabled"}
-                    disabled={versioningDisabled}
-                    onCheckedChange={handleVersionToggle}
-                    aria-label={t("Versioning")}
-                    aria-describedby="bucket-info-versioning-description"
-                  />
-                  {mutation === "versioning" ? (
-                    <Spinner className="size-4 text-muted-foreground" aria-label={t("Loading")} />
-                  ) : null}
-                </div>
-              ) : null
-            }
-            {...readErrorProps("versioning")}
           >
-            <span id="bucket-info-versioning-description" className="sr-only">
-              {(objectLock ?? false)
-                ? t("Versioning stays enabled while Object Lock is active.")
-                : t("Versioning can be suspended but existing versions are preserved.")}
-            </span>
-          </BucketSettingRow>
-          <BucketSettingRow
-            title={t("Object Lock")}
-            description={t("Protects object versions from deletion during a retention period.")}
-            status={readErrors.objectLock ? t("Unavailable") : objectLock ? t("Enabled") : t("Disabled")}
-            statusVariant={readErrors.objectLock ? "destructive" : objectLock ? "secondary" : "outline"}
-            {...readErrorProps("objectLock")}
-          />
-          <BucketSettingRow
-            title={t("Retention")}
-            description={
-              !objectLock && !readErrors.objectLock
-                ? t("Requires Object Lock")
-                : t("Sets the default retention mode and period for new object versions.")
-            }
-            status={readErrors.objectLock ? t("Unavailable") : retentionMode ? t("Enabled") : t("Not configured")}
-            statusVariant={readErrors.objectLock ? "destructive" : retentionMode ? "secondary" : "outline"}
-            action={
-              canEditObjectLock ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={openRetentionModal}
-                  disabled={Boolean(readErrors.objectLock) || !objectLock || loading || mutation !== null}
-                  aria-label={`${t("Edit")} ${t("Retention")}`}
-                >
-                  <RiEdit2Line className="size-4" aria-hidden />
-                  {t("Edit")}
-                </Button>
-              ) : null
-            }
-          >
-            {!readErrors.objectLock && retentionMode ? (
-              <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-3">
-                <div>
-                  <dt className="text-muted-foreground">{t("Retention Mode")}</dt>
-                  <dd>{t(retentionMode)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Retention Period")}</dt>
-                  <dd className="tabular-nums">{retentionPeriod ?? "-"}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Retention Unit")}</dt>
-                  <dd>{retentionUnit ? t(retentionUnit) : "-"}</dd>
-                </div>
-              </dl>
+            {isDirectoryBucket && boundKmsKeyId ? (
+              <p className="break-all text-xs text-muted-foreground">
+                {t("Immutable SSE-KMS Key")}:{" "}
+                <code className="font-mono">
+                  <bdi dir="ltr">{boundKmsKeyId}</bdi>
+                </code>
+              </p>
             ) : null}
           </BucketSettingRow>
+          {isDirectoryBucket ? (
+            <div className="py-4">
+              <Alert>
+                <AlertTitle>{t("Unsupported Directory Bucket Features")}</AlertTitle>
+                <AlertDescription>
+                  {t(
+                    "Versioning, Object Lock, ACLs, CORS, Events, and Bucket Replication are not supported on S3 Express One Zone Directory Buckets.",
+                  )}
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : (
+            <>
+              <BucketSettingRow
+                title={t("Versioning")}
+                description={
+                  (objectLock ?? false)
+                    ? t("Versioning stays enabled while Object Lock is active.")
+                    : t("Keep previous object versions and recover from overwrites or deletes.")
+                }
+                status={
+                  readErrors.versioning
+                    ? t("Unavailable")
+                    : versioning === "Enabled"
+                      ? t("Enabled")
+                      : versioning === "Suspended"
+                        ? t("Suspended")
+                        : t("Not Configured")
+                }
+                statusVariant={
+                  readErrors.versioning ? "destructive" : versioning === "Enabled" ? "secondary" : "outline"
+                }
+                action={
+                  canEditVersioning ? (
+                    <div className="flex min-h-9 items-center gap-2">
+                      <Switch
+                        id="bucket-info-versioning"
+                        ref={versioningSwitchRef}
+                        checked={versioning === "Enabled"}
+                        disabled={versioningDisabled}
+                        onCheckedChange={handleVersionToggle}
+                        aria-label={t("Versioning")}
+                        aria-describedby="bucket-info-versioning-description"
+                      />
+                      {mutation === "versioning" ? (
+                        <Spinner className="size-4 text-muted-foreground" aria-label={t("Loading")} />
+                      ) : null}
+                    </div>
+                  ) : null
+                }
+                {...readErrorProps("versioning")}
+              >
+                <span id="bucket-info-versioning-description" className="sr-only">
+                  {(objectLock ?? false)
+                    ? t("Versioning stays enabled while Object Lock is active.")
+                    : t("Versioning can be suspended but existing versions are preserved.")}
+                </span>
+              </BucketSettingRow>
+              <BucketSettingRow
+                title={t("Object Lock")}
+                description={t("Protects object versions from deletion during a retention period.")}
+                status={readErrors.objectLock ? t("Unavailable") : objectLock ? t("Enabled") : t("Disabled")}
+                statusVariant={readErrors.objectLock ? "destructive" : objectLock ? "secondary" : "outline"}
+                {...readErrorProps("objectLock")}
+              />
+              <BucketSettingRow
+                title={t("Retention")}
+                description={
+                  !objectLock && !readErrors.objectLock
+                    ? t("Requires Object Lock")
+                    : t("Sets the default retention mode and period for new object versions.")
+                }
+                status={readErrors.objectLock ? t("Unavailable") : retentionMode ? t("Enabled") : t("Not configured")}
+                statusVariant={readErrors.objectLock ? "destructive" : retentionMode ? "secondary" : "outline"}
+                action={
+                  canEditObjectLock ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={openRetentionModal}
+                      disabled={Boolean(readErrors.objectLock) || !objectLock || loading || mutation !== null}
+                      aria-label={`${t("Edit")} ${t("Retention")}`}
+                    >
+                      <RiEdit2Line className="size-4" aria-hidden />
+                      {t("Edit")}
+                    </Button>
+                  ) : null
+                }
+              >
+                {!readErrors.objectLock && retentionMode ? (
+                  <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-3">
+                    <div>
+                      <dt className="text-muted-foreground">{t("Retention Mode")}</dt>
+                      <dd>{t(retentionMode)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t("Retention Period")}</dt>
+                      <dd className="tabular-nums">{retentionPeriod ?? "-"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t("Retention Unit")}</dt>
+                      <dd>{retentionUnit ? t(retentionUnit) : "-"}</dd>
+                    </div>
+                  </dl>
+                ) : null}
+              </BucketSettingRow>
+            </>
+          )}
         </BucketSettingsSection>
 
-        <BucketSettingsSection
-          id="capacity-metadata"
-          title={t("Capacity & Metadata")}
-          description={t("Set a storage limit and organize this bucket with tags.")}
-        >
-          <BucketSettingRow
-            title={t("Bucket Quota")}
-            description={t("Limits the total data stored in this bucket.")}
-            status={readErrors.quota ? t("Unavailable") : quotaInfo?.quota ? t("Enabled") : t("Disabled")}
-            statusVariant={readErrors.quota ? "destructive" : quotaInfo?.quota ? "secondary" : "outline"}
-            action={
-              canEditQuota ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={openQuotaModal}
-                  disabled={Boolean(readErrors.quota) || loading || mutation !== null}
-                  aria-label={`${t("Edit")} ${t("Bucket Quota")}`}
-                >
-                  <RiEdit2Line className="size-4" aria-hidden />
-                  {t("Edit")}
-                </Button>
-              ) : null
-            }
-            {...readErrorProps("quota")}
+        {isDirectoryBucket ? (
+          <>
+            <BucketSettingsSection
+              id="express-tags"
+              title={t("Resource Tags")}
+              description={t("Manage S3 Control resource tags attached to this directory bucket ARN.")}
+            >
+              <BucketTagsTab bucketName={bucketName} bucketArn={directoryBucketArn} />
+            </BucketSettingsSection>
+
+            <BucketSettingsSection
+              id="inventory-metrics"
+              title={t("Inventory & Metrics")}
+              description={t("Manage bucket inventory reports and S3 Express request metrics configurations.")}
+            >
+              <BucketInventoryMetricsTab bucketName={bucketName} isDirectoryBucket />
+            </BucketSettingsSection>
+          </>
+        ) : (
+          <BucketSettingsSection
+            id="capacity-metadata"
+            title={t("Capacity & Metadata")}
+            description={t("Set a storage limit and organize this bucket with tags.")}
           >
-            {!readErrors.quota && quotaInfo?.quota ? (
-              <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-muted-foreground">{t("Quota Size")}</dt>
-                  <dd className="tabular-nums">{formatBytes(quotaInfo.quota)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Usage")}</dt>
-                  <dd className="tabular-nums">
-                    {formatBytes(quotaInfo.size)} ({((quotaInfo.size / quotaInfo.quota) * 100).toFixed(1)}%)
-                  </dd>
-                </div>
-              </dl>
-            ) : null}
-          </BucketSettingRow>
-          <BucketSettingRow
-            title={t("Tags")}
-            description={t("Add key-value metadata for organization and automation.")}
-            status={readErrors.tagging ? t("Unavailable") : tags.length > 0 ? t("Configured") : t("Not configured")}
-            statusVariant={readErrors.tagging ? "destructive" : tags.length > 0 ? "secondary" : "outline"}
-            action={
-              canEditTags ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openTagModal()}
-                  disabled={Boolean(readErrors.tagging) || loading || mutation !== null}
-                >
-                  <RiAddLine className="size-4" aria-hidden />
-                  {t("Add Tag")}
-                </Button>
-              ) : null
-            }
-            {...readErrorProps("tagging")}
-          >
-            {!readErrors.tagging && tags.length > 0 ? (
-              <ul className="flex flex-wrap gap-2 pt-1" aria-label={t("Tags")}>
-                {tags.map((tag, index) => (
-                  <li key={`${tag.Key}-${index}`} className="flex max-w-full items-center border bg-muted/40 text-xs">
-                    <button
-                      type="button"
-                      className="min-h-10 min-w-0 break-all px-3 text-start text-sm max-sm:min-h-11 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:no-underline"
-                      onClick={() => openTagModal(index)}
-                      disabled={!canEditTags || mutation !== null}
-                      aria-label={`${t("Edit")} ${t("Tag")}: ${tag.Key}:${tag.Value}`}
-                    >
-                      {tag.Key}:{tag.Value}
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setDeleteTagIndex(index)}
-                      disabled={!canEditTags || mutation !== null}
-                      aria-label={`${t("Delete Tag")}: ${tag.Key}:${tag.Value}`}
-                    >
-                      <RiCloseLine className="size-4" aria-hidden />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : !readErrors.tagging ? (
-              <p className="text-sm text-muted-foreground">{t("No tags")}</p>
-            ) : null}
-          </BucketSettingRow>
-        </BucketSettingsSection>
+            <BucketSettingRow
+              title={t("Bucket Quota")}
+              description={t("Limits the total data stored in this bucket.")}
+              status={readErrors.quota ? t("Unavailable") : quotaInfo?.quota ? t("Enabled") : t("Disabled")}
+              statusVariant={readErrors.quota ? "destructive" : quotaInfo?.quota ? "secondary" : "outline"}
+              action={
+                canEditQuota ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={openQuotaModal}
+                    disabled={Boolean(readErrors.quota) || loading || mutation !== null}
+                    aria-label={`${t("Edit")} ${t("Bucket Quota")}`}
+                  >
+                    <RiEdit2Line className="size-4" aria-hidden />
+                    {t("Edit")}
+                  </Button>
+                ) : null
+              }
+              {...readErrorProps("quota")}
+            >
+              {!readErrors.quota && quotaInfo?.quota ? (
+                <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">{t("Quota Size")}</dt>
+                    <dd className="tabular-nums">{formatBytes(quotaInfo.quota)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t("Usage")}</dt>
+                    <dd className="tabular-nums">
+                      {formatBytes(quotaInfo.size)} ({((quotaInfo.size / quotaInfo.quota) * 100).toFixed(1)}%)
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+            </BucketSettingRow>
+            <BucketSettingRow
+              title={t("Tags")}
+              description={t("Add key-value metadata for organization and automation.")}
+              status={readErrors.tagging ? t("Unavailable") : tags.length > 0 ? t("Configured") : t("Not configured")}
+              statusVariant={readErrors.tagging ? "destructive" : tags.length > 0 ? "secondary" : "outline"}
+              action={
+                canEditTags ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openTagModal()}
+                    disabled={Boolean(readErrors.tagging) || loading || mutation !== null}
+                  >
+                    <RiAddLine className="size-4" aria-hidden />
+                    {t("Add Tag")}
+                  </Button>
+                ) : null
+              }
+              {...readErrorProps("tagging")}
+            >
+              {!readErrors.tagging && tags.length > 0 ? (
+                <ul className="flex flex-wrap gap-2 pt-1" aria-label={t("Tags")}>
+                  {tags.map((tag, index) => (
+                    <li key={`${tag.Key}-${index}`} className="flex max-w-full items-center border bg-muted/40 text-xs">
+                      <button
+                        type="button"
+                        className="min-h-10 min-w-0 break-all px-3 text-start text-sm max-sm:min-h-11 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:no-underline"
+                        onClick={() => openTagModal(index)}
+                        disabled={!canEditTags || mutation !== null}
+                        aria-label={`${t("Edit")} ${t("Tag")}: ${tag.Key}:${tag.Value}`}
+                      >
+                        {tag.Key}:{tag.Value}
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setDeleteTagIndex(index)}
+                        disabled={!canEditTags || mutation !== null}
+                        aria-label={`${t("Delete Tag")}: ${tag.Key}:${tag.Value}`}
+                      >
+                        <RiCloseLine className="size-4" aria-hidden />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : !readErrors.tagging ? (
+                <p className="text-sm text-muted-foreground">{t("No tags")}</p>
+              ) : null}
+            </BucketSettingRow>
+          </BucketSettingsSection>
+        )}
 
         <BucketSettingsSection
           id="automation"
           title={t("Automation")}
           description={t("Configure event delivery, object lifecycle, and replication rules.")}
         >
-          {[
-            {
-              label: t("Events"),
-              description: t("Send notifications when objects change."),
-              href: buildModuleBucketPath("/events", bucketName),
-            },
-            {
-              label: t("Lifecycle"),
-              description: t("Transition or expire objects automatically."),
-              href: buildModuleBucketPath("/lifecycle", bucketName),
-            },
-            {
-              label: t("Bucket Replication"),
-              description: t("Copy objects to another bucket or site."),
-              href: buildModuleBucketPath("/replication", bucketName),
-            },
-          ].map((item) => (
+          {(isDirectoryBucket
+            ? [
+                {
+                  label: t("Lifecycle"),
+                  description: t("Expire objects by days or abort incomplete multipart uploads."),
+                  href: buildModuleBucketPath("/lifecycle", bucketName),
+                },
+              ]
+            : [
+                {
+                  label: t("Events"),
+                  description: t("Send notifications when objects change."),
+                  href: buildModuleBucketPath("/events", bucketName),
+                },
+                {
+                  label: t("Lifecycle"),
+                  description: t("Transition or expire objects automatically."),
+                  href: buildModuleBucketPath("/lifecycle", bucketName),
+                },
+                {
+                  label: t("Bucket Replication"),
+                  description: t("Copy objects to another bucket or site."),
+                  href: buildModuleBucketPath("/replication", bucketName),
+                },
+              ]
+          ).map((item) => (
             <BucketSettingRow
               key={item.href}
               title={item.label}
@@ -1093,7 +1297,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               }
             />
           ))}
-          <OnDemandMigrationSettingsRow bucketName={bucketName} />
+          {!isDirectoryBucket ? <OnDemandMigrationSettingsRow bucketName={bucketName} /> : null}
         </BucketSettingsSection>
       </div>
 
@@ -1201,7 +1405,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="disabled">{t("Disabled")}</SelectItem>
+                    {!isDirectoryBucket ? <SelectItem value="disabled">{t("Disabled")}</SelectItem> : null}
                     <SelectItem value="SSE-KMS">SSE-KMS</SelectItem>
                     <SelectItem value="SSE-S3">SSE-S3</SelectItem>
                   </SelectContent>
@@ -1224,52 +1428,64 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               </Alert>
             ) : null}
             {encryptFormType === "SSE-KMS" && (
-              <Field>
-                <FieldLabel htmlFor="bucket-encryption-kms-key">KMS Key ID</FieldLabel>
-                <FieldContent>
-                  <Select value={encryptFormKmsKeyId} onValueChange={(value) => setEncryptFormKmsKeyId(value ?? "")}>
-                    <SelectTrigger
-                      id="bucket-encryption-kms-key"
-                      className="w-full"
-                      aria-label="KMS Key ID"
-                      disabled={kmsKeyLoading || Boolean(kmsKeyError)}
-                    >
-                      <SelectValue placeholder={t("Please select KMS key")}>
-                        {encryptFormKmsKeyId
-                          ? (kmsKeyOptions.find((opt) => opt.value === encryptFormKmsKeyId)?.label ??
-                            encryptFormKmsKeyId)
-                          : null}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {kmsKeyOptions.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </FieldContent>
-                {kmsKeyLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
-                {!kmsKeyLoading && !kmsKeyError && kmsKeyOptions.length === 0 ? (
-                  <FieldDescription>{t("No Data")}</FieldDescription>
-                ) : null}
-                {kmsKeyError ? (
-                  <Alert variant="destructive">
-                    <AlertTitle>{t("Failed to load key list")}</AlertTitle>
-                    <AlertDescription>{t("Refresh to try again.")}</AlertDescription>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="mt-2"
-                      onClick={() => setKmsReloadVersion((value) => value + 1)}
-                    >
-                      {t("Refresh")}
-                    </Button>
+              <>
+                {isDirectoryBucket ? (
+                  <Alert>
+                    <AlertTitle>{t("Immutable SSE-KMS Key Binding")}</AlertTitle>
+                    <AlertDescription>
+                      {t(
+                        "A Directory Bucket supports only a single symmetric customer-managed KMS key bound for the lifetime of the bucket instance. Deleting and re-enabling encryption cannot bind a different KMS key.",
+                      )}
+                    </AlertDescription>
                   </Alert>
                 ) : null}
-              </Field>
+                <Field>
+                  <FieldLabel htmlFor="bucket-encryption-kms-key">{t("KMS Key ID")}</FieldLabel>
+                  <FieldContent>
+                    <Select value={encryptFormKmsKeyId} onValueChange={(value) => setEncryptFormKmsKeyId(value ?? "")}>
+                      <SelectTrigger
+                        id="bucket-encryption-kms-key"
+                        className="w-full"
+                        aria-label={t("KMS Key ID")}
+                        disabled={kmsKeyLoading || Boolean(kmsKeyError) || isDirectoryKmsLocked}
+                      >
+                        <SelectValue placeholder={t("Please select KMS key")}>
+                          {encryptFormKmsKeyId
+                            ? (kmsKeyOptions.find((opt) => opt.value === encryptFormKmsKeyId)?.label ??
+                              encryptFormKmsKeyId)
+                            : null}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {kmsKeyOptions.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FieldContent>
+                  {kmsKeyLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
+                  {!kmsKeyLoading && !kmsKeyError && kmsKeyOptions.length === 0 ? (
+                    <FieldDescription>{t("No Data")}</FieldDescription>
+                  ) : null}
+                  {kmsKeyError ? (
+                    <Alert variant="destructive">
+                      <AlertTitle>{t("Failed to load key list")}</AlertTitle>
+                      <AlertDescription>{t("Refresh to try again.")}</AlertDescription>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-2"
+                        onClick={() => setKmsReloadVersion((value) => value + 1)}
+                      >
+                        {t("Refresh")}
+                      </Button>
+                    </Alert>
+                  ) : null}
+                </Field>
+              </>
             )}
           </DialogBody>
           <DialogFooter>

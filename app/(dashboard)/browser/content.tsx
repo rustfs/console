@@ -19,6 +19,8 @@ import { useTasks } from "@/contexts/task-context"
 import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useBucketKind } from "@/hooks/use-s3-express"
+import { Badge } from "@/components/ui/badge"
 import { isMissingBucketError } from "@/lib/bucket-access"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { downloadUrl } from "@/lib/export-file"
@@ -38,6 +40,12 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const message = useMessage()
   const { canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
   const { headBucket } = useBucket()
+  const bucketKindInfo = useBucketKind(bucketName) as
+    | { isDirectoryBucket?: boolean; zoneId?: string }
+    | null
+    | undefined
+  const isDirectoryBucket = Boolean(bucketKindInfo?.isDirectoryBucket)
+  const directoryZoneId = bucketKindInfo?.zoneId
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
   const prefix = keyPath.endsWith("/") ? keyPath : keyPath ? `${keyPath}/` : ""
@@ -210,14 +218,26 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   const heading = (
     <div className="min-w-0 space-y-3">
-      <h1 className="min-w-0 text-2xl font-bold">
-        <Link
-          href={bucketPath()}
-          className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {bucketName}
-        </Link>
-      </h1>
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="min-w-0 text-2xl font-bold">
+          <Link
+            href={bucketPath()}
+            className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <bdi dir="ltr">{bucketName}</bdi>
+          </Link>
+        </h1>
+        {isDirectoryBucket ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary">{t("Directory")}</Badge>
+            {directoryZoneId ? (
+              <Badge variant="outline" className="font-mono">
+                <bdi dir="ltr">{directoryZoneId}</bdi>
+              </Badge>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
       {keyPath ? <ObjectPathLinks objectKey={keyPath} bucketName={bucketName} onClick={handlePathClick} /> : null}
     </div>
   )
@@ -227,7 +247,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       {!isObjectList ? (
         <div className="flex min-w-0 flex-col gap-5">
           <PageHeader>{heading}</PageHeader>
-          <BucketNavigation bucketName={bucketName} />
+          <BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />
         </div>
       ) : null}
 
@@ -235,8 +255,9 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         {isObjectList ? (
           <ObjectList
             heading={heading}
-            navigation={<BucketNavigation bucketName={bucketName} />}
+            navigation={<BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />}
             bucket={bucketName}
+            isDirectoryBucket={isDirectoryBucket}
             path={prefix}
             onOpenInfo={handleOpenInfo}
             onUploadClick={() => setUploadPickerOpen(true)}
@@ -252,6 +273,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
       <ObjectInfo
         bucketName={bucketName}
+        isDirectoryBucket={isDirectoryBucket}
         objectKey={infoKey}
         open={infoOpen}
         onOpenChange={handleInfoOpenChange}

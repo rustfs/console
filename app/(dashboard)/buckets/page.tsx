@@ -6,12 +6,14 @@ import { Page } from "@/components/page"
 import { BucketInfo } from "@/components/buckets/info"
 import { BucketList } from "@/components/buckets/list"
 import { BucketScopedHeader } from "@/components/buckets/scoped-header"
+import { useBucketKind } from "@/hooks/use-s3-express"
 
 export default function BucketSettingsPage() {
   const { t } = useTranslation()
   const searchParams = useSearchParams()
 
   const bucketName = searchParams.get("bucket") ?? ""
+  const { isDirectoryBucket, zoneId } = useBucketKind(bucketName)
 
   if (!bucketName) {
     return (
@@ -27,7 +29,13 @@ export default function BucketSettingsPage() {
 
   return (
     <Page>
-      <BucketScopedHeader title={t("Bucket Settings")} bucketName={bucketName} href="/browser" />
+      <BucketScopedHeader
+        title={t("Bucket Settings")}
+        bucketName={bucketName}
+        href="/browser"
+        isDirectoryBucket={isDirectoryBucket}
+        zoneId={zoneId}
+      />
 
       <BucketInfo key={bucketName} bucketName={bucketName} />
     </Page>

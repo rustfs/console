@@ -41,11 +41,24 @@ import { useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
+import {
+  createDirectoryBucket as createExpressDirectoryBucket,
+  isDirectoryBucketListUnsupportedError,
+  listAllDirectoryBuckets,
+  mergeGeneralAndDirectoryBuckets,
+  type MergedBucketRecord,
+} from "@/lib/s3-express"
+import { clearBucketKindCache, primeBucketKindCache } from "@/hooks/use-s3-express"
+
+export interface ListMergedBucketsOutput extends Omit<ListBucketsCommandOutput, "Buckets"> {
+  Buckets?: MergedBucketRecord[]
+  directoryBucketsLoaded?: boolean
+}
 
 const BUCKETS_CACHE_DURATION = 10000
-let listBucketsCache: ListBucketsCommandOutput | null = null
+let listBucketsCache: ListMergedBucketsOutput | null = null
 let listBucketsCacheTime = 0
-let listBucketsPromise: Promise<ListBucketsCommandOutput> | null = null
+let listBucketsPromise: Promise<ListMergedBucketsOutput> | null = null
 let listBucketsClient: S3Client | null = null
 
 const invalidateBucketsCache = () => {
@@ -83,7 +96,63 @@ export function useBucket() {
         return listBucketsPromise
       }
 
-      const request = listAllBuckets((command) => client.send(command))
+      const request: Promise<ListMergedBucketsOutput> = (async () => {
+        const [generalResult, directoryResult] = await Promise.allSettled([
+          listAllBuckets((command) => client.send(command)),
+          listAllDirectoryBuckets((command) => client.send(command)),
+        ])
+
+        const generalFailed = generalResult.status === "rejected"
+        const directoryFailed = directoryResult.status === "rejected"
+
+        // If ListDirectoryBuckets is unavailable (older backend or lacking s3express permissions),
+        // degrade cleanly to General Purpose buckets. Conversely, if a directory-only principal lacks
+        // s3:ListAllMyBuckets (403) while ListDirectoryBuckets succeeds, still surface directory buckets.
+        if (generalFailed && directoryFailed) {
+          throw generalResult.reason
+        }
+        if (generalFailed) {
+          const genErr = generalResult.reason as {
+            $metadata?: { httpStatusCode?: number }
+            Code?: string
+            name?: string
+          }
+          const genStatus = genErr?.$metadata?.httpStatusCode
+          const genCode = `${genErr?.Code ?? genErr?.name ?? ""}`.toLowerCase()
+          const isPermissionBoundary = genStatus === 403 || genCode === "accessdenied" || genCode === "forbidden"
+          if (!isPermissionBoundary) {
+            throw generalResult.reason
+          }
+        }
+        if (directoryFailed && !isDirectoryBucketListUnsupportedError(directoryResult.reason)) {
+          const dirErr = directoryResult.reason as {
+            $metadata?: { httpStatusCode?: number }
+            Code?: string
+            name?: string
+          }
+          const dirStatus = dirErr?.$metadata?.httpStatusCode
+          const dirCode = `${dirErr?.Code ?? dirErr?.name ?? ""}`.toLowerCase()
+          const isDirectoryPermissionBoundary =
+            dirStatus === 403 || dirCode === "accessdenied" || dirCode === "forbidden"
+          if (!isDirectoryPermissionBoundary && generalFailed) {
+            throw directoryResult.reason
+          }
+        }
+
+        const generalPage = generalResult.status === "fulfilled" ? generalResult.value : undefined
+        const directoryPage = directoryResult.status === "fulfilled" ? directoryResult.value : undefined
+        const merged = mergeGeneralAndDirectoryBuckets(generalPage?.Buckets ?? [], directoryPage?.Buckets ?? [])
+        primeBucketKindCache(merged)
+
+        return {
+          $metadata: generalPage?.$metadata ?? directoryPage?.$metadata ?? {},
+          Owner: generalPage?.Owner,
+          Prefix: generalPage?.Prefix,
+          ContinuationToken: undefined,
+          Buckets: merged,
+          directoryBucketsLoaded: directoryResult.status === "fulfilled",
+        }
+      })()
       listBucketsPromise = request
       try {
         const result = await request
@@ -113,6 +182,27 @@ export function useBucket() {
         }),
       )
       invalidateBucketsCache()
+      clearBucketKindCache(params.Bucket.trim())
+      return result
+    },
+    [client],
+  )
+
+  const createDirectoryBucket = useCallback(
+    async (params: { Bucket: string; ZoneId: string }) => {
+      const result = await createExpressDirectoryBucket(client, {
+        bucket: params.Bucket.trim(),
+        zoneId: params.ZoneId.trim(),
+      })
+      invalidateBucketsCache()
+      primeBucketKindCache([
+        {
+          Name: params.Bucket.trim(),
+          bucketKind: "directory",
+          zoneId: params.ZoneId.trim(),
+          bucketArn: result.BucketArn,
+        },
+      ])
       return result
     },
     [client],
@@ -129,6 +219,7 @@ export function useBucket() {
     async (bucket: string) => {
       const result = await client.send(new DeleteBucketCommand({ Bucket: bucket }))
       invalidateBucketsCache()
+      clearBucketKindCache(bucket)
       return result
     },
     [client],
@@ -419,6 +510,7 @@ export function useBucket() {
   return {
     listBuckets,
     createBucket,
+    createDirectoryBucket,
     headBucket,
     deleteBucket,
     getBucketTagging,

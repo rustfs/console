@@ -6,10 +6,14 @@ test("pool expansion page integrates single-pool support, permission gating, act
   const page = fs.readFileSync("app/(dashboard)/pool-expand/page.tsx", "utf8")
   const panel = fs.readFileSync("components/pools/maintenance-panel.tsx", "utf8")
   const navs = fs.readFileSync("config/navs.ts", "utf8")
+  const sidebar = fs.readFileSync("components/app-sidebar.tsx", "utf8")
   const decommission = fs.readFileSync("app/(dashboard)/pool-decommission/page.tsx", "utf8")
   const rebalance = fs.readFileSync("app/(dashboard)/rebalance/page.tsx", "utf8")
 
-  assert.match(navs, /label:\s*"Expansion",\s*to:\s*"\/pool-expand",\s*icon:\s*"ri:add-box-line"/)
+  assert.match(navs, /label:\s*"Expansion",\s*to:\s*"\/pool-expand",\s*icon:\s*"ri:add-box-line",\s*badge:\s*"Beta"/)
+  assert.match(sidebar, /<NavBadge label=\{item\.badge\} \/>/)
+  assert.match(sidebar, /<NavBadge label=\{child\.badge\} \/>/)
+  assert.match(page, /<Badge variant="outline">\{t\("Beta"\)\}<\/Badge>/)
   assert.match(
     page,
     /<PoolsOverviewCard\s+overview=\{overview\}\s+operationLabel=\{t\("Pool Expansion"\)\}\s+allowSinglePool\s*\/>/,

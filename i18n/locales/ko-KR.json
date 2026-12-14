@@ -2404,6 +2404,7 @@
   "Checkpoint: {time}": "진행 저장 시간: {time}",
   "Scan progress for {bucket}": "Scan progress for {bucket}",
   "Expansion": "확장",
+  "Beta": "Beta",
   "Pool Expansion": "풀 확장",
   "Active Storage Pools": "활성 스토리지 풀",
   "Active cluster storage pools": "활성 클러스터 스토리지 풀",

@@ -139,6 +139,7 @@ test("pool retirement keeps the approved Decommission label", () => {
   const poolMenu = group?.items.find((item) => item.label === "Pool Management")
 
   assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-expand")?.label, "Expansion")
+  assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-expand")?.badge, "Beta")
   assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-decommission")?.label, "Decommission")
 })
 

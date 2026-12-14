@@ -2404,6 +2404,7 @@
   "Checkpoint: {time}": "نقطة الحفظ: {time}",
   "Scan progress for {bucket}": "Scan progress for {bucket}",
   "Expansion": "التوسيع",
+  "Beta": "Beta",
   "Pool Expansion": "توسيع مجمعات التخزين",
   "Active Storage Pools": "مجمعات التخزين النشطة",
   "Active cluster storage pools": "مجمعات التخزين النشطة في العنقود",

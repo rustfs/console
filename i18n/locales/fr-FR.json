@@ -2404,6 +2404,7 @@
   "Checkpoint: {time}": "Point de contrôle : {time}",
   "Scan progress for {bucket}": "Scan progress for {bucket}",
   "Expansion": "Extension",
+  "Beta": "Beta",
   "Pool Expansion": "Extension de pool",
   "Active Storage Pools": "Pools de stockage actifs",
   "Active cluster storage pools": "Pools de stockage actifs du cluster",

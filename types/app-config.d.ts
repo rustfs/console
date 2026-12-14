@@ -5,5 +5,6 @@ export interface NavItem {
   icon?: string
   target?: string
   key?: string
+  badge?: string
   children?: NavItem[]
 }

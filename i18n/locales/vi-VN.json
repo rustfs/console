@@ -2404,6 +2404,7 @@
   "Checkpoint: {time}": "Điểm kiểm tra: {time}",
   "Scan progress for {bucket}": "Scan progress for {bucket}",
   "Expansion": "Mở rộng",
+  "Beta": "Beta",
   "Pool Expansion": "Mở rộng cụm lưu trữ",
   "Active Storage Pools": "Các cụm lưu trữ đang hoạt động",
   "Active cluster storage pools": "Các cụm lưu trữ đang hoạt động của cụm",

@@ -1,0 +1,81 @@
+{
+  "key": "pool-expansion-60",
+  "date": "2026-12-15",
+  "route": "/pool-expand",
+  "locale": "en-US",
+  "evidence": "Chromium rendered the running Console with controlled local Admin API responses. The baseline is cb65c675. Both checked views use the same current pool, target pool and successful configuration check. Full-page captures include content below the viewport. No live cluster was changed.",
+  "captures": [
+    {
+      "file": "before-checked-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "checked"
+    },
+    {
+      "file": "after-checked-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "checked"
+    },
+    {
+      "file": "before-checked-mobile-en.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "light",
+      "state": "checked"
+    },
+    {
+      "file": "after-checked-mobile-en.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "light",
+      "state": "checked"
+    },
+    {
+      "file": "after-generator-mobile-en.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "light",
+      "state": "generator"
+    },
+    {
+      "file": "after-blocked-dark-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "dark",
+      "state": "blocked"
+    },
+    {
+      "file": "after-pending-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "pending"
+    },
+    {
+      "file": "after-done-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "done"
+    }
+  ]
+}

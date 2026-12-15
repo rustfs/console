@@ -5,20 +5,20 @@ import { useTranslation } from "react-i18next"
 import { RiArrowRightLine, RiRefreshLine } from "@remixicon/react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { DataTable } from "@/components/data-table/data-table"
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useMrfSummary } from "@/hooks/use-recovery"
+import type { RecoveryPageState } from "@/hooks/use-recovery"
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { formatDateTime } from "@/lib/functions"
 import type { MrfNodeObservation } from "@/types/recovery"
 import { ObservationCoverage, RecoveryFailure } from "./status"
 
-export function RecoverySummary({ enabled }: { enabled: boolean }) {
+export function RecoverySummary({ summary }: { summary: RecoveryPageState }) {
   const { t, i18n } = useTranslation()
-  const summary = useMrfSummary({ enabled })
+  const formatBytes = useFormatBytes()
   const samples =
     summary.data?.nodes.flatMap((node) =>
       node.state === "ok" && node.reply?.result === "summary" && node.reply.summary.checkpointReadable
@@ -26,27 +26,32 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
         : [],
     ) ?? []
   const number = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage).format(value)
+  const accepted = samples.reduce((n, sample) => n + sample.operatorAcceptedCount, 0)
+  const remaining = samples.reduce(
+    (n, sample) => n + sample.heldCount + sample.legacyGenerationUnknownCount + sample.bucketIncarnationChangedCount,
+    0,
+  )
   const counters = samples.length
     ? [
+        remaining + accepted,
         samples.reduce((n, sample) => n + sample.activeResponsibilityCount, 0),
-        samples.reduce(
-          (n, sample) =>
-            n +
-            sample.heldCount +
-            sample.legacyGenerationUnknownCount +
-            sample.bucketIncarnationChangedCount +
-            sample.operatorAcceptedCount,
-          0,
-        ),
-        samples.reduce((n, sample) => n + sample.operatorAcceptedCount, 0),
         samples.reduce((n, sample) => n + sample.bestEffortQueueDepth, 0),
+        samples.length,
       ]
     : null
   const labels = [
-    "Active responsibilities",
-    "Unverified responsibilities",
-    "Including accepted risk",
-    "Best-effort queue",
+    t("Unverified responsibilities"),
+    t("Active responsibilities"),
+    t("Best-effort queue"),
+    t("Readable nodes"),
+  ]
+  const hints = [
+    samples.length
+      ? t("Risk accepted {accepted} · Other {remaining}", { accepted: number(accepted), remaining: number(remaining) })
+      : null,
+    t("Waiting or checking"),
+    t("Independent of recovery records"),
+    summary.data ? t("Expected nodes: {count}", { count: number(summary.data.expectedNodes) }) : null,
   ]
   const nodes = useMemo(() => summary.data?.nodes ?? [], [summary.data])
   const columns = useMemo<ColumnDef<MrfNodeObservation>[]>(
@@ -80,6 +85,35 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
             : t("Unknown"),
       },
       {
+        id: "diagnostics",
+        header: t("Node counters"),
+        cell: ({ row }) => {
+          const reply = row.original.reply
+          if (reply?.result !== "summary" || !reply.summary.checkpointReadable) return "—"
+          const data = reply.summary
+          return (
+            <div className="flex flex-col gap-1 whitespace-normal text-xs">
+              <span>{formatBytes(data.responsibilityBytes)}</span>
+              {data.scannerHealExecuted != null && (
+                <span>
+                  {t("Scanner repairs")} {data.scannerHealExecuted}
+                </span>
+              )}
+              {data.readRepairExecuted != null && (
+                <span>
+                  {t("Read repairs")} {data.readRepairExecuted}
+                </span>
+              )}
+              {data.recreateFailedLoops != null && (
+                <span>
+                  {t("Recreate failures")} {data.recreateFailedLoops}
+                </span>
+              )}
+            </div>
+          )
+        },
+      },
+      {
         id: "reason",
         header: t("Details"),
         cell: ({ row }) => (
@@ -93,16 +127,10 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
         ),
       },
     ],
-    [t],
+    [t, formatBytes],
   )
   const { table } = useDataTable({ data: nodes, columns, disablePagination: true })
 
-  if (!enabled)
-    return (
-      <Alert>
-        <AlertDescription>{t("MRF observations and actions require the Heal permission.")}</AlertDescription>
-      </Alert>
-    )
   return (
     <section aria-labelledby="recovery-overview-title" className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -120,7 +148,7 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
             {summary.loading ? <Spinner data-icon="inline-start" /> : <RiRefreshLine data-icon="inline-start" />}
             {t(summary.cursor ? "Restart observation" : "Refresh")}
           </Button>
-          {summary.data?.nextCursor && (
+          {summary.data?.nextCursor && !summary.invalid && (
             <Button
               type="button"
               variant="outline"
@@ -146,7 +174,7 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
       <dl className="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4" aria-busy={summary.loading}>
         {labels.map((label, index) => (
           <div key={label} className="flex flex-col gap-2">
-            <dt className="text-xs text-muted-foreground">{t(label)}</dt>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
             <dd className="text-2xl font-semibold tabular-nums">
               {summary.loading && !summary.data ? (
                 <Skeleton className="h-8 w-20" />
@@ -156,24 +184,26 @@ export function RecoverySummary({ enabled }: { enabled: boolean }) {
                 t("Unknown")
               )}
             </dd>
+            <dd className="text-xs text-muted-foreground">{hints[index]}</dd>
           </div>
         ))}
       </dl>
       {summary.data && (
         <>
-          <ObservationCoverage data={summary.data} />
+          <ObservationCoverage data={summary.data} cursor={summary.cursor} />
           <details className="min-w-0">
             <summary className="cursor-pointer py-2 text-sm font-medium focus-visible:outline-ring">
               {t("Node observations and sampling times")}
             </summary>
+            <p className="text-xs text-muted-foreground">
+              {t("Node counters can reset on restart. They do not identify the source of a record.")}
+            </p>
             <DataTable table={table} caption={t("Node observations and sampling times")} className="mt-3" />
           </details>
         </>
       )}
       <p className="text-xs text-muted-foreground">
-        {t(
-          "The visible summary refreshes every 15 seconds, with backoff after failures. Hidden pages pause reads; details load only on request.",
-        )}
+        {t("The first summary page refreshes every 15 seconds while visible. Other pages load on request.")}
       </p>
     </section>
   )

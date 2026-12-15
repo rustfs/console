@@ -2,16 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/dialog"
+import { RiRefreshLine } from "@remixicon/react"
+import Link from "next/link"
+import { Sheet, SheetHeader, SheetContent, SheetDescription, SheetTitle, SheetFooter } from "@/components/ui/sheet"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -20,42 +13,45 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useRecoveryRead } from "@/hooks/use-recovery"
-import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime } from "@/lib/functions"
-import { asRecoveryError, RecoveryClient, RecoveryError } from "@/lib/recovery"
-import {
-  acceptedRequestMatches,
-  mrfActionAvailability,
-  mrfActionConfirmed,
-  riskConfirmationMatches,
-} from "@/lib/recovery-display"
-import type { MrfAction, MrfResponsibility } from "@/types/recovery"
-import type { MrfTarget } from "./list"
-import { exportRecoveryJson, MrfStatus, RecoveryFailure, RecoveryMetadata } from "./status"
+import { formatDateTime, randomUUID } from "@/lib/functions"
+import { nodeFailure, RecoveryClient, RecoveryError } from "@/lib/recovery"
+import { mrfActionAvailability, riskConfirmationMatches, MRF_GUIDANCE } from "@/lib/recovery-display"
+import { blocksAction, targetsMatch, type RecoveryTarget, type Snapshot } from "@/lib/recovery-actions"
+import type { RecoveryActions } from "@/hooks/use-recovery-actions"
+import type { MrfAction } from "@/types/recovery"
+import { MrfStatus, RecoveryFailure, RecoveryMetadata } from "./status"
+import { AttemptStatus } from "./tracking"
+import { Diagnostics } from "./diagnostics"
 
 export function RecoveryDetails({
   client,
   target,
   enabled,
+  topology,
+  store,
+  authorize,
+  canViewStatus,
+  onVerify,
   onClose,
   onChanged,
 }: {
   client: RecoveryClient
-  target: MrfTarget
+  target: RecoveryTarget
   enabled: boolean
+  topology?: string
+  store: RecoveryActions
+  authorize: () => Promise<boolean>
+  canViewStatus?: boolean
+  onVerify?: (target: RecoveryTarget) => void
   onClose: () => void
   onChanged: () => void
 }) {
   const { t } = useTranslation()
-  const message = useMessage()
-  const mounted = useRef(true)
-  const submitting = useRef(false)
-  const [busy, setBusy] = useState(false)
-  const [actionError, setActionError] = useState<RecoveryError | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [attempt, setAttempt] = useState<MrfAction | null>(null)
+  const [basic, setBasic] = useState<"refresh" | "recheck" | null>(null)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [showRisk, setShowRisk] = useState(false)
-  const [riskSnapshot, setRiskSnapshot] = useState<MrfResponsibility | null>(null)
+  const [riskSnapshot, setRiskSnapshot] = useState<Snapshot | null>(null)
   const [requestId, setRequestId] = useState("")
   const [reason, setReason] = useState("")
   const [reference, setReference] = useState("")
@@ -65,19 +61,28 @@ export function RecoveryDetails({
   const [invalidField, setInvalidField] = useState<string | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const acceptRiskRef = useRef<HTMLButtonElement>(null)
+  const refreshRef = useRef<HTMLButtonElement>(null)
+  const recheckRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  const previousBasic = useRef(basic)
+  const [expandedKey, setExpandedKey] = useState(false)
   const previousShowRisk = useRef(showRisk)
   const load = useCallback(
-    (signal: AbortSignal) => client.mrfGet(target.nodeId, target.responsibility.responsibilityId, signal),
-    [client, target.nodeId, target.responsibility.responsibilityId],
+    (signal: AbortSignal) => client.mrfGet(target.nodeId, target.responsibilityId, signal),
+    [client, target.nodeId, target.responsibilityId],
   )
-  const observation = useRecoveryRead(load, { enabled, identity: client })
+  const observation = useRecoveryRead(load, { enabled, identity: client, resume: false })
   const reply = observation.data?.nodes.find((node) => node.nodeId === target.nodeId)?.reply
   const current = reply?.result === "get" ? reply.observation.responsibility : null
   const observedAt = reply?.result === "get" ? reply.observation.observedAtMs : null
   const notObserved = reply?.result === "get" && current === null
   const row = current ?? target.responsibility
   const available = current ? mrfActionAvailability(current) : { refresh: false, recheck: false, acceptRisk: false }
-  const reconciled = Boolean(current && attempt && acceptedRequestMatches(current, attempt))
+  const attempt = store.attempts.find((entry) => !entry.imported && targetsMatch(entry.target, target))
+  const busy = !!attempt?.checking || attempt?.receipt === "sending" || attempt?.receipt === "preflight"
+  const revision = reply?.result === "get" ? reply.observation.revision : undefined
+  const fingerprint = observation.data?.topologyFingerprint
+  const topologyChanged = Boolean(topology && fingerprint && topology !== fingerprint)
   const locked =
     !enabled ||
     busy ||
@@ -85,16 +90,17 @@ export function RecoveryDetails({
     observation.stale ||
     Boolean(observation.error) ||
     !current ||
-    Boolean(actionError?.outcomeUnknown && !reconciled)
-  const riskMatches = Boolean(riskSnapshot && riskConfirmationMatches(riskSnapshot, current))
+    topologyChanged ||
+    !!(attempt && blocksAction(attempt))
+  const riskMatches = Boolean(
+    riskSnapshot &&
+    riskSnapshot.revision === revision &&
+    riskSnapshot.topology === fingerprint &&
+    riskConfirmationMatches(riskSnapshot.responsibility, current),
+  )
   const riskLocked = locked || !riskMatches
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const snapshot =
+    current && fingerprint ? { ...target, responsibility: current, topology: fingerprint, revision } : null
 
   useEffect(() => {
     if (previousShowRisk.current === showRisk) return
@@ -105,48 +111,41 @@ export function RecoveryDetails({
     focusTarget?.focus()
   }, [showRisk])
 
-  const act = async (action: MrfAction) => {
-    if (submitting.current || locked) return
-    submitting.current = true
-    setBusy(true)
-    setNotice(null)
-    setActionError(null)
-    setAttempt(action)
-    try {
-      const result = await client.mrfAction(action)
-      if (!mrfActionConfirmed(result, action)) throw new RecoveryError("invalid-response", true)
-      if (!mounted.current) return
-      const text =
-        action.request.action === "recheck"
-          ? "Recheck submitted. Its result is not yet confirmed."
-          : action.request.action === "refresh"
-            ? "Identity refreshed. Data remains unverified."
-            : "Risk acceptance recorded. The unverified responsibility is retained."
-      setNotice(text)
-      setShowRisk(false)
-      message.info(t(text))
-    } catch (error) {
-      if (mounted.current) setActionError(asRecoveryError(error))
-    } finally {
-      submitting.current = false
-      if (mounted.current) {
-        setBusy(false)
-        onChanged()
-        void observation.refresh()
-      }
+  useEffect(() => {
+    const previous = previousBasic.current
+    previousBasic.current = basic
+    if (basic) confirmRef.current?.focus()
+    else if (previous) (previous === "recheck" ? recheckRef : refreshRef).current?.focus()
+  }, [basic])
+
+  const refreshStatus = async () => {
+    if (attempt?.receipt !== "unknown") return observation.refresh()
+    const result = await store.reconcile(attempt)
+    if (result) observation.replace(result)
+    else observation.invalidate()
+  }
+
+  const act = (action: MrfAction) => {
+    if (locked || !riskSnapshot || !riskMatches) return
+    if (revision) {
+      action.expectedRevision = revision
+      action.request.requestId ??= randomUUID()
     }
+    void store.submit(riskSnapshot, action, authorize, (result) => {
+      if (result) observation.replace(result)
+      else observation.invalidate()
+      onChanged()
+      if (!store.snapshot().some((entry) => targetsMatch(entry.target, target) && blocksAction(entry))) {
+        setBasic(null)
+        setShowRisk(false)
+      }
+    })
   }
 
   const basicAction = (action: "refresh" | "recheck") => {
-    if (!current || !available[action]) return
-    void act({
-      nodeId: target.nodeId,
-      request: {
-        action,
-        responsibilityId: current.responsibilityId,
-        expectedBucketIncarnationId: current.bucketIncarnationId,
-      },
-    })
+    if (!current || !available[action] || !snapshot || locked) return
+    setBasic(action)
+    setRiskSnapshot(snapshot)
   }
 
   const submitRisk = (event: React.FormEvent) => {
@@ -174,8 +173,8 @@ export function RecoveryDetails({
       nodeId: target.nodeId,
       request: {
         action: "acceptUnverifiedRisk",
-        responsibilityId: riskSnapshot.responsibilityId,
-        expectedBucketIncarnationId: riskSnapshot.bucketIncarnationId,
+        responsibilityId: riskSnapshot.responsibility.responsibilityId,
+        expectedBucketIncarnationId: riskSnapshot.responsibility.bucketIncarnationId,
         requestId,
         reason: reason.trim(),
         reference: reference.trim(),
@@ -187,20 +186,23 @@ export function RecoveryDetails({
   }
 
   return (
-    <Dialog
+    <Sheet
       open
       onOpenChange={(open) => {
         if (!open && !busy) onClose()
       }}
     >
-      <DialogContent className="sm:max-w-2xl" showCloseButton={!busy}>
-        <DialogHeader>
-          <DialogTitle>{t("Recovery responsibility")}</DialogTitle>
-          <DialogDescription className="break-all">
-            {row.bucket} / {row.object}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogBody className="flex min-w-0 flex-col gap-6">
+      <SheetContent
+        showCloseButton={!busy}
+        className="data-[side=right]:h-dvh data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+      >
+        <SheetHeader className="shrink-0 gap-2 border-b pe-12">
+          <SheetTitle>{t("Recovery responsibility")}</SheetTitle>
+          <SheetDescription className="line-clamp-2 break-all">
+            {row ? row.bucket + " / " + row.object : target.responsibilityId}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-2">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <MrfStatus status={current ? current.status : "unknown"} />
             <Button
@@ -208,7 +210,7 @@ export function RecoveryDetails({
               variant="outline"
               size="sm"
               disabled={busy || observation.loading || !enabled}
-              onClick={() => void observation.refresh()}
+              onClick={() => void refreshStatus()}
               className="min-h-11 sm:min-h-0"
             >
               <RiRefreshLine data-icon="inline-start" />
@@ -221,9 +223,7 @@ export function RecoveryDetails({
               {t("Reading responsibility")}
             </p>
           )}
-          {observation.error && (
-            <RecoveryFailure error={observation.error} onRetry={() => void observation.refresh()} />
-          )}
+          {observation.error && <RecoveryFailure error={observation.error} onRetry={() => void refreshStatus()} />}
           {observation.stale && (
             <p className="text-sm text-muted-foreground">{t("Previous observation · may be stale")}</p>
           )}
@@ -238,261 +238,358 @@ export function RecoveryDetails({
             </Alert>
           )}
           {observation.data && reply?.result !== "get" && (
-            <Alert variant="destructive">
-              <AlertDescription>
-                {t("The node could not provide a responsibility observation. No result is confirmed.")}
-              </AlertDescription>
-            </Alert>
+            <RecoveryFailure error={nodeFailure(observation.data.nodes[0])} />
           )}
+          {topologyChanged && <RecoveryFailure error={new RecoveryError("topology")} />}
+          {attempt && <AttemptStatus attempt={attempt} endpoint={client.endpoint} />}
           <RecoveryMetadata
             items={[
-              [t("Node"), target.host],
-              [t("Responsibility ID"), <code key="id">{row.responsibilityId}</code>],
-              [t("Source bucket identity"), row.sourceBucketIncarnationId ?? t("Unknown")],
-              [t("Observed bucket identity"), row.bucketIncarnationId ?? t("Unknown")],
-              [t("Version slot"), row.versionId ?? t("Null / unversioned slot")],
-              [t("Pool / set"), `${row.poolIndex ?? "—"} / ${row.setIndex ?? "—"}`],
-              [t("Responsibility recorded at"), formatDateTime(row.enqueuedAtMs, t("Unknown"))],
-              [t("Status observed at"), observedAt ? formatDateTime(observedAt) : t("Unknown")],
-              [t("Held since"), formatDateTime(row.heldSinceMs, t("Unknown"))],
-              [
-                t("Last identity probe"),
-                row.lastIdentityProbeAtMs ? formatDateTime(row.lastIdentityProbeAtMs) : t("Unknown"),
-              ],
+              [t("Node"), observation.data?.nodes[0]?.host ?? target.host],
+              [t("Responsibility ID"), <code key="id">{target.responsibilityId}</code>],
+              [t("Node ID"), <code key="owner">{target.nodeId}</code>],
+              ...(row?.deleteTransactionId
+                ? [[t("Delete transaction ID"), row.deleteTransactionId] as [string, string]]
+                : []),
             ]}
           />
-          <Alert>
-            <AlertDescription>
-              {t(
-                row.status === "held_unverified_legacy"
-                  ? "The last eligible shard check completed, but independent integrity evidence was unavailable. This responsibility remains unverified."
-                  : "This is a historical recovery responsibility, not a certificate for the current object. Refreshing identity or accepting risk does not verify content.",
+          {row && (
+            <>
+              <div className="flex flex-col items-start gap-1">
+                <p
+                  id="recovery-object-key"
+                  className={
+                    expandedKey
+                      ? "break-all whitespace-pre-wrap font-mono"
+                      : "line-clamp-3 break-all whitespace-pre-wrap font-mono"
+                  }
+                >
+                  {row.object}
+                </p>
+                {row.object.length > 60 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-expanded={expandedKey}
+                    aria-controls="recovery-object-key"
+                    className="min-h-11 sm:min-h-0"
+                    onClick={() => setExpandedKey(!expandedKey)}
+                  >
+                    {expandedKey ? t("Collapse") : t("Show full object key")}
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  className="min-h-11 sm:min-h-0"
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(row.object)
+                      setCopied(true)
+                      setCopyFailed(false)
+                    } catch {
+                      setCopyFailed(true)
+                    }
+                  }}
+                >
+                  {t(copied ? "Copied" : "Copy object key")}
+                </Button>
+                {copyFailed && <span role="alert">{t("Select and copy the full key above.")}</span>}
+              </div>
+              {current && (
+                <p className="text-sm font-medium">
+                  {t(
+                    Object.hasOwn(MRF_GUIDANCE, current.status)
+                      ? MRF_GUIDANCE[current.status]
+                      : "Unknown state. Read only. Check the server version.",
+                  )}
+                </p>
               )}
-            </AlertDescription>
-          </Alert>
-          {row.accepted && (
-            <section className="flex flex-col gap-3" aria-labelledby="recovery-disposition-title">
-              <h3 id="recovery-disposition-title" className="text-sm font-semibold">
-                {t("Recorded risk acceptance")}
-              </h3>
+              {row.status.startsWith("blocked_delete_") && (
+                <a
+                  href="https://github.com/rustfs/rustfs/blob/main/docs/operations/delete-transaction-recovery.md"
+                  rel="noreferrer"
+                  target="_blank"
+                  className="underline"
+                >
+                  {t("Delete transaction recovery guide")}
+                </a>
+              )}
               <RecoveryMetadata
                 items={[
-                  [t("Operator"), row.accepted.actor],
-                  [t("Recorded at"), formatDateTime(row.accepted.acceptedAtMs)],
-                  [t("Reason"), row.accepted.reason],
-                  [t("Reference"), row.accepted.reference],
-                  [t("Request ID"), row.accepted.requestId],
+                  [t("Source bucket identity"), row.sourceBucketIncarnationId ?? t("Unknown")],
+                  [t("Observed bucket identity"), row.bucketIncarnationId ?? t("Unknown")],
+                  [t("Version slot"), row.versionId ?? t("Null / unversioned slot")],
+                  [t("Pool / set"), `${row.poolIndex ?? "—"} / ${row.setIndex ?? "—"}`],
+                  [t("Responsibility recorded at"), formatDateTime(row.enqueuedAtMs, t("Unknown"))],
+                  [t("Status observed at"), observedAt ? formatDateTime(observedAt) : t("Unknown")],
+                  ...(row.heldSinceMs != null
+                    ? [[t("Held since"), formatDateTime(row.heldSinceMs)] as [string, string]]
+                    : []),
+                  ...(row.lastIdentityProbeResult
+                    ? [[t("Probe result"), row.lastIdentityProbeResult] as [string, string]]
+                    : []),
+                  ...(row.nextIdentityProbeAtMs != null
+                    ? [[t("Next identity probe"), formatDateTime(row.nextIdentityProbeAtMs)] as [string, string]]
+                    : []),
+                  [
+                    t("Last identity probe"),
+                    row.lastIdentityProbeAtMs ? formatDateTime(row.lastIdentityProbeAtMs) : t("Unknown"),
+                  ],
                 ]}
               />
-            </section>
-          )}
-          {notice && (
-            <Alert role="status">
-              <AlertDescription>{t(notice)}</AlertDescription>
-            </Alert>
-          )}
-          {actionError && !reconciled && <RecoveryFailure error={actionError} />}
-          {reconciled && (
-            <Alert role="status">
-              <AlertDescription>
-                {t("Risk acceptance confirmed by the matching request ID and audit fields. Data remains unverified.")}
-              </AlertDescription>
-            </Alert>
-          )}
-          {attempt && (
-            <div className="flex flex-col gap-2">
-              {attempt.request.requestId && (
-                <p className="break-all text-xs text-muted-foreground">
-                  {t("Request ID")}: <code>{attempt.request.requestId}</code>
-                </p>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11 self-start sm:min-h-0"
-                onClick={() =>
-                  exportRecoveryJson(`mrf-action-${row.responsibilityId}.json`, {
-                    endpoint: client.endpoint,
-                    request: attempt,
-                    latest_observation: observation.data,
-                    action_confirmed: Boolean(notice) || reconciled,
-                    data_verified: false,
-                    exported_at: new Date().toISOString(),
-                  })
-                }
-              >
-                <RiDownloadLine data-icon="inline-start" />
-                {t("Export reconciliation details")}
-              </Button>
-              {actionError?.outcomeUnknown && !reconciled && (
-                <p className="text-xs text-muted-foreground">
+              <Alert>
+                <AlertDescription>
                   {t(
-                    "Keep this request ID and its exact fields for reconciliation. The Console does not retry an uncertain action.",
+                    row.status === "held_unverified_legacy"
+                      ? "The last eligible shard check completed, but independent integrity evidence was unavailable. This responsibility remains unverified."
+                      : "This is a historical recovery responsibility, not a certificate for the current object. Refreshing identity or accepting risk does not verify content.",
+                  )}
+                </AlertDescription>
+              </Alert>
+              {row.accepted && (
+                <section className="flex flex-col gap-3" aria-labelledby="recovery-disposition-title">
+                  <h3 id="recovery-disposition-title" className="text-sm font-semibold">
+                    {t("Recorded risk acceptance")}
+                  </h3>
+                  <RecoveryMetadata
+                    items={[
+                      [t("Operator"), row.accepted.actor],
+                      [t("Recorded at"), formatDateTime(row.accepted.acceptedAtMs)],
+                      [t("Reason"), row.accepted.reason],
+                      [t("Reference"), row.accepted.reference],
+                      [t("Request ID"), row.accepted.requestId],
+                    ]}
+                  />
+                </section>
+              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {onVerify && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-0"
+                    disabled={busy}
+                    onClick={() => onVerify({ ...target, responsibility: row })}
+                  >
+                    {t("Independent verification")}
+                  </Button>
+                )}
+                {canViewStatus && (
+                  <Link className="underline" href="/status/#recovery-sources" target="_blank" rel="noreferrer">
+                    {t("Running Status")}
+                  </Link>
+                )}
+              </div>
+              {current && !revision && (
+                <p className="text-muted-foreground">
+                  {t(
+                    "Legacy node. Concurrent changes cannot be checked atomically and not all actions have stored receipts.",
                   )}
                 </p>
               )}
-            </div>
-          )}
-          {!showRisk ? (
-            <section className="flex flex-col gap-3" aria-labelledby="recovery-actions-title">
-              <h3 id="recovery-actions-title" className="text-sm font-semibold">
-                {t("Actions")}
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={locked || !available.refresh}
-                  onClick={() => basicAction("refresh")}
-                  className="min-h-11 sm:min-h-0"
-                >
-                  {t("Refresh identity")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={locked || !available.recheck}
-                  onClick={() => basicAction("recheck")}
-                  className="min-h-11 sm:min-h-0"
-                >
-                  {t("Submit recheck")}
-                </Button>
-                <Button
-                  ref={acceptRiskRef}
-                  type="button"
-                  variant="outline"
-                  disabled={locked || !available.acceptRisk}
-                  onClick={() => {
-                    setRequestId(crypto.randomUUID())
-                    setRiskSnapshot(current)
-                    setRisk(false)
-                    setUnknownSource(false)
-                    setChangedIdentity(false)
-                    setInvalidField(null)
-                    setShowRisk(true)
-                  }}
-                  className="min-h-11 sm:min-h-0"
-                >
-                  {t("Accept unverified risk")}
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t(
-                  "Recheck performs a deep shard check and may consume storage I/O. It requires matching source and current bucket identities; submission is not verification.",
-                )}
-              </p>
-            </section>
-          ) : (
-            <form id="recovery-risk-form" ref={formRef} onSubmit={submitRisk} noValidate>
-              <FieldGroup>
-                {!riskMatches && !observation.loading && (
-                  <Alert variant="destructive">
-                    <AlertDescription>
-                      {t(
-                        "The responsibility changed after confirmation began. Go back and reopen risk acceptance to review the new identity.",
+              {basic ? (
+                <Alert>
+                  <AlertTitle>{t(basic === "refresh" ? "Refresh identity" : "Submit recheck")}</AlertTitle>
+                  <AlertDescription id="recovery-confirm-description">
+                    {t(
+                      basic === "refresh"
+                        ? "This requests a new bucket identity observation and may change this record."
+                        : "Recheck performs a deep shard check and may consume storage I/O. It requires matching source and current bucket identities; submission is not verification.",
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : !showRisk ? (
+                <section className="flex flex-col gap-3" aria-labelledby="recovery-actions-title">
+                  <h3 id="recovery-actions-title" className="text-sm font-semibold">
+                    {t("Actions")}
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      ref={refreshRef}
+                      disabled={locked || !available.refresh}
+                      onClick={() => basicAction("refresh")}
+                      className="min-h-11 sm:min-h-0"
+                    >
+                      {t("Refresh identity")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      ref={recheckRef}
+                      disabled={locked || !available.recheck}
+                      onClick={() => basicAction("recheck")}
+                      className="min-h-11 sm:min-h-0"
+                    >
+                      {t("Submit recheck")}
+                    </Button>
+                    <Button
+                      ref={acceptRiskRef}
+                      type="button"
+                      variant="outline"
+                      disabled={locked || !available.acceptRisk}
+                      onClick={() => {
+                        setRequestId(randomUUID())
+                        setRiskSnapshot(snapshot)
+                        setRisk(false)
+                        setUnknownSource(false)
+                        setChangedIdentity(false)
+                        setInvalidField(null)
+                        setShowRisk(true)
+                      }}
+                      className="min-h-11 sm:min-h-0"
+                    >
+                      {t("Accept unverified risk")}
+                    </Button>
+                  </div>
+                  {!available.recheck && (
+                    <p>{t("Rechecking requires a held record and matching source and current bucket identities.")}</p>
+                  )}
+                  {!available.acceptRisk && <p>{t("This record cannot accept risk in its current state.")}</p>}
+                </section>
+              ) : (
+                <form id="recovery-risk-form" ref={formRef} onSubmit={submitRisk} noValidate>
+                  <FieldGroup>
+                    {!riskMatches && !observation.loading && (
+                      <Alert variant="destructive">
+                        <AlertDescription>
+                          {t(
+                            "The responsibility changed after confirmation began. Go back and reopen risk acceptance to review the new identity.",
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    <Field data-invalid={invalidField === "reason"} data-disabled={riskLocked}>
+                      <FieldLabel htmlFor="recovery-reason">{t("Reason")}</FieldLabel>
+                      <Textarea
+                        id="recovery-reason"
+                        name="reason"
+                        required
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        disabled={riskLocked}
+                        aria-invalid={invalidField === "reason"}
+                        aria-describedby="recovery-reason-help"
+                        maxLength={1024}
+                      />
+                      <FieldDescription id="recovery-reason-help">
+                        {t("Explain why you accept the risk. Maximum 1024 UTF-8 bytes.")}
+                      </FieldDescription>
+                    </Field>
+                    <Field data-invalid={invalidField === "reference"} data-disabled={riskLocked}>
+                      <FieldLabel htmlFor="recovery-reference">{t("Reference")}</FieldLabel>
+                      <Input
+                        id="recovery-reference"
+                        name="reference"
+                        required
+                        value={reference}
+                        onChange={(event) => setReference(event.target.value)}
+                        disabled={riskLocked}
+                        aria-invalid={invalidField === "reference"}
+                        aria-describedby="recovery-reference-help"
+                        maxLength={256}
+                      />
+                      <FieldDescription id="recovery-reference-help">
+                        {t("Link an incident or decision record. Maximum 256 UTF-8 bytes.")}
+                      </FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="recovery-request-id">{t("Request ID")}</FieldLabel>
+                      <Input
+                        id="recovery-request-id"
+                        name="requestId"
+                        readOnly
+                        value={requestId}
+                        className="font-mono"
+                      />
+                    </Field>
+                    <FieldSet disabled={riskLocked}>
+                      <FieldLegend variant="label">{t("Acknowledge unverified data")}</FieldLegend>
+                      <Field orientation="horizontal" data-invalid={invalidField === "risk"}>
+                        <Checkbox
+                          id="recovery-risk"
+                          name="risk"
+                          checked={risk}
+                          onCheckedChange={(value) => setRisk(value === true)}
+                          aria-invalid={invalidField === "risk"}
+                        />
+                        <FieldLabel htmlFor="recovery-risk">
+                          {t("I accept the data risk. This does not verify data or remove the responsibility.")}
+                        </FieldLabel>
+                      </Field>
+                      {!row.sourceBucketIncarnationId && (
+                        <Field orientation="horizontal" data-invalid={invalidField === "unknown-source"}>
+                          <Checkbox
+                            id="recovery-unknown-source"
+                            name="unknownSource"
+                            checked={unknownSource}
+                            onCheckedChange={(value) => setUnknownSource(value === true)}
+                            aria-invalid={invalidField === "unknown-source"}
+                          />
+                          <FieldLabel htmlFor="recovery-unknown-source">
+                            {t("I acknowledge that the original bucket identity is unknown.")}
+                          </FieldLabel>
+                        </Field>
                       )}
-                    </AlertDescription>
-                  </Alert>
-                )}
-                <Field data-invalid={invalidField === "reason"} data-disabled={riskLocked}>
-                  <FieldLabel htmlFor="recovery-reason">{t("Reason")}</FieldLabel>
-                  <Textarea
-                    id="recovery-reason"
-                    name="reason"
-                    required
-                    value={reason}
-                    onChange={(event) => setReason(event.target.value)}
-                    disabled={riskLocked}
-                    aria-invalid={invalidField === "reason"}
-                    aria-describedby="recovery-reason-help"
-                    maxLength={1024}
-                  />
-                  <FieldDescription id="recovery-reason-help">
-                    {t("Explain why you accept the risk. Maximum 1024 UTF-8 bytes.")}
-                  </FieldDescription>
-                </Field>
-                <Field data-invalid={invalidField === "reference"} data-disabled={riskLocked}>
-                  <FieldLabel htmlFor="recovery-reference">{t("Reference")}</FieldLabel>
-                  <Input
-                    id="recovery-reference"
-                    name="reference"
-                    required
-                    value={reference}
-                    onChange={(event) => setReference(event.target.value)}
-                    disabled={riskLocked}
-                    aria-invalid={invalidField === "reference"}
-                    aria-describedby="recovery-reference-help"
-                    maxLength={256}
-                  />
-                  <FieldDescription id="recovery-reference-help">
-                    {t("Link an incident or decision record. Maximum 256 UTF-8 bytes.")}
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="recovery-request-id">{t("Request ID")}</FieldLabel>
-                  <Input id="recovery-request-id" name="requestId" readOnly value={requestId} className="font-mono" />
-                </Field>
-                <FieldSet disabled={riskLocked}>
-                  <FieldLegend variant="label">{t("Acknowledge unverified data")}</FieldLegend>
-                  <Field orientation="horizontal" data-invalid={invalidField === "risk"}>
-                    <Checkbox
-                      id="recovery-risk"
-                      name="risk"
-                      checked={risk}
-                      onCheckedChange={(value) => setRisk(value === true)}
-                      aria-invalid={invalidField === "risk"}
-                    />
-                    <FieldLabel htmlFor="recovery-risk">
-                      {t("I accept the data risk. This does not verify data or remove the responsibility.")}
-                    </FieldLabel>
-                  </Field>
-                  {!row.sourceBucketIncarnationId && (
-                    <Field orientation="horizontal" data-invalid={invalidField === "unknown-source"}>
-                      <Checkbox
-                        id="recovery-unknown-source"
-                        name="unknownSource"
-                        checked={unknownSource}
-                        onCheckedChange={(value) => setUnknownSource(value === true)}
-                        aria-invalid={invalidField === "unknown-source"}
-                      />
-                      <FieldLabel htmlFor="recovery-unknown-source">
-                        {t("I acknowledge that the original bucket identity is unknown.")}
-                      </FieldLabel>
-                    </Field>
-                  )}
-                  {row.status === "bucket_incarnation_changed" && (
-                    <Field orientation="horizontal" data-invalid={invalidField === "changed-identity"}>
-                      <Checkbox
-                        id="recovery-changed-identity"
-                        name="changedIdentity"
-                        checked={changedIdentity}
-                        onCheckedChange={(value) => setChangedIdentity(value === true)}
-                        aria-invalid={invalidField === "changed-identity"}
-                      />
-                      <FieldLabel htmlFor="recovery-changed-identity">
-                        {t("I acknowledge that the source and current bucket identities differ.")}
-                      </FieldLabel>
-                    </Field>
-                  )}
-                </FieldSet>
-                {invalidField && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {t("Complete the required fields and acknowledgments within their limits.")}
-                  </p>
-                )}
-              </FieldGroup>
-            </form>
+                      {row.status === "bucket_incarnation_changed" && (
+                        <Field orientation="horizontal" data-invalid={invalidField === "changed-identity"}>
+                          <Checkbox
+                            id="recovery-changed-identity"
+                            name="changedIdentity"
+                            checked={changedIdentity}
+                            onCheckedChange={(value) => setChangedIdentity(value === true)}
+                            aria-invalid={invalidField === "changed-identity"}
+                          />
+                          <FieldLabel htmlFor="recovery-changed-identity">
+                            {t("I acknowledge that the source and current bucket identities differ.")}
+                          </FieldLabel>
+                        </Field>
+                      )}
+                    </FieldSet>
+                    {invalidField && (
+                      <p role="alert" className="text-sm text-destructive">
+                        {t("Complete the required fields and acknowledgments within their limits.")}
+                      </p>
+                    )}
+                  </FieldGroup>
+                </form>
+              )}
+            </>
           )}
-        </DialogBody>
-        <DialogFooter>
+          <Diagnostics client={client} target={target} />
+        </div>
+        <SheetFooter className="shrink-0 border-t sm:flex-row sm:justify-end">
+          {basic && (
+            <Button
+              type="button"
+              ref={confirmRef}
+              aria-describedby="recovery-confirm-description"
+              disabled={riskLocked}
+              className="min-h-11 sm:min-h-0"
+              onClick={() => {
+                if (current && basic && available[basic])
+                  act({
+                    nodeId: target.nodeId,
+                    request: {
+                      action: basic,
+                      responsibilityId: current.responsibilityId,
+                      expectedBucketIncarnationId: current.bucketIncarnationId,
+                    },
+                  })
+              }}
+            >
+              {t("Confirm")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
             disabled={busy}
-            onClick={() => (showRisk ? setShowRisk(false) : onClose())}
+            onClick={() => (basic ? setBasic(null) : showRisk ? setShowRisk(false) : onClose())}
             className="min-h-11 sm:min-h-0"
           >
-            {t(showRisk ? "Back" : "Close")}
+            {t(showRisk || basic ? "Back" : "Close")}
           </Button>
           {showRisk && (
             <Button type="submit" form="recovery-risk-form" disabled={riskLocked} className="min-h-11 sm:min-h-0">
@@ -500,8 +597,8 @@ export function RecoveryDetails({
               {t("Record risk acceptance")}
             </Button>
           )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   )
 }

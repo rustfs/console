@@ -7,6 +7,15 @@ import { getVisibleNavigation, groupNavigation, isNavigationItemActive } from ".
 import { getFirstAccessibleDashboardRoute, MENU_CONTROLLED_DASHBOARD_ROUTES } from "../../lib/dashboard-route-meta"
 import { getNavigationBreadcrumbs } from "../../lib/navigation-breadcrumbs"
 
+const iconMapSource = ts
+  .transpileModule(readFileSync("lib/icon-map.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext },
+  })
+  .outputText.replace(/from "@remixicon\/react"/g, `from "${import.meta.resolve("@remixicon/react")}"`)
+const { getIconComponent } = (await import(`data:text/javascript,${encodeURIComponent(iconMapSource)}`)) as {
+  getIconComponent: (name?: string) => unknown
+}
+
 const source = ts
   .transpileModule(readFileSync("config/navs.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.ESNext },
@@ -40,12 +49,12 @@ test("navigation groups follow the six approved product domains", () => {
   )
 })
 
-test("data management keeps event destinations before S3 Tables", () => {
-  const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Data Management")
+test("operations includes event destinations and tiered storage", () => {
+  const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Operations")
 
   assert.deepEqual(
     group?.items.map((item) => item.to),
-    ["/browser", "/tiers", "/events-target", "/table-catalog"],
+    ["/status", "/recovery", "/events-target", "/tiers"],
   )
 })
 
@@ -55,15 +64,6 @@ test("identity management keeps user groups before users", () => {
   assert.deepEqual(
     group?.items.map((item) => item.to),
     ["/access-keys", "/policies", "/user-groups", "/users", "/import-export", "/oidc"],
-  )
-})
-
-test("operations keeps recovery after running status", () => {
-  const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Operations")
-
-  assert.deepEqual(
-    group?.items.map((item) => item.to),
-    ["/status", "/recovery"],
   )
 })
 
@@ -176,6 +176,8 @@ test("pool retirement keeps the approved Decommission label", () => {
   const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Cluster Management")
   const poolMenu = group?.items.find((item) => item.label === "Pool Management")
 
+  assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-expand")?.label, "Expansion")
+  assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-expand")?.badge, "Beta")
   assert.equal(poolMenu?.children?.find((item) => item.to === "/pool-decommission")?.label, "Decommission")
 })
 
@@ -199,6 +201,18 @@ test("all menu destinations participate in permission-aware landing selection", 
     assert.equal(MENU_CONTROLLED_DASHBOARD_ROUTES.includes(path), true, path)
     assert.equal(getFirstAccessibleDashboardRoute({ isAdmin: false, canAccessPath: allow(path) }), path)
   }
+})
+
+test("landing selection follows operations navigation order when multiple routes are permitted", () => {
+  const permittedRoutes = new Set(["/status", "/events-target", "/tiers"])
+
+  assert.equal(
+    getFirstAccessibleDashboardRoute({
+      isAdmin: false,
+      canAccessPath: (path) => permittedRoutes.has(path),
+    }),
+    "/status",
+  )
 })
 
 test("bucket-only rule permissions remain valid landing destinations", () => {
@@ -237,6 +251,10 @@ test("old migration deep links retain human labels and bucket context", () => {
 
 test("nested pool and administration routes resolve their labels", () => {
   assert.deepEqual(
+    breadcrumbs("/pool-expand/").map((item) => item.label),
+    ["Pool Management", "Expansion"],
+  )
+  assert.deepEqual(
     breadcrumbs("/pool-decommission/").map((item) => item.label),
     ["Pool Management", "Decommission"],
   )
@@ -244,4 +262,15 @@ test("nested pool and administration routes resolve their labels", () => {
     breadcrumbs("/license/").map((item) => item.label),
     ["License"],
   )
+})
+
+test("every navigation icon in navs and footerNavs resolves via getIconComponent", () => {
+  const collectIcons = (items: NavItem[]): string[] =>
+    items.flatMap((item) => [...(item.icon ? [item.icon] : []), ...(item.children ? collectIcons(item.children) : [])])
+
+  const icons = collectIcons([...navs, ...footerNavs])
+  assert.equal(icons.includes("ri:add-box-line"), true)
+  for (const icon of icons) {
+    assert.notEqual(getIconComponent(icon), null, `missing icon mapping for ${icon}`)
+  }
 })

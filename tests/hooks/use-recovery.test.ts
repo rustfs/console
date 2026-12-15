@@ -271,3 +271,58 @@ test("page hiding and unmount do not cancel an already submitted action", async 
   )
   await action
 })
+
+test("failed continuation keeps the last successful page and invalidates both windows after topology changes", async (t) => {
+  const page = (topologyFingerprint: string, nextCursor: string | null) => ({
+    topologyFingerprint,
+    nextCursor,
+    contractVersion: 1,
+    pageComplete: true,
+    expectedNodes: 1,
+    nodes: [],
+    observationStartedAtMs: 1,
+    observationFinishedAtMs: 2,
+  })
+  let topology = "a"
+  const pages = hooks.createMrfWorkspace(
+    {
+      mrfSummary: async () => page(topology, null),
+      mrfList: async (cursor?: string) => {
+        if (cursor) throw new RecoveryError("network")
+        return page("a", "next")
+      },
+    } as unknown as import("../../lib/recovery").RecoveryClient,
+    true,
+  )
+  const scope = await mount(t, () => ({
+    summary: hooks.usePageState(pages.summary, true),
+    list: hooks.usePageState(pages.list, true),
+  }))
+  await act(async () => scope.result().list.load())
+  await act(async () => scope.result().list.load("next"))
+  assert.equal(scope.result().list.stale, true)
+  assert.equal(scope.result().list.cursor, null)
+  assert.equal(scope.result().list.data?.nextCursor, "next")
+  assert.equal(scope.result().list.error?.code, "network")
+  assert.equal(scope.result().summary.error, null)
+  topology = "changed"
+  await act(async () => scope.result().summary.refresh())
+  assert.equal(scope.result().summary.invalid, true)
+  assert.equal(scope.result().list.invalid, true)
+})
+
+test("non-transient denials stop timers and visibility refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  let calls = 0
+  const loader = async () => {
+    calls++
+    throw new RecoveryError("denied")
+  }
+  const scope = await mount(t, () =>
+    hooks.useRecoveryRead(loader, { enabled: true, identity: "denied", pollIntervalMs: 20 }),
+  )
+  await act(async () => t.mock.timers.tick(500))
+  await scope.visibility("hidden")
+  await scope.visibility("visible")
+  assert.equal(calls, 1)
+})

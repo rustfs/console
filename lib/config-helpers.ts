@@ -54,16 +54,45 @@ const getCurrentHostInfo = (): HostInfo | null => {
   return { protocol, host, serverHost }
 }
 
+export const normalizeS3Endpoint = (value: string): string => {
+  const input = value.trim()
+  if (!input) return ""
+  const url = new URL(input)
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error("Expected an HTTP or HTTPS S3 endpoint without credentials, query, or fragment")
+  }
+  return url.href.replace(/\/$/, "")
+}
+
+const s3EndpointKey = (serverHost: string) => `rustfs-s3-endpoint:${new URL(serverHost).origin}`
+
+export const getStoredS3Endpoint = (serverHost: string): string => {
+  if (!isBrowser()) return ""
+  try {
+    return normalizeS3Endpoint(localStorage.getItem(s3EndpointKey(serverHost)) ?? "")
+  } catch {
+    return ""
+  }
+}
+
+export const setStoredS3Endpoint = (serverHost: string, value: string): void => {
+  const key = s3EndpointKey(serverHost)
+  const endpoint = normalizeS3Endpoint(value)
+  if (endpoint) localStorage.setItem(key, endpoint)
+  else localStorage.removeItem(key)
+}
+
 export const createDefaultConfig = (serverHost: string): SiteConfig => {
   const apiPrefix = getApiPrefix()
   return {
     serverHost,
+    stsEndpoint: serverHost,
     api: {
       baseURL: `${serverHost}${apiPrefix}${API_PATH}`,
     },
     s3: {
-      endpoint: serverHost,
-      region: DEFAULT_REGION,
+      endpoint: process.env.NEXT_PUBLIC_S3_ENDPOINT || getStoredS3Endpoint(serverHost) || serverHost,
+      region: process.env.NEXT_PUBLIC_S3_REGION || DEFAULT_REGION,
       accessKeyId: "",
       secretAccessKey: "",
     },

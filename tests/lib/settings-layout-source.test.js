@@ -13,6 +13,14 @@ test("module switches stay readable and aligned across settings breakpoints", ()
   assert.match(source, /disabled=\{!canUpdateModuleSwitches \|\| isEnvManaged \|\| Boolean\(loadError\)/)
 })
 
+test("Storage Units use the page Save instead of a separate button", () => {
+  const page = fs.readFileSync("app/(dashboard)/settings/page.tsx", "utf8")
+  const field = fs.readFileSync("components/settings/storage-units-setting.tsx", "utf8")
+
+  assert.doesNotMatch(field, /<Button\b/)
+  assert.equal([...page.matchAll(/\{t\("Save"\)\}/g)].length, 1)
+})
+
 test("OIDC settings use a bounded provider rail before desktop-wide layouts", () => {
   const page = fs.readFileSync("app/(dashboard)/oidc/page.tsx", "utf8")
   const providerList = fs.readFileSync("components/oidc/provider-list.tsx", "utf8")
@@ -57,7 +65,7 @@ test("long settings dialogs keep headers and actions visible while the form scro
 
   for (const file of [files[0], files[2]]) {
     const source = fs.readFileSync(file, "utf8")
-    assert.match(source, /disabled=\{!type \|\| submitting\}/)
+    assert.match(source, /disabled=\{\s*!canManageAction \|\|\s*!type \|\|\s*submitting\}/)
     assert.doesNotMatch(source, /aria-disabled=\{submitting\}/)
   }
 })

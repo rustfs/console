@@ -1,11 +1,12 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
-import { RiAddLine, RiRefreshLine, RiArchiveLine, RiSettings5Line, RiDeleteBin5Line } from "@remixicon/react"
-import { Button } from "@/components/ui/button"
+import { RiAddLine, RiRefreshLine, RiSettings5Line, RiDeleteBin5Line } from "@remixicon/react"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
@@ -14,14 +15,20 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { BucketNewForm } from "@/components/buckets/new-form"
 import { BucketUsageOverview } from "@/components/buckets/usage-overview"
 import { Spinner } from "@/components/ui/spinner"
+import { useS3Ready } from "@/contexts/s3-context"
 import { useBucket } from "@/hooks/use-bucket"
 import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import { normalizeDateToIso } from "@/lib/safe-date"
-import { getAccountBucketUsage } from "@/lib/account-bucket-usage"
+import {
+  getAccountBucketUsage,
+  getAccountBucketDisplayUsage,
+  getAccountBucketInitialUsage,
+} from "@/lib/account-bucket-usage"
+import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
 import { BrowserContent } from "./content"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -30,28 +37,39 @@ interface BucketRow {
   Name: string
   CreationDate: string
   Count?: number
-  Size?: string
   SizeBytes?: number
   IsPublic?: boolean
 }
 
+type BucketViewRow = BucketRow & BucketNameRow & { InitialUsage?: boolean }
+
 function BrowserBucketsPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const router = useRouter()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, userInfo, isLoading: accountInfoLoading, hasFetchedPolicy, fetchUserPolicy } = usePermissions()
+  const {
+    canCapability,
+    mayCapability,
+    userInfo,
+    isLoading: accountInfoLoading,
+    hasFetchedPolicy,
+    fetchUserPolicy,
+  } = usePermissions()
   const { listBuckets, deleteBucket, getBucketPolicyStatus } = useBucket()
+  const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [data, setData] = useState<BucketRow[]>([])
-  const [loadError, setLoadError] = useState(false)
+  const [loadError, setLoadError] = useState<"request" | "endpoint" | null>(null)
   const [pending, setPending] = useState(true)
   const [policyLoading, setPolicyLoading] = useState(false)
   const fetchIdRef = useRef(0)
 
-  const canCreateBucket = canCapability("bucket.create")
+  const canCreateBucket = mayCapability("bucket.create")
+  const endpointNotFound = loadError === "endpoint"
 
   const loadPolicyStatus = useCallback(
     async (fetchId: number, bucketNames: string[]) => {
@@ -86,7 +104,7 @@ function BrowserBucketsPage() {
       const fetchId = fetchIdRef.current + 1
       fetchIdRef.current = fetchId
       setPending(true)
-      setLoadError(false)
+      setLoadError(null)
       try {
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
@@ -121,14 +139,15 @@ function BrowserBucketsPage() {
       } catch (error) {
         if (fetchId !== fetchIdRef.current) return
         console.error("Failed to fetch buckets:", error)
-        setLoadError(true)
+        const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
+        setLoadError(usesDefaultEndpoint && status === 404 ? "endpoint" : "request")
       } finally {
         if (fetchId === fetchIdRef.current) {
           setPending(false)
         }
       }
     },
-    [fetchUserPolicy, listBuckets, loadPolicyStatus],
+    [fetchUserPolicy, listBuckets, loadPolicyStatus, usesDefaultEndpoint],
   )
 
   useEffect(() => {
@@ -137,20 +156,31 @@ function BrowserBucketsPage() {
 
   const usageLoading = accountInfoLoading || !hasFetchedPolicy
   const bucketUsage = useMemo(() => getAccountBucketUsage(userInfo), [userInfo])
+  const displayUsage = useMemo(() => getAccountBucketDisplayUsage(userInfo), [userInfo])
+  const initialUsage = useMemo(() => getAccountBucketInitialUsage(userInfo), [userInfo])
+  useEffect(() => {
+    if (!hasFetchedPolicy || data.length === 0) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchUserPolicy()
+    }, 30000)
+    return () => window.clearInterval(timer)
+  }, [hasFetchedPolicy, data.length, fetchUserPolicy])
   const rowsWithUsage = useMemo(
     () =>
       data.map((row) => {
-        const usage = bucketUsage.get(row.Name)
-        if (!usage) return row
+        const usage = displayUsage.get(row.Name)
+        const BucketHref = `/browser?bucket=${encodeURIComponent(row.Name)}`
+        if (!usage) return { ...row, BucketHref }
 
         return {
           ...row,
+          BucketHref,
           Count: usage.objectsCount,
-          Size: niceBytes(String(usage.sizeBytes)),
           SizeBytes: usage.sizeBytes,
+          InitialUsage: usage.initial,
         }
       }),
-    [bucketUsage, data],
+    [displayUsage, data],
   )
   const filteredData = useMemo(
     () =>
@@ -162,19 +192,11 @@ function BrowserBucketsPage() {
 
   const objectApi = useObject("")
 
-  const baseColumns: ColumnDef<BucketRow>[] = [
+  const baseColumns: ColumnDef<BucketViewRow>[] = [
     {
       header: () => t("Bucket"),
       accessorKey: "Name",
-      cell: ({ row }) => (
-        <Link
-          href={`/browser?bucket=${encodeURIComponent(row.original.Name)}`}
-          className="flex min-w-0 max-w-full items-center gap-2 text-primary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-        >
-          <RiArchiveLine className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">{row.original.Name}</span>
-        </Link>
-      ),
+      cell: BucketNameCell,
     },
     {
       header: () => t("Creation Date"),
@@ -190,7 +212,12 @@ function BrowserBucketsPage() {
       meta: { align: "end" },
       cell: ({ row }) =>
         typeof row.original.Count === "number" ? (
-          formatInteger(row.original.Count)
+          <span>
+            {formatInteger(row.original.Count)}
+            {row.original.InitialUsage && (
+              <span className="ms-2 text-xs text-muted-foreground">{t("Initial statistics")}</span>
+            )}
+          </span>
         ) : usageLoading ? (
           <Spinner className="size-3 text-muted-foreground" />
         ) : (
@@ -204,7 +231,11 @@ function BrowserBucketsPage() {
       // use numeric bytes for sorting via accessorFn, but display the formatted string
       accessorFn: (row) => (typeof row.SizeBytes === "number" ? row.SizeBytes : undefined),
       cell: ({ row }) =>
-        row.original.Size ?? (usageLoading ? <Spinner className="size-3 text-muted-foreground" /> : "--"),
+        row.original.SizeBytes === undefined && usageLoading ? (
+          <Spinner className="size-3 text-muted-foreground" />
+        ) : (
+          formatBytes(row.original.SizeBytes)
+        ),
     },
   )
 
@@ -248,7 +279,7 @@ function BrowserBucketsPage() {
     ),
   })
 
-  const { table } = useDataTable<BucketRow>({
+  const { table } = useDataTable<BucketViewRow>({
     data: filteredData,
     columns: baseColumns,
     manualPagination: true,
@@ -297,7 +328,11 @@ function BrowserBucketsPage() {
       <PageHeader
         actions={
           <>
-            {canCreateBucket ? (
+            {endpointNotFound ? (
+              <Link href="/config" className={buttonVariants({ variant: "outline" })}>
+                {t("Server Configuration")}
+              </Link>
+            ) : canCreateBucket ? (
               <Button onClick={() => setFormVisible(true)}>
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("Create Bucket")}</span>
@@ -316,7 +351,10 @@ function BrowserBucketsPage() {
       <BucketUsageOverview
         names={data.map((bucket) => bucket.Name)}
         usage={bucketUsage}
-        unavailable={pending || usageLoading || loadError}
+        initialUsage={initialUsage}
+        unavailable={pending || loadError !== null}
+        usageLoading={pending || usageLoading}
+        usageAvailable={Array.isArray(userInfo?.buckets)}
       />
 
       <DataTable
@@ -334,12 +372,15 @@ function BrowserBucketsPage() {
         isLoading={pending}
         caption={t("Buckets")}
         errorTitle={loadError ? t("Failed to load bucket list") : undefined}
+        errorDescription={
+          endpointNotFound ? t("Use the remote RustFS API endpoint, including protocol and port if needed.") : undefined
+        }
         onRetry={() => void fetchBuckets({ force: true })}
         emptyTitle={searchTerm ? t("No buckets match your search") : t("No Buckets")}
         emptyDescription={searchTerm ? "" : t("Create a bucket to start storing objects.")}
       />
 
-      <BucketNewForm show={formVisible} onShowChange={handleFormClosed} />
+      <BucketNewForm show={formVisible && !endpointNotFound} onShowChange={handleFormClosed} />
     </Page>
   )
 }

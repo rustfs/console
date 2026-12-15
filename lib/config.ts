@@ -1,5 +1,6 @@
 import type { SiteConfig } from "@/types/config"
 import {
+  createDefaultConfig,
   getCurrentBrowserConfig,
   getServerDefaultConfig,
   getStoredHostConfig,
@@ -13,27 +14,20 @@ let configCacheTime = 0
 let configPromise: Promise<SiteConfig> | null = null
 const CACHE_DURATION = 60000
 
-const getApiPrefix = (): string => (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-
 function loadRuntimeConfig(): SiteConfig | null {
   try {
     const serverHost =
       process.env.NEXT_PUBLIC_SERVER_HOST ||
       (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v3$/, "")
 
-    const apiPrefix = getApiPrefix()
-
     if (serverHost) {
+      const defaults = createDefaultConfig(serverHost)
       return {
-        serverHost,
+        ...defaults,
+        // Keep the STS destination of deployments that already supplied both build-time endpoints.
+        stsEndpoint: process.env.NEXT_PUBLIC_S3_ENDPOINT || serverHost,
         api: {
-          baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || `${serverHost}${apiPrefix}/rustfs/admin/v3`,
-        },
-        s3: {
-          endpoint: process.env.NEXT_PUBLIC_S3_ENDPOINT || serverHost,
-          region: process.env.NEXT_PUBLIC_S3_REGION || "us-east-1",
-          accessKeyId: "",
-          secretAccessKey: "",
+          baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || defaults.api.baseURL,
         },
         session: process.env.NEXT_PUBLIC_SESSION_DURATION_SECONDS
           ? {

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useSystem } from "@/hooks/use-system"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import {
+  hasUsageSnapshot,
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
@@ -34,15 +35,7 @@ function getErrorMessage(error: unknown, fallback: string) {
 }
 
 function hasSystemSnapshot(value: SystemInfo) {
-  return Boolean(value.buckets || value.objects || value.servers || value.backend)
-}
-
-function hasUsageSnapshot(value: DataUsageInfo) {
-  return (
-    value.total_capacity !== undefined ||
-    value.total_free_capacity !== undefined ||
-    value.total_used_capacity !== undefined
-  )
+  return Boolean(value.inventory || value.buckets || value.objects || value.servers || value.backend)
 }
 
 function hasStorageSnapshot(value: StorageInfo) {
@@ -50,7 +43,7 @@ function hasStorageSnapshot(value: StorageInfo) {
 }
 
 function hasMetricsSnapshot(value: MetricsInfo) {
-  return value.aggregated?.scanner !== undefined
+  return value.clusterScanner !== undefined || value.aggregated?.scanner !== undefined
 }
 
 export function usePerformanceData() {
@@ -124,7 +117,7 @@ export function usePerformanceData() {
     setRefreshing(true)
     try {
       const [systemResult, usageResult, storageResult, metricsResult] = await Promise.allSettled([
-        getSystemInfo(controller.signal),
+        getSystemInfo(controller.signal, { includeInventory: true }),
         getDataUsageInfo(controller.signal),
         getStorageInfo(controller.signal),
         getSystemMetrics(controller.signal),
@@ -185,6 +178,7 @@ export function usePerformanceData() {
           setMetricsUpdatedAt(new Date())
           optionalSourceRefreshed = true
         } else {
+          setMetricsInfo({})
           nextSourceErrors.metrics = "Get Data Failed"
         }
       } else {

@@ -6,11 +6,13 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import { createInstance } from "i18next"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 
 const mocksKey = Symbol.for("bucket-versioning-confirmation")
 const mockExports: Record<string, string[]> = {
   "@/components/section-navigation": ["SectionNavigation"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiArrowRightSLine", "RiCloseLine", "RiEdit2Line"],
   "@/hooks/use-bucket": ["useBucket"],
   "@/hooks/use-permissions": ["usePermissions"],
@@ -157,12 +159,14 @@ async function mountBucket(
         .flat()
         .map((name) => [name, Wrapper]),
     ),
+    useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
     useBucket: () => api,
     useSSE: () => ({ getKeyList }),
     usePermissions: () => ({
       canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
+      checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
     }),
     SectionNavigation: () => null,
     OnDemandMigrationSettingsRow: () => null,

@@ -1,9 +1,9 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
-import Link from "next/link"
 import { useTranslation } from "react-i18next"
-import { RiArchiveLine, RiRefreshLine } from "@remixicon/react"
+import { RiRefreshLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/search-input"
 import { PageHeader } from "@/components/page-header"
@@ -12,9 +12,10 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { Spinner } from "@/components/ui/spinner"
-import { formatDateTime, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatInteger } from "@/lib/functions"
 import { normalizeDateToIso } from "@/lib/safe-date"
-import { getAccountBucketUsage } from "@/lib/account-bucket-usage"
+import { getAccountBucketDisplayUsage } from "@/lib/account-bucket-usage"
+import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -22,10 +23,11 @@ export interface BucketListRow {
   Name: string
   CreationDate: string
   Count?: number
-  Size?: string
   SizeBytes?: number
   IsPublic?: boolean
 }
+
+type BucketListViewRow = BucketListRow & BucketNameRow & { InitialUsage?: boolean }
 
 interface BucketListProps {
   title: React.ReactNode
@@ -35,6 +37,7 @@ interface BucketListProps {
 
 export function BucketList({ title, emptyDescription, getBucketHref }: BucketListProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const { listBuckets, getBucketPolicyStatus } = useBucket()
   const { userInfo, isLoading: accountInfoLoading, hasFetchedPolicy, fetchUserPolicy } = usePermissions()
 
@@ -120,21 +123,30 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
   }, [fetchBuckets])
 
   const usageLoading = accountInfoLoading || !hasFetchedPolicy
-  const bucketUsage = React.useMemo(() => getAccountBucketUsage(userInfo), [userInfo])
+  const bucketUsage = React.useMemo(() => getAccountBucketDisplayUsage(userInfo), [userInfo])
+  React.useEffect(() => {
+    if (!hasFetchedPolicy || data.length === 0) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchUserPolicy()
+    }, 30000)
+    return () => window.clearInterval(timer)
+  }, [hasFetchedPolicy, data.length, fetchUserPolicy])
   const rowsWithUsage = React.useMemo(
     () =>
       data.map((row) => {
         const usage = bucketUsage.get(row.Name)
-        if (!usage) return row
+        const BucketHref = getBucketHref(row.Name)
+        if (!usage) return { ...row, BucketHref }
 
         return {
           ...row,
+          BucketHref,
           Count: usage.objectsCount,
-          Size: niceBytes(String(usage.sizeBytes)),
           SizeBytes: usage.sizeBytes,
+          InitialUsage: usage.initial,
         }
       }),
-    [bucketUsage, data],
+    [bucketUsage, data, getBucketHref],
   )
   const filteredData = React.useMemo(
     () =>
@@ -144,20 +156,12 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
     [rowsWithUsage, searchTerm],
   )
 
-  const columns: ColumnDef<BucketListRow>[] = React.useMemo(
+  const columns: ColumnDef<BucketListViewRow>[] = React.useMemo(
     () => [
       {
         header: () => t("Bucket"),
         accessorKey: "Name",
-        cell: ({ row }) => (
-          <Link
-            href={getBucketHref(row.original.Name)}
-            className="flex min-w-0 max-w-full items-center gap-2 text-primary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-          >
-            <RiArchiveLine className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">{row.original.Name}</span>
-          </Link>
-        ),
+        cell: BucketNameCell,
       },
       {
         header: () => t("Creation Date"),
@@ -170,7 +174,12 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         meta: { align: "end" },
         cell: ({ row }) =>
           typeof row.original.Count === "number" ? (
-            formatInteger(row.original.Count)
+            <span>
+              {formatInteger(row.original.Count)}
+              {row.original.InitialUsage && (
+                <span className="ms-2 text-xs text-muted-foreground">{t("Initial statistics")}</span>
+              )}
+            </span>
           ) : usageLoading ? (
             <Spinner className="size-3 text-muted-foreground" />
           ) : (
@@ -183,7 +192,11 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         meta: { align: "end" },
         accessorFn: (row) => (typeof row.SizeBytes === "number" ? row.SizeBytes : undefined),
         cell: ({ row }) =>
-          row.original.Size ?? (usageLoading ? <Spinner className="size-3 text-muted-foreground" /> : "--"),
+          row.original.SizeBytes === undefined && usageLoading ? (
+            <Spinner className="size-3 text-muted-foreground" />
+          ) : (
+            formatBytes(row.original.SizeBytes)
+          ),
       },
       {
         header: () => t("Access Policy"),
@@ -200,10 +213,10 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         },
       },
     ],
-    [getBucketHref, policyLoading, t, usageLoading],
+    [formatBytes, policyLoading, t, usageLoading],
   )
 
-  const { table } = useDataTable<BucketListRow>({
+  const { table } = useDataTable<BucketListViewRow>({
     data: filteredData,
     columns,
     manualPagination: true,

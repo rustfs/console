@@ -78,8 +78,15 @@ export function useTiers() {
     [api],
   )
 
-  const listTiers = useCallback(async () => {
-    return api.get("/tier") as Promise<TierRow[]>
+  const listTiers = useCallback(
+    async (options?: { suppress403Redirect?: boolean }) => {
+      return api.get("/tier", options) as Promise<TierRow[]>
+    },
+    [api],
+  )
+
+  const getTierStats = useCallback(async () => {
+    return api.get("/tier-stats", { suppress403Redirect: true }) as Promise<unknown>
   }, [api])
 
   const removeTiers = useCallback(
@@ -145,6 +152,7 @@ export function useTiers() {
     addTiers,
     updateTiers,
     listTiers,
+    getTierStats,
     removeTiers,
     checkTierDeletion,
     retryTierCleanup,

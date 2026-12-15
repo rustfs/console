@@ -1,5 +1,6 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -37,7 +38,7 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useSiteReplication } from "@/hooks/use-site-replication"
 import { useSystem } from "@/hooks/use-system"
-import { formatDateTime, formatDuration, formatInteger, niceBytes } from "@/lib/functions"
+import { formatDateTime, formatDuration, formatInteger } from "@/lib/functions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { siteReplicationResyncAdvice } from "@/lib/site-replication-edit"
@@ -207,10 +208,6 @@ function describeDrift(t: Translate, item: SiteReplicationDriftItem, siteName: (
     .join("; ")
 }
 
-function formatVolume(volume: SiteReplicationVolume) {
-  return `${formatInteger(volume.count)} (${niceBytes(String(volume.bytes))})`
-}
-
 const RESYNC_STATE_LABELS: Record<string, string> = {
   pending: "Waiting",
   running: "Running",
@@ -245,14 +242,6 @@ function describeResync(t: Translate, resync: SiteReplicationResyncResponse) {
     .join(" ")
 }
 
-function formatBandwidth(t: (key: string) => string, peer: SiteReplicationPeerInfo) {
-  if (!peer.defaultBandwidth.set) {
-    return t("Not configured")
-  }
-
-  return niceBytes(String(peer.defaultBandwidth.limit || 0))
-}
-
 function formatTlsVerification(t: (key: string) => string, peer: SiteReplicationPeerInfo) {
   if (!isHttpsSiteReplicationEndpoint(peer.endpoint)) {
     return <span className="text-muted-foreground">-</span>
@@ -280,6 +269,9 @@ function SummaryStat({ label, value }: { label: string; value: React.ReactNode }
 
 export default function SiteReplicationPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
+  const formatVolume = (volume: SiteReplicationVolume) =>
+    `${formatInteger(volume.count)} (${formatBytes(volume.bytes)})`
   const dialog = useDialog()
   const message = useMessage()
   const { isAdmin, hasPermission } = usePermissions()
@@ -640,7 +632,10 @@ export default function SiteReplicationPage() {
       {
         id: "bandwidth",
         header: () => t("Default Bandwidth"),
-        cell: ({ row }) => formatBandwidth(t, row.original),
+        cell: ({ row }) =>
+          row.original.defaultBandwidth.set
+            ? formatBytes(row.original.defaultBandwidth.limit ?? 0, "--", "/s")
+            : t("Not configured"),
       },
       {
         id: "actions",
@@ -715,6 +710,7 @@ export default function SiteReplicationPage() {
       canRemoveSites,
       canResyncSites,
       confirmRemoveSite,
+      formatBytes,
       handleResync,
       health.connections,
       localDeploymentId,

@@ -16,16 +16,6 @@ export default [
     icon: "ri:box-3-line",
   },
   {
-    label: "Tiered Storage",
-    to: "/tiers",
-    icon: "ri:stack-line",
-  },
-  {
-    label: "Event Destinations",
-    to: "/events-target",
-    icon: "ri:bookmark-3-line",
-  },
-  {
     label: "S3 Tables",
     to: "/table-catalog",
     icon: "ri:table-line",
@@ -72,6 +62,7 @@ export default [
     label: "Pool Management",
     icon: "ri:stack-line",
     children: [
+      { label: "Expansion", to: "/pool-expand", icon: "ri:add-box-line", badge: "Beta" },
       { label: "Rebalance", to: "/rebalance", icon: "ri:refresh-line" },
       { label: "Decommission", to: "/pool-decommission", icon: "ri:delete-bin-5-line" },
     ],
@@ -108,6 +99,16 @@ export default [
     label: "Recovery & Integrity",
     to: "/recovery",
     icon: "ri:shield-check-line",
+  },
+  {
+    label: "Event Destinations",
+    to: "/events-target",
+    icon: "ri:bookmark-3-line",
+  },
+  {
+    label: "Tiered Storage",
+    to: "/tiers",
+    icon: "ri:stack-line",
   },
   {
     label: "Administration",

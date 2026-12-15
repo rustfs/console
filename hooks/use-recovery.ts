@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useSyncExternalStore } from "react"
 import { useApiReady } from "@/contexts/api-context"
 import type { ApiClient } from "@/lib/api-client"
 import { asRecoveryError, RecoveryClient, RecoveryError } from "@/lib/recovery"
@@ -33,6 +33,8 @@ interface ReadOptions {
   pollIntervalMs?: number
   /** Manual pages opt out until their first explicit load. */
   auto?: boolean
+  automatic?: () => boolean
+  resume?: boolean
 }
 
 /** Each hook identity owns its observations, cancellation, and retry schedule. */
@@ -55,6 +57,10 @@ function readSession<T>(loader: (signal: AbortSignal) => Promise<T>, options: Re
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
   }
+  const automatic = () =>
+    (options.automatic?.() ?? true) &&
+    (!state.error || ["network", "busy", "timeout", "cancelled"].includes(state.error.code))
+
   const cancel = () => {
     clearTimer()
     generation++
@@ -90,7 +96,7 @@ function readSession<T>(loader: (signal: AbortSignal) => Promise<T>, options: Re
         if (current !== generation || !mounted) return
         controller = null
         flight = null
-        if (options.pollIntervalMs && visible()) {
+        if (options.pollIntervalMs && visible() && automatic()) {
           timer = setTimeout(() => void refresh(), options.pollIntervalMs * 2 ** failures)
         }
       })
@@ -98,7 +104,7 @@ function readSession<T>(loader: (signal: AbortSignal) => Promise<T>, options: Re
   }
   const onVisibility = () => {
     if (!visible()) cancel()
-    else if (requested) void refresh()
+    else if (requested && automatic() && options.resume !== false) void refresh()
   }
   return {
     subscribe: (listener: () => void) => {
@@ -109,10 +115,19 @@ function readSession<T>(loader: (signal: AbortSignal) => Promise<T>, options: Re
     },
     snapshot: () => state,
     refresh,
+    replace: (data: T) => {
+      if (!mounted) return
+      cancel()
+      publish({ data, loading: false, error: null, stale: false })
+    },
+    invalidate: (error?: RecoveryError) => {
+      cancel()
+      if (error) publish({ ...state, error })
+    },
     start: () => {
       mounted = true
       if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
-      if (requested) void refresh()
+      if (requested && automatic()) void refresh()
       return () => {
         mounted = false
         if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
@@ -124,57 +139,113 @@ function readSession<T>(loader: (signal: AbortSignal) => Promise<T>, options: Re
 
 export function useRecoveryRead<T>(
   loader: (signal: AbortSignal) => Promise<T>,
-  { enabled, identity, pollIntervalMs, auto = true }: ReadOptions,
+  { enabled, identity, pollIntervalMs, auto = true, resume = true }: ReadOptions,
 ) {
   const session = useMemo(
-    () => readSession(loader, { enabled, identity, pollIntervalMs, auto }),
-    [loader, enabled, identity, pollIntervalMs, auto],
+    () => readSession(loader, { enabled, identity, pollIntervalMs, auto, resume }),
+    [loader, enabled, identity, pollIntervalMs, auto, resume],
   )
   const state = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot)
   useEffect(() => session.start(), [session])
-  return { ...state, refresh: session.refresh }
+  return { ...state, refresh: session.refresh, replace: session.replace, invalidate: session.invalidate }
 }
 
-function useMrfPage(kind: "summary" | "list", enabled: boolean) {
-  const client = useRecoveryClient()
-  const [selection, setSelection] = useState<{ scope: string | null; cursor?: string; requested: boolean }>({
-    scope: null,
-    requested: false,
-  })
-  const current = selection.scope === client?.scopeId ? selection : null
-  const cursor = current?.cursor
-  const loader = useCallback(
-    (signal: AbortSignal) => {
-      if (!client) return Promise.reject(new RecoveryError("denied"))
-      return kind === "summary" ? client.mrfSummary(cursor, signal) : client.mrfList(cursor, 100, signal)
-    },
-    [client, cursor, kind],
-  )
-  const state = useRecoveryRead(loader, {
-    enabled: enabled && client !== null,
-    identity: client,
-    pollIntervalMs: kind === "summary" ? 15_000 : undefined,
-    auto: kind === "summary" || current?.requested === true,
-  })
-  const refresh = state.refresh
-  const load = useCallback(
-    async (nextCursor?: string) => {
-      if (!enabled || !client) return
-      if (cursor === nextCursor && (kind === "summary" || current?.requested)) {
-        await refresh()
-      } else {
-        setSelection({ scope: client.scopeId, cursor: nextCursor, requested: true })
-      }
-    },
-    [enabled, client, cursor, kind, current?.requested, refresh],
-  )
-  return { ...state, load, cursor: cursor ?? null }
+export function createMrfWorkspace(client: RecoveryClient | null, enabled: boolean) {
+  let topology: string | undefined
+  let epoch = 0
+  const invalidate = new Set<() => void>()
+  const resetAll = (next: string) => {
+    topology = next
+    epoch++
+    for (const reset of invalidate) reset()
+  }
+
+  const page = (kind: "summary" | "list" | "active") => {
+    let cursor: string | undefined
+    let requested: string | undefined
+    let invalid = false
+    const visited = new Set<string>()
+    const automatic = () => kind === "summary" && !invalid && !cursor && !requested
+    const session = readSession(
+      async (signal) => {
+        if (!enabled || !client) throw new RecoveryError("denied")
+        const next = requested
+        try {
+          const result =
+            kind === "summary"
+              ? await client.mrfSummary(next, signal)
+              : await client.mrfList(next, 100, signal, kind === "active")
+          if (signal.aborted) throw new RecoveryError("cancelled")
+          if (topology && topology !== result.topologyFingerprint) {
+            resetAll(result.topologyFingerprint)
+            throw new RecoveryError("topology")
+          }
+          topology = result.topologyFingerprint
+          if (!next) visited.clear()
+          if (result.nextCursor && visited.has(result.nextCursor)) throw new RecoveryError("pagination")
+          if (next) visited.add(next)
+          invalid = false
+          cursor = next
+          return result
+        } catch (error) {
+          if (!signal.aborted && asRecoveryError(error).code === "pagination") invalid = true
+          throw error
+        }
+      },
+      {
+        enabled,
+        identity: client,
+        auto: kind === "summary",
+        pollIntervalMs: kind === "summary" ? 15000 : undefined,
+        automatic,
+      },
+    )
+    invalidate.add(() => {
+      invalid = true
+      visited.clear()
+      session.invalidate(new RecoveryError("topology"))
+    })
+    const load = async (next?: string) => {
+      const state = session.snapshot()
+      if (state.loading || (next && (invalid || next !== state.data?.nextCursor))) return
+      requested = next
+      await session.refresh()
+    }
+    const afterAction = () => {
+      if (!session.snapshot().data && kind !== "summary") return
+      session.invalidate()
+      requested = invalid ? undefined : cursor
+      void session.refresh()
+    }
+    return {
+      session,
+      load,
+      afterAction,
+      read: () => ({
+        cursor: cursor ?? null,
+        invalid,
+        epoch,
+        topology,
+        load,
+        refresh: invalid ? () => load() : session.refresh,
+      }),
+    }
+  }
+  return { summary: page("summary"), list: page("list"), active: page("active") }
 }
 
-export function useMrfSummary({ enabled }: { enabled: boolean }) {
-  return useMrfPage("summary", enabled)
+type Workspace = ReturnType<typeof createMrfWorkspace>
+export function usePageState(page: Workspace["summary"], visible: boolean) {
+  const { session } = page
+  const state = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot)
+  useEffect(() => (visible ? session.start() : undefined), [session, visible])
+  return { ...state, ...page.read() }
 }
+
+export type RecoveryPageState = ReturnType<typeof usePageState>
 
 export function useMrfList({ enabled }: { enabled: boolean }) {
-  return useMrfPage("list", enabled)
+  const client = useRecoveryClient()
+  const pages = useMemo(() => createMrfWorkspace(client, enabled), [client, enabled])
+  return usePageState(pages.list, enabled)
 }

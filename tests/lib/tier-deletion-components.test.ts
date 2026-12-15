@@ -5,6 +5,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { createByteFormatter } from "../../lib/storage-units"
 import { ApiClient } from "../../lib/api-client"
 import type { TierDeletionDialog as DialogComponent } from "../../components/tiers/deletion-dialog"
 
@@ -21,7 +22,9 @@ const mocksKey = Symbol.for("tier-deletion-components")
 const passthrough = ({ children }: UiProps) => React.createElement("div", null, children)
 const mockExports: Record<string, string[]> = {
   "@/contexts/api-context": ["useApi"],
+  "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@/lib/feedback/message": ["useMessage"],
   "@/lib/feedback/dialog": ["useDialog"],
   "@/components/ui/button": ["Button"],
@@ -103,6 +106,10 @@ async function mount(
     checkStatus?: number
     deleteStatus?: number
     deleteCode?: string
+    deniedActions?: string[]
+    freshDeniedActions?: string[]
+    tierStats?: unknown
+    tierStatsStatus?: number
   } = {},
 ) {
   const browser = new Window()
@@ -150,6 +157,21 @@ async function mount(
       } else if (path.endsWith("/cleanup-retry")) {
         data = await retry
         status = retryStatus
+      } else if (path.endsWith("/tier-stats")) {
+        status = options.tierStatsStatus ?? 200
+        data = options.tierStats ?? {
+          contractVersion: 2,
+          inventory: { status: "accounted", updatedAt: "2026-11-30T06:00:00Z" },
+          activity: { status: "complete", nodesReporting: 1, nodesExpected: 1, unavailableNodes: [] },
+          tiers: [
+            {
+              name: "ARCHIVE",
+              type: "s3",
+              inventory: { totalSize: 2048, numObjects: 3, numVersions: 5 },
+              transitionsLast24h: { totalSize: 1024, numObjects: 1, numVersions: 1 },
+            },
+          ],
+        }
       } else if (method === "DELETE") {
         await deleteWait
         status = deleteStatus
@@ -165,9 +187,22 @@ async function mount(
     },
   })
   const feedback = { success: (value: string) => successes.push(value), error: (value: string) => errors.push(value) }
-  const translate = (value: string) => value
+  const translate = (value: string, params?: Record<string, unknown>) =>
+    params
+      ? Object.entries(params).reduce(
+          (text, [key, replacement]) => text.replaceAll(`{${key}}`, String(replacement)),
+          value,
+        )
+      : value
+  const permissions = {
+    canAction: (action: string) => !options.deniedActions?.includes(action),
+    checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
+  }
   const mocks = {
+    usePermissions: () => permissions,
+    useActionChecks: () => {},
     useApi: () => api,
+    useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
     useDialog: () => ({
@@ -203,6 +238,8 @@ async function mount(
             "div",
             { key: i },
             row.s3.name,
+            table.columns.find((c) => c.id === "storedInventory")?.cell({ row: { original: row } }),
+            table.columns.find((c) => c.id === "transitionsLast24h")?.cell({ row: { original: row } }),
             table.columns.find((c) => c.id === "actions")?.cell({ row: { original: row } }),
           ),
         ),
@@ -510,4 +547,81 @@ test("closing the diagnostic returns focus to the current row deletion button", 
   const button = Array.from(ui.container.querySelectorAll("button")).find((element) => element.textContent === "Delete")
   assert.ok(button)
   assert.equal(ui.container.ownerDocument.activeElement, button)
+})
+
+test("read-only tier access disables destructive row actions", async (t) => {
+  const ui = await mount(t, { page: true, deniedActions: ["admin:SetTier"] })
+  assert.equal(ui.isDisabled("Add Tier"), true)
+  assert.equal(ui.isDisabled("Delete"), true)
+  await ui.click("Delete")
+  assert.equal(
+    ui.calls.some(({ method }) => method === "DELETE"),
+    false,
+  )
+})
+
+test("cleanup permission is rechecked before a cached allowed button mutates the tier", async (t) => {
+  const ui = await mount(t, { check: blocked(), freshDeniedActions: ["admin:SetTier"] })
+  assert.equal(ui.isDisabled("Retry object cleanup"), false)
+  await ui.click("Retry object cleanup")
+  assert.equal(
+    ui.calls.some(({ path }) => path.endsWith("/cleanup-retry")),
+    false,
+  )
+  assert.ok(ui.text()?.includes("Access Denied"))
+})
+
+test("a fresh deletion denial prevents the final DELETE request", async (t) => {
+  const ui = await mount(t, { check: clear, freshDeniedActions: ["admin:SetTier"] })
+  await ui.click("Retry deletion")
+  assert.equal(
+    ui.calls.some(({ method }) => method === "DELETE"),
+    false,
+  )
+  assert.equal(ui.counts().deleted, 0)
+})
+
+test("tiers page renders accounted stored inventory and 24h transitions from /tier-stats", async (t) => {
+  const ui = await mount(t, { page: true })
+  const text = ui.text() ?? ""
+  assert.match(text, /2\.0 KiB/)
+  assert.match(text, /3 Objects/)
+  assert.match(text, /5 Versions/)
+  assert.match(text, /1\.0 KiB/)
+  assert.match(text, /1 Objects/)
+  assert.equal(ui.container.querySelector('[role="status"]'), null)
+})
+
+test("tiers page shows not-accounted and partial activity without fabricating zero inventory", async (t) => {
+  const ui = await mount(t, {
+    page: true,
+    tierStats: {
+      contractVersion: 2,
+      inventory: { status: "not-accounted" },
+      activity: { status: "partial", nodesReporting: 2, nodesExpected: 3, unavailableNodes: ["node-3:9000"] },
+      tiers: [
+        {
+          name: "ARCHIVE",
+          type: "s3",
+          transitionsLast24h: { totalSize: 512, numObjects: 2, numVersions: 2 },
+        },
+      ],
+    },
+  })
+  const text = ui.text() ?? ""
+  assert.match(text, /Not accounted/)
+  assert.doesNotMatch(text, /Not accounted.*(?<![\d.])0(?:\.0)? B/)
+  assert.doesNotMatch(text, /ARCHIVE0(?:\.0)? B/)
+  assert.match(text, /512 B/)
+  assert.match(text, /Partial/)
+  assert.match(text, /Last 24h transitions are partial \(2\/3 nodes reporting\)/)
+})
+
+test("tiers page degrades gracefully when /tier-stats fails", async (t) => {
+  const ui = await mount(t, { page: true, tierStatsStatus: 500, tierStats: { Message: "boom" } })
+  const text = ui.text() ?? ""
+  assert.match(text, /ARCHIVE/)
+  assert.match(text, /Unavailable/)
+  assert.match(text, /Failed to load tier usage statistics/)
+  assert.equal(ui.isDisabled("Delete"), false)
 })

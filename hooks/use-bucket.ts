@@ -16,7 +16,6 @@ import {
   GetObjectLockConfigurationCommand,
   GetObjectRetentionCommand,
   HeadBucketCommand,
-  ListBucketsCommand,
   type ListBucketsCommandOutput,
   PutBucketCorsCommand,
   PutBucketEncryptionCommand,
@@ -39,7 +38,9 @@ import {
 } from "@aws-sdk/client-s3"
 import { useS3 } from "@/contexts/s3-context"
 import { useApi } from "@/contexts/api-context"
+import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
+import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
 let listBucketsCache: ListBucketsCommandOutput | null = null
@@ -82,14 +83,17 @@ export function useBucket() {
         return listBucketsPromise
       }
 
-      listBucketsPromise = client.send(new ListBucketsCommand({})) as Promise<ListBucketsCommandOutput>
+      const request = listAllBuckets((command) => client.send(command))
+      listBucketsPromise = request
       try {
-        const result = await listBucketsPromise
-        listBucketsCache = result
-        listBucketsCacheTime = Date.now()
+        const result = await request
+        if (listBucketsClient === client && listBucketsPromise === request) {
+          listBucketsCache = result
+          listBucketsCacheTime = Date.now()
+        }
         return result
       } finally {
-        listBucketsPromise = null
+        if (listBucketsPromise === request) listBucketsPromise = null
       }
     },
     [client],
@@ -248,6 +252,14 @@ export function useBucket() {
       return client.send(new DeleteBucketLifecycleCommand({ Bucket: bucket }))
     },
     [client],
+  )
+
+  const getBucketHourlyLifecycle = useCallback((bucket: string) => getHourlyLifecycle(api, bucket), [api])
+
+  const putBucketHourlyLifecycle = useCallback(
+    (bucket: string, revision: string, rules: HourlyLifecycleRule[]) =>
+      putHourlyLifecycle(api, bucket, revision, rules),
+    [api],
   )
 
   const putObjectRetention = useCallback(
@@ -422,6 +434,8 @@ export function useBucket() {
     putObjectLockConfiguration,
     getBucketLifecycleConfiguration,
     putBucketLifecycleConfiguration,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
     deleteBucketLifecycle,
     putObjectRetention,
     getObjectRetention,

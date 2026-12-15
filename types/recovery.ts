@@ -12,6 +12,9 @@ export interface MrfSummary {
   operatorAcceptedCount: number
   bestEffortQueueDepth: number
   responsibilityBytes: number
+  scannerHealExecuted?: number
+  readRepairExecuted?: number
+  recreateFailedLoops?: number
 }
 
 export interface MrfResponsibility {
@@ -36,6 +39,7 @@ export interface MrfResponsibility {
     acknowledgedUnknownSourceIncarnation: boolean
     acknowledgedIncarnationMismatch: boolean
   } | null
+  deleteTransactionId?: string | null
   lastIdentityProbeResult?: string
   lastIdentityProbeAtMs?: number
   nextIdentityProbeAtMs?: number
@@ -61,12 +65,45 @@ export interface MrfActionResult {
   durableResponsibilityRetained: true
 }
 
+export interface MrfDiagnostics {
+  contractVersion: 1
+  observedAtMs: number
+  processEpoch: string
+  responsibilityId: string
+  attempts: {
+    taskId: string | null
+    taskSource?: string
+    taskStatus?: string
+    source: string
+    admission: string
+    observedAtMs: number
+  }[]
+  terminal: { state: string; completedAtMs: number } | null
+}
+
+export interface MrfReceipt {
+  requestDigest?: string | null
+  actor?: string | null
+  expectedRevision?: string | null
+  contractVersion: 1
+  responsibilityId: string
+  requestId: string
+  action: MrfActionResult | null
+}
+
 export type MrfReply =
+  | { result: "diagnostics"; diagnostics: MrfDiagnostics }
+  | { result: "receipt"; receipt: MrfReceipt }
   | { result: "summary"; summary: MrfSummary }
   | { result: "list"; snapshot: MrfPage; observedAtMs: number }
   | {
       result: "get"
-      observation: { contractVersion: 1; observedAtMs: number; responsibility: MrfResponsibility | null }
+      observation: {
+        contractVersion: 1
+        revision?: string
+        observedAtMs: number
+        responsibility: MrfResponsibility | null
+      }
     }
   | { result: "action"; action: MrfActionResult }
   | { result: "error"; code: string }
@@ -90,6 +127,7 @@ export interface MrfObservation {
 }
 
 export interface MrfAction {
+  expectedRevision?: string
   nodeId: string
   request: {
     action: "refresh" | "recheck" | "acceptUnverifiedRisk"

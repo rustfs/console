@@ -57,7 +57,11 @@ test("the account menu names the signed-in identity and its authority", () => {
 
   // A menu that opens on an avatar with no name answers neither "who am I" nor
   // "with what authority", which is the gap this menu existed with before.
-  assert.match(source, /const accountName = resolveAccountDisplayName\(\{/)
+  assert.match(source, /const accountName = resolveAccountMenuName\(identity\)/)
+  // The identity provider's avatar replaces the theme placeholder, without
+  // leaking the console URL to the image host.
+  assert.match(source, /identityAvatar \?\? \(resolvedTheme === "dark"/)
+  assert.match(source, /referrerPolicy="no-referrer"/)
   assert.match(source, /access_key: accountIdentity\?\.account_name \?\? ""/)
   assert.match(source, /const roleLabel = isAdmin \? t\("Administrator"\) : t\("User"\)/)
   assert.match(source, /\{accountName \|\| t\("Unknown user"\)\}/)
@@ -85,6 +89,15 @@ test("bucket rule actions share the page header with bucket navigation", () => {
     assert.match(tab, /renderHeader\?: \(actions: React\.ReactNode\) => React\.ReactNode/)
     assert.match(tab, /renderHeader \? \([\s\S]*renderHeader\(actions\)/)
   }
+})
+
+test("bucket event subscription ARNs can wrap inside table cells", () => {
+  const source = fs.readFileSync("components/events/columns.tsx", "utf8")
+  const arn = source.match(/<span className="([^"]+)"\s*>\s*\{row\.original\.arn\}/)
+  assert.ok(arn, "Expected the ARN text in the subscription row")
+  const classes = arn[1].split(/\s+/)
+  assert.ok(classes.includes("whitespace-normal"), "The ARN must override the table cell's nowrap")
+  assert.ok(classes.includes("break-all"), "An ARN without spaces must be able to wrap")
 })
 
 test("shared page headers wrap actions into reachable rows on narrow screens", () => {

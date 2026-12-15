@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto"
+import { canSubmit, parseReconciliation, reconciliationPackage, storedReceiptMatches } from "../../lib/recovery-actions"
+import { mrfActionAvailability, integrityLink } from "../../lib/recovery-display"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { ApiClient } from "../../lib/api-client"
@@ -448,4 +451,254 @@ test("same-family requests cannot overlap and cancelled reads release their slot
   controller.abort()
   await assert.rejects(pending, { code: "cancelled", outcomeUnknown: false })
   assert.equal(calls, 1)
+})
+
+test("guarded actions use one v2 POST, read back the original receipt and never downgrade on conflict", async () => {
+  const action: MrfAction = {
+    nodeId: node,
+    expectedRevision: "a".repeat(64),
+    request: { action: "recheck", requestId: secondId, responsibilityId: id, expectedBucketIncarnationId: incarnation },
+  }
+  const result = {
+    responsibilityId: id,
+    state: "active",
+    dataVerified: false,
+    durableResponsibilityRetained: true,
+  } as const
+  const paths: string[] = []
+  const recovery = client(async (url, init) => {
+    paths.push(init?.method + " " + new URL(String(url)).pathname)
+    if (init?.method === "POST") {
+      assert.deepEqual(JSON.parse(String(init.body)), action)
+      const denied = observed({ result: "error", code: "revision_changed" }, { pageComplete: false })
+      denied.nodes[0].state = "error"
+      return Response.json(denied)
+    }
+    return Response.json(
+      observed({
+        result: "receipt",
+        receipt: {
+          contractVersion: 1,
+          responsibilityId: id,
+          requestId: secondId,
+          expectedRevision: action.expectedRevision,
+          action: result,
+        },
+      }),
+    )
+  })
+  await assert.rejects(recovery.mrfAction(action), {
+    code: "conflict",
+    outcomeUnknown: false,
+    nodeCode: "revision_changed",
+  })
+  assert.deepEqual((await recovery.actionReceipt(action)).action, result)
+  const prefix = "/proxy/rustfs/admin/v4/heal/mrf/cluster/responsibilities/"
+  assert.deepEqual(paths, ["POST " + prefix + "actions/v2", "GET " + prefix + node + "/" + id + "/actions/" + secondId])
+})
+
+test("a partially malformed peer is isolated, active pages use a separate endpoint and list budgets span nodes", async () => {
+  const data = summary()
+  data.expectedNodes = 2
+  data.nodes.push({
+    ...data.nodes[0],
+    nodeId: "b".repeat(64),
+    reply: { result: "summary" } as MrfObservation["nodes"][number]["reply"],
+  })
+  const value = await client(async () => Response.json(data)).mrfSummary()
+  assert.equal(value.nodes[0].state, "ok")
+  assert.equal(value.nodes[1].state, "invalid_peer_response")
+  assert.equal(value.pageComplete, false)
+  const page = list([row({ status: "active" })])
+  page.expectedNodes = 2
+  page.nodes.push({ ...page.nodes[0], nodeId: "c".repeat(64) })
+  let path = ""
+  await assert.rejects(
+    client(async (url) => {
+      path = String(url)
+      return Response.json(page)
+    }).mrfList(undefined, 1, undefined, true),
+    { code: "invalid-response" },
+  )
+  assert.ok(path.endsWith("/active?limit=1"))
+})
+
+test("raw recovery failures expire only authenticated sessions and distinguish HTML from an old endpoint", async () => {
+  for (const [status, body, expected] of [
+    [401, "", 1],
+    [403, "<Error><Code>ExpiredToken</Code></Error>", 1],
+    [403, "AccessDenied", 0],
+    [404, "<!doctype html>", 0],
+  ] as const) {
+    let expired = 0
+    let redirected = 0
+    const api = new ApiClient(
+      { fetch: async () => new Response(body, { status }) },
+      {
+        baseUrl: "https://host/rustfs/admin/v3",
+        errorHandler: {
+          handle401: async () => {
+            expired++
+          },
+          handle403: async () => {
+            redirected++
+          },
+          handleServerError: async () => {},
+          handleByStatus: async () => {},
+        },
+      },
+    )
+    await assert.rejects(new RecoveryClient(api).mrfSummary(), { code: status === 404 ? "entrypoint" : "denied" })
+    assert.equal(expired, expected)
+    assert.equal(redirected, 0)
+  }
+})
+
+test("uncertain owner and transport failures send once and retain the original outcome", async () => {
+  for (const response of [
+    new Response(null, { status: 408 }),
+    new Response(null, { status: 500 }),
+    Response.json({
+      ...observed(undefined),
+      pageComplete: false,
+      nodes: [{ state: "error", nodeId: node, host: "host", reply: { result: "error", code: "persistence_failed" } }],
+    }),
+  ]) {
+    let count = 0
+    const api = client(async () => {
+      count++
+      return response
+    })
+    await assert.rejects(
+      api.mrfAction({
+        nodeId: node,
+        request: { action: "refresh", responsibilityId: id, expectedBucketIncarnationId: null },
+      }),
+      { outcomeUnknown: true },
+    )
+    assert.equal(count, 1)
+  }
+})
+
+test("reconciliation imports only validated original selectors and never trust a local success label", () => {
+  const command: MrfAction = {
+    nodeId: node,
+    expectedRevision: "f".repeat(64),
+    request: { action: "refresh", requestId: id, responsibilityId: id, expectedBucketIncarnationId: null },
+  }
+  const endpoint = "https://server.test/prefix"
+  const target = {
+    nodeId: node,
+    responsibilityId: id,
+    host: "node",
+    responsibility: row({ bucketIncarnationId: null }),
+    topology: "topology",
+    revision: command.expectedRevision,
+  }
+  const pkg = reconciliationPackage(
+    { command, target, localId: "x", receipt: "acknowledged", observation: "active" },
+    endpoint,
+  )
+  assert.deepEqual(parseReconciliation({ ...pkg, command: ["untrusted"] }, endpoint), command)
+  for (const change of [
+    { endpoint: "https://server.test" },
+    { nodeId: "x" },
+    { expectedRevision: "unknown" },
+    { formatVersion: 2 },
+  ])
+    assert.throws(() => parseReconciliation({ ...pkg, ...change }, endpoint), { code: "receipt-mismatch" })
+  const obs = observed({
+    result: "get",
+    observation: {
+      contractVersion: 1,
+      observedAtMs: 1,
+      responsibility: target.responsibility,
+      revision: command.expectedRevision,
+    },
+  })
+  assert.equal(canSubmit(target, command, obs), true)
+  assert.equal(canSubmit({ ...target, topology: "different" }, command, obs), false)
+  assert.equal(canSubmit({ ...target, revision: "d".repeat(64) }, command, obs), false)
+  assert.equal(
+    canSubmit({ ...target, responsibility: { ...target.responsibility, poolIndex: 1 } }, command, obs),
+    false,
+  )
+})
+
+test("enhanced receipts bind a non-ASCII risk decision and cannot confirm edited reconciliation files", () => {
+  const action: MrfAction = {
+    nodeId: node,
+    expectedRevision: "c".repeat(64),
+    request: {
+      action: "acceptUnverifiedRisk",
+      responsibilityId: id,
+      requestId: secondId,
+      expectedBucketIncarnationId: incarnation,
+      reason: "负责人确认，保留原始对象",
+      reference: "INC-03",
+      acknowledgeUnverifiedDataRisk: true,
+      acknowledgeUnknownSourceIncarnation: true,
+      acknowledgeBucketIncarnationMismatch: false,
+    },
+  }
+  const endpoint = "https://server.test/proxy"
+  const actor = "operator"
+  const state = "operatorAcceptedUnverified"
+  const requestDigest = createHash("sha256")
+    .update(
+      JSON.stringify([
+        id,
+        secondId,
+        action.expectedRevision,
+        actor,
+        state,
+        incarnation,
+        ["负责人确认，保留原始对象", "INC-03", true, false],
+      ]),
+    )
+    .digest("hex")
+  const receipt = {
+    contractVersion: 1 as const,
+    requestDigest,
+    actor,
+    requestId: secondId,
+    responsibilityId: id,
+    expectedRevision: action.expectedRevision,
+    action: { state, responsibilityId: id, dataVerified: false as const, durableResponsibilityRetained: true as const },
+  }
+  assert.equal(storedReceiptMatches(action, receipt), true)
+  assert.equal(storedReceiptMatches(action, { ...receipt, requestDigest: undefined }), false)
+  assert.equal(storedReceiptMatches(action, { ...receipt, actor: "other" }), false)
+  for (const change of [
+    { reason: "edited" },
+    { reference: "INC-04" },
+    { acknowledgeUnknownSourceIncarnation: false },
+  ]) {
+    const edited = parseReconciliation(
+      { kind: "mrf-reconciliation", formatVersion: 1, endpoint, ...action, request: { ...action.request, ...change } },
+      endpoint,
+    )
+    assert.equal(storedReceiptMatches(edited, receipt), false)
+  }
+})
+
+test("delete blocks require matching identities for recheck and cannot accept risk", () => {
+  for (const status of ["blocked_delete_generation_conflict", "blocked_delete_legacy_ambiguous"]) {
+    assert.deepEqual(mrfActionAvailability(row({ status })), { recheck: true, refresh: false, acceptRisk: false })
+    assert.equal(mrfActionAvailability(row({ status, bucketIncarnationId: id })).recheck, false)
+  }
+  assert.deepEqual(mrfActionAvailability(row({ status: "constructor" })), {
+    recheck: false,
+    refresh: false,
+    acceptRisk: false,
+  })
+  assert.match(integrityLink(row(), job(), 0), /Reference only/)
+  const saved = job()
+  saved.request.items[0].version_id = "null"
+  assert.match(integrityLink(row(), saved, 0), /overwritten/)
+  saved.request.items[0].version_id = id
+  assert.match(integrityLink(row({ versionId: id }), saved, 0), /Same source/)
+  assert.throws(() => parseRecoveryReceipt({ ...receipt(), inventory_bucket_incarnation: id }, receipt().endpoint), {
+    code: "receipt-mismatch",
+  })
 })

@@ -25,6 +25,7 @@ export type OidcProvider = {
 
 export interface SiteConfig {
   serverHost: string
+  stsEndpoint?: string
   api: ApiConfig
   s3: S3Config
   session?: SessionConfig

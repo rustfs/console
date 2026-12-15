@@ -6,6 +6,7 @@ import { getObjectPreviewMode } from "../../lib/object-preview.ts"
 const previewOptions = {
   hasPreviewUrl: true,
   contentType: "application/octet-stream",
+  objectKey: "object",
   objectSize: 20,
   canRenderText: false,
   canRenderImage: false,
@@ -80,6 +81,24 @@ test("object preview modal only uses the PDF viewer for application/pdf content"
   assert.doesNotMatch(source, /keyLower\.endsWith\("\.pdf"\)/)
 })
 
+test("GHSA-qfcc-546r-4946: PDF viewer frames only a verified Blob URL from a single fetch instead of the raw presigned URL", () => {
+  const previewSource = fs.readFileSync("components/object/preview-modal.tsx", "utf8")
+  const pdfSource = fs.readFileSync("components/object/pdf-viewer.tsx", "utf8")
+  const hookSource = fs.readFileSync("hooks/use-object-preview-pdf.ts", "utf8")
+
+  assert.match(
+    previewSource,
+    /case "pdf":\s+return show \? <PdfViewer url=\{previewUrl\} sizeBytes=\{objectSize\} onDownload=\{onDownload\} \/> : null/,
+  )
+  assert.match(pdfSource, /const \{ status, blobUrl \} = useObjectPreviewPdf\(\{ url, sizeBytes \}\)/)
+  assert.match(pdfSource, /status === "ready" && blobUrl \? \(\s*<iframe[\s\S]*?src=\{blobUrl\}/)
+  assert.doesNotMatch(pdfSource, /<iframe[^>]*src=\{url\}/)
+  assert.match(hookSource, /fetch\(url, \{ signal: controller\.signal, credentials: "omit" \}\)/)
+  assert.match(hookSource, /readObjectPreviewPdf\(response\)/)
+  assert.match(hookSource, /URL\.createObjectURL\(parsed\.blob\)/)
+  assert.match(hookSource, /URL\.revokeObjectURL\(objectUrl\)/)
+})
+
 test("object text preview aborts stale requests and rejects non-success responses", () => {
   const source = fs.readFileSync("hooks/use-object-preview-text.ts", "utf8")
 
@@ -114,6 +133,26 @@ test("object preview dialog provides a keyboard-operable expand and collapse alt
   assert.match(source, /"--preview-dialog-width": "min\(56rem, calc\(100vw - 2rem\)\)"/)
 })
 
+test("object preview dialog places Expand next to Close instead of underneath it", () => {
+  const source = fs.readFileSync("components/object/preview-modal.tsx", "utf8")
+
+  assert.match(
+    source,
+    /<div className="absolute end-4 top-4 flex items-center gap-1">\s*<Button[\s\S]*?t\("Expand"\)[\s\S]*?<\/Button>\s*<DialogClose/,
+  )
+  assert.doesNotMatch(source, /<DialogHeader[^>]*>\s*<DialogTitle[^>]*>\{t\("Preview"\)\}<\/DialogTitle>\s*<Button/)
+})
+
+test("object preview reserves enough mobile header space for both touch controls", () => {
+  const source = fs.readFileSync("components/object/preview-modal.tsx", "utf8")
+  const headerClasses = source.match(/<DialogHeader className="([^"]+)"/)?.[1] ?? ""
+  const endPadding = Number(headerClasses.match(/(?:^|\s)pe-(\d+)(?:\s|$)/)?.[1]) * 4
+
+  // Two 44px touch targets, their 4px gap, and the 16px end offset must fit beside the title.
+  assert.ok(endPadding >= 44 * 2 + 4 + 16)
+  assert.match(source, /<DialogTitle className="[^"]*min-w-0[^"]*\[overflow-wrap:anywhere\][^"]*"/)
+})
+
 test("object preview dialog keeps compact preview modes at a compact default height", () => {
   const source = fs.readFileSync("components/object/preview-modal.tsx", "utf8")
 
@@ -128,7 +167,9 @@ test("object preview renderers fill the resizable dialog body", () => {
   const parquetSource = fs.readFileSync("components/object/parquet-viewer.tsx", "utf8")
 
   assert.match(previewSource, /<iframe[^>]*className="min-h-0 w-full flex-1"/)
-  assert.match(previewSource, /<video[^>]*className="min-h-0 w-full flex-1 bg-black object-contain"/)
+  assert.match(previewSource, /const VIDEO_PREVIEW_CLASS = "min-h-0 w-full flex-1 bg-black object-contain"/)
+  assert.match(previewSource, /<video[^>]*className=\{VIDEO_PREVIEW_CLASS\}/)
+  assert.match(previewSource, /<HlsPreview[^>]*className=\{VIDEO_PREVIEW_CLASS\}/)
   assert.doesNotMatch(previewSource, /h-\[70vh\]/)
   assert.match(pdfSource, /relative flex min-h-0 w-full flex-1/)
   assert.doesNotMatch(pdfSource, /h-\[70vh\]/)

@@ -22,7 +22,7 @@ test("pool decommission page keeps status panel independent from list clicks and
   assert.match(source, /function hasDecommissionProgress\(state: DecommissionDisplayState\)/)
   assert.match(source, /const showProgress = Boolean\(rowStatus\) && hasDecommissionProgress\(rowState\)/)
   assert.match(source, /showProgress \?/)
-  assert.match(source, /\{t\("Available"\)\}: \{formatBytesValue\(pool\.available\)\}/)
+  assert.match(source, /\{t\("Available"\)\}: \{formatBytes\(pool\.available\)\}/)
   assert.match(source, /className="space-y-3 md:hidden"/)
   assert.match(source, /return row\.displayState === "ready" && !selectionLocked/)
   assert.doesNotMatch(source, /\["ready", "failed", "canceled", "completed"\]\.includes\(rowState\)/)
@@ -47,4 +47,26 @@ test("pool decommission page gates start, cancel, and clear by decommission stat
   assert.match(source, /t\("Clear Decommission"\)/)
   assert.match(source, /dialog\.warning\(/)
   assert.match(source, /dialog\.error\(/)
+})
+
+test("locked mobile pool cards keep a default cursor without disabling task actions", () => {
+  const source = fs.readFileSync("app/(dashboard)/pool-decommission/page.tsx", "utf8")
+  const card = source.match(/<div\s+key=\{row\.pool\.id\}\s+role="button"([\s\S]*?)>/)?.[1] ?? ""
+
+  assert.match(card, /selectionLocked && "cursor-default"/)
+  assert.doesNotMatch(card, /aria-disabled=/)
+  assert.match(card, /tabIndex=\{selectionLocked \? undefined : 0\}/)
+})
+
+test("pool decommission page excludes hot-expansion maintenance panel and surfaces stripe geometry and conflict alerts", () => {
+  const source = fs.readFileSync("app/(dashboard)/pool-decommission/page.tsx", "utf8")
+
+  assert.doesNotMatch(source, /PoolMaintenancePanel/)
+  assert.doesNotMatch(source, /components\/pools\/maintenance-panel/)
+  assert.match(source, /Pool decommission completed/)
+  assert.match(source, /Erasure Stripe Geometry/)
+  assert.match(source, /formatPoolStripeGeometry\(/)
+  assert.match(source, /Cluster maintenance mode is active/)
+  assert.match(source, /const \[actionError, setActionError\] = useState<string \| null>\(null\)/)
+  assert.match(source, /\{actionError \? \(\s*<Alert variant="destructive">/)
 })

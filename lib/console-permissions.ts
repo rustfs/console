@@ -37,6 +37,7 @@ export const PAGE_PERMISSIONS: Record<string, ConsoleScope[]> = {
   "/import-export": [CONSOLE_SCOPES.VIEW_IMPORT_EXPORT],
   "/status": [CONSOLE_SCOPES.VIEW_PERFORMANCE],
   "/recovery": [CONSOLE_SCOPES.VIEW_RECOVERY],
+  "/pool-expand": [CONSOLE_SCOPES.VIEW_POOL_DECOMMISSION],
   "/rebalance": [CONSOLE_SCOPES.VIEW_REBALANCE],
   "/pool-decommission": [CONSOLE_SCOPES.VIEW_POOL_DECOMMISSION],
   "/site-replication": [CONSOLE_SCOPES.VIEW_SITE_REPLICATION],

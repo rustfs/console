@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, Suspense, useState, useRef } from "react"
-import { useSearchParams } from "next/navigation"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { LoginForm, type LoginMethod, type SecondFactorStep } from "@/components/auth/login-form"
@@ -22,9 +21,8 @@ export default function LoginPage() {
 
 function LoginPageContent() {
   const router = useRouter()
-  const searchParams = useSearchParams()
   const message = useMessage()
-  const { login, completeLoginWithSecondFactor, isAuthenticated } = useAuth()
+  const { login, completeLoginWithSecondFactor, isAuthenticated, consumeSessionExpirationNotice } = useAuth()
   const { t } = useTranslation()
 
   const [method, setMethod] = useState<LoginMethod>("accessKeyAndSecretKey")
@@ -56,11 +54,10 @@ function LoginPageContent() {
   }, [isAuthenticated, router])
 
   useEffect(() => {
-    if (searchParams.get("unauthorized") === "true") {
+    if (!isAuthenticated && consumeSessionExpirationNotice()) {
       message.warning(t("Your session has expired. Please log in again."))
-      router.replace("/auth/login")
     }
-  }, [searchParams, message, t, router])
+  }, [isAuthenticated, consumeSessionExpirationNotice, message, t])
 
   // Fetch OIDC providers after the first paint path has had a chance to settle.
   useEffect(() => {

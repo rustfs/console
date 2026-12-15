@@ -22,6 +22,10 @@ export type RecoveryErrorCode =
   | "invalid-input"
   | "receipt-mismatch"
   | "pagination"
+  | "topology"
+  | "checkpoint"
+  | "identity"
+  | "entrypoint"
 
 const messages: Record<RecoveryErrorCode, string> = {
   denied: "Permission denied for this recovery operation.",
@@ -35,6 +39,10 @@ const messages: Record<RecoveryErrorCode, string> = {
   busy: "A recovery request of this kind is already in progress.",
   "invalid-input": "Review the recovery selector and required acknowledgements.",
   "receipt-mismatch": "The receipt does not match this endpoint or the persisted job request and identity.",
+  topology: "Cluster topology changed. Restart from the first page.",
+  checkpoint: "The node cannot read its checkpoint.",
+  identity: "The node cannot resolve the bucket identity.",
+  entrypoint: "The endpoint returned an unexpected web page.",
   pagination: "The continuation cursor did not advance. Refresh the first page.",
 }
 
@@ -42,9 +50,11 @@ export class RecoveryError extends Error {
   readonly code: RecoveryErrorCode
   readonly outcomeUnknown: boolean
 
-  constructor(code: RecoveryErrorCode, outcomeUnknown = false) {
+  readonly nodeCode?: string
+  constructor(code: RecoveryErrorCode, outcomeUnknown = false, nodeCode?: string) {
     super(messages[code])
     this.name = "RecoveryError"
+    this.nodeCode = nodeCode
     this.code = code
     this.outcomeUnknown = outcomeUnknown
   }
@@ -55,11 +65,11 @@ export function asRecoveryError(error: unknown): RecoveryError {
 }
 
 type RecordValue = Record<string, unknown>
-const uuid = (value: unknown): value is string =>
+export const uuid = (value: unknown): value is string =>
   typeof value === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
   value !== "00000000-0000-0000-0000-000000000000"
-const nodeId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+export const nodeId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
 const text = (value: unknown): value is string => typeof value === "string"
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
 const nullable = (value: unknown, check: (value: unknown) => boolean) => value === null || check(value)
@@ -77,7 +87,7 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(text)
 }
 
-function responsibility(value: unknown): MrfResponsibility {
+export function responsibility(value: unknown): MrfResponsibility {
   const row = record(value)
   requireValue(
     uuid(row.responsibilityId) &&
@@ -103,7 +113,8 @@ function responsibility(value: unknown): MrfResponsibility {
     )
   }
   requireValue(
-    (row.lastIdentityProbeResult === undefined || text(row.lastIdentityProbeResult)) &&
+    (row.deleteTransactionId === undefined || nullable(row.deleteTransactionId, uuid)) &&
+      (row.lastIdentityProbeResult === undefined || text(row.lastIdentityProbeResult)) &&
       (row.lastIdentityProbeAtMs === undefined || count(row.lastIdentityProbeAtMs)) &&
       (row.nextIdentityProbeAtMs === undefined || count(row.nextIdentityProbeAtMs)),
   )
@@ -112,7 +123,11 @@ function responsibility(value: unknown): MrfResponsibility {
 
 function validateSummary(value: unknown, readable: boolean): void {
   const summary = record(value)
-  requireValue(summary.contractVersion === 1 && summary.checkpointReadable === readable)
+  requireValue(summary.contractVersion === 1, "unsupported")
+  requireValue(summary.checkpointReadable === readable)
+  for (const name of ["scannerHealExecuted", "readRepairExecuted", "recreateFailedLoops"]) {
+    requireValue(summary[name] === undefined || count(summary[name]))
+  }
   requireValue(nullable(summary.checkpointOwner, uuid) && nullable(summary.checkpointSequence, count))
   requireValue(
     [
@@ -128,10 +143,50 @@ function validateSummary(value: unknown, readable: boolean): void {
   )
 }
 
+function validateAction(value: unknown, id?: string, state?: string) {
+  const action = record(value)
+  requireValue(
+    uuid(action.responsibilityId) &&
+      action.responsibilityId.toLowerCase() === id?.toLowerCase() &&
+      action.state === state &&
+      action.dataVerified === false &&
+      action.durableResponsibilityRetained === true,
+  )
+}
+
+export function actionState(action: MrfAction) {
+  return { refresh: "refreshed", recheck: "active", acceptUnverifiedRisk: "operatorAcceptedUnverified" }[
+    action.request.action
+  ]
+}
+
+const rejections = new Map<string, RecoveryErrorCode>([
+  ["request_id_conflict", "conflict"],
+  ["revision_changed", "conflict"],
+  ["stale_generation", "conflict"],
+  ["not_held", "conflict"],
+  ["incarnation_changed", "conflict"],
+  ["invalid_action", "invalid-input"],
+  ["identity_unresolved", "identity"],
+  ["identity_unavailable", "identity"],
+  ["checkpoint_unreadable", "checkpoint"],
+  ["busy", "busy"],
+])
+
+export function nodeFailure(node: MrfObservation["nodes"][number], writing = false) {
+  const code = node.state === "error" && node.reply?.result === "error" ? node.reply.code : node.state
+  const reason = node.state === "error" ? rejections.get(code) : undefined
+  if (reason) return new RecoveryError(reason, false, code)
+  if (code === "unsupported") return new RecoveryError("unsupported", writing)
+  if (code === "timed_out") return new RecoveryError("timeout", writing)
+  if (code === "unavailable") return new RecoveryError("network", writing)
+  return new RecoveryError("invalid-response", writing, code === "persistence_failed" ? code : undefined)
+}
+
 function observation(
   value: unknown,
-  kind: "summary" | "list" | "get" | "action",
-  target?: { node: string; id: string; state?: string },
+  kind: "summary" | "list" | "get" | "action" | "diagnostics" | "receipt",
+  target?: { node: string; id: string; state?: string; requestId?: string },
 ): MrfObservation {
   const body = record(value)
   requireValue(body.contractVersion === 1, "unsupported")
@@ -153,55 +208,95 @@ function observation(
   const nodes = body.nodes as unknown[]
   const seen = new Set<string>()
   requireValue(!target || nodes.length === 1)
-  for (const entry of nodes) {
+  for (const [index, entry] of nodes.entries()) {
     const node = record(entry)
     requireValue(nodeId(node.nodeId) && !seen.has(node.nodeId) && text(node.host) && text(node.state))
     seen.add(node.nodeId)
     requireValue(!target || node.nodeId === target.node)
-    if (node.state !== "ok") {
-      requireValue(!body.pageComplete)
-      if (node.reply === undefined || node.reply === null) {
-        delete node.reply
+    try {
+      if (node.state !== "ok") {
+        requireValue(!body.pageComplete)
+        if (node.reply === undefined || node.reply === null) {
+          delete node.reply
+          continue
+        }
+        const failedReply = record(node.reply)
+        if (failedReply.result === "error") {
+          requireValue(text(failedReply.code) && /^[a-z0-9_]{1,64}$/.test(failedReply.code))
+        } else {
+          requireValue(kind === "summary" && node.state === "error" && failedReply.result === "summary")
+          validateSummary(failedReply.summary, false)
+        }
         continue
       }
-      const failedReply = record(node.reply)
-      if (failedReply.result === "error") {
-        requireValue(text(failedReply.code))
+      const reply = record(node.reply)
+      requireValue(reply.result === kind)
+      if (kind === "summary") {
+        validateSummary(reply.summary, true)
+      } else if (kind === "list") {
+        const page = record(reply.snapshot)
+        requireValue(page.contractVersion === 2, "unsupported")
+        requireValue(page.nodeLocal === true && count(reply.observedAtMs))
+        requireValue(Array.isArray(page.responsibilities) && page.responsibilities.length <= 256)
+        const ids = new Set<string>()
+        for (const value of page.responsibilities) {
+          const row = responsibility(value)
+          requireValue(!ids.has(row.responsibilityId.toLowerCase()))
+          ids.add(row.responsibilityId.toLowerCase())
+        }
+      } else if (kind === "get") {
+        const current = record(reply.observation)
+        requireValue(current.contractVersion === 1, "unsupported")
+        requireValue(count(current.observedAtMs) && (current.revision === undefined || nodeId(current.revision)))
+        if (current.responsibility !== null) {
+          requireValue(
+            responsibility(current.responsibility).responsibilityId.toLowerCase() === target?.id.toLowerCase(),
+          )
+        }
+      } else if (kind === "diagnostics") {
+        const diagnostic = record(reply.diagnostics)
+        requireValue(diagnostic.contractVersion === 1, "unsupported")
+        requireValue(
+          diagnostic.responsibilityId === target?.id && count(diagnostic.observedAtMs) && uuid(diagnostic.processEpoch),
+        )
+        requireValue(Array.isArray(diagnostic.attempts) && diagnostic.attempts.length <= 100)
+        for (const item of diagnostic.attempts) {
+          const attempt = record(item)
+          requireValue(
+            nullable(attempt.taskId, text) &&
+              (attempt.taskSource === undefined || text(attempt.taskSource)) &&
+              (attempt.taskStatus === undefined || text(attempt.taskStatus)) &&
+              text(attempt.source) &&
+              text(attempt.admission) &&
+              count(attempt.observedAtMs),
+          )
+        }
+        if (diagnostic.terminal !== null) {
+          const terminal = record(diagnostic.terminal)
+          requireValue(text(terminal.state) && count(terminal.completedAtMs))
+        }
+      } else if (kind === "receipt") {
+        const receipt = record(reply.receipt)
+        requireValue(receipt.contractVersion === 1, "unsupported")
+        requireValue(receipt.responsibilityId === target?.id && receipt.requestId === target?.requestId)
+        requireValue(
+          (receipt.actor == null || text(receipt.actor)) &&
+            (receipt.requestDigest == null || nodeId(receipt.requestDigest)) &&
+            (receipt.expectedRevision == null || nodeId(receipt.expectedRevision)),
+        )
+        if (receipt.action !== null) validateAction(receipt.action, target?.id, target?.state)
       } else {
-        requireValue(kind === "summary" && node.state === "error" && failedReply.result === "summary")
-        validateSummary(failedReply.summary, false)
+        validateAction(reply.action, target?.id, target?.state)
       }
-      continue
-    }
-    const reply = record(node.reply)
-    requireValue(reply.result === kind)
-    if (kind === "summary") {
-      validateSummary(reply.summary, true)
-    } else if (kind === "list") {
-      const page = record(reply.snapshot)
-      requireValue(page.contractVersion === 2 && page.nodeLocal === true && count(reply.observedAtMs))
-      requireValue(Array.isArray(page.responsibilities) && page.responsibilities.length <= 256)
-      const ids = new Set<string>()
-      for (const value of page.responsibilities) {
-        const row = responsibility(value)
-        requireValue(!ids.has(row.responsibilityId.toLowerCase()))
-        ids.add(row.responsibilityId.toLowerCase())
+    } catch (error) {
+      // Preserve valid peers without exposing any unchecked data.
+      if (target || nodes.length === 1) throw error
+      body.pageComplete = false
+      nodes[index] = {
+        nodeId: node.nodeId,
+        host: node.host,
+        state: asRecoveryError(error).code === "unsupported" ? "unsupported" : "invalid_peer_response",
       }
-    } else if (kind === "get") {
-      const current = record(reply.observation)
-      requireValue(current.contractVersion === 1 && count(current.observedAtMs))
-      if (current.responsibility !== null) {
-        requireValue(responsibility(current.responsibility).responsibilityId.toLowerCase() === target?.id.toLowerCase())
-      }
-    } else {
-      const action = record(reply.action)
-      requireValue(
-        text(action.responsibilityId) &&
-          action.responsibilityId.toLowerCase() === target?.id.toLowerCase() &&
-          action.state === target.state &&
-          action.dataVerified === false &&
-          action.durableResponsibilityRetained === true,
-      )
     }
   }
   return body as unknown as MrfObservation
@@ -246,7 +341,8 @@ function integrityJob(value: unknown, bucket: string, id: string): IntegrityJob 
   )
   const request = record(job.request)
   requireValue(
-    ["audit", "migrate"].includes(String(request.mode)) &&
+    text(request.mode) &&
+      ["audit", "migrate"].includes(request.mode) &&
       count(request.bytes_per_second) &&
       count(request.max_object_bytes) &&
       Array.isArray(request.items) &&
@@ -262,6 +358,7 @@ function integrityJob(value: unknown, bucket: string, id: string): IntegrityJob 
     const item = record(value)
     requireValue(
       text(item.key) &&
+        item.key.length > 0 &&
         nullable(item.version_id, text) &&
         nullable(item.expected_sha256, text) &&
         nullable(item.target_key, text),
@@ -280,10 +377,15 @@ function integrityJob(value: unknown, bucket: string, id: string): IntegrityJob 
   return job as unknown as IntegrityJob
 }
 
-function canonicalEndpoint(value: string): string {
+export function canonicalEndpoint(value: string): string {
   const url = new URL(value)
   requireValue(
-    ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash,
+    ["http:", "https:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      !/[?#]/.test(value),
     "receipt-mismatch",
   )
   return `${url.origin}${url.pathname.replace(/\/$/, "")}`
@@ -301,6 +403,7 @@ export function parseRecoveryReceipt(value: unknown, endpoint: string): Recovery
       text(receipt.alias) &&
         text(receipt.inventory_observed_at) &&
         uuid(receipt.inventory_bucket_incarnation) &&
+        receipt.inventory_bucket_incarnation.toLowerCase() === String(job.bucket_incarnation).toLowerCase() &&
         nullable(receipt.digest_source_reference, text) &&
         strings(receipt.query_command) &&
         strings(receipt.resume_command),
@@ -347,7 +450,7 @@ function sameRequest(left: IntegrityJob["request"], right: IntegrityJob["request
   )
 }
 
-const MAX_BYTES = 8 * 1024 * 1024
+export const MAX_BYTES = 8 * 1024 * 1024
 const MRF_ROOT = "/heal/mrf/cluster"
 let nextScope = 0
 
@@ -402,10 +505,11 @@ export class RecoveryClient {
         const response = (await this.api.request(
           url.toString(),
           {
-            method: writing ? "POST" : "GET",
+            method: writing || kind === "background-status" ? "POST" : "GET",
             body,
             signal: controller.signal,
             rawResponse: true,
+            suppressBodyLogging: true,
             redirect: "error",
             dedupe: false,
             suppress403Redirect: true,
@@ -417,29 +521,40 @@ export class RecoveryClient {
           void response.body?.cancel().catch(() => {})
           throw new RecoveryError(timeout ? "timeout" : "cancelled", writing)
         }
-        if (!response.ok && response.status !== 404) {
-          void response.body?.cancel().catch(() => {})
+        const fail = async (body = ""): Promise<never> => {
           const status = response.status
-          const code: RecoveryErrorCode =
-            status === 401 || status === 403
-              ? "denied"
-              : status === 404 || status === 405 || status === 501
-                ? "unsupported"
-                : status === 409 || status === 412
-                  ? "conflict"
-                  : status === 400 || status === 422
-                    ? "invalid-input"
-                    : status === 429
-                      ? "busy"
-                      : "network"
-          throw new RecoveryError(code, writing && ![400, 401, 403, 404, 405, 409, 412, 422, 429, 501].includes(status))
+          let code: string | undefined
+          try {
+            const parsed = JSON.parse(body)
+            const name = parsed?.code ?? parsed?.Code
+            if (text(name)) code = name
+          } catch {
+            code = /<Code>([^<]*)<\/Code>/.exec(body)?.[1]
+          }
+          if (await this.api.handleRawSessionError(url.toString(), status, code)) throw new RecoveryError("denied")
+          if (status === 403) throw new RecoveryError("denied")
+          if (/^\s*<(?:!doctype\s+html|html)\b/i.test(body)) throw new RecoveryError("entrypoint", writing)
+          if (status === 404)
+            throw new RecoveryError(
+              ["NoSuchBucket", "NoSuchKey", "NoSuchObject"].includes(code ?? "") ? "not-found" : "unsupported",
+            )
+          if (status === 405 || status === 501) throw new RecoveryError("unsupported")
+          if (status === 409 || status === 412) throw new RecoveryError("conflict")
+          if (status === 400 && query.cursor && code === "InvalidArgument") throw new RecoveryError("pagination")
+          if (status === 400 || status === 422) throw new RecoveryError("invalid-input")
+          if (status === 429) throw new RecoveryError("busy")
+          throw new RecoveryError(status === 408 ? "timeout" : "network", writing)
+        }
+        if (response.status === 401) {
+          void response.body?.cancel().catch(() => {})
+          return fail()
         }
         const length = response.headers.get("content-length")
         if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_BYTES)) {
           void response.body?.cancel().catch(() => {})
           throw new RecoveryError("invalid-response", writing)
         }
-        if (!response.body && response.status === 404) throw new RecoveryError("unsupported")
+        if (!response.ok && !response.body) return fail()
         requireValue(response.body)
         const reader = response.body.getReader()
         const chunks: Uint8Array[] = []
@@ -468,18 +583,8 @@ export class RecoveryClient {
           } catch {
             throw new RecoveryError("invalid-response", writing)
           }
-          if (response.status === 404) {
-            let code: unknown
-            try {
-              const error = record(JSON.parse(decoded))
-              code = error.code ?? error.Code
-            } catch {
-              code = /<Code>([^<]*)<\/Code>/.exec(decoded)?.[1]
-            }
-            throw new RecoveryError(
-              ["NoSuchBucket", "NoSuchKey", "NoSuchObject"].includes(String(code)) ? "not-found" : "unsupported",
-            )
-          }
+          if (!response.ok) return fail(decoded)
+          if (/^\s*<(?:!doctype\s+html|html)\b/i.test(decoded)) throw new RecoveryError("entrypoint", writing)
           try {
             return JSON.parse(decoded) as unknown
           } catch {
@@ -513,13 +618,13 @@ export class RecoveryClient {
     return result
   }
 
-  async mrfList(cursor?: string, limit = 100, signal?: AbortSignal): Promise<MrfObservation> {
+  async mrfList(cursor?: string, limit = 100, signal?: AbortSignal, active = false): Promise<MrfObservation> {
     requireValue(Number.isInteger(limit) && limit >= 1 && limit <= 256, "invalid-input")
     const result = observation(
       await this.request(
         "list",
         4,
-        `${MRF_ROOT}/responsibilities`,
+        MRF_ROOT + (active ? "/active" : "/responsibilities"),
         { limit: String(limit), ...(cursor ? { cursor } : {}) },
         signal,
       ),
@@ -527,9 +632,10 @@ export class RecoveryClient {
     )
     requireValue(!cursor || result.nextCursor !== cursor, "pagination")
     requireValue(
-      result.nodes.every(
-        (node) => node.reply?.result !== "list" || node.reply.snapshot.responsibilities.length <= limit,
-      ),
+      result.nodes.reduce(
+        (total, node) => total + (node.reply?.result === "list" ? node.reply.snapshot.responsibilities.length : 0),
+        0,
+      ) <= limit,
     )
     return result
   }
@@ -540,6 +646,50 @@ export class RecoveryClient {
       node,
       id,
     })
+  }
+
+  scannerHealingStatus(signal?: AbortSignal) {
+    return this.request("scanner-status", 3, "/scanner/status", {}, signal)
+  }
+
+  backgroundHealStatus(signal?: AbortSignal) {
+    return this.request("background-status", 3, "/background-heal/status", {}, signal)
+  }
+
+  async diagnostics(node: string, id: string, signal?: AbortSignal) {
+    requireValue(nodeId(node) && uuid(id), "invalid-input")
+    const result = observation(
+      await this.request(
+        "diagnostics",
+        4,
+        [MRF_ROOT, "responsibilities", node, id, "diagnostics"].join("/"),
+        {},
+        signal,
+      ),
+      "diagnostics",
+      { node, id },
+    )
+    const owner = result.nodes[0]
+    if (owner.reply?.result !== "diagnostics") throw nodeFailure(owner)
+    return owner.reply.diagnostics
+  }
+
+  async actionReceipt(action: MrfAction, signal?: AbortSignal) {
+    const {
+      nodeId: node,
+      request: { responsibilityId: id, requestId },
+    } = action
+    requireValue(nodeId(node) && uuid(id) && uuid(requestId), "invalid-input")
+    const path = [MRF_ROOT, "responsibilities", node, id, "actions", requestId].join("/")
+    const result = observation(await this.request("receipt", 4, path, {}, signal), "receipt", {
+      node,
+      id,
+      requestId,
+      state: actionState(action),
+    })
+    const owner = result.nodes[0]
+    if (owner.reply?.result !== "receipt") throw nodeFailure(owner)
+    return owner.reply.receipt
   }
 
   async mrfAction(action: MrfAction): Promise<MrfObservation> {
@@ -560,20 +710,30 @@ export class RecoveryClient {
           !!request.reference?.trim(),
         "invalid-input",
       )
-    const result = await this.request("action", 4, `${MRF_ROOT}/responsibilities/actions`, {}, undefined, action)
+    const enhanced = action.expectedRevision !== undefined
+    if (enhanced) requireValue(nodeId(action.expectedRevision) && uuid(request.requestId), "invalid-input")
+    requireValue(new TextEncoder().encode(JSON.stringify(action)).length <= 16 * 1024, "invalid-input")
+    const result = await this.request(
+      "action",
+      4,
+      MRF_ROOT + "/responsibilities/actions" + (enhanced ? "/v2" : ""),
+      {},
+      undefined,
+      action,
+    )
+    let value: MrfObservation
     try {
-      const value = observation(result, "action", {
+      value = observation(result, "action", {
         node: action.nodeId,
         id: request.responsibilityId,
-        state: { refresh: "refreshed", recheck: "active", acceptUnverifiedRisk: "operatorAcceptedUnverified" }[
-          request.action
-        ],
+        state: actionState(action),
       })
-      requireValue(value.pageComplete && value.nodes[0].state === "ok")
-      return value
     } catch {
       throw new RecoveryError("invalid-response", true)
     }
+    if (value.nodes[0].state !== "ok") throw nodeFailure(value.nodes[0], true)
+    if (!value.pageComplete) throw new RecoveryError("invalid-response", true)
+    return value
   }
 
   async integrityJob(bucket: string, id: string, signal?: AbortSignal): Promise<IntegrityJob> {

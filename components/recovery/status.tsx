@@ -12,19 +12,35 @@ import type { MrfObservation } from "@/types/recovery"
 
 export function MrfStatus({ status }: { status: string }) {
   const { t } = useTranslation()
-  return <Badge variant="secondary">{t(MRF_STATUS_LABELS[status] ?? "Unknown")}</Badge>
+  return (
+    <Badge
+      className="max-w-full whitespace-normal break-all"
+      variant={status.startsWith("blocked_delete_") ? "destructive" : "secondary"}
+    >
+      {Object.hasOwn(MRF_STATUS_LABELS, status)
+        ? t(MRF_STATUS_LABELS[status])
+        : status === "unknown"
+          ? t("Unknown")
+          : status}
+    </Badge>
+  )
 }
 
 export function JobStatus({ status }: { status: string }) {
   const { t } = useTranslation()
   return (
     <Badge variant={["mismatch", "failed"].includes(status) ? "destructive" : "secondary"}>
-      {t(JOB_STATUS_LABELS[status] ?? "Unknown")}
+      {Object.hasOwn(JOB_STATUS_LABELS, status) ? t(JOB_STATUS_LABELS[status]) : status}
     </Badge>
   )
 }
 
 const ERRORS: Record<string, string> = {
+  entrypoint: "Unexpected HTML response. Check the deployment URL and proxy.",
+  topology: "Node topology changed. Restart both observations before making a decision.",
+  checkpoint: "Checkpoint unreadable. Restore compatible readers or storage before restarting the node.",
+  identity: "Bucket identity unavailable. Check storage and retry the identity probe.",
+  cancelled: "Read cancelled. Reopen the record to confirm it.",
   denied: "You do not have permission for this recovery operation.",
   unsupported: "This server does not support this recovery interface. Check the server version.",
   "not-found": "The requested record was not found. Its result is unconfirmed.",
@@ -45,6 +61,7 @@ export function RecoveryFailure({ error, onRetry }: { error: RecoveryError; onRe
       <AlertTitle>{t(error.outcomeUnknown ? "Action result unconfirmed" : "Recovery request failed")}</AlertTitle>
       <AlertDescription>
         <p>{t(ERRORS[error.code] ?? "The server could not be reached.")}</p>
+        {error.nodeCode && <code>{error.nodeCode}</code>}
         {error.outcomeUnknown && (
           <p>
             {t("The action may have been persisted. Read the same responsibility before considering another action.")}
@@ -60,7 +77,7 @@ export function RecoveryFailure({ error, onRetry }: { error: RecoveryError; onRe
   )
 }
 
-export function ObservationCoverage({ data }: { data: MrfObservation }) {
+export function ObservationCoverage({ data, cursor }: { data: MrfObservation; cursor?: string | null }) {
   const { t } = useTranslation()
   const responding = data.nodes.filter(
     (node) => node.state === "ok" && (node.reply?.result !== "summary" || node.reply.summary.checkpointReadable),
@@ -77,7 +94,11 @@ export function ObservationCoverage({ data }: { data: MrfObservation }) {
         {t("Observation window")}: {formatDateTime(data.observationStartedAtMs)} –{" "}
         {formatDateTime(data.observationFinishedAtMs)}
       </span>
-      {(!data.pageComplete || data.nextCursor || responding !== data.nodes.length) && (
+      {(!data.pageComplete ||
+        data.nextCursor ||
+        cursor ||
+        responding !== data.expectedNodes ||
+        new Set(data.nodes.map((n) => n.nodeId)).size !== data.expectedNodes) && (
         <Badge variant="outline">{t("Partial observation")}</Badge>
       )}
     </div>

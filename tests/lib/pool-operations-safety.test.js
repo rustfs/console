@@ -74,3 +74,25 @@ test("pool tables and progress indicators expose purpose to assistive technology
   assert.match(rebalance, /aria-label=/)
   assert.match(decommission, /aria-label=/)
 })
+
+test("maintenance status reads suppress global 403 redirects and fail closed on rebalance and decommission pages", () => {
+  const hook = read("hooks/use-pool-operations.ts")
+  const loader = read("lib/pool-decommission-load.ts")
+  const rebalance = read("app/(dashboard)/rebalance/page.tsx")
+  const decommission = read("app/(dashboard)/pool-decommission/page.tsx")
+
+  assert.match(hook, /api\.get\("\/pools\/maintenance\/status",\s*\{\s*suppress403Redirect:\s*true\s*\}\)/)
+  assert.doesNotMatch(loader, /maintenanceResult\.status === "fulfilled" \? maintenanceResult\.value : null/)
+  assert.match(loader, /maintenanceResult/)
+
+  for (const source of [rebalance, decommission]) {
+    assert.doesNotMatch(source, /setMaintenanceStatus\(maintenanceResult\.status === "fulfilled"/)
+    assert.match(source, /const \[maintenanceError, setMaintenanceError\] = useState<string \| null>\(null\)/)
+    assert.match(
+      source,
+      /const maintenanceConfirmedInactive = Boolean\(maintenanceStatus && !maintenanceStatus\.active && !maintenanceError\)/,
+    )
+    assert.match(source, /!maintenanceConfirmedInactiveRef\.current/)
+    assert.match(source, /t\("Maintenance Status Unavailable"\)/)
+  }
+})

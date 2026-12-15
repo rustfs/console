@@ -1,9 +1,12 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
+import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiKey2Line, RiDeleteBin5Line, RiPlayCircleLine } from "@remixicon/react"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
@@ -14,6 +17,8 @@ import { TiersNewForm } from "@/components/tiers/new-form"
 import { TiersChangeKey } from "@/components/tiers/change-key"
 import { TierDeletionDialog } from "@/components/tiers/deletion-dialog"
 import { isTierDeletionBlocked } from "@/lib/tier-deletion"
+import { findTierStatsEntry, parseTierStatsResponse, type TierStatsSnapshot } from "@/lib/tier-stats"
+import { formatInteger } from "@/lib/functions"
 import { TiersTransitionJob } from "@/components/tiers/transition-job"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -49,11 +54,17 @@ function getConfig(row: TierRow): TierConfig | undefined {
 
 export default function TiersPage() {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { listTiers, removeTiers } = useTiers()
+  const { listTiers, getTierStats, removeTiers } = useTiers()
+  const { canAction, checkAction } = usePermissions()
+  useActionChecks([{ action: "admin:SetTier" }])
+  const canManageAction = canAction("admin:SetTier")
 
   const [data, setData] = useState<TierRow[]>([])
+  const [tierStats, setTierStats] = useState<TierStatsSnapshot | null>(null)
+  const [statsError, setStatsError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [newFormOpen, setNewFormOpen] = useState(false)
@@ -81,15 +92,36 @@ export default function TiersPage() {
   const loadTiers = useCallback(async () => {
     setLoading(true)
     setLoadError(false)
+    setStatsError(false)
     try {
-      const response = await listTiers()
-      if (mounted.current) setData(response ?? [])
-    } catch {
-      if (mounted.current) setLoadError(true)
+      const [tiersResult, statsResult] = await Promise.allSettled([listTiers(), getTierStats()])
+      if (!mounted.current) return
+
+      if (tiersResult.status === "rejected") {
+        setLoadError(true)
+        setTierStats(null)
+        return
+      }
+
+      setData(tiersResult.value ?? [])
+
+      if (statsResult.status === "fulfilled") {
+        const parsed = parseTierStatsResponse(statsResult.value)
+        if (parsed) {
+          setTierStats(parsed)
+          setStatsError(false)
+        } else {
+          setTierStats(null)
+          setStatsError(true)
+        }
+      } else {
+        setTierStats(null)
+        setStatsError(true)
+      }
     } finally {
       if (mounted.current) setLoading(false)
     }
-  }, [listTiers])
+  }, [listTiers, getTierStats])
 
   useEffect(() => {
     loadTiers()
@@ -101,6 +133,7 @@ export default function TiersPage() {
       deleting.current = true
       const name = getConfig(row)?.name || ""
       try {
+        if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
         await removeTiers(name)
         if (!mounted.current) return
         message.success(t("Delete Success"))
@@ -114,11 +147,12 @@ export default function TiersPage() {
         deleting.current = false
       }
     },
-    [removeTiers, message, t, loadTiers],
+    [checkAction, removeTiers, message, t, loadTiers],
   )
 
   const confirmDelete = useCallback(
     (row: TierRow) => {
+      if (!canManageAction) return
       dialog.error({
         title: t("Warning"),
         content: `${getConfig(row)?.name}: ${t("Are you sure you want to delete this tier?")}`,
@@ -129,7 +163,7 @@ export default function TiersPage() {
         },
       })
     },
-    [dialog, t, deleteTier],
+    [canManageAction, dialog, t, deleteTier],
   )
 
   const columns: ColumnDef<TierRow>[] = useMemo(
@@ -173,6 +207,56 @@ export default function TiersPage() {
         accessorFn: (row) => getConfig(row)?.region || "-",
       },
       {
+        id: "storedInventory",
+        header: () => t("Stored Inventory"),
+        enableSorting: false,
+        cell: ({ row }) => {
+          if (statsError || tierStats?.inventory.status === "unavailable") {
+            return <span className="text-muted-foreground">{t("Unavailable")}</span>
+          }
+          if (!tierStats) {
+            return <span className="text-muted-foreground">-</span>
+          }
+          const entry = findTierStatsEntry(tierStats, getConfig(row.original)?.name)
+          if (tierStats.inventory.status === "not-accounted" || !entry?.inventory) {
+            return <span className="text-muted-foreground">{t("Not accounted")}</span>
+          }
+          return (
+            <div className="space-y-0.5">
+              <div className="font-medium tabular-nums">{formatBytes(entry.inventory.totalSize)}</div>
+              <div className="text-xs text-muted-foreground tabular-nums">
+                {formatInteger(entry.inventory.numObjects)} {t("Objects")} ·{" "}
+                {formatInteger(entry.inventory.numVersions)} {t("Versions")}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: "transitionsLast24h",
+        header: () => t("24h Transitions"),
+        enableSorting: false,
+        cell: ({ row }) => {
+          if (statsError) {
+            return <span className="text-muted-foreground">{t("Unavailable")}</span>
+          }
+          const entry = findTierStatsEntry(tierStats, getConfig(row.original)?.name)
+          if (!entry?.transitionsLast24h) {
+            return <span className="text-muted-foreground">-</span>
+          }
+          const isPartial = tierStats?.activity?.status === "partial"
+          return (
+            <div className="space-y-0.5">
+              <div className="font-medium tabular-nums">{formatBytes(entry.transitionsLast24h.totalSize)}</div>
+              <div className="text-xs text-muted-foreground tabular-nums">
+                {formatInteger(entry.transitionsLast24h.numObjects)} {t("Objects")}
+                {isPartial ? ` · ${t("Partial")}` : ""}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
         id: "actions",
         header: () => t("Actions"),
         enableSorting: false,
@@ -181,6 +265,7 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
+              disabled={!canManageAction}
               onClick={() => {
                 const cfg = getConfig(row.original)
                 setSelectedTierName(cfg?.name || "")
@@ -193,6 +278,7 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
+              disabled={!canManageAction}
               onClick={() => {
                 const cfg = getConfig(row.original)
                 setSelectedTierName(cfg?.name || "")
@@ -205,6 +291,7 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
+              disabled={!canManageAction}
               ref={(element) => {
                 if (getConfig(row.original)?.name === deletionTarget.current) deletionTrigger.current = element
               }}
@@ -221,8 +308,29 @@ export default function TiersPage() {
         ),
       },
     ],
-    [t, confirmDelete],
+    [formatBytes, canManageAction, t, confirmDelete, statsError, tierStats],
   )
+
+  const statsNotices = useMemo(() => {
+    if (loading || loadError || data.length === 0) return []
+    const notices: string[] = []
+    if (statsError) {
+      notices.push(t("Failed to load tier usage statistics. Tier configurations remain available."))
+      return notices
+    }
+    if (tierStats && tierStats.inventory.status !== "accounted") {
+      notices.push(t("Tier inventory is not yet accounted in the usage snapshot."))
+    }
+    if (tierStats?.activity?.status === "partial") {
+      notices.push(
+        t("Last 24h transitions are partial ({reporting}/{expected} nodes reporting).", {
+          reporting: tierStats.activity.nodesReporting,
+          expected: tierStats.activity.nodesExpected,
+        }),
+      )
+    }
+    return notices
+  }, [loading, loadError, data.length, statsError, tierStats, t])
 
   const { table } = useDataTable<TierRow>({
     data,
@@ -236,7 +344,7 @@ export default function TiersPage() {
         count={!loading && !loadError ? data.length : undefined}
         actions={
           <>
-            <Button onClick={() => setNewFormOpen(true)}>
+            <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction}>
               <RiAddLine className="size-4" aria-hidden />
               <span>{t("Add Tier")}</span>
             </Button>
@@ -249,6 +357,19 @@ export default function TiersPage() {
       >
         <h1 className="text-2xl font-bold">{t("Tiers")}</h1>
       </PageHeader>
+
+      {statsNotices.length > 0 ? (
+        <Alert role="status" className="mb-4">
+          <AlertTitle>{statsError ? t("Tier statistics unavailable") : t("Stored Inventory")}</AlertTitle>
+          <AlertDescription>
+            <div className="space-y-1">
+              {statsNotices.map((notice) => (
+                <p key={notice}>{notice}</p>
+              ))}
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <DataTable
         keepPreviousData

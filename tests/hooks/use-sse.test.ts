@@ -1,0 +1,105 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
+import { Window } from "happy-dom"
+import ts from "typescript"
+import type { useSSE as UseSSE } from "../../hooks/use-sse"
+
+type Sse = ReturnType<typeof UseSSE>
+type ApiCall = { method: string; path: string; body?: unknown }
+const mocksKey = Symbol.for("console-use-sse")
+
+const source = ts.transpileModule(readFileSync(new URL("../../hooks/use-sse.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
+const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) => {
+  const url =
+    specifier === "@/contexts/api-context"
+      ? `data:text/javascript,${encodeURIComponent(
+          `export function useApi() { return globalThis[Symbol.for("console-use-sse")].api }`,
+        )}`
+      : specifier.startsWith("@/")
+        ? new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href
+        : import.meta.resolve(specifier)
+  return match.replace(`"${specifier}"`, `"${url}"`)
+})
+const { useSSE } = (await import(
+  `data:text/javascript,${encodeURIComponent(testSource)}`
+)) as typeof import("../../hooks/use-sse")
+
+async function mountSse(t: TestContext) {
+  const browser = new Window()
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const previousDescriptors = Object.keys(globals).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  )
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+
+  const calls: ApiCall[] = []
+  const api = {
+    get: async (path: string) => {
+      calls.push({ method: "get", path })
+      return {}
+    },
+    post: async (path: string, body?: unknown) => {
+      calls.push({ method: "post", path, body })
+      return { success: true }
+    },
+    delete: async (path: string, options?: { body?: unknown }) => {
+      calls.push({ method: "delete", path, body: options?.body })
+      return { success: true }
+    },
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: { api } })
+
+  let sse: Sse | null = null
+  function Harness() {
+    sse = useSSE()
+    return null
+  }
+
+  const container = browser.document.createElement("div")
+  browser.document.body.appendChild(container)
+  const root = createRoot(container as unknown as Element)
+  await act(async () => root.render(createElement(Harness)))
+  t.after(async () => {
+    await act(async () => root.unmount())
+    await browser.happyDOM.close()
+    Reflect.deleteProperty(globalThis, mocksKey)
+    for (const [key, descriptor] of previousDescriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+
+  assert.ok(sse)
+  return { sse: sse as Sse, calls }
+}
+
+test("rotateKey posts the key id to the rotate endpoint", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await act(async () => {
+    await sse.rotateKey("key-1")
+  })
+  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/rotate", body: { key_id: "key-1" } }])
+})
+
+test("enableKey posts the key id to the enable endpoint", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await act(async () => {
+    await sse.enableKey("key-1")
+  })
+  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/enable", body: { key_id: "key-1" } }])
+})
+
+test("disableKey posts the key id to the disable endpoint", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await act(async () => {
+    await sse.disableKey("key-1")
+  })
+  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/disable", body: { key_id: "key-1" } }])
+})

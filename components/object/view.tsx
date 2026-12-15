@@ -1,11 +1,13 @@
 "use client"
 
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
 import { useObject } from "@/hooks/use-object"
+import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
@@ -19,8 +21,13 @@ interface ObjectViewProps {
 
 export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const message = useMessage()
   const objectApi = useObject(bucketName)
+  const { canCapability, checkCapability } = usePermissions()
+  const context = { bucket: bucketName, objectKey }
+  const canDownload = canCapability("objects.download", context)
+  useCapabilityChecks(objectKey ? [{ capability: "objects.download", context }] : [])
   const [object, setObject] = React.useState<Record<string, unknown> | null>(null)
 
   React.useEffect(() => {
@@ -35,10 +42,14 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   }, [objectKey, objectApi])
 
   const download = async () => {
-    if (!object?.Key) return
+    if (!canDownload || !objectKey) return
     try {
-      const filename = (object.Key as string).split("/").pop() ?? ""
-      const url = await objectApi.getSignedUrl(object.Key as string, 3600, getAttachmentContentDisposition(filename))
+      if (!(await checkCapability("objects.download", context))) {
+        message.error(t("Access Denied"))
+        return
+      }
+      const filename = objectKey.split("/").pop() ?? ""
+      const url = await objectApi.getSignedUrl(objectKey, 3600, getAttachmentContentDisposition(filename))
       downloadUrl(url, filename)
       message.success(t("Download ready"))
     } catch (err) {
@@ -46,15 +57,18 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     }
   }
 
+  const objectSize = typeof object?.ContentLength === "number" ? object.ContentLength : undefined
   const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={download}>
-          <RiDownloadLine className="size-4" aria-hidden />
-          {t("Download")}
-        </Button>
+        {canDownload ? (
+          <Button variant="outline" size="sm" onClick={download}>
+            <RiDownloadLine className="size-4" aria-hidden />
+            {t("Download")}
+          </Button>
+        ) : null}
       </div>
 
       <Item variant="outline" className="flex-col items-stretch gap-4">
@@ -70,7 +84,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
           </div>
           <div className="flex items-center justify-between">
             <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-            <span>{String(object?.ContentLength ?? "-")}</span>
+            <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
           </div>
           <div className="flex items-center justify-between">
             <span className="font-medium text-muted-foreground">{t("Object Type")}</span>

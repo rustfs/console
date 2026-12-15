@@ -19,7 +19,7 @@ import {
 } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { useBucket } from "@/hooks/use-bucket"
-import { usePermissions } from "@/hooks/use-permissions"
+import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { getOptionalBucketNameError } from "@/lib/bucket-name"
 import { getBytes } from "@/lib/functions"
 import { cn } from "@/lib/utils"
@@ -43,7 +43,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { createBucket, putBucketVersioning, putObjectLockConfiguration, putBucketQuota } = useBucket()
-  const { canCapability } = usePermissions()
+  const { canCapability, mayCapability, checkCapability } = usePermissions()
 
   const [objectKey, setObjectKey] = React.useState("")
   const [version, setVersion] = React.useState(false)
@@ -59,13 +59,28 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
 
   const trimmedBucketName = objectKey.trim()
   const nameError = getOptionalBucketNameError(objectKey)
+  const hasValidBucketName = !!trimmedBucketName && !nameError
   const parsedRetentionPeriod = Math.max(1, Number.parseInt(retentionPeriod, 10) || 1)
-  const isSubmitDisabled = creating || !trimmedBucketName || !!nameError
-  const canCreateBucket = canCapability("bucket.create")
-  const bucketContext = trimmedBucketName ? { bucket: trimmedBucketName } : {}
+  const isSubmitDisabled = creating || !hasValidBucketName
+  const bucketContext = hasValidBucketName ? { bucket: trimmedBucketName } : {}
+  // Bucket names are user input. On legacy servers the browser cannot
+  // evaluate resource variables such as ${aws:userid}, so discoverability
+  // uses the action-potential check and the actual CreateBucket request remains
+  // the authorization boundary.
+  const canCreateBucket = hasValidBucketName && mayCapability("bucket.create", bucketContext)
   const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
   const canEditObjectLock = canCapability("bucket.objectLock.edit", bucketContext)
   const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
+  useCapabilityChecks(
+    show && hasValidBucketName
+      ? [
+          { capability: "bucket.create", context: bucketContext },
+          { capability: "bucket.versioning.edit", context: bucketContext },
+          { capability: "bucket.objectLock.edit", context: bucketContext },
+          { capability: "bucket.quota.edit", context: bucketContext },
+        ]
+      : [],
+  )
 
   const resetForm = () => {
     setObjectKey("")
@@ -87,15 +102,30 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
 
   const handleCreateBucket = async () => {
     if (!canCreateBucket || isSubmitDisabled) return
-    if (nameError) {
-      message.error(t(nameError))
-      return
-    }
 
     const bucketName = trimmedBucketName
     setCreating(true)
 
     try {
+      if (!(await checkCapability("bucket.create", { bucket: bucketName }))) {
+        message.error(t("Access Denied"))
+        return
+      }
+      const setupChecks = await Promise.all([
+        canEditVersioning && version
+          ? checkCapability("bucket.versioning.edit", { bucket: bucketName })
+          : Promise.resolve(true),
+        canEditObjectLock && objectLock && retentionEnabled
+          ? checkCapability("bucket.objectLock.edit", { bucket: bucketName })
+          : Promise.resolve(true),
+        canEditQuota && quotaEnabled
+          ? checkCapability("bucket.quota.edit", { bucket: bucketName })
+          : Promise.resolve(true),
+      ])
+      if (!setupChecks.every(Boolean)) {
+        message.error(t("Access Denied"))
+        return
+      }
       await createBucket({
         Bucket: bucketName,
         ObjectLockEnabledForBucket: canEditObjectLock && objectLock,
@@ -169,9 +199,10 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
                   autoComplete="off"
                   className={cn("w-full", nameError && "border-destructive focus-visible:ring-destructive")}
                   aria-invalid={Boolean(nameError)}
+                  aria-describedby={nameError ? "bucket-name-error" : undefined}
                 />
               </FieldContent>
-              <FieldError>{nameError ? t(nameError) : undefined}</FieldError>
+              <FieldError id="bucket-name-error">{nameError ? t(nameError) : undefined}</FieldError>
             </Field>
           </DialogSection>
           <DialogSection title={t("Security")}>

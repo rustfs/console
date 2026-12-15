@@ -46,6 +46,16 @@ const overrides: Record<string, string> = {
     RiRefreshLine: "span",
     RiSearchLine: "span",
   }),
+  "next/link": dataUrl(modulePrelude + 'export default ({children,...props})=>h("a",props,children)'),
+  "@/contexts/storage-unit-context": dataUrl("export const useFormatBytes=()=>String"),
+  "@/components/ui/sheet": primitives({
+    Sheet: "div",
+    SheetContent: "div",
+    SheetHeader: "div",
+    SheetDescription: "div",
+    SheetTitle: "h2",
+    SheetFooter: "div",
+  }),
   "@/components/dialog": primitives({
     Dialog: "div",
     DialogBody: "div",
@@ -79,11 +89,11 @@ const overrides: Record<string, string> = {
   ),
   "@/components/ui/spinner": primitives({ Spinner: "span" }),
   "@/hooks/use-recovery": dataUrl(
-    'export const useRecoveryRead = () => globalThis[Symbol.for("recovery-ui-test")].observation;',
+    'export const useRecoveryRead = (_,options) => options.auto===false ? {data:null,loading:false,refresh:async()=>{}} : {...globalThis[Symbol.for("recovery-ui-test")].observation,replace:()=>{},invalidate:()=>{}};',
   ),
   "@/lib/feedback/message": dataUrl("export const useMessage = () => ({info:()=>{}});"),
   "@/lib/functions": dataUrl(
-    'export const formatDateTime = (value, fallback="Unknown") => value == null ? fallback : String(value); export const niceBytes = (value) => value;',
+    'export const formatDateTime = (value, fallback="Unknown") => value == null ? fallback : String(value); export const randomUUID=()=>crypto.randomUUID();',
   ),
   "@/lib/export-file": dataUrl("export const exportFile = () => {};"),
 }
@@ -102,6 +112,11 @@ function moduleUrl(path: string) {
 }
 
 overrides["./status"] = moduleUrl("components/recovery/status.tsx")
+overrides["./tracking"] = moduleUrl("components/recovery/tracking.tsx")
+overrides["./diagnostics"] = moduleUrl("components/recovery/diagnostics.tsx")
+const { useRecoveryActions } = (await import(
+  moduleUrl("hooks/use-recovery-actions.ts")
+)) as typeof import("../../hooks/use-recovery-actions")
 const { RecoveryDetails } = (await import(
   moduleUrl("components/recovery/details.tsx")
 )) as typeof import("../../components/recovery/details")
@@ -187,6 +202,7 @@ async function mount(t: TestContext, initial = row(), mutation?: (action: MrfAct
   const calls: MrfAction[] = []
   const client = {
     endpoint: "https://server.test",
+    mrfGet: async () => state.observation.data,
     mrfAction: async (action: MrfAction) => {
       calls.push(action)
       return mutation ? mutation(action) : observe(initial)
@@ -194,18 +210,21 @@ async function mount(t: TestContext, initial = row(), mutation?: (action: MrfAct
   } as unknown as RecoveryClient
   let enabled = true
   state.observation = { data: observe(initial), error: null, loading: false, stale: false, refresh: async () => {} }
-  const render = () =>
-    act(async () =>
-      root.render(
-        createElement(RecoveryDetails, {
-          client,
-          target: { nodeId, host: "node", responsibility: initial, observedAtMs: 1 },
-          enabled,
-          onClose: () => {},
-          onChanged: () => {},
-        }),
-      ),
-    )
+  let opened = true
+  function Workspace() {
+    const store = useRecoveryActions(client, enabled)
+    if (!opened) return null
+    return createElement(RecoveryDetails, {
+      client,
+      store,
+      authorize: async () => enabled,
+      target: { nodeId, host: "node", responsibility: initial, responsibilityId: id },
+      enabled,
+      onClose: () => {},
+      onChanged: () => {},
+    })
+  }
+  const render = () => act(async () => root.render(createElement(Workspace)))
   t.after(async () => {
     await act(async () => root.unmount())
     await browser.happyDOM.close()
@@ -241,6 +260,12 @@ async function mount(t: TestContext, initial = row(), mutation?: (action: MrfAct
     },
     stale: async () => {
       state.observation = { ...state.observation, stale: true, error: new RecoveryError("network") }
+      await render()
+    },
+    reopen: async () => {
+      opened = false
+      await render()
+      opened = true
       await render()
     },
     permission: async (value: boolean) => {
@@ -326,6 +351,18 @@ test("not-observed, stale, and permission-disabled details cannot submit mutatio
   assert.equal(view.calls.length, 0)
 })
 
+test("keyboard confirmation and Back restore the initiating action without sending a request", async (t) => {
+  const view = await mount(t, row({ sourceBucketIncarnationId: incarnation, status: "held_unverified_legacy" }))
+  for (const label of ["Refresh identity", "Submit recheck"]) {
+    view.button(label).focus()
+    await view.click(label)
+    assert.equal(view.container.ownerDocument.activeElement?.textContent, "Confirm")
+    await view.click("Back")
+    assert.equal(view.container.ownerDocument.activeElement?.textContent, label)
+  }
+  assert.equal(view.calls.length, 0)
+})
+
 test("an uncertain action exposes reconciliation and locks further mutations without retry", async (t) => {
   const view = await mount(t, row(), async () => {
     throw new RecoveryError("timeout", true)
@@ -338,6 +375,10 @@ test("an uncertain action exposes reconciliation and locks further mutations wit
   await view.submit()
   assert.equal(view.calls.length, 1)
   assert.equal(view.button("Export reconciliation details").disabled, false)
+  await view.reopen()
+  assert.equal(view.button("Refresh identity").disabled, true)
+  assert.ok(view.container.textContent.includes("Action result unconfirmed"))
+  assert.equal(view.calls.length, 1)
 })
 
 async function mountIntegrity(t: TestContext) {
@@ -540,7 +581,15 @@ test("responsibility table cells wrap complete long object keys and node names w
     loading: false,
     stale: false,
   }
-  const container = renderRecoveryTable(t, createElement(RecoveryList, { enabled: true, onInspect: () => {} }))
+  const container = renderRecoveryTable(
+    t,
+    createElement(RecoveryList, {
+      list: state.observation as unknown as import("../../hooks/use-recovery").RecoveryPageState,
+      active: false,
+      onActive: () => {},
+      onInspect: () => {},
+    }),
+  )
   assertTableTextWraps(container, "object", object)
   assertTableTextWraps(container, "responsibilities", host)
 })
@@ -555,7 +604,12 @@ test("node observation cells wrap long hosts and diagnostic codes without changi
     loading: false,
     stale: false,
   }
-  const container = renderRecoveryTable(t, createElement(RecoverySummary, { enabled: true }))
+  const container = renderRecoveryTable(
+    t,
+    createElement(RecoverySummary, {
+      summary: state.observation as unknown as import("../../hooks/use-recovery").RecoveryPageState,
+    }),
+  )
   assertTableTextWraps(container, "host", host)
   assertTableTextWraps(container, "reason", code)
 })

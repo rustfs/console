@@ -36,6 +36,7 @@ interface PermissionsContextValue {
   hasFetchedPolicy: boolean
   fetchUserPolicy: () => Promise<void>
   hasPermission: (action: string | string[], matchAll?: boolean) => boolean
+  capabilityStatus: (capability: ConsoleCapability) => "pending" | "allowed" | "denied" | "unavailable"
   canCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
   mayCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
   checkCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => Promise<boolean>
@@ -320,6 +321,20 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     [isAdmin, isOwner, userPolicy, permissionClient],
   )
 
+  const capabilityStatus = useCallback(
+    (capability: ConsoleCapability) => {
+      if (canCapability(capability)) return "allowed"
+      if (permissionClient.status === "unsupported") return hasFetchedPolicy || isAdmin ? "denied" : "pending"
+      const groups = capabilityCheckGroups(capability, {})
+      if (capabilityDecision(groups, (check) => permissionClient.peek(check)) === "denied") return "denied"
+      if (permissionClient.status === "unavailable") return "unavailable"
+      return groups.some((group) => group.checks.some((check) => permissionClient.hasPending(check)))
+        ? "pending"
+        : "unavailable"
+    },
+    [canCapability, permissionClient, hasFetchedPolicy, isAdmin],
+  )
+
   const mayCapability = useCallback(
     (capability: ConsoleCapability, context: PermissionResourceContext = {}) => {
       if (capability === "objects.forceCleanup" && !isForceCleanupTarget(context)) return false
@@ -430,6 +445,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       fetchUserPolicy,
       hasPermission,
       canCapability,
+      capabilityStatus,
       mayCapability,
       checkCapability,
       canAction,
@@ -453,6 +469,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       fetchUserPolicy,
       hasPermission,
       canCapability,
+      capabilityStatus,
       mayCapability,
       checkCapability,
       canAction,

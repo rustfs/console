@@ -31,6 +31,9 @@ interface RequestOptions {
   /** Redact the complete body, including user-supplied policy condition values. */
   suppressBodyLogging?: boolean
   signal?: AbortSignal
+  /** Opt in to handling status, bounded bodies, and errors in the caller. */
+  rawResponse?: boolean
+  redirect?: RequestRedirect
 }
 
 interface HttpError extends Error {
@@ -66,6 +69,13 @@ export class ApiClient {
     return new URL(url, this.config?.baseUrl).toString()
   }
 
+  /** Raw callers decode within their own response budget before dispatching session failures. */
+  async handleRawSessionError(url: string, status: number, code?: string) {
+    if (status !== 401 && !isSessionError(code)) return false
+    await this.errorHandler?.handle401(url)
+    return true
+  }
+
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
     url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
     const { params, suppressBodyLogging, ...providedOptions } = options
@@ -94,6 +104,7 @@ export class ApiClient {
     const shouldDedupe =
       method === "GET" &&
       parseJson &&
+      !requestOptions.rawResponse &&
       requestOptions.dedupe !== false &&
       !providedOptions.headers &&
       !requestOptions.signal
@@ -104,6 +115,8 @@ export class ApiClient {
       logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
 
       const response = await this.$api.fetch(url, requestOptions as ApiRequestInit)
+
+      if (requestOptions.rawResponse) return response
 
       logger.log("[request] response:", response)
 

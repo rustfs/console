@@ -2,6 +2,7 @@
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Page } from "@/components/page"
+import { RecoverySources } from "@/components/recovery/sources"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -230,6 +231,7 @@ export default function PerformancePage() {
           <Spinner className="size-6 motion-reduce:animate-none" role="presentation" aria-hidden />
           <span>{t("Loading…")}</span>
         </div>
+        <RecoverySources />
       </Page>
     )
   }
@@ -253,6 +255,7 @@ export default function PerformancePage() {
             {refreshing ? t("Refreshing…") : t("Refresh")}
           </Button>
         </div>
+        <RecoverySources />
       </Page>
     )
   }
@@ -363,6 +366,7 @@ export default function PerformancePage() {
           t={t}
         />
       </div>
+      <RecoverySources />
     </Page>
   )
 }

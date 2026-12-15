@@ -624,8 +624,8 @@ export class RecoveryClient {
       await this.request(
         "list",
         4,
-        MRF_ROOT + (active ? "/active" : "/responsibilities"),
-        { limit: String(limit), ...(cursor ? { cursor } : {}) },
+        MRF_ROOT + "/responsibilities",
+        { limit: String(limit), ...(active ? { view: "active" } : {}), ...(cursor ? { cursor } : {}) },
         signal,
       ),
       "list",
@@ -637,6 +637,15 @@ export class RecoveryClient {
         0,
       ) <= limit,
     )
+    if (active) {
+      requireValue(
+        result.nodes.every(
+          (node) =>
+            node.reply?.result !== "list" ||
+            node.reply.snapshot.responsibilities.every((row) => row.status === "active"),
+        ),
+      )
+    }
     return result
   }
 
@@ -662,8 +671,8 @@ export class RecoveryClient {
       await this.request(
         "diagnostics",
         4,
-        [MRF_ROOT, "responsibilities", node, id, "diagnostics"].join("/"),
-        {},
+        [MRF_ROOT, "responsibilities", node, id].join("/"),
+        { view: "diagnostics" },
         signal,
       ),
       "diagnostics",
@@ -680,13 +689,17 @@ export class RecoveryClient {
       request: { responsibilityId: id, requestId },
     } = action
     requireValue(nodeId(node) && uuid(id) && uuid(requestId), "invalid-input")
-    const path = [MRF_ROOT, "responsibilities", node, id, "actions", requestId].join("/")
-    const result = observation(await this.request("receipt", 4, path, {}, signal), "receipt", {
-      node,
-      id,
-      requestId,
-      state: actionState(action),
-    })
+    const path = [MRF_ROOT, "responsibilities", node, id].join("/")
+    const result = observation(
+      await this.request("receipt", 4, path, { view: "receipt", request_id: requestId }, signal),
+      "receipt",
+      {
+        node,
+        id,
+        requestId,
+        state: actionState(action),
+      },
+    )
     const owner = result.nodes[0]
     if (owner.reply?.result !== "receipt") throw nodeFailure(owner)
     return owner.reply.receipt
@@ -716,8 +729,8 @@ export class RecoveryClient {
     const result = await this.request(
       "action",
       4,
-      MRF_ROOT + "/responsibilities/actions" + (enhanced ? "/v2" : ""),
-      {},
+      MRF_ROOT + "/responsibilities/actions",
+      enhanced ? { version: "2" } : {},
       undefined,
       action,
     )

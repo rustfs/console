@@ -467,7 +467,8 @@ test("guarded actions use one v2 POST, read back the original receipt and never 
   } as const
   const paths: string[] = []
   const recovery = client(async (url, init) => {
-    paths.push(init?.method + " " + new URL(String(url)).pathname)
+    const target = new URL(String(url))
+    paths.push(init?.method + " " + target.pathname + target.search)
     if (init?.method === "POST") {
       assert.deepEqual(JSON.parse(String(init.body)), action)
       const denied = observed({ result: "error", code: "revision_changed" }, { pageComplete: false })
@@ -494,10 +495,13 @@ test("guarded actions use one v2 POST, read back the original receipt and never 
   })
   assert.deepEqual((await recovery.actionReceipt(action)).action, result)
   const prefix = "/proxy/rustfs/admin/v4/heal/mrf/cluster/responsibilities/"
-  assert.deepEqual(paths, ["POST " + prefix + "actions/v2", "GET " + prefix + node + "/" + id + "/actions/" + secondId])
+  assert.deepEqual(paths, [
+    "POST " + prefix + "actions?version=2",
+    "GET " + prefix + node + "/" + id + "?view=receipt&request_id=" + secondId,
+  ])
 })
 
-test("a partially malformed peer is isolated, active pages use a separate endpoint and list budgets span nodes", async () => {
+test("a partially malformed peer is isolated, active pages use a separate view and list budgets span nodes", async () => {
   const data = summary()
   data.expectedNodes = 2
   data.nodes.push({
@@ -520,7 +524,11 @@ test("a partially malformed peer is isolated, active pages use a separate endpoi
     }).mrfList(undefined, 1, undefined, true),
     { code: "invalid-response" },
   )
-  assert.ok(path.endsWith("/active?limit=1"))
+  assert.ok(path.endsWith("/responsibilities?limit=1&view=active"))
+  await assert.rejects(
+    client(async () => Response.json(list([row({ status: "needsOperator" })]))).mrfList(undefined, 1, undefined, true),
+    { code: "invalid-response" },
+  )
 })
 
 test("raw recovery failures expire only authenticated sessions and distinguish HTML from an old endpoint", async () => {

@@ -63,3 +63,25 @@ export function expansionResult(outcome: PoolHotReloadOutcome) {
     return "unknown"
   return "complete"
 }
+
+// Export only the checked topology, never a draft or a node's entire environment.
+export function expansionConfig(report: PoolConfigCheckReport | null, active: string[]) {
+  if (!report || !isExpansion(report) || !active.length) return null
+  const target = report.candidateVolumes
+  if (target.length <= active.length || !sameVolumes(active, target.slice(0, active.length))) return null
+  // Keep the assignment literal in both shell and environment files.
+  if (target.some((value) => !value || /[\s"'$`\\@]/u.test(value))) return null
+  return `RUSTFS_VOLUMES="${target.join(" ")}"`
+}
+
+export function showOfflineHint(preflight: PoolPreflightReport) {
+  return (
+    preflight.maintenanceActive &&
+    !preflight.readyForHotReload &&
+    isExpansion(preflight.configCheck) &&
+    preflight.diskProbe?.ok === true &&
+    !preflight.diskProbe.errors.length &&
+    preflight.nodes.every((node) => node.reachable && node.formatsReady !== false) &&
+    preflight.nodes.some((node) => node.configMatches === false)
+  )
+}

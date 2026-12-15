@@ -76,6 +76,15 @@
       },
       "theme": "light",
       "state": "done"
+    },
+    {
+      "file": "after-offline-guide-desktop-en.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "offline guide"
     }
   ]
 }

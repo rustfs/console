@@ -110,13 +110,20 @@ await i18nInstance.init({
 const hookUrl = moduleUrl("hooks/use-pool-operations.ts")
 const overviewUrl = moduleUrl("components/pools/overview.tsx")
 const expansionHookUrl = moduleUrl("hooks/use-pool-expansion.ts", { "@/hooks/use-pool-operations": hookUrl })
+const guideModules = {
+  "@/components/pools/expansion-guide": moduleUrl("components/pools/expansion-guide.tsx", {
+    "@/components/copy-button": moduleUrl("components/copy-button.tsx"),
+  }),
+}
 const wizardUrl = moduleUrl("components/pools/expansion-wizard.tsx", {
+  ...guideModules,
   "@/components/pools/expansion-editor": moduleUrl("components/pools/expansion-editor.tsx"),
-  "@/components/pools/expansion-report": moduleUrl("components/pools/expansion-report.tsx"),
+  "@/components/pools/expansion-report": moduleUrl("components/pools/expansion-report.tsx", guideModules),
   "@/components/pools/expansion-topology": moduleUrl("components/pools/expansion-topology.tsx"),
 })
 const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
   "@/hooks/use-pool-expansion": expansionHookUrl,
+  ...guideModules,
   "@/components/pools/expansion-wizard": wizardUrl,
 })
 const rebalancePageUrl = moduleUrl("app/(dashboard)/rebalance/page.tsx", {
@@ -701,6 +708,23 @@ test("POST 403 responses pass suppress403Redirect and show inline error toast wi
   assert.equal(postCall.suppress403Redirect, true)
   assert.equal(ui.forbiddenRedirects(), 0)
   assert.deepEqual(ui.toasts.error, ["Forbidden by IAM"])
+})
+
+test("offline planning exposes only a checked configuration and never starts maintenance", async (t) => {
+  const ui = await mountTest(t)
+  await ui.clickButton("Offline expansion guide")
+  assert.ok(ui.container.textContent?.includes("The built-in Console stops with RustFS."))
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
+  await checkNewPool(ui)
+  assert.ok(
+    ui.container.textContent?.includes(`RUSTFS_VOLUMES="${readyPreflight().configCheck.candidateVolumes.join(" ")}"`),
+  )
+  assert.equal(ui.buttonsByLabel("Download").length, 1)
+  assert.equal(ui.buttonsByLabel("Copy").length, 1)
+  await ui.changeTextarea("https://node{9...12}:9000/data{1...4}")
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
+  assert.equal(ui.buttonsByLabel("Copy").length, 0)
+  assert.ok(!ui.calls.some((c) => c.path.endsWith("/enter")))
 })
 
 test("editing or refreshing a checked draft invalidates readiness without losing user input", async (t) => {

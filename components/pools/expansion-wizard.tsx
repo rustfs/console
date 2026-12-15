@@ -29,6 +29,7 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
+import { ConfigExport } from "@/components/pools/expansion-guide"
 import { ExpansionEditor } from "@/components/pools/expansion-editor"
 import { ExpansionReport } from "@/components/pools/expansion-report"
 import { ExpansionTopology } from "@/components/pools/expansion-topology"
@@ -262,7 +263,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
   const dialog = useDialog()
   const { allowed, preflight, report, status, busy } = w
   const checked = isExpansion(report)
-  const spec = w.payload?.volumes?.join("\n") ?? w.payload?.volumesSpec ?? report?.candidateVolumes.join("\n")
+  const spec = report?.candidateVolumes.join("\n") || w.payload?.volumes?.join("\n") || w.payload?.volumesSpec
   const action = w.pending ? "retry" : w.phase.step
   return (
     <CardFooter className="mt-auto min-w-0 flex-wrap justify-between gap-2 px-4 py-3 xl:px-6 [&_button]:h-auto [&_button]:max-w-full [&_button]:py-2 [&_button]:whitespace-normal [&_button]:wrap-anywhere max-sm:[&_button]:min-h-11">
@@ -284,7 +285,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
           {busy === "abort" && <Spinner />}
           {t("Abort Maintenance Mode")}
         </Button>
-      ) : action === "configure" && spec ? (
+      ) : action === "configure" && spec && !w.exportConfig ? (
         <Dialog>
           <DialogTrigger render={<Button variant="link" className="px-0 text-link" />}>
             <RiCodeSSlashLine aria-hidden />
@@ -453,6 +454,7 @@ export function ExpansionWizard({ wizard: w, canRebalance }: { wizard: PoolExpan
                   ) : (
                     <h2 className="text-base font-semibold">{t("Preflight")}</h2>
                   )}
+                  {w.exportConfig && <ConfigExport config={w.exportConfig} />}
                   {w.report && <ExpansionReport report={w.report} preflight={w.preflight} />}
                 </>
               )

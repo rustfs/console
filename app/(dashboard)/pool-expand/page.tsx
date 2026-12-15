@@ -16,6 +16,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/dialog"
+import { OfflineGuide } from "@/components/pools/expansion-guide"
 import { ExpansionWizard } from "@/components/pools/expansion-wizard"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -216,6 +217,7 @@ export default function PoolExpandPage() {
       <PageHeader
         actions={
           <>
+            {!status?.active && !pending && !wizard.outcome && <OfflineGuide />}
             {canRebalance && !status?.active && !pending && !wizard.outcome && (
               <Link href="/rebalance" className={buttonVariants({ variant: "outline" })}>
                 {t("Rebalance")}
@@ -229,7 +231,7 @@ export default function PoolExpandPage() {
           </>
         }
       >
-        <h1 className="text-2xl font-bold">{t("Pool Expansion")}</h1>
+        <h1 className="text-2xl font-bold">{t("Online expansion")}</h1>
         <Badge variant="outline">{t("Beta")}</Badge>
         {!loading && (
           <span

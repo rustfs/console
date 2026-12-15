@@ -2,7 +2,8 @@ import { RiAlertLine, RiCheckboxCircleLine, RiCloseCircleLine } from "@remixicon
 import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { isFailedDiskProbe } from "@/lib/expansion-topology"
-import { isExpansion, readyToApply } from "@/lib/pool-expansion"
+import { OfflineGuide } from "@/components/pools/expansion-guide"
+import { showOfflineHint, isExpansion, readyToApply } from "@/lib/pool-expansion"
 import type { PoolConfigCheckReport, PoolPreflightReport, ValidationCheckItem } from "@/lib/pool-operations"
 
 function Checks({ items }: { items: ValidationCheckItem[] }) {
@@ -69,6 +70,12 @@ export function ExpansionReport({
             {errors.size ? Array.from(errors, (err) => <p key={err}>{err}</p>) : (preflight ?? report).summary}
           </AlertDescription>
         </Alert>
+      )}
+      {preflight && !ok && !issues.length && showOfflineHint(preflight) && (
+        <div className="space-y-2 text-sm">
+          <p>{t("If startup settings must be changed offline, resolve errors and exit maintenance first.")}</p>
+          <OfflineGuide />
+        </div>
       )}
       {!!warnings.size && (
         <div className="bg-warning/10 p-3 text-sm text-warning">

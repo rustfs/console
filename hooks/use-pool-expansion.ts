@@ -7,6 +7,7 @@ import { usePoolOperations } from "@/hooks/use-pool-operations"
 import { createExpansionDraft, expansionPayload, type ExpansionDraft } from "@/lib/expansion-draft"
 import { useMessage } from "@/lib/feedback/message"
 import {
+  expansionConfig,
   expansionResult,
   isExpansion,
   readyToApply,
@@ -247,6 +248,7 @@ export function usePoolExpansion() {
     disabled,
     canManage,
     allowed,
+    exportConfig: allowed.enter && status ? expansionConfig(report, status.activeVolumes) : null,
     refresh,
     edit,
     run,

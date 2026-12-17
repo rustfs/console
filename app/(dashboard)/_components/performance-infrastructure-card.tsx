@@ -1,190 +1,142 @@
-"use client"
+import {
+  RiCheckboxCircleFill,
+  RiErrorWarningLine,
+  RiHardDrive2Line,
+  RiQuestionLine,
+  RiServerLine,
+} from "@remixicon/react"
+import type { ResourceHealth, infrastructureHealth } from "@/lib/performance-data"
+import { cn } from "@/lib/utils"
 
-import { Badge } from "@/components/ui/badge"
-import type { RunningStatusTopology, StatusDiagnostic } from "@/lib/performance-data"
+type Translate = (key: string) => string
+type Health = ReturnType<typeof infrastructureHealth>
 
-export type InfrastructureHealthState = "healthy" | "attention" | "unknown"
-
-export function getInfrastructureHealthState({
-  onlineServers,
-  offlineServers,
-  degradedServers,
-  initializingServers,
-  unknownServers,
-  onlineDisks,
-  offlineDisks,
-  unknownDisks,
-  topology,
-  peerHealth,
-  storageReadiness,
-}: {
-  onlineServers?: number
-  offlineServers?: number
-  degradedServers?: number
-  initializingServers?: number
-  unknownServers?: number
-  onlineDisks?: number
-  offlineDisks?: number
-  unknownDisks?: number
-  topology: RunningStatusTopology
-  peerHealth?: StatusDiagnostic
-  storageReadiness?: StatusDiagnostic
-}): InfrastructureHealthState {
-  const resourceNeedsAttention = Boolean((offlineServers ?? 0) + (degradedServers ?? 0) + (offlineDisks ?? 0))
-  const diagnosticNeedsAttention = [peerHealth, storageReadiness].some((diagnostic) => diagnostic?.state === "degraded")
-  if (resourceNeedsAttention || diagnosticNeedsAttention) return "attention"
-
-  const resourceUncertain = Boolean((initializingServers ?? 0) + (unknownServers ?? 0) + (unknownDisks ?? 0))
-  const diagnosticUncertain = [peerHealth, storageReadiness].some(
-    (diagnostic) => diagnostic?.state === "stale" || diagnostic?.state === "unknown",
+export function InfrastructureStatus({ state, stale, t }: { state: Health["state"]; stale: boolean; t: Translate }) {
+  const attention = !stale && state === "attention"
+  const healthy = !stale && state === "healthy"
+  const Icon = attention ? RiErrorWarningLine : healthy ? RiCheckboxCircleFill : RiQuestionLine
+  return (
+    <span
+      role="status"
+      className={cn(
+        "inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium",
+        attention
+          ? "bg-destructive/10 text-destructive"
+          : healthy
+            ? "bg-success/10 text-success"
+            : "bg-muted text-muted-foreground",
+      )}
+    >
+      <Icon className="size-4 shrink-0" aria-hidden />
+      {stale
+        ? t("Stale")
+        : attention
+          ? t("Cluster needs attention")
+          : healthy
+            ? t("Storage ready")
+            : t("Cluster status is incomplete")}
+    </span>
   )
-  const serverCounts = [onlineServers, offlineServers, degradedServers, initializingServers, unknownServers]
-  const diskCounts = [onlineDisks, offlineDisks, unknownDisks]
-  const dataUnavailable =
-    serverCounts.some((value) => value === undefined) ||
-    diskCounts.some((value) => value === undefined) ||
-    serverCounts.reduce<number>((total, value) => total + (value ?? 0), 0) === 0 ||
-    diskCounts.reduce<number>((total, value) => total + (value ?? 0), 0) === 0
-
-  return resourceUncertain || diagnosticUncertain || dataUnavailable || topology.incomplete ? "unknown" : "healthy"
 }
 
-function HealthMetric({ label, value, unavailableLabel }: { label: string; value?: number; unavailableLabel: string }) {
+function HealthMetric({
+  nodes = false,
+  group,
+  t,
+  stale,
+}: {
+  nodes?: boolean
+  group: ResourceHealth
+  t: Translate
+  stale: boolean
+}) {
+  const Icon = nodes ? RiServerLine : RiHardDrive2Line
+  const { online, offline, unknown, expected, reported, unreported, degraded, initializing } = group
+  const hasDenominator =
+    expected !== undefined &&
+    expected > 0 &&
+    (reported === undefined || reported <= expected) &&
+    (online === undefined || online <= expected)
+  // Node reconciliation already counts missing members as unknown.
+  const otherUnknown = nodes && unknown !== undefined ? Math.max(0, unknown - (unreported ?? 0)) : unknown
+  const details = [
+    [t("Offline"), offline, "text-destructive"],
+    [t("Degraded"), degraded, "text-warning"],
+    [t("Initializing"), initializing, "text-muted-foreground"],
+    [t("Unknown"), otherUnknown, "text-muted-foreground"],
+    [t("Unreported"), unreported, "text-muted-foreground"],
+  ] as const
+  const hasFullCounts = online !== undefined && offline !== undefined && unknown !== undefined
+  const showBlocks =
+    !stale &&
+    hasFullCounts &&
+    hasDenominator &&
+    expected <= 32 &&
+    Number.isInteger(expected) &&
+    online + offline + (degraded ?? 0) + (initializing ?? 0) + (otherUnknown ?? 0) + (unreported ?? 0) === expected
   return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 font-heading text-2xl font-medium tabular-nums">{value ?? unavailableLabel}</dd>
+    <div className="flex min-w-0 flex-col justify-center gap-2 px-3 py-1 sm:px-5 2xl:px-7">
+      <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground sm:text-sm">
+        <Icon aria-hidden className="size-4 shrink-0" />
+        {nodes ? t("Nodes online") : t("Disks online")}
+      </dt>
+      <dd className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-heading text-2xl font-semibold tabular-nums sm:text-3xl">
+          {online ?? t("Unknown")}
+          {hasDenominator && (
+            <span className="text-base font-normal text-muted-foreground sm:text-lg"> / {expected}</span>
+          )}
+        </span>
+        {showBlocks && (
+          <span className="hidden grid-flow-col grid-rows-2 gap-0.5 sm:grid xl:gap-1" aria-hidden>
+            {Array.from({ length: expected }, (_, i) => (
+              <span
+                key={i}
+                className={cn(
+                  "size-2 2xl:size-3",
+                  i < online
+                    ? "bg-success"
+                    : i < online + offline
+                      ? "bg-destructive"
+                      : i < online + offline + (degraded ?? 0)
+                        ? "bg-warning"
+                        : "bg-muted-foreground/50",
+                )}
+              />
+            ))}
+          </span>
+        )}
+      </dd>
+      <dd className="flex flex-wrap gap-x-3 gap-y-1 text-xs empty:hidden">
+        {details.map(([label, count, color]) =>
+          count ? (
+            <span className={color} key={label}>
+              {label} · {count}
+            </span>
+          ) : null,
+        )}
+        {!hasFullCounts && online !== undefined && <span className="text-muted-foreground">{t("Partial")}</span>}
+        {!hasDenominator && reported !== undefined && (
+          <span className="text-muted-foreground">
+            {t("Reported")} · {reported}
+            {expected !== undefined && (
+              <>
+                {" "}
+                / {t("Expected")} · {expected}
+              </>
+            )}
+          </span>
+        )}
+      </dd>
     </div>
   )
 }
 
-export function PerformanceInfrastructureCard({
-  onlineServers,
-  offlineServers,
-  degradedServers,
-  initializingServers,
-  unknownServers,
-  onlineDisks,
-  offlineDisks,
-  unknownDisks,
-  topology,
-  peerHealth,
-  storageReadiness,
-  t,
-}: {
-  onlineServers?: number
-  offlineServers?: number
-  degradedServers?: number
-  initializingServers?: number
-  unknownServers?: number
-  onlineDisks?: number
-  offlineDisks?: number
-  unknownDisks?: number
-  topology: RunningStatusTopology
-  peerHealth?: StatusDiagnostic
-  storageReadiness?: StatusDiagnostic
-  t: (key: string) => string
-}) {
-  const hasIncompleteTopology = topology.incomplete
-  const healthState = getInfrastructureHealthState({
-    onlineServers,
-    offlineServers,
-    degradedServers,
-    initializingServers,
-    unknownServers,
-    onlineDisks,
-    offlineDisks,
-    unknownDisks,
-    topology,
-    peerHealth,
-    storageReadiness,
-  })
-  const status =
-    healthState === "attention" ? t("Needs attention") : healthState === "unknown" ? t("Unknown") : t("Healthy")
-  const description =
-    healthState === "attention"
-      ? t("Offline or degraded resources require attention.")
-      : hasIncompleteTopology
-        ? t("The reported health rows do not cover the full cluster topology.")
-        : healthState === "unknown"
-          ? t("Some resource health data is unavailable or still initializing.")
-          : t("All reported servers and disks are online.")
-
+export function PerformanceInfrastructureCard({ health, stale, t }: { health: Health; stale: boolean; t: Translate }) {
   return (
-    <section className="space-y-6" aria-labelledby="cluster-health-title">
-      <div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1.5">
-            <h2 id="cluster-health-title" className="text-base font-semibold">
-              {t("Cluster Health")}
-            </h2>
-            <p className="max-w-xl text-sm text-muted-foreground">{description}</p>
-          </div>
-          <Badge
-            variant={healthState === "attention" ? "destructive" : healthState === "unknown" ? "outline" : "secondary"}
-            aria-live="polite"
-          >
-            {status}
-          </Badge>
-        </div>
-      </div>
-      <div>
-        <div className="grid gap-6 lg:grid-cols-2" aria-labelledby="cluster-health-title">
-          <section aria-labelledby="server-health-title">
-            <h3 id="server-health-title" className="text-sm font-medium text-muted-foreground">
-              {t("Servers")}
-            </h3>
-            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-              <HealthMetric label={t("Online")} value={onlineServers} unavailableLabel={t("Unavailable")} />
-              <HealthMetric label={t("Offline")} value={offlineServers} unavailableLabel={t("Unavailable")} />
-              {degradedServers ? (
-                <HealthMetric label={t("Degraded")} value={degradedServers} unavailableLabel={t("Unavailable")} />
-              ) : null}
-              {initializingServers ? (
-                <HealthMetric
-                  label={t("Initializing")}
-                  value={initializingServers}
-                  unavailableLabel={t("Unavailable")}
-                />
-              ) : null}
-              {unknownServers ? (
-                <HealthMetric label={t("Unknown")} value={unknownServers} unavailableLabel={t("Unavailable")} />
-              ) : null}
-            </dl>
-            {topology.expectedServers !== undefined ? (
-              <p className="mt-3 text-xs text-muted-foreground tabular-nums">
-                {t("Reported")}: {topology.reportedServers ?? t("Unavailable")} · {t("Expected")}:{" "}
-                {topology.expectedServers}
-              </p>
-            ) : null}
-          </section>
-          <section aria-labelledby="disk-health-title">
-            <h3 id="disk-health-title" className="text-sm font-medium text-muted-foreground">
-              {t("Disks")}
-            </h3>
-            <dl className="mt-3 grid grid-cols-3 gap-x-4 gap-y-3">
-              <HealthMetric label={t("Online")} value={onlineDisks} unavailableLabel={t("Unavailable")} />
-              <HealthMetric label={t("Offline")} value={offlineDisks} unavailableLabel={t("Unavailable")} />
-              {unknownDisks ? (
-                <HealthMetric label={t("Unknown")} value={unknownDisks} unavailableLabel={t("Unavailable")} />
-              ) : null}
-              {topology.unreportedDrives ? (
-                <HealthMetric
-                  label={t("Unreported")}
-                  value={topology.unreportedDrives}
-                  unavailableLabel={t("Unavailable")}
-                />
-              ) : null}
-            </dl>
-            {topology.expectedDrives !== undefined ? (
-              <p className="mt-3 text-xs text-muted-foreground tabular-nums">
-                {t("Reported")}: {topology.reportedDrives ?? t("Unavailable")} · {t("Expected")}:{" "}
-                {topology.expectedDrives}
-              </p>
-            ) : null}
-          </section>
-        </div>
-      </div>
-    </section>
+    <dl className="grid min-w-0 grid-cols-2 divide-x py-4 xl:py-0">
+      <HealthMetric nodes group={health.nodes} stale={stale} t={t} />
+      <HealthMetric group={health.disks} stale={stale} t={t} />
+    </dl>
   )
 }

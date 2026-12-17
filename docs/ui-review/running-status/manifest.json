@@ -1,0 +1,100 @@
+{
+  "key": "running-status-61",
+  "date": "2026-12-17",
+  "route": "/status",
+  "locale": "en-US",
+  "evidence": "Chromium rendered Console production exports with controlled Admin API responses. Baseline cf5fcb27 and the updated page use the same eight nodes, scanner activity, inventory and usage freshness diagnostic. The four-node, missing-report and offline-drive examples use separate fixtures. No live cluster was used.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1885,
+        "height": 849
+      },
+      "theme": "light",
+      "state": "desktop"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1885,
+        "height": 849
+      },
+      "theme": "light",
+      "state": "desktop"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "light",
+      "state": "mobile"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "theme": "light",
+      "state": "mobile"
+    },
+    {
+      "file": "after-zh.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "locale": "zh-CN",
+      "state": "zh"
+    },
+    {
+      "file": "after-four.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "four"
+    },
+    {
+      "file": "after-dark.png",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "theme": "dark",
+      "state": "dark"
+    },
+    {
+      "file": "after-missing.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "missing"
+    },
+    {
+      "file": "after-offline-drive.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "light",
+      "state": "offline-drive"
+    },
+    {
+      "file": "after-desktop-diagnostics.png",
+      "viewport": {
+        "width": 1885,
+        "height": 849
+      },
+      "theme": "light",
+      "state": "desktop-diagnostics"
+    }
+  ]
+}

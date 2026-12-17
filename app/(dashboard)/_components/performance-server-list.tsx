@@ -1,34 +1,39 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
-import * as React from "react"
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
-import { Badge } from "@/components/ui/badge"
+import { useMemo, useState } from "react"
+import { RiArrowRightSLine, RiArrowUpDownLine, RiFilter3Line } from "@remixicon/react"
+import type { ColumnDef } from "@tanstack/react-table"
+import { DataTable } from "@/components/data-table/data-table"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Sheet, SheetTrigger } from "@/components/ui/sheet"
+import { useFormatBytes } from "@/contexts/storage-unit-context"
+import { useDataTable } from "@/hooks/use-data-table"
+import { useTranslation } from "react-i18next"
 import {
+  driveHealth,
+  formatStatusDuration,
   resolveServerHealth,
   type ClusterDiagnostics,
   type RunningStatusTopology,
   type ServerHealthState,
+  type ServerInfo,
 } from "@/lib/performance-data"
 import { cn } from "@/lib/utils"
-import type { ServerInfo } from "@/hooks/use-performance-data"
+import { PerformanceDetailContent } from "./performance-detail-sheet"
 
 type Translate = (key: string) => string
-
-function countOnlineDrives(server: ServerInfo) {
-  return (server.drives ?? []).filter((drive) => {
-    const state = drive.state?.toLowerCase()
-    return state === "ok" || state === "online"
-  }).length
+type Drive = NonNullable<ServerInfo["drives"]>[number]
+type ServerRow = {
+  id: string
+  identity: string | ServerInfo
+  server: ServerInfo
+  health: ReturnType<typeof resolveServerHealth>
 }
+type ServerFilter = "all" | ServerHealthState
 
-function countOnlineNetworks(server: ServerInfo) {
-  return Object.values(server.network ?? {}).filter((state) => state.toLowerCase() === "online").length
-}
+const priority: ServerHealthState[] = ["offline", "degraded", "unknown", "initializing", "online"]
 
 function getStateLabel(state: ServerHealthState, t: Translate) {
   switch (state) {
@@ -45,338 +50,368 @@ function getStateLabel(state: ServerHealthState, t: Translate) {
   }
 }
 
-function getStatePriority(state: ServerHealthState) {
-  return { offline: 0, degraded: 1, unknown: 2, initializing: 3, online: 4 }[state]
+function Uptime({ seconds }: { seconds?: number }) {
+  const { t, i18n } = useTranslation()
+  return formatStatusDuration(seconds, i18n.resolvedLanguage) ?? t("Unknown")
 }
 
-function getStateVariant(state: ServerHealthState): "secondary" | "destructive" | "outline" {
-  if (state === "online") return "secondary"
-  if (state === "offline" || state === "degraded") return "destructive"
-  return "outline"
+function State({ state, t }: { state: ServerHealthState; t: Translate }) {
+  const colors = {
+    online: "text-success",
+    degraded: "text-warning",
+    offline: "text-destructive",
+    initializing: "text-link",
+    unknown: "text-muted-foreground",
+  }
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 font-medium", colors[state])}>
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+      {getStateLabel(state, t)}
+    </span>
+  )
 }
 
-function formatUptime(seconds: number | undefined, t: Translate) {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return t("Unknown")
-  const totalMinutes = Math.floor(seconds / 60)
-  const days = Math.floor(totalMinutes / 1440)
-  const hours = Math.floor((totalMinutes % 1440) / 60)
-  const minutes = totalMinutes % 60
-  const parts = [
-    days ? `${days} ${t("Days")}` : "",
-    hours ? `${hours} ${t("Hours")}` : "",
-    !days && minutes ? `${minutes} ${t("Minutes")}` : "",
-  ].filter(Boolean)
-  return parts.slice(0, 2).join(" ") || `0 ${t("Minutes")}`
+function driveCount(server: ServerInfo, t: Translate) {
+  const drives = server.drives
+  if (!drives?.length) return t("Unknown")
+  const states = drives.map((d) => driveHealth(d.state))
+  if (states.every((state) => state === "unknown")) return t("Unknown")
+  const online = states.filter((state) => state === "online").length
+  return (
+    <span className={states.includes("offline") ? "text-destructive" : undefined}>
+      {online} / {drives.length}
+    </span>
+  )
 }
 
-function getDriveUsagePercent(drive: NonNullable<ServerInfo["drives"]>[number]) {
-  if (!Number.isFinite(drive.totalspace) || !drive.totalspace || drive.totalspace <= 0) return undefined
-  if (!Number.isFinite(drive.usedspace) || drive.usedspace === undefined || drive.usedspace < 0) return undefined
-  const used = drive.usedspace
-  return Math.min(100, Math.max(0, (used / drive.totalspace) * 100))
+function networkCount(server: ServerInfo, t: Translate) {
+  const hosts = Object.values(server.network ?? {})
+  if (!hosts.length || hosts.every((state) => state.toLowerCase() === "unknown")) return t("Unknown")
+  return `${hosts.filter((state) => state.toLowerCase() === "online").length} / ${hosts.length}`
 }
 
-function getDriveState(drive: NonNullable<ServerInfo["drives"]>[number]) {
-  const state = drive.state?.toLowerCase()
-  if (state === "ok" || state === "online") return "online" as const
-  if (state === "offline" || state === "faulty" || state === "error") return "offline" as const
-  return "unknown" as const
+function DriveUsage({ drive, t }: { drive: Drive; t: Translate }) {
+  const format = useFormatBytes()
+  const path = drive.drive_path || drive.path || drive.endpoint || t("Unknown")
+  const { totalspace, usedspace, availspace, capacityObservationSource: source } = drive
+  const state = drive.state?.trim().toLowerCase()
+  // Mirror Disk::has_capacity_observation. Synthesized topology slots contain zeroes.
+  const observed =
+    totalspace !== undefined &&
+    totalspace > 0 &&
+    (source === "snapshot" ||
+      source === "live_probe" ||
+      (source === undefined && (state === "ok" || state === "online")))
+  const percent = observed && usedspace !== undefined ? Math.min(100, (usedspace / totalspace) * 100) : undefined
+
+  return (
+    <li className="space-y-3 py-4">
+      <div className="flex items-start justify-between gap-3">
+        <h4 className="min-w-0 font-medium">
+          {path}
+          {state && !["ok", "online", "offline", "unknown"].includes(state) ? (
+            <code className="ms-2 text-xs text-muted-foreground">{state}</code>
+          ) : null}
+        </h4>
+        <State state={driveHealth(drive.state)} t={t} />
+      </div>
+      {!observed ? (
+        <p className="text-xs text-muted-foreground">
+          {t("Storage Usage Statistics")} · {t("Unknown")}
+        </p>
+      ) : (
+        <>
+          {source === "snapshot" ? <p className="text-xs text-warning">{t("Stale")}</p> : null}
+          {percent !== undefined ? (
+            <Progress aria-label={`${path} · ${t("Storage Usage Statistics")}`} value={percent} />
+          ) : null}
+          <dl className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+            {[
+              [t("Used"), format(usedspace, t("Unknown"))],
+              [t("Available"), format(availspace, t("Unknown"))],
+              [t("Total"), format(totalspace, t("Unknown"))],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="mt-1 font-medium">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </li>
+  )
 }
 
-type PerformanceServerSort = "attention" | "endpoint-asc" | "endpoint-desc" | "uptime-desc" | "uptime-asc"
-type PerformanceServerFilter = "all" | ServerHealthState
-
-function compareEndpoint(left: ServerInfo, right: ServerInfo, direction: "asc" | "desc") {
-  const normalizedLeft = left.endpoint?.trim()
-  const normalizedRight = right.endpoint?.trim()
-
-  if (!normalizedLeft && !normalizedRight) return 0
-  if (!normalizedLeft) return 1
-  if (!normalizedRight) return -1
-
-  const result = normalizedLeft.localeCompare(normalizedRight, undefined, {
-    numeric: true,
-    sensitivity: "base",
-  })
-
-  return direction === "asc" ? result : -result
+function ServerDetails({ row: { server, health }, t }: { row: ServerRow; t: Translate }) {
+  return (
+    <>
+      <State state={health.state} t={t} />
+      {health.reason ? <p className="mt-2 text-muted-foreground">{health.reason}</p> : null}
+      <dl className="mt-3 divide-y text-sm">
+        {(
+          [
+            [t("Uptime"), <Uptime key="uptime" seconds={server.uptime} />],
+            [t("Version"), server.version || t("Unknown")],
+            [t("Network"), networkCount(server, t)],
+          ] as const
+        ).map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-4 py-3">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="text-end font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <h3 className="mt-5 font-semibold">
+        {t("Disks")} · {driveCount(server, t)}
+      </h3>
+      {server.drives?.length ? (
+        <ul className="divide-y">
+          {server.drives.map((drive, index) => (
+            <DriveUsage key={`${drive.uuid || drive.endpoint || drive.path || "drive"}-${index}`} drive={drive} t={t} />
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-2 text-muted-foreground">{t("No drive information was reported for this server.")}</p>
+      )}
+    </>
+  )
 }
 
-function compareUptime(left: ServerInfo, right: ServerInfo, direction: "asc" | "desc") {
-  const hasLeft = Number.isFinite(left.uptime) && (left.uptime ?? -1) >= 0
-  const hasRight = Number.isFinite(right.uptime) && (right.uptime ?? -1) >= 0
-
-  if (!hasLeft && !hasRight) return 0
-  if (!hasLeft) return 1
-  if (!hasRight) return -1
-
-  return direction === "asc" ? left.uptime! - right.uptime! : right.uptime! - left.uptime!
+function serverColumns(t: Translate): ColumnDef<ServerRow>[] {
+  return [
+    {
+      id: "endpoint",
+      header: t("Endpoint"),
+      accessorFn: ({ server }) => server.endpoint?.trim() || undefined,
+      sortingFn: "alphanumeric",
+      sortDescFirst: false,
+      sortUndefined: "last",
+      enableMultiSort: false,
+      cell: ({
+        row: {
+          original: { identity, server, health },
+        },
+      }) => (
+        <SheetTrigger
+          type="button"
+          payload={identity}
+          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 pe-6 text-start before:absolute before:inset-0 hover:text-link focus-visible:outline-2 focus-visible:outline-ring @lg:block @lg:pe-0"
+        >
+          <span className="font-medium">{server.endpoint || t("Unknown")}</span>
+          <span className="sr-only">{t("View Details")}</span>
+          <span className="text-end @lg:hidden">
+            <State state={health.state} t={t} />
+          </span>
+          <span className="text-xs text-muted-foreground @lg:hidden">
+            {t("Disks")} {driveCount(server, t)}
+          </span>
+          <span className="text-end text-xs text-muted-foreground @lg:hidden">
+            <span className="sr-only">{t("Uptime")}</span>
+            <Uptime seconds={server.uptime} />
+          </span>
+          <RiArrowRightSLine
+            aria-hidden
+            className="absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground rtl:rotate-180"
+          />
+        </SheetTrigger>
+      ),
+    },
+    {
+      id: "status",
+      header: t("Status"),
+      meta: { width: "18%" },
+      cell: ({ row }) => <State state={row.original.health.state} t={t} />,
+    },
+    {
+      id: "disks",
+      header: t("Disks"),
+      meta: { width: "13%" },
+      cell: ({ row }) => driveCount(row.original.server, t),
+    },
+    {
+      id: "network",
+      header: t("Network"),
+      meta: { width: "16%" },
+      cell: ({ row }) => networkCount(row.original.server, t),
+    },
+    {
+      id: "uptime",
+      header: t("Uptime"),
+      accessorFn: ({ server }) => server.uptime,
+      sortingFn: "basic",
+      sortDescFirst: true,
+      sortUndefined: "last",
+      enableMultiSort: false,
+      meta: { width: "23%" },
+      cell: ({ row }) => <Uptime seconds={row.original.server.uptime} />,
+    },
+  ]
 }
-
-const filterOrder: ServerHealthState[] = ["offline", "degraded", "initializing", "unknown", "online"]
 
 export function PerformanceServerList({
   servers,
   diagnostics,
   topology,
+  stale = false,
   t,
 }: {
   servers?: ServerInfo[]
   diagnostics?: ClusterDiagnostics
   topology: RunningStatusTopology
+  stale?: boolean
   t: Translate
 }) {
-  const formatBytes = useFormatBytes()
-  const [sortBy, setSortBy] = React.useState<PerformanceServerSort>("attention")
-  const [filterBy, setFilterBy] = React.useState<PerformanceServerFilter>("all")
-  const reportedServers = React.useMemo(() => servers ?? [], [servers])
-
-  const stateCounts = React.useMemo(() => {
-    const counts: Record<ServerHealthState, number> = {
-      online: 0,
-      offline: 0,
-      degraded: 0,
-      initializing: 0,
-      unknown: 0,
+  const [filterBy, setFilterBy] = useState<ServerFilter>("all")
+  const rows = useMemo(() => {
+    const occurrences = new Map<string | undefined, number>()
+    const endpoints = new Set<string>()
+    const duplicates = new Set<string>()
+    for (const { endpoint } of servers ?? []) {
+      if (!endpoint) continue
+      if (endpoints.has(endpoint)) duplicates.add(endpoint)
+      endpoints.add(endpoint)
     }
-    for (const server of reportedServers) counts[resolveServerHealth(server, diagnostics).state] += 1
-    return counts
-  }, [diagnostics, reportedServers])
-
-  const visibleServers = React.useMemo(() => {
-    const rows = reportedServers
-      .map((server, originalIndex) => ({ server, originalIndex, health: resolveServerHealth(server, diagnostics) }))
-      .filter(({ health }) => filterBy === "all" || health.state === filterBy)
-
-    return rows.sort((left, right) => {
-      switch (sortBy) {
-        case "endpoint-asc":
-          return compareEndpoint(left.server, right.server, "asc") || left.originalIndex - right.originalIndex
-        case "endpoint-desc":
-          return compareEndpoint(left.server, right.server, "desc") || left.originalIndex - right.originalIndex
-        case "uptime-desc":
-          return compareUptime(left.server, right.server, "desc") || left.originalIndex - right.originalIndex
-        case "uptime-asc":
-          return compareUptime(left.server, right.server, "asc") || left.originalIndex - right.originalIndex
-        case "attention":
-        default:
-          return (
-            getStatePriority(left.health.state) - getStatePriority(right.health.state) ||
-            compareEndpoint(left.server, right.server, "asc") ||
-            left.originalIndex - right.originalIndex
-          )
+    return (servers ?? []).map((server) => {
+      const occurrence = occurrences.get(server.endpoint) ?? 0
+      occurrences.set(server.endpoint, occurrence + 1)
+      return {
+        id: JSON.stringify([server.endpoint, occurrence]),
+        // Row positions are not identities across refreshes.
+        identity: server.endpoint && !duplicates.has(server.endpoint) ? server.endpoint : server,
+        server,
+        health: resolveServerHealth(server, diagnostics),
       }
     })
-  }, [diagnostics, filterBy, reportedServers, sortBy])
+  }, [diagnostics, servers])
 
-  const filters: PerformanceServerFilter[] = [
-    "all",
-    ...filterOrder.filter((state) => stateCounts[state] > 0 || filterBy === state),
-  ]
-  const sortLabels: Record<PerformanceServerSort, string> = {
+  const visibleServers = useMemo(
+    () =>
+      rows
+        .filter(({ health }) => filterBy === "all" || health.state === filterBy)
+        .sort(
+          (left, right) =>
+            priority.indexOf(left.health.state) - priority.indexOf(right.health.state) ||
+            Number(!left.server.endpoint) - Number(!right.server.endpoint) ||
+            (left.server.endpoint ?? "").localeCompare(right.server.endpoint ?? "", undefined, {
+              numeric: true,
+              sensitivity: "base",
+            }),
+        ),
+    [filterBy, rows],
+  )
+
+  const columns = useMemo(() => serverColumns(t), [t])
+  const { table } = useDataTable({ data: visibleServers, columns, getRowId: (row) => row.id, disablePagination: true })
+  const sort = table.getState().sorting[0]
+  const sortBy = sort ? `${sort.id}-${sort.desc ? "desc" : "asc"}` : "attention"
+  const sortLabels: Record<string, string> = {
     attention: t("Needs attention first"),
     "endpoint-asc": t("Endpoint, ascending"),
     "endpoint-desc": t("Endpoint, descending"),
     "uptime-desc": t("Uptime, longest first"),
     "uptime-asc": t("Uptime, shortest first"),
   }
+  const filters: ServerFilter[] = [
+    "all",
+    ...priority.filter((state) => state === filterBy || rows.some((row) => row.health.state === state)),
+  ]
+  const filterLabel = (filter: ServerFilter) =>
+    filter === "all"
+      ? `${t("All")} (${rows.length})`
+      : `${getStateLabel(filter, t)} (${rows.filter((row) => row.health.state === filter).length})`
 
   return (
-    <Card className="shadow-none">
-      <CardHeader className="gap-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1.5">
-            <h2 id="server-list-title" className="text-base font-semibold">
-              {t("Server List")}
-            </h2>
-            <CardDescription>
-              {t("Inspect individual server health, disk utilization, and network status.")}
-            </CardDescription>
-          </div>
-          {servers !== undefined ? (
-            <span className="text-sm text-muted-foreground" role="status" aria-live="polite">
-              {topology.expectedServers !== undefined ? (
-                <>
-                  {t("Total")}: {visibleServers.length}/{topology.expectedServers} · {t("Reported")}:{" "}
-                  {topology.reportedServers ?? t("Unavailable")}
-                </>
-              ) : topology.incomplete ? (
-                <>
-                  {t("Reported")}: {topology.reportedServers ?? reportedServers.length}
-                </>
-              ) : (
-                <>
-                  {t("Total")}: {visibleServers.length}/{reportedServers.length}
-                </>
-              )}
-            </span>
-          ) : null}
+    <section className="@container min-w-0 border bg-card" aria-labelledby="server-list-title">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 @lg:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="server-list-title" className="text-base font-semibold">
+            {t("Nodes")}
+          </h2>
+          {stale ? <span className="text-xs text-warning">{t("Stale")}</span> : null}
+          <span className={topology.incomplete ? "text-xs text-warning" : "sr-only"} role="status">
+            {t("Reported")}: {topology.reportedServers ?? servers?.length ?? t("Unknown")} /{" "}
+            {topology.expectedServers ?? t("Unknown")}
+          </span>
         </div>
-
-        {servers !== undefined && reportedServers.length ? (
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="group" aria-label={t("Filter servers")}>
-              {filters.map((filter) => {
-                const selected = filterBy === filter
-                const label = filter === "all" ? t("All") : getStateLabel(filter, t)
-                const count = filter === "all" ? reportedServers.length : stateCounts[filter]
-                return (
-                  <Button
-                    key={filter}
-                    type="button"
-                    variant={selected ? "secondary" : "outline"}
-                    className={cn(
-                      "min-h-11 whitespace-normal shadow-none sm:min-h-0",
-                      filter === "offline" || filter === "degraded" ? "data-[selected=true]:text-destructive" : "",
-                    )}
-                    data-selected={selected}
-                    aria-pressed={selected}
-                    aria-controls="performance-server-list"
-                    onClick={() => setFilterBy(filter)}
-                  >
-                    {label} ({count})
-                  </Button>
-                )
-              })}
-            </div>
-
-            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
-              <label htmlFor="performance-server-sort" className="text-sm text-muted-foreground">
-                {t("Sort by")}
-              </label>
-              <Select value={sortBy} onValueChange={(value) => setSortBy(value as PerformanceServerSort)}>
-                <SelectTrigger
-                  id="performance-server-sort"
-                  className="min-h-11 w-full shadow-none sm:min-h-0 sm:w-[230px]"
-                >
-                  <SelectValue>{sortLabels[sortBy]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {Object.entries(sortLabels).map(([value, label]) => (
-                      <SelectItem key={value} value={value} className="min-h-11">
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
+        {rows.length ? (
+          <div className="flex min-w-0 flex-wrap gap-2">
+            <Select<ServerFilter> value={filterBy} onValueChange={(value) => setFilterBy(value ?? "all")}>
+              <SelectTrigger aria-label={t("Filter servers")} className="min-h-11 max-w-full shadow-none sm:min-h-0">
+                <RiFilter3Line aria-hidden />
+                <SelectValue>{filterLabel(filterBy)}</SelectValue>
+              </SelectTrigger>
+              <SelectContent className="w-max max-w-[var(--available-width)]">
+                {filters.map((filter) => (
+                  <SelectItem key={filter} value={filter} className="min-h-11 sm:min-h-0">
+                    {filterLabel(filter)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={sortBy}
+              onValueChange={(value) => {
+                if (!value) return
+                const [id, direction] = value.split("-")
+                table.setSorting(value === "attention" ? [] : [{ id, desc: direction === "desc" }])
+              }}
+            >
+              <SelectTrigger aria-label={t("Sort by")} className="min-h-11 max-w-full shadow-none sm:min-h-0">
+                <RiArrowUpDownLine aria-hidden />
+                <SelectValue>{sortLabels[sortBy]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent className="w-max max-w-[var(--available-width)]">
+                {Object.entries(sortLabels).map(([value, label]) => (
+                  <SelectItem key={value} value={value} className="min-h-11 sm:min-h-0">
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         ) : null}
-      </CardHeader>
-
-      <CardContent>
-        {servers === undefined || reportedServers.length === 0 ? (
-          <div id="performance-server-list" className="border border-dashed p-8 text-center">
-            <p className="text-sm font-medium">{t("No server information was reported.")}</p>
-          </div>
-        ) : visibleServers.length ? (
-          <Accordion id="performance-server-list" className="space-y-2" aria-labelledby="server-list-title">
-            {visibleServers.map(({ server, originalIndex, health }) => {
-              const state = health.state
-              return (
-                <AccordionItem
-                  key={server.endpoint ?? `server-${originalIndex}`}
-                  value={server.endpoint ?? `server-${originalIndex}`}
-                >
-                  <AccordionTrigger className="min-h-11 py-3">
-                    <div className="grid min-w-0 flex-1 gap-2 pe-3 text-start lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-                      <div className="flex min-w-0 items-start gap-2">
-                        <Badge variant={getStateVariant(state)}>{getStateLabel(state, t)}</Badge>
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <span className="break-words font-semibold [overflow-wrap:anywhere]">
-                            {server.endpoint ?? t("Unknown")}
-                          </span>
-                          {health.reason ? (
-                            <span className="break-words text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">
-                              {health.reason}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:flex sm:flex-wrap">
-                        <span>
-                          {t("Disks")}: {countOnlineDrives(server)} / {server.drives?.length ?? 0}
-                        </span>
-                        <span>
-                          {t("Network")}: {countOnlineNetworks(server)} / {Object.keys(server.network ?? {}).length}
-                        </span>
-                        <span className="col-span-2">
-                          {t("Uptime")}: {formatUptime(server.uptime, t)}
-                        </span>
-                      </div>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent>
-                    <p className="pb-3 text-xs text-muted-foreground">
-                      {t("Version")}: <span className="break-all">{server.version ?? t("Unknown")}</span>
-                    </p>
-                    {server.drives?.length ? (
-                      <div className="grid gap-3 md:grid-cols-2">
-                        {server.drives.map((drive, driveIndex) => {
-                          const path = drive.drive_path ?? drive.path ?? t("Unknown")
-                          const driveState = getDriveState(drive)
-                          const usedPercent = getDriveUsagePercent(drive)
-                          return (
-                            <Card
-                              key={`${drive.uuid ?? drive.drive_path ?? drive.path ?? "drive"}-${driveIndex}`}
-                              className="min-w-0 shadow-none"
-                            >
-                              <CardHeader className="gap-2 pb-2">
-                                <div className="flex min-w-0 items-start justify-between gap-3">
-                                  <h4 className="min-w-0 break-all text-sm font-medium">{path}</h4>
-                                  <Badge variant={getStateVariant(driveState)}>{getStateLabel(driveState, t)}</Badge>
-                                </div>
-                                <CardDescription className="text-xs tabular-nums">
-                                  {formatBytes(drive.usedspace, t("Unknown"))} /{" "}
-                                  {formatBytes(drive.totalspace, t("Unknown"))}
-                                </CardDescription>
-                              </CardHeader>
-                              <CardContent className="space-y-3">
-                                <Progress
-                                  value={usedPercent ?? null}
-                                  aria-label={`${path} ${t("Storage Usage Statistics")}: ${usedPercent === undefined ? t("Unknown") : `${usedPercent.toFixed(0)}%`}`}
-                                  className="h-2"
-                                />
-                                <dl className="grid grid-cols-2 gap-3 text-xs">
-                                  <div>
-                                    <dt className="text-muted-foreground">{t("Used")}</dt>
-                                    <dd className="mt-1 font-medium text-foreground tabular-nums">
-                                      {formatBytes(drive.usedspace, t("Unknown"))}
-                                    </dd>
-                                  </div>
-                                  <div>
-                                    <dt className="text-muted-foreground">{t("Available")}</dt>
-                                    <dd className="mt-1 font-medium text-foreground tabular-nums">
-                                      {formatBytes(drive.availspace, t("Unknown"))}
-                                    </dd>
-                                  </div>
-                                </dl>
-                              </CardContent>
-                            </Card>
-                          )
-                        })}
-                      </div>
-                    ) : (
-                      <p className="border border-dashed p-4 text-sm text-muted-foreground">
-                        {t("No drive information was reported for this server.")}
-                      </p>
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-              )
-            })}
-          </Accordion>
-        ) : (
-          <div id="performance-server-list" className="border border-dashed p-8 text-center">
-            <p className="text-sm font-medium">{t("No servers match the current filter")}</p>
-            <Button type="button" variant="link" className="mt-2 min-h-11" onClick={() => setFilterBy("all")}>
-              {t("Show all servers")}
-            </Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+      </div>
+      <Sheet>
+        {({ payload }) => {
+          const selected = rows.find((row) => row.identity === payload)
+          return (
+            <>
+              {visibleServers.length ? (
+                <DataTable
+                  table={table}
+                  caption={t("Server List")}
+                  className="[&_.workspace-table]:border-0"
+                  tableClass={cn(
+                    "table-fixed [overflow-wrap:anywhere] [&_tbody_tr]:relative [&_td]:h-12! [&_td]:px-2! [&_td]:whitespace-normal [&_td:first-child]:ps-4! @lg:[&_td:first-child]:ps-5!",
+                    "[&_th]:h-9! [&_th]:bg-muted! [&_th]:px-2! [&_th]:py-0 [&_th]:font-sans! [&_th]:text-xs! [&_th]:tracking-normal! [&_th]:whitespace-normal [&_th]:normal-case! [&_th:first-child]:ps-5!",
+                    "@max-lg:[&_thead]:hidden @max-lg:[&_td:not(:first-child)]:hidden @lg:[&_td:last-child]:pe-8!",
+                  )}
+                />
+              ) : (
+                <div className="px-4 py-8 text-center text-sm" role="status">
+                  {rows.length ? (
+                    <>
+                      <p>{t("No servers match the current filter")}</p>
+                      <Button type="button" variant="link" className="mt-2 min-h-11" onClick={() => setFilterBy("all")}>
+                        {t("Show all servers")}
+                      </Button>
+                    </>
+                  ) : (
+                    <p>{t("No server information was reported.")}</p>
+                  )}
+                </div>
+              )}
+              <PerformanceDetailContent
+                title={selected?.server.endpoint || t("Unknown")}
+                description={stale ? t("Previously loaded values may be stale.") : undefined}
+              >
+                {selected ? <ServerDetails row={selected} t={t} /> : <p>{t("No server information was reported.")}</p>}
+              </PerformanceDetailContent>
+            </>
+          )
+        }}
+      </Sheet>
+    </section>
   )
 }

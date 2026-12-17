@@ -34,9 +34,13 @@ test("status toolbars keep mobile touch targets without stretching desktop contr
   const servers = fs.readFileSync("app/(dashboard)/_components/performance-server-list.tsx", "utf8")
 
   assert.match(page, /className="min-h-11 sm:min-h-0"/)
-  assert.match(servers, /min-h-11 whitespace-normal shadow-none sm:min-h-0/)
-  assert.match(servers, /min-h-11 w-full shadow-none sm:min-h-0 sm:w-\[230px\]/)
-  assert.doesNotMatch(servers, /h-auto min-h-11 whitespace-normal py-2/)
+  const triggers = servers.match(/<SelectTrigger\b[^>]*>/g) ?? []
+  assert.equal(triggers.length, 2)
+  for (const trigger of triggers) {
+    assert.match(trigger, /aria-label=/)
+    assert.match(trigger, /min-h-11[^"]*sm:min-h-0/)
+    assert.match(trigger, /max-w-full/)
+  }
 })
 
 test("top navigation keeps the account avatar inside its trigger with visible inset", () => {

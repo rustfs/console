@@ -4,7 +4,9 @@ import assert from "node:assert/strict"
 import {
   buildRunningStatusView,
   capacityUsedPercent,
+  driveHealth,
   formatRelativeTime,
+  formatStatusDuration,
   hasUsageSnapshot,
   localScannerView,
   scannerAttemptLabels,
@@ -871,4 +873,77 @@ test("legacy inventory preserves exact counts and withholds fractional or unsafe
   assert.equal(info("3"), 3)
   assert.equal(info(1.25), undefined)
   assert.equal(info(Number.MAX_SAFE_INTEGER + 1), undefined)
+})
+
+test("drive diagnostics preserve endpoint and distinguish cached capacity from live and legacy samples", () => {
+  const info = normalizeSystemInfo({
+    servers: [
+      {
+        drives: [
+          { endpoint: "http://node/data1", capacityObservationSource: "snapshot", totalspace: 512 },
+          { capacity_observation_source: "live_probe" },
+          { path: "/data3" },
+        ],
+      },
+    ],
+  })
+  const [cached, live, legacy] = info.servers[0].drives
+  assert.equal(cached.endpoint, "http://node/data1")
+  assert.equal(cached.capacityObservationSource, "snapshot")
+  assert.equal(live.capacityObservationSource, "live_probe")
+  assert.equal(legacy.capacityObservationSource, undefined)
+})
+
+test("a missing peer's zeroed clock is not a fresh restart", () => {
+  const [absent, justBooted] = normalizeSystemInfo({
+    servers: [
+      { state: "unknown", uptime: 0, version: "", network: {} },
+      { state: "online", uptime: 0 },
+    ],
+  }).servers
+  assert.equal(absent.uptime, undefined)
+  assert.equal(justBooted.uptime, 0)
+})
+
+test("the v3 drive denominator pairs each pool width with its set count", () => {
+  const topology = (backend) => buildRunningStatusView(normalizeSystemInfo({ backend })).topology
+  assert.equal(topology({ totalDrivesPerSet: [8, 8], totalSets: [2, 1] }).expectedDrives, 24)
+  assert.equal(topology({ totalDrivesPerSet: [8], totalSets: [2], onlineDisks: 16 }).incomplete, false)
+  assert.equal(topology({ totalDrivesPerSet: [8], totalSets: [2, 1] }).expectedDrives, undefined)
+  assert.equal(topology({ totalDrivesPerSet: [8, null], totalSets: [2, 1] }).expectedDrives, undefined)
+  assert.equal(topology({ totalDrivesPerSet: [8] }).expectedDrives, 8)
+})
+
+test("unreachable server placeholders do not advertise the observer's version or uptime", () => {
+  for (const state of ["offline", "degraded"]) {
+    const props = { state, uptime: 123, version: "observer" }
+    const [missing, observed] = normalizeSystemInfo({
+      servers: [props, { ...props, network: { host: "online" } }],
+    }).servers
+    assert.equal(missing.version, undefined)
+    assert.equal(missing.uptime, undefined)
+    assert.equal(observed.uptime, 123)
+  }
+})
+
+test("drive health accounts for root mounts only when another live data disk exists", () => {
+  const root = { rootDisk: true, state: "ok" }
+  const states = (drives) =>
+    normalizeSystemInfo({ servers: [{ drives }] }).servers[0].drives.map((d) => driveHealth(d.state))
+  assert.deepEqual(states([root, { rootDisk: false, state: "disk not found" }, { state: "unknown" }]), [
+    "online",
+    "offline",
+    "unknown",
+  ])
+  assert.deepEqual(states([root, { rootDisk: false, state: "unformatted" }]), ["offline", "online"])
+  assert.deepEqual(states([root, { path: "/data" }, { state: "online" }]), ["online", "unknown", "online"])
+  assert.deepEqual(states([root, {}, null]), ["online"])
+})
+
+test("running status uses compact local units without rounding short uptimes to zero minutes", () => {
+  assert.equal(formatStatusDuration(0, "en-US"), "0 sec")
+  assert.equal(formatStatusDuration(25, "en-US"), "25 sec")
+  assert.equal(formatStatusDuration(5100, "en-US"), "1 hr 25 min")
+  assert.equal(formatStatusDuration(-1, "en-US"), undefined)
+  assert.equal(formatStatusDuration(undefined, "en-US"), undefined)
 })

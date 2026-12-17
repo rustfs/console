@@ -70,7 +70,7 @@ export function usePerformanceData() {
   const diagnosticsAbortControllerRef = React.useRef<AbortController | null>(null)
 
   const refreshDiagnostics = useCallback(
-    (path: string, requestVersion: number) => {
+    async (path: string, requestVersion: number) => {
       diagnosticsAbortControllerRef.current?.abort()
       const controller = new AbortController()
       let timedOut = false
@@ -79,30 +79,27 @@ export function usePerformanceData() {
         controller.abort()
       }, 5_000)
       diagnosticsAbortControllerRef.current = controller
-      setDiagnosticsError(null)
 
-      void (async () => {
-        try {
-          const diagnostics = normalizeClusterDiagnostics(await getClusterSnapshot(path, controller.signal))
-          if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
-          if (diagnostics) {
-            setDiagnosticsInfo(diagnostics)
-            setDiagnosticsError(null)
-          } else {
-            setDiagnosticsError("Cluster diagnostics are unavailable.")
-          }
-        } catch (diagnosticsRequestError) {
-          if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
-          setDiagnosticsError(
-            timedOut ? "Cluster diagnostics timed out." : getErrorMessage(diagnosticsRequestError, "Get Data Failed"),
-          )
-        } finally {
-          window.clearTimeout(timeout)
-          if (diagnosticsAbortControllerRef.current === controller) {
-            diagnosticsAbortControllerRef.current = null
-          }
+      try {
+        const diagnostics = normalizeClusterDiagnostics(await getClusterSnapshot(path, controller.signal))
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
+        if (diagnostics) {
+          setDiagnosticsInfo(diagnostics)
+          setDiagnosticsError(null)
+        } else {
+          setDiagnosticsError("Cluster diagnostics are unavailable.")
         }
-      })()
+      } catch (diagnosticsRequestError) {
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
+        setDiagnosticsError(
+          timedOut ? "Cluster diagnostics timed out." : getErrorMessage(diagnosticsRequestError, "Get Data Failed"),
+        )
+      } finally {
+        window.clearTimeout(timeout)
+        if (diagnosticsAbortControllerRef.current === controller) {
+          diagnosticsAbortControllerRef.current = null
+        }
+      }
     },
     [getClusterSnapshot],
   )
@@ -193,7 +190,9 @@ export function usePerformanceData() {
       )
       if (systemRefreshed) setLastUpdatedAt(new Date())
       if (systemRefreshed && diagnosticsPath) {
-        refreshDiagnostics(diagnosticsPath, requestVersion)
+        // Render the primary observations now, but keep refresh single-flight until diagnostics settle.
+        setHasLoaded(true)
+        await refreshDiagnostics(diagnosticsPath, requestVersion)
       } else if (systemRefreshed) {
         diagnosticsAbortControllerRef.current?.abort()
         diagnosticsAbortControllerRef.current = null

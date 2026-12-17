@@ -50,6 +50,9 @@ export interface ServerInfo {
   uptime?: number
   drives?: Array<{
     uuid?: string
+    endpoint?: string
+    rootDisk?: boolean
+    capacityObservationSource?: string
     drive_path?: string
     path?: string
     usedspace?: number
@@ -80,6 +83,7 @@ export interface SystemInfo {
     offlineDisks?: number
     unknownDisks?: number
     totalDrivesPerSet?: number[]
+    totalSets?: number[]
   }
   adminDiscovery?: {
     clusterSnapshot: string
@@ -215,6 +219,9 @@ function normalizeDrive(value: unknown): NonNullable<ServerInfo["drives"]>[numbe
 
   return {
     uuid: asString(source.uuid ?? source.UUID),
+    endpoint: asSafeText(source.endpoint ?? source.Endpoint),
+    rootDisk: asBoolean(source.rootDisk ?? source.root_disk),
+    capacityObservationSource: asString(source.capacityObservationSource ?? source.capacity_observation_source),
     drive_path: asString(source.drive_path ?? source.drivePath ?? source.DrivePath),
     path: asString(source.path ?? source.Path),
     usedspace: asNonNegativeNumber(source.usedspace ?? source.usedSpace ?? source.UsedSpace),
@@ -235,11 +242,18 @@ function normalizeServer(value: unknown): ServerInfo | undefined {
     }),
   )
 
+  const state = normalizeServerHealthState(source.state ?? source.State)
+  const version = asString(source.version ?? source.Version)
+  const uptime = asNonNegativeNumber(source.uptime ?? source.Uptime)
+  // Offline/degraded placeholders may contain the reporting peer's version and clock.
+  const placeholder =
+    !Object.keys(network).length &&
+    (state === "offline" || state === "degraded" || (state === "unknown" && !version && uptime === 0))
   return {
     endpoint: asString(source.endpoint ?? source.Endpoint),
-    state: normalizeServerHealthState(source.state ?? source.State),
-    version: asString(source.version ?? source.Version),
-    uptime: asNonNegativeNumber(source.uptime ?? source.Uptime),
+    state,
+    version: placeholder ? undefined : version,
+    uptime: placeholder ? undefined : uptime,
     drives: asArray<unknown>(source.drives ?? source.Drives).flatMap((drive) => {
       const normalized = normalizeDrive(drive)
       return normalized ? [normalized] : []
@@ -296,12 +310,21 @@ export function normalizeSystemInfo(value: unknown): SystemInfo {
         return normalized ? [normalized] : []
       })
     : undefined
-  const totalDrivesPerSet = asArray<unknown>(backend.totalDrivesPerSet ?? backend.TotalDrivesPerSet).flatMap(
-    (value) => {
-      const count = asNonNegativeNumber(value)
-      return count === undefined ? [] : [count]
-    },
+  // RustFS counts healthy root mounts as offline only when a non-root drive is online.
+  const drives = servers?.flatMap((server) => server.drives ?? []) ?? []
+  if (drives.some((drive) => drive.rootDisk === false && driveHealth(drive.state) === "online")) {
+    for (const drive of drives) {
+      if (drive.rootDisk && driveHealth(drive.state) === "online") drive.state = "root-mount"
+    }
+  }
+  const totalDrivesPerSet = asArray<unknown>(backend.totalDrivesPerSet ?? backend.TotalDrivesPerSet).map((value) =>
+    asCount(asNumber(value)),
   )
+  const rawSets = backend.totalSets ?? backend.TotalSets
+  const totalSets = asArray<unknown>(rawSets).map((value) => asCount(asNumber(value)))
+  const validCount = (n: number | undefined): n is number => n !== undefined && n > 0
+  const validWidths = totalDrivesPerSet.length > 0 && totalDrivesPerSet.every(validCount)
+  const validSets = totalSets.length === totalDrivesPerSet.length && totalSets.every(validCount)
 
   return {
     ...(inventory ? { inventory } : {}),
@@ -315,7 +338,8 @@ export function normalizeSystemInfo(value: unknown): SystemInfo {
             onlineDisks: asNonNegativeNumber(backend.onlineDisks ?? backend.OnlineDisks),
             offlineDisks: asNonNegativeNumber(backend.offlineDisks ?? backend.OfflineDisks),
             unknownDisks: asNonNegativeNumber(backend.unknownDisks ?? backend.UnknownDisks),
-            ...(totalDrivesPerSet.length ? { totalDrivesPerSet } : {}),
+            ...(validWidths && (rawSets == null || validSets) ? { totalDrivesPerSet } : {}),
+            ...(validWidths && validSets ? { totalSets } : {}),
           },
         }
       : {}),
@@ -607,11 +631,14 @@ function findPeerDiagnostic(server: ServerInfo, diagnostics: ClusterDiagnostics)
   return member ? diagnostics.peers.find((peer) => peer.nodeId === member.nodeId) : undefined
 }
 
+export function driveHealth(state?: string) {
+  const label = state?.trim().toLowerCase()
+  if (!label || label === "unknown") return "unknown"
+  return ["online", "ok", "unformatted"].includes(label) ? "online" : "offline"
+}
+
 function hasOnlyHealthyDrives(server: ServerInfo) {
-  return Boolean(
-    server.drives?.length &&
-    server.drives.every((drive) => ["ok", "online"].includes(drive.state?.trim().toLowerCase() ?? "")),
-  )
+  return Boolean(server.drives?.length && server.drives.every((drive) => driveHealth(drive.state) === "online"))
 }
 
 export function resolveServerHealth(
@@ -959,7 +986,12 @@ export function buildRunningStatusView(system: SystemInfo, diagnostics?: Cluster
         ),
       ).size
     : sumDefined(diagnostics?.pools.map((pool) => pool.endpointCount) ?? [])
-  const v3ExpectedDrives = system.backend?.totalDrivesPerSet?.reduce((total, count) => total + count, 0)
+  const v3ExpectedDrives = asCount(
+    system.backend?.totalDrivesPerSet?.reduce(
+      (total, width, index) => total + width * (system.backend?.totalSets?.[index] ?? 1),
+      0,
+    ),
+  )
   const reportedDrives = sumDefined([
     system.backend?.onlineDisks,
     system.backend?.offlineDisks,
@@ -997,6 +1029,21 @@ export function buildRunningStatusView(system: SystemInfo, diagnostics?: Cluster
   }
 }
 
+export function formatStatusDuration(seconds: number | undefined, locale?: string) {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined
+  const parts: [Intl.NumberFormatOptions["unit"], number][] = [
+    ["day", Math.floor(seconds / 86400)],
+    ["hour", Math.floor(seconds / 3600) % 24],
+    ["minute", Math.floor(seconds / 60) % 60],
+    ["second", Math.floor(seconds) % 60],
+  ]
+  return parts
+    .filter(([unit, n]) => n > 0 || (unit === "second" && seconds < 1))
+    .slice(0, 2)
+    .map(([unit, n]) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(n))
+    .join(" ")
+}
+
 export function formatRelativeTime(timestamp: string | Date, locale: string | undefined, now = Date.now()) {
   const time = timestamp instanceof Date ? timestamp.getTime() : Date.parse(timestamp)
   if (!Number.isFinite(time)) return undefined
@@ -1012,4 +1059,71 @@ export function formatRelativeTime(timestamp: string | Date, locale: string | un
   ]
   const [unit, size] = units.find(([, unitSize]) => Math.abs(difference) >= unitSize) ?? units.at(-1)!
   return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(Math.round(difference / size), unit)
+}
+
+export type ResourceHealth = {
+  online?: number
+  offline?: number
+  unknown?: number
+  degraded?: number
+  initializing?: number
+  expected?: number
+  unreported?: number
+  reported?: number
+}
+
+export function infrastructureHealth(
+  view: RunningStatusView,
+  backend?: SystemInfo["backend"],
+  diagnostics?: ClusterDiagnostics,
+) {
+  const { topology, serverSummary } = view
+  const nodes: ResourceHealth = {
+    ...serverSummary,
+    expected: topology.expectedServers,
+    reported: topology.reportedServers,
+    unreported: topology.unreportedServers,
+  }
+  const disks: ResourceHealth = {
+    online: backend?.onlineDisks,
+    offline: backend?.offlineDisks,
+    unknown: backend?.unknownDisks,
+    expected: topology.expectedDrives,
+    reported: topology.reportedDrives,
+    unreported: topology.unreportedDrives,
+  }
+  const components = [diagnostics?.peerHealth, diagnostics?.storageReadiness]
+  const attention = Boolean(
+    nodes.offline || nodes.degraded || disks.offline || components.some((item) => item?.state === "degraded"),
+  )
+  const incomplete =
+    topology.incomplete ||
+    nodes.initializing ||
+    [nodes, disks].some(
+      (group) => !group.online || group.offline === undefined || group.unknown !== 0 || !group.expected,
+    ) ||
+    components.some((item) => item?.state !== "healthy")
+  const state = attention ? "attention" : incomplete ? "unknown" : "healthy"
+  return { nodes, disks, state } as const
+}
+
+// The inventory is a separate point-in-time measurement, not a scan target.
+export function scannerActivity(metrics: MetricsInfo, failed: boolean) {
+  const cluster = metrics.clusterScanner
+  const local = localScannerView(metrics)
+  const state = failed ? "unknown" : (cluster?.state ?? local?.state ?? "unknown")
+  const current = !failed && cluster?.state === "scanning" ? cluster.current : undefined
+  const sinceStart =
+    current?.startedAt && cluster?.sampledAt ? Date.parse(cluster.sampledAt) - Date.parse(current.startedAt) : undefined
+  return {
+    state,
+    current,
+    elapsed: sinceStart !== undefined && sinceStart >= 0 ? Math.floor(sinceStart / 1000) : undefined,
+    local,
+    cluster,
+    incomplete:
+      cluster?.nodesResponded !== undefined &&
+      cluster.nodesTotal !== undefined &&
+      cluster.nodesResponded < cluster.nodesTotal,
+  }
 }

@@ -1,6 +1,5 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
@@ -9,42 +8,31 @@ import { usePerformanceData, type PerformanceDataSource } from "@/hooks/use-perf
 import { usePermissions } from "@/hooks/use-permissions"
 import {
   buildRunningStatusView,
-  formatRelativeTime,
+  infrastructureHealth,
   hasUsageSnapshot,
   resolveUsageFreshness,
-  localScannerView,
-  scannerAttemptLabels,
 } from "@/lib/performance-data"
-import { formatDateTimeWithOffset, formatDuration } from "@/lib/functions"
 import { cn } from "@/lib/utils"
-import {
-  RiArchiveDrawerFill,
-  RiArchiveLine,
-  RiListSettingsFill,
-  RiRefreshLine,
-  RiSecurePaymentFill,
-  RiStackLine,
-} from "@remixicon/react"
+import { RiArchiveDrawerFill, RiListSettingsFill, RiRefreshLine, RiSecurePaymentFill } from "@remixicon/react"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { PerformanceBackendCard } from "../_components/performance-backend-card"
-import { PerformanceInfrastructureCard } from "../_components/performance-infrastructure-card"
+import { InfrastructureStatus, PerformanceInfrastructureCard } from "../_components/performance-infrastructure-card"
 import { PerformanceServerList } from "../_components/performance-server-list"
-import { PerformanceSummaryCards } from "../_components/performance-summary-cards"
+import { PerformanceSummaryCards, StatusTime } from "../_components/performance-summary-cards"
 import { PerformanceStatusSources } from "../_components/performance-status-sources"
-import { PerformanceStatusSummary } from "../_components/performance-status-summary"
+import { PerformanceScanner } from "../_components/performance-scanner"
 import { PerformanceUsageCard } from "../_components/performance-usage-card"
 
 export default function PerformancePage() {
-  const { t, i18n } = useTranslation()
-  const formatBytes = useFormatBytes()
+  const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
   const {
     systemInfo,
     metricsInfo,
     datausageinfo,
     storageinfo,
-    diagnosticsInfo,
+    diagnosticsInfo: lastDiagnostics,
     loading,
     refreshing,
     hasLoaded,
@@ -57,111 +45,16 @@ export default function PerformancePage() {
   } = usePerformanceData()
   const browserHref = canAccessPath("/browser") ? "/browser" : undefined
 
-  const numberFormatter = useMemo(() => new Intl.NumberFormat(i18n.resolvedLanguage), [i18n.resolvedLanguage])
   const storageBackend = storageinfo.backend
-
-  const inventory = systemInfo.inventory
-  const count = (value: number | undefined) => (value === undefined ? t("Unknown") : numberFormatter.format(value))
-  const coverage = (measured: number | undefined, total: number | undefined) =>
-    measured !== undefined && total !== undefined && measured <= total
-      ? `${count(measured)} / ${count(total)}`
-      : t("Unknown")
-  const summaryMetrics = inventory
-    ? [
-        {
-          label: t("Current buckets"),
-          display: count(inventory.currentBuckets),
-          icon: RiArchiveLine,
-          caption: null,
-          href: browserHref,
-        },
-        {
-          label: t("Measured buckets"),
-          display: coverage(inventory.measuredBuckets, inventory.currentBuckets),
-          icon: RiArchiveLine,
-          caption: null,
-        },
-        { label: t("Measured objects"), display: count(inventory.measuredObjects), icon: RiStackLine, caption: null },
-        {
-          label: t("Measured size"),
-          display: formatBytes(inventory.measuredBytes, t("Unknown")),
-          icon: RiStackLine,
-          caption: null,
-        },
-      ]
-    : [
-        {
-          label: t("Reported buckets"),
-          display: count(systemInfo.buckets?.count),
-          icon: RiArchiveLine,
-          caption: null,
-          href: browserHref,
-        },
-        { label: t("Reported objects"), display: count(systemInfo.objects?.count), icon: RiStackLine, caption: null },
-      ]
-
-  const scanner = metricsInfo.clusterScanner
-  const localScanner = sourceErrors.metrics ? undefined : localScannerView(metricsInfo)
-  const current = !sourceErrors.metrics ? scanner?.current : undefined
-  const state = sourceErrors.metrics ? "unknown" : scanner?.state
-  const lastAttempt = scanner?.lastAttempt
-  const sinceStart =
-    current?.startedAt && scanner?.sampledAt
-      ? (Date.parse(scanner.sampledAt) - Date.parse(current.startedAt)) / 1000
-      : undefined
-  const scannerLabel = { scanning: t("Scanning"), idle: t("Idle"), unknown: t("Unknown") }
-  const lastAttemptDescription =
-    lastAttempt &&
-    [
-      lastAttempt.cycle === undefined ? undefined : "#" + count(lastAttempt.cycle),
-      ...scannerAttemptLabels(lastAttempt.result, lastAttempt.partialReason).map((key) => t(key)),
-      lastAttempt.durationSeconds === undefined ? undefined : formatDuration(lastAttempt.durationSeconds, t),
-    ]
-      .filter(Boolean)
-      .join(" · ")
-  const usageStats = [
-    { label: t("Cluster scanner status"), value: state ? scannerLabel[state] : t("Not reported") },
-    { label: t("Scanner status on this node"), value: localScanner && scannerLabel[localScanner.state] },
-    {
-      label: t("Cycle reported by this node"),
-      value: localScanner?.cycle === undefined ? undefined : count(localScanner.cycle),
-    },
-    {
-      label: t("Last completed scan on this node"),
-      value: localScanner?.completedAt && formatDateTimeWithOffset(localScanner.completedAt),
-    },
-    {
-      label: t("Last successful update"),
-      value:
-        sourceErrors.metrics && metricsUpdatedAt
-          ? t("Stale") + " · " + formatDateTimeWithOffset(metricsUpdatedAt)
-          : undefined,
-    },
-    { label: t("Responding nodes"), value: scanner && coverage(scanner.nodesResponded, scanner.nodesTotal) },
-    { label: t("Sample time"), value: scanner?.sampledAt && formatDateTimeWithOffset(scanner.sampledAt) },
-    { label: t("Current cycle"), value: current?.cycle === undefined ? undefined : count(current.cycle) },
-    { label: t("Scanner leader"), value: current?.leader },
-    { label: t("Started"), value: current?.startedAt && formatDateTimeWithOffset(current.startedAt) },
-    {
-      label: t("Scan Duration"),
-      value: sinceStart !== undefined && sinceStart >= 0 ? formatDuration(sinceStart, t) : undefined,
-    },
-    {
-      label: t("Objects scanned"),
-      value: current?.objectsScanned === undefined ? undefined : count(current.objectsScanned),
-    },
-    { label: t("Last scan attempt"), value: lastAttemptDescription },
-    {
-      label: t("Last successful scan"),
-      value: scanner?.lastSuccessAt ? formatDateTimeWithOffset(scanner.lastSuccessAt) : t("Not reported"),
-    },
-  ].filter((stat): stat is { label: string; value: string } => stat.value !== undefined)
-
+  const diagnosticsInfo = sourceErrors.diagnostics ? undefined : lastDiagnostics
   const runningStatus = useMemo(
     () => buildRunningStatusView(systemInfo, diagnosticsInfo),
     [diagnosticsInfo, systemInfo],
   )
-  const serverSummary = runningStatus.serverSummary
+  const health = infrastructureHealth(runningStatus, systemInfo.backend, diagnosticsInfo)
+  const staleTopology = Boolean(sourceErrors.system && lastUpdatedAt)
+  const nodeCount = runningStatus.servers?.length ?? 0
+  const compact = nodeCount <= 5
 
   const usageFreshness = useMemo(
     () =>
@@ -204,12 +97,12 @@ export default function PerformancePage() {
   }
 
   const refreshAction = (
-    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
-      {lastUpdatedAt ? (
+    <div className="flex flex-wrap items-center gap-3">
+      {lastUpdatedAt && (
         <span className="text-xs text-muted-foreground">
-          {t("Last refreshed")}: {formatRelativeTime(lastUpdatedAt, i18n.resolvedLanguage) ?? t("Unknown")}
+          {t("Last refreshed")} · <StatusTime value={lastUpdatedAt.toISOString()} />
         </span>
-      ) : null}
+      )}
       <Button variant="outline" className="min-h-11 sm:min-h-0" onClick={refetch} disabled={refreshing}>
         <RiRefreshLine
           className={cn("me-2 size-4", refreshing && "animate-spin motion-reduce:animate-none")}
@@ -258,12 +151,12 @@ export default function PerformancePage() {
   }
 
   return (
-    <Page>
-      <PageHeader actions={refreshAction}>
+    <Page className="@container gap-5">
+      <PageHeader actions={refreshAction} className="[&>div]:gap-3">
         <h1 className="text-2xl font-bold">{t("Running Status")}</h1>
+        <InfrastructureStatus state={health.state} stale={staleTopology} t={t} />
       </PageHeader>
-
-      <div className="space-y-6" aria-busy={refreshing}>
+      <div className="space-y-5" aria-busy={refreshing}>
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {refreshing
             ? t("Refreshing…")
@@ -273,7 +166,7 @@ export default function PerformancePage() {
         </span>
 
         {unavailableSources.length ? (
-          <div className="border border-amber-500/40 bg-amber-500/10 p-4" role="status" aria-live="polite">
+          <div className="border border-warning/40 bg-warning/10 p-4" role="status" aria-live="polite">
             <p className="text-sm font-medium">{t("Some status data is unavailable.")}</p>
             <p className="mt-1 text-sm text-muted-foreground">
               {t("Previously loaded values may be stale.")} {t("Unavailable")}:{" "}
@@ -282,86 +175,67 @@ export default function PerformancePage() {
           </div>
         ) : null}
 
-        <PerformanceStatusSummary
-          onlineServers={serverSummary?.online}
-          offlineServers={serverSummary?.offline}
-          degradedServers={serverSummary?.degraded}
-          initializingServers={serverSummary?.initializing}
-          unknownServers={serverSummary?.unknown}
-          onlineDisks={systemInfo.backend?.onlineDisks}
-          offlineDisks={systemInfo.backend?.offlineDisks}
-          unknownDisks={systemInfo.backend?.unknownDisks}
-          topology={runningStatus.topology}
-          peerHealth={diagnosticsInfo?.peerHealth}
-          storageReadiness={diagnosticsInfo?.storageReadiness}
-          t={t}
-        />
+        <div className="grid min-w-0 border bg-card xl:grid-cols-[minmax(0,1.46fr)_minmax(0,1fr)] xl:py-5">
+          <PerformanceInfrastructureCard health={health} stale={staleTopology} t={t} />
+          <PerformanceUsageCard capacity={datausageinfo} failed={Boolean(sourceErrors.usage)} t={t} />
+        </div>
 
-        <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_22rem]">
-          <div className="min-w-0 space-y-8">
-            <PerformanceInfrastructureCard
-              onlineServers={serverSummary?.online}
-              offlineServers={serverSummary?.offline}
-              degradedServers={serverSummary?.degraded}
-              initializingServers={serverSummary?.initializing}
-              unknownServers={serverSummary?.unknown}
-              onlineDisks={systemInfo.backend?.onlineDisks}
-              offlineDisks={systemInfo.backend?.offlineDisks}
-              unknownDisks={systemInfo.backend?.unknownDisks}
-              topology={runningStatus.topology}
-              peerHealth={diagnosticsInfo?.peerHealth}
-              storageReadiness={diagnosticsInfo?.storageReadiness}
-              t={t}
-            />
+        <div className="grid items-start gap-4 @min-[56rem]:grid-cols-[minmax(0,1.46fr)_minmax(0,1fr)] 2xl:gap-5">
+          <div
+            className={cn(
+              "grid min-w-0 gap-4 2xl:gap-5 @min-[56rem]:col-start-2 @min-[56rem]:row-start-1",
+              compact ? "@min-[56rem]:contents" : "grid-rows-[1fr_min-content]",
+              nodeCount <= 8 && "self-stretch",
+            )}
+          >
+            <div
+              className={cn(
+                "grid min-w-0 gap-4 @min-[40rem]:grid-cols-2 @min-[56rem]:grid-cols-1 2xl:gap-5",
+                compact && "@min-[56rem]:col-start-2 @min-[56rem]:row-span-2 @min-[56rem]:row-start-1 self-stretch",
+              )}
+            >
+              <PerformanceSummaryCards
+                system={systemInfo}
+                browserHref={browserHref}
+                previous={sourceErrors.system && lastUpdatedAt ? lastUpdatedAt : undefined}
+              />
+              <PerformanceScanner
+                metrics={metricsInfo}
+                failed={Boolean(sourceErrors.metrics)}
+                lastUpdatedAt={metricsUpdatedAt}
+              />
+            </div>
+            <div
+              className={cn(
+                "min-w-0 divide-y border bg-card",
+                compact && "@min-[56rem]:col-start-1 @min-[56rem]:row-start-2",
+              )}
+            >
+              <PerformanceStatusSources
+                diagnostics={lastDiagnostics}
+                usageFreshness={diagnosticsInfo ? usageFreshness : undefined}
+                stale={Boolean(sourceErrors.system || sourceErrors.diagnostics)}
+                refreshing={refreshing}
+                onRefresh={refetch}
+                t={t}
+              />
+              <PerformanceBackendCard
+                items={backendInfo}
+                stale={Boolean(sourceErrors.system || sourceErrors.storage)}
+                t={t}
+              />
+            </div>
+          </div>
+          <div className="min-w-0 @min-[56rem]:col-start-1 @min-[56rem]:row-start-1">
             <PerformanceServerList
               servers={runningStatus.servers}
               diagnostics={diagnosticsInfo}
               topology={runningStatus.topology}
+              stale={staleTopology}
               t={t}
             />
           </div>
-          <aside className="min-w-0 space-y-8" aria-label={t("Storage Usage Statistics")}>
-            <PerformanceUsageCard
-              capacity={datausageinfo}
-              usageStats={usageStats}
-              usageFreshness={diagnosticsInfo ? usageFreshness : undefined}
-              t={t}
-            />
-            <PerformanceSummaryCards
-              metrics={summaryMetrics}
-              title={t("Inventory")}
-              previous={
-                sourceErrors.system && lastUpdatedAt
-                  ? {
-                      label: t("Stale"),
-                      description: t("Last successful update"),
-                      time: lastUpdatedAt.toISOString(),
-                      displayTime: formatDateTimeWithOffset(lastUpdatedAt),
-                    }
-                  : undefined
-              }
-              detail={
-                inventory
-                  ? [
-                      inventory.snapshotAt &&
-                        t("Snapshot time") + " · " + formatDateTimeWithOffset(inventory.snapshotAt),
-                      inventory.converged === false && t("Usage has not converged"),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : t("Snapshot coverage and time were not reported")
-              }
-            />
-          </aside>
         </div>
-
-        <PerformanceBackendCard items={backendInfo} t={t} />
-
-        <PerformanceStatusSources
-          diagnostics={diagnosticsInfo}
-          usageFreshness={diagnosticsInfo ? usageFreshness : undefined}
-          t={t}
-        />
       </div>
     </Page>
   )

@@ -26,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
+import { CatalogBucketPane, CatalogLayout } from "@/components/table-catalog/bucket-pane"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataTable } from "@/components/data-table/data-table"
@@ -938,85 +939,46 @@ export default function TableCatalogPage() {
     }
 
     return (
-      <div className="grid min-h-[32rem] border bg-card lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <aside
-          className="flex min-h-0 flex-col border-b lg:border-b-0 lg:border-e"
-          aria-labelledby="table-buckets-heading"
-        >
-          <div className="space-y-3 border-b p-4">
-            <div className="flex flex-col items-start gap-3">
-              <div className="min-w-0">
-                <h2 id="table-buckets-heading" className="text-sm font-semibold">
-                  {t("Table buckets")}
-                </h2>
-                <p className="mt-1 text-xs text-muted-foreground">{t("Select an S3 bucket to inspect its catalog.")}</p>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                nativeButton={false}
-                render={<Link href="/browser" />}
-                title={t("Manage buckets")}
-              >
-                <RiArchiveLine aria-hidden />
-                <span>{t("Manage buckets")}</span>
-              </Button>
-            </div>
-            <SearchInput
-              value={bucketSearch}
-              onChange={setBucketSearch}
-              placeholder={t("Search buckets")}
-              aria-label={t("Search table buckets")}
-              clearable
-            />
-          </div>
-          <div className="max-h-64 min-h-0 flex-1 divide-y overflow-y-auto lg:max-h-none">
-            {filteredBuckets.length ? (
-              filteredBuckets.map((name) => {
-                const info = bucketInfo[name]
-                const unavailable = bucketErrors[name]
-                const loading = bucketStatusLoading[name]
-                const selected = name === selectedBucket
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => setSelectedBucket(name)}
-                    className={cn(
-                      "flex min-h-12 w-full items-center gap-3 border-s-2 border-transparent px-4 py-3 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
-                      selected && "border-s-primary bg-selection text-link",
-                    )}
-                  >
-                    <RiTableLine
-                      className={cn("size-4 shrink-0", selected ? "text-primary" : "text-muted-foreground")}
-                      aria-hidden
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs" title={name}>
-                      {name}
-                    </span>
-                    {loading ? (
-                      <Spinner className="size-3.5 shrink-0" aria-label={t("Loading…")} />
-                    ) : unavailable ? (
-                      <Badge variant="outline" title={unavailable}>
-                        {t("Unknown")}
-                      </Badge>
-                    ) : info?.enabled ? (
-                      <Badge variant="secondary">
-                        <RiCheckLine aria-hidden />
-                        {t("Enabled")}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline">{t("S3 bucket")}</Badge>
-                    )}
-                  </button>
-                )
-              })
+      <CatalogLayout>
+        <CatalogBucketPane
+          title={t("Table buckets")}
+          description={t("Select an S3 bucket to inspect its catalog.")}
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              nativeButton={false}
+              render={<Link href="/browser" />}
+              title={t("Manage buckets")}
+            >
+              <RiArchiveLine aria-hidden />
+              <span>{t("Manage buckets")}</span>
+            </Button>
+          }
+          search={bucketSearch}
+          onSearch={setBucketSearch}
+          searchLabel={t("Search table buckets")}
+          names={filteredBuckets}
+          selected={selectedBucket}
+          onSelect={setSelectedBucket}
+          icon={RiTableLine}
+          badge={(name) =>
+            bucketStatusLoading[name] ? (
+              <Spinner className="size-3.5 shrink-0" aria-label={t("Loading…")} />
+            ) : bucketErrors[name] ? (
+              <Badge variant="outline" title={bucketErrors[name]}>
+                {t("Unknown")}
+              </Badge>
+            ) : bucketInfo[name]?.enabled ? (
+              <Badge variant="secondary">
+                <RiCheckLine aria-hidden />
+                {t("Enabled")}
+              </Badge>
             ) : (
-              <p className="p-4 text-sm text-muted-foreground">{t("No matching buckets.")}</p>
-            )}
-          </div>
-        </aside>
+              <Badge variant="outline">{t("S3 bucket")}</Badge>
+            )
+          }
+        />
 
         <section className="min-w-0" aria-labelledby="selected-table-bucket-heading">
           <header className="flex flex-col items-start justify-between gap-4 border-b px-5 py-5 sm:flex-row sm:flex-wrap">
@@ -1290,7 +1252,7 @@ export default function TableCatalogPage() {
             </div>
           ) : null}
         </section>
-      </div>
+      </CatalogLayout>
     )
   }
 

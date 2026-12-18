@@ -9,6 +9,7 @@ import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
+import * as vectorModel from "../../lib/vectors/model"
 
 const key = Symbol.for("console-login-interaction")
 type Props = { children?: React.ReactNode; [name: string]: unknown }
@@ -90,6 +91,162 @@ async function mount(t: TestContext, component: React.ReactElement, overrides: R
   await React.act(async () => root.render(component))
   return { container, browser }
 }
+
+const { WriteDialog } = await load("../../components/vectors/write-dialog.tsx")
+const vectorScope = { vectorBucketName: "docs", indexName: "titles" }
+const draft = { key: "doc-1", data: { float32: [1, 0] }, metadata: { title: "Draft" } }
+
+async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, edit = false } = {}) {
+  let form: { disabled: boolean; onSubmit: () => Promise<void>; onBack: () => void }
+  let checkbox: { checked: boolean; onCheckedChange: (checked: boolean) => void }
+  let tabs: { onValueChange: (mode: string) => void }
+  let batch: { value: string; onChange: (event: { target: { value: string } }) => void }
+  const saved = t.mock.fn()
+  const { container } = await mount(
+    t,
+    React.createElement(WriteDialog, {
+      index: { ...vectorScope, dimension: 2, indexArn: "index" },
+      row: edit ? draft : undefined,
+      client: { call },
+      saved,
+      close: () => {},
+    }),
+    {
+      ...vectorModel,
+      useAccess: () => () => canRead,
+      useMessage: () => ({ success: () => {} }),
+      FormDialog: (props: typeof form & Props) => {
+        form = props
+        return props.children
+      },
+      Tabs: (props: typeof tabs & Props) => {
+        tabs = props
+        return props.children
+      },
+      Textarea: (props: typeof batch & Props) => {
+        if (props["aria-label"] === "Batch JSON") batch = props
+        return null
+      },
+      Checkbox: (props: typeof checkbox) => {
+        checkbox = props
+        return null
+      },
+    },
+  )
+  return {
+    container,
+    saved,
+    disabled: () => form.disabled,
+    batch: () => batch.value,
+    checked: () => checkbox.checked,
+    allow: () => React.act(async () => checkbox.onCheckedChange(true)),
+    submit: () => React.act(async () => form.onSubmit()),
+    back: () => React.act(async () => form.onBack()),
+    enterBatch: (value: string) =>
+      React.act(async () => {
+        tabs.onValueChange("batch")
+        batch.onChange({ target: { value } })
+      }),
+  }
+}
+
+test("a concurrent insert after an empty vector lookup survives until replacement is acknowledged", async (t) => {
+  const other = { key: draft.key, data: { float32: [0, 1] }, metadata: { author: "other client" } }
+  let stored: typeof other | typeof draft | undefined
+  const requests: string[] = []
+  const dialog = await mountWriteDialog(t, async (action: string, input: { vectors: (typeof draft)[] }) => {
+    requests.push(action)
+    if (action === "GetVectors") {
+      // The lookup saw no key. Another client commits before the response reaches the dialog.
+      const vectors = stored ? [{ key: stored.key }] : []
+      stored = other
+      return { vectors }
+    }
+    assert.equal(action, "PutVectors")
+    assert.deepEqual(input, { ...vectorScope, vectors: [draft] })
+    stored = input.vectors[0]
+  })
+  await dialog.enterBatch(JSON.stringify([draft]))
+  await dialog.submit()
+  assert.deepEqual(requests, ["GetVectors"])
+  assert.equal(dialog.disabled(), true)
+  assert.equal(dialog.checked(), false)
+  await dialog.submit()
+  assert.equal(stored, other)
+  assert.equal(dialog.saved.mock.callCount(), 0)
+  await dialog.allow()
+  await dialog.submit()
+  assert.deepEqual(requests, ["GetVectors", "PutVectors"])
+  assert.deepEqual(stored, draft)
+  assert.equal(dialog.saved.mock.callCount(), 1)
+})
+
+test("going back keeps the vector draft and requires a fresh lookup and acknowledgement", async (t) => {
+  const call = t.mock.fn(async () => ({ vectors: [{ key: draft.key }] }))
+  const dialog = await mountWriteDialog(t, call)
+  const batch = JSON.stringify([draft])
+  await dialog.enterBatch(batch)
+  await dialog.submit()
+  await dialog.allow()
+  await dialog.back()
+  assert.equal(dialog.batch(), batch)
+  await dialog.enterBatch(JSON.stringify([{ ...draft, key: "doc-2" }]))
+  await dialog.submit()
+  assert.equal(dialog.checked(), false)
+  assert.equal(dialog.disabled(), true)
+  assert.deepEqual(
+    call.mock.calls.map((invocation) => invocation.arguments),
+    [
+      ["GetVectors", { ...vectorScope, keys: [draft.key] }],
+      ["GetVectors", { ...vectorScope, keys: ["doc-2"] }],
+    ],
+  )
+})
+
+test("a new write without GetVectors requires confirmation and skips the lookup", async (t) => {
+  const call = t.mock.fn(async () => {})
+  const dialog = await mountWriteDialog(t, call, { canRead: false })
+  await dialog.enterBatch(JSON.stringify([draft]))
+  await dialog.submit()
+  assert.equal(call.mock.callCount(), 0)
+  assert.equal(dialog.disabled(), true)
+  assert.match(dialog.container.textContent, /GetVectors/)
+  await dialog.allow()
+  await dialog.submit()
+  assert.deepEqual(call.mock.calls[0].arguments, ["PutVectors", { ...vectorScope, vectors: [draft] }])
+})
+
+test("a denied lookup still requires explicit confirmation when editing a vector", async (t) => {
+  const call = t.mock.fn(async (action: string) => {
+    if (action === "GetVectors") throw Object.assign(new Error("Forbidden"), { status: 403 })
+  })
+  const dialog = await mountWriteDialog(t, call, { edit: true })
+  await dialog.submit()
+  assert.match(dialog.container.textContent, /GetVectors/)
+  assert.equal(dialog.disabled(), true)
+  await dialog.allow()
+  await dialog.submit()
+  assert.deepEqual(
+    call.mock.calls.map((invocation) => invocation.arguments),
+    [
+      ["GetVectors", { ...vectorScope, keys: [draft.key] }],
+      ["PutVectors", { ...vectorScope, vectors: [draft] }],
+    ],
+  )
+})
+
+test("a failed vector lookup leaves the draft editable without sending a write", async (t) => {
+  const call = t.mock.fn(async () => {
+    throw new Error("Unavailable")
+  })
+  const dialog = await mountWriteDialog(t, call)
+  const batch = JSON.stringify([draft])
+  await dialog.enterBatch(batch)
+  await assert.rejects(async () => dialog.submit(), /Unavailable/)
+  assert.equal(dialog.batch(), batch)
+  assert.deepEqual(call.mock.calls[0].arguments, ["GetVectors", { ...vectorScope, keys: [draft.key] }])
+  assert.equal(call.mock.callCount(), 1)
+})
 
 const formDefaults: LoginFormProps = {
   method: "accessKeyAndSecretKey",

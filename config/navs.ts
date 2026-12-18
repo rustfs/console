@@ -21,6 +21,11 @@ export default [
     icon: "ri:table-line",
   },
   {
+    label: "S3 Vectors",
+    to: "/vectors",
+    icon: "ri:bubble-chart-line",
+  },
+  {
     label: "Identity",
     type: "divider",
   },

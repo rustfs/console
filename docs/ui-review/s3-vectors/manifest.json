@@ -1,0 +1,177 @@
+{
+  "evidence_key": "s3-vectors",
+  "scope": "S3 Vectors console",
+  "route": "/vectors/",
+  "evidence": "Production Console builds connected to an isolated RustFS instance with sample records. Write comparisons use the same index and key, with the original dialog at 54fecc782502d60b522226e33d09f57fb9f86004.",
+  "captures": [
+    {
+      "file": "after-catalog-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Selected vector bucket with three indexes",
+      "version": "after",
+      "sha256": "6fe326dd0cef2b0d31a9dc52fc94f809ed0bd2c2dcdc9ff879dcadbab7581e00"
+    },
+    {
+      "file": "after-data-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Eight records returned by ListVectors",
+      "version": "after",
+      "sha256": "c0eb1b6d76542fad5d68a31ebc4c78cc6faa3554ae6ecf36701f9443aa39ebd7"
+    },
+    {
+      "file": "after-empty-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Empty vector bucket list",
+      "version": "after",
+      "sha256": "81a5c9b9a58157bf88836c5312992fe2d6e024136e1e5a08dec29e45fcc52b89"
+    },
+    {
+      "file": "after-error-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Dimension validation before PutVectors",
+      "version": "after",
+      "sha256": "dfa8f937b8f989463c4f5e7121e8afd7fecdb62551c4bf24b872283bcb4b2c7a"
+    },
+    {
+      "file": "after-query-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Hybrid search by an existing key, title and language filter",
+      "version": "after",
+      "sha256": "b2a3abf54cefe3a59cae718f550b4fa4b0eed2b5c7048edfd0d747e921dcf84b"
+    },
+    {
+      "file": "after-query-mobile-en.jpg",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Hybrid search by an existing key, title and language filter",
+      "version": "after",
+      "sha256": "6d35cc54f1170e0efa42e82ea9e357fc41154231ccd18a507b87e0af06260051"
+    },
+    {
+      "file": "after-settings-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Index properties and active full-text field",
+      "version": "after",
+      "sha256": "9c0472500739985a81de123fcec87579a4a4067429b2a03ee8fa2ec698ffed01"
+    },
+    {
+      "file": "before-write-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Existing key doc-001 in the original single-vector form",
+      "version": "before",
+      "sha256": "ffe1182d559870e5e65624d53d2ec5dea9e8f171b1725149e3f1c65ad0526d11"
+    },
+    {
+      "file": "after-write-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Review of the matching key doc-001 before allowing replacement",
+      "version": "after",
+      "sha256": "cd65097964425f0136dc4b74a2c53a92209b735ecff7d614d72478ed337428d9"
+    },
+    {
+      "file": "before-write-mobile-en.jpg",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Existing key doc-001 in the original single-vector form",
+      "version": "before",
+      "sha256": "afe5f7a249e9bb0cd4831309082e8a2934485267fe225c6b0e75927b89ab3169"
+    },
+    {
+      "file": "after-write-mobile-en.jpg",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Review of the matching key doc-001 before allowing replacement",
+      "version": "after",
+      "sha256": "13788ffd9d4a4140ec31f49b51afd6e2753b8c781f9ea473a195b891ab2b40ce"
+    },
+    {
+      "file": "after-write-new-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "No matches for doc-concurrent at lookup time, confirmation still required",
+      "version": "after",
+      "sha256": "b744435ef2712adcb1208fc63be7a9802a75f5442f32615c17213fc05b3e2a21"
+    },
+    {
+      "file": "after-write-mobile-zh-dark.jpg",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "Review of a matching key in Simplified Chinese in dark mode",
+      "version": "after",
+      "sha256": "1fcae750c2bb0b33f65184468a95d0caea866fb96ee2408770bd7f6629a486e7"
+    }
+  ]
+}

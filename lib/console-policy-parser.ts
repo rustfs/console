@@ -92,6 +92,28 @@ const IMPLIED_SCOPES: Record<string, string[]> = {
     "s3:DeleteBucketPolicy",
     "s3:*",
   ],
+  [CONSOLE_SCOPES.VIEW_VECTORS]: [
+    "s3vectors:ListVectorBuckets",
+    "s3vectors:CreateVectorBucket",
+    "s3vectors:GetVectorBucket",
+    "s3vectors:DeleteVectorBucket",
+    "s3vectors:ListIndexes",
+    "s3vectors:CreateIndex",
+    "s3vectors:GetIndex",
+    "s3vectors:DeleteIndex",
+    "s3vectors:UpdateMetadataConfiguration",
+    "s3vectors:ListVectors",
+    "s3vectors:GetVectors",
+    "s3vectors:PutVectors",
+    "s3vectors:DeleteVectors",
+    "s3vectors:QueryVectors",
+    "s3vectors:GetVectorBucketPolicy",
+    "s3vectors:PutVectorBucketPolicy",
+    "s3vectors:DeleteVectorBucketPolicy",
+    "s3vectors:ListTagsForResource",
+    "s3vectors:TagResource",
+    "s3vectors:UntagResource",
+  ],
   [CONSOLE_SCOPES.VIEW_TABLE_CATALOG]: [
     "s3:ListAllMyBuckets",
     "s3:GetBucketLocation",
@@ -185,6 +207,7 @@ function matchesImpliedConsoleAction(policyActions: string[] | undefined, action
 }
 
 function isConsoleResource(resource: string): boolean {
+  if (resource.startsWith("arn:aws:s3vectors:")) return false
   return resource === "console" || resource === "*" || resource.includes("console")
 }
 
@@ -257,8 +280,19 @@ const TABLE_RESOURCE_ACTIONS = new Set([
 ])
 
 /** Scope inference is an entry-point hint, not a grant for an actual operation. */
-export function hasConsoleActionPotential(policy: ConsolePolicy | null | undefined, action: string): boolean {
+export function hasConsoleActionPotential(
+  policy: ConsolePolicy | null | undefined,
+  action: string,
+  resource?: string,
+): boolean {
   if (!policy) return false
+  if (resource !== undefined) {
+    // Only the server can evaluate request conditions such as resource tags.
+    const candidates = policy.Statement.filter((s) => !s.Condition || s.Effect === "Allow").map((s) =>
+      s.Condition ? { ...s, Condition: undefined } : s,
+    )
+    return hasConsolePermission(candidates, action, resource)
+  }
   if (policy.Statement.some((statement) => !statement.Condition && statementDeniesActionGlobally(statement, action)))
     return false
   return policy.Statement.some(

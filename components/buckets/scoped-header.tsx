@@ -23,25 +23,53 @@ export function BucketScopedHeader({
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
   return (
+    <ResourceScopedHeader
+      name={bucketName}
+      description={title}
+      href={getBucketEntryRoute(canAccessPath) ?? href}
+      backLabel={t("Buckets")}
+      actions={actions}
+    >
+      <BucketNavigation bucketName={bucketName} />
+    </ResourceScopedHeader>
+  )
+}
+
+export function ResourceScopedHeader({
+  name,
+  description,
+  href,
+  backLabel,
+  actions,
+  children,
+}: {
+  name: string
+  description: ReactNode
+  href: string
+  backLabel: string
+  actions?: ReactNode
+  children: ReactNode
+}) {
+  return (
     <div className="flex min-w-0 flex-col gap-5">
       <PageHeader
-        description={title}
+        description={description}
         actions={
           <>
             <Link
-              href={getBucketEntryRoute(canAccessPath) ?? href}
+              href={href}
               className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-9"
             >
               <RiArrowLeftLine className="size-4 rtl:rotate-180" aria-hidden />
-              {t("Buckets")}
+              {backLabel}
             </Link>
             {actions}
           </>
         }
       >
-        <h1 className="break-all">{bucketName}</h1>
+        <h1 className="break-all">{name}</h1>
       </PageHeader>
-      <BucketNavigation bucketName={bucketName} />
+      {children}
     </div>
   )
 }

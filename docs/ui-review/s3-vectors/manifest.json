@@ -1,0 +1,99 @@
+{
+  "evidence_key": "s3-vectors",
+  "scope": "S3 Vectors console",
+  "route": "/vectors/",
+  "evidence": "New page in a production Console build connected to a local RustFS instance with sample records.",
+  "captures": [
+    {
+      "file": "after-catalog-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Selected vector bucket with three indexes",
+      "version": "after",
+      "sha256": "6fe326dd0cef2b0d31a9dc52fc94f809ed0bd2c2dcdc9ff879dcadbab7581e00"
+    },
+    {
+      "file": "after-data-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Eight records returned by ListVectors",
+      "version": "after",
+      "sha256": "c0eb1b6d76542fad5d68a31ebc4c78cc6faa3554ae6ecf36701f9443aa39ebd7"
+    },
+    {
+      "file": "after-empty-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Empty vector bucket list",
+      "version": "after",
+      "sha256": "81a5c9b9a58157bf88836c5312992fe2d6e024136e1e5a08dec29e45fcc52b89"
+    },
+    {
+      "file": "after-error-desktop-en.jpg",
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Dimension validation before PutVectors",
+      "version": "after",
+      "sha256": "2cf844a345d1441419866248d77c6b4c4e5a997bbd75686a8db2154347032bb8"
+    },
+    {
+      "file": "after-query-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Hybrid search by an existing key, title and language filter",
+      "version": "after",
+      "sha256": "b2a3abf54cefe3a59cae718f550b4fa4b0eed2b5c7048edfd0d747e921dcf84b"
+    },
+    {
+      "file": "after-query-mobile-en.jpg",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Hybrid search by an existing key, title and language filter",
+      "version": "after",
+      "sha256": "6d35cc54f1170e0efa42e82ea9e357fc41154231ccd18a507b87e0af06260051"
+    },
+    {
+      "file": "after-settings-desktop-en.jpg",
+      "viewport": {
+        "width": 1440,
+        "height": 1024
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "Index properties and active full-text field",
+      "version": "after",
+      "sha256": "9c0472500739985a81de123fcec87579a4a4067429b2a03ee8fa2ec698ffed01"
+    }
+  ]
+}

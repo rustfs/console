@@ -174,6 +174,7 @@ export function FormDialog({
   children,
   submit,
   onSubmit,
+  onBack,
   close,
   disabled,
 }: {
@@ -182,6 +183,7 @@ export function FormDialog({
   children: ReactNode
   submit?: string
   onSubmit?: () => Promise<void>
+  onBack?: () => void
   close: () => void
   disabled?: boolean
 }) {
@@ -203,7 +205,7 @@ export function FormDialog({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="line-clamp-2 break-all" title={description}>
+          <DialogDescription className="line-clamp-2 [overflow-wrap:anywhere]" title={description}>
             {description}
           </DialogDescription>
         </DialogHeader>
@@ -236,8 +238,17 @@ export function FormDialog({
           </form>
         </DialogBody>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={close} disabled={saving}>
-            {onSubmit ? t("Cancel") : t("Close")}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              if (!onBack) return close()
+              setError(undefined)
+              onBack()
+            }}
+            disabled={saving}
+          >
+            {onBack ? t("Back") : onSubmit ? t("Cancel") : t("Close")}
           </Button>
           {onSubmit && (
             <Button form={id} type="submit" disabled={saving || disabled}>

@@ -1,0 +1,99 @@
+{
+  "evidence_key": "running-status-63",
+  "date": "2026-12-19",
+  "route": "/status/",
+  "evidence": "Chromium rendered Console production exports with controlled Admin API responses. Baseline 39d3c24 and the updated page use the same three-node, twelve-drive fixture: node3 /data4 is reported online with an empty UUID and one replacement recovery record is incomplete. The non-definitive recovery example uses a separate fixture. No live cluster was used.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "baseline",
+      "version": "before",
+      "sha256": "a53372beb7d43183f01043749d954f96a3cbb9473a7c200efdb08d0aa61d8a16"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "missing-identity-and-incomplete-recovery",
+      "version": "after",
+      "sha256": "7fab5209d42320df09af314993789a8e0b2462ab4113ac6aa649454c8682eaa5"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "baseline",
+      "version": "before",
+      "sha256": "a66cd9b4eb800e802e8a4f8b473a29ae6a759765c7e0ce604b0dc04a75e95cba"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "missing-identity-and-incomplete-recovery",
+      "version": "after",
+      "sha256": "394df39c72dbcbc87a25f4c42b9c1118886dc70f0255cadc4c5d7c3b92050c8a"
+    },
+    {
+      "file": "after-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "missing-identity-and-incomplete-recovery",
+      "version": "after",
+      "sha256": "b37dd718425b6b15958650c1dd9c7e11d9758da5c1a418afac9ca9badd6d71d8"
+    },
+    {
+      "file": "after-de.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "de-DE",
+      "theme": "light",
+      "state": "missing-identity-and-incomplete-recovery",
+      "version": "after",
+      "sha256": "5c421d96cc483d97ea428ed5b2ae022f1399d0fc4346505053e492c23c5f0159"
+    },
+    {
+      "file": "after-unverified.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "non-definitive-recovery",
+      "version": "after",
+      "sha256": "32d6d7ab8b87658a7f1876b113b3b1841cb9733e0d4ee5b0ea98c54820c45c57"
+    }
+  ]
+}

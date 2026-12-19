@@ -18,6 +18,7 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { PerformanceBackendCard } from "../_components/performance-backend-card"
 import { InfrastructureStatus, PerformanceInfrastructureCard } from "../_components/performance-infrastructure-card"
+import { PerformanceRecoveryWarnings } from "../_components/performance-recovery-warnings"
 import { PerformanceServerList } from "../_components/performance-server-list"
 import { PerformanceSummaryCards, StatusTime } from "../_components/performance-summary-cards"
 import { PerformanceStatusSources } from "../_components/performance-status-sources"
@@ -33,6 +34,8 @@ export default function PerformancePage() {
     datausageinfo,
     storageinfo,
     diagnosticsInfo: lastDiagnostics,
+    replacementRecoveryInfo: lastReplacementRecovery,
+    replacementRecoveryPending,
     loading,
     refreshing,
     hasLoaded,
@@ -47,11 +50,12 @@ export default function PerformancePage() {
 
   const storageBackend = storageinfo.backend
   const diagnosticsInfo = sourceErrors.diagnostics ? undefined : lastDiagnostics
+  const replacementRecovery = sourceErrors.replacementRecovery ? undefined : lastReplacementRecovery
   const runningStatus = useMemo(
     () => buildRunningStatusView(systemInfo, diagnosticsInfo),
     [diagnosticsInfo, systemInfo],
   )
-  const health = infrastructureHealth(runningStatus, systemInfo.backend, diagnosticsInfo)
+  const health = infrastructureHealth(runningStatus, systemInfo.backend, diagnosticsInfo, replacementRecovery)
   const staleTopology = Boolean(sourceErrors.system && lastUpdatedAt)
   const nodeCount = runningStatus.servers?.length ?? 0
   const compact = nodeCount <= 5
@@ -94,6 +98,7 @@ export default function PerformancePage() {
     storage: t("Storage Configuration"),
     metrics: t("Scanner metrics"),
     diagnostics: t("Cluster diagnostics"),
+    replacementRecovery: t("Replacement recovery"),
   }
 
   const refreshAction = (
@@ -175,8 +180,15 @@ export default function PerformancePage() {
           </div>
         ) : null}
 
+        <PerformanceRecoveryWarnings health={health} stale={staleTopology} pending={replacementRecoveryPending} t={t} />
+
         <div className="grid min-w-0 border bg-card xl:grid-cols-[minmax(0,1.46fr)_minmax(0,1fr)] xl:py-5">
-          <PerformanceInfrastructureCard health={health} stale={staleTopology} t={t} />
+          <PerformanceInfrastructureCard
+            health={health}
+            stale={staleTopology}
+            recoveryPending={replacementRecoveryPending}
+            t={t}
+          />
           <PerformanceUsageCard capacity={datausageinfo} failed={Boolean(sourceErrors.usage)} t={t} />
         </div>
 

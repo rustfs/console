@@ -103,6 +103,7 @@ function DriveUsage({ drive, t }: { drive: Drive; t: Translate }) {
       source === "live_probe" ||
       (source === undefined && (state === "ok" || state === "online")))
   const percent = observed && usedspace !== undefined ? Math.min(100, (usedspace / totalspace) * 100) : undefined
+  const missingIdentity = !drive.uuid && driveHealth(drive.state) === "online"
 
   return (
     <li className="space-y-3 py-4">
@@ -115,6 +116,12 @@ function DriveUsage({ drive, t }: { drive: Drive; t: Translate }) {
         </h4>
         <State state={driveHealth(drive.state)} t={t} />
       </div>
+      {missingIdentity || drive.healing ? (
+        <p className="flex flex-wrap gap-x-2 text-xs text-warning">
+          {missingIdentity ? <span>{t("Missing drive identity")}</span> : null}
+          {drive.healing ? <span>{t("Healing")}</span> : null}
+        </p>
+      ) : null}
       {!observed ? (
         <p className="text-xs text-muted-foreground">
           {t("Storage Usage Statistics")} · {t("Unknown")}

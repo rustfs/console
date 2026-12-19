@@ -1,0 +1,60 @@
+{
+  "evidence_key": "running-status-65",
+  "date": "2026-12-19",
+  "route": "/status/",
+  "evidence": "Chromium rendered the Console production export with controlled Admin API responses at 1440x900. The partial-identity capture omits one node's drives while replacement recovery is definitive and healthy, showing Drive identity Partial with Replacement recovery Verified and an incomplete cluster header. The unverified-heading capture combines one missing drive UUID with a non-definitive empty recovery response and shows no Incomplete replacement recovery heading. The upgrade-required captures return HTTP 426 for replacement recovery on an otherwise healthy cluster with observed drive identities, showing neutral unavailable styling in light and dark. No live cluster was used.",
+  "captures": [
+    {
+      "file": "after-recovery-upgrade-required.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "recovery-upgrade-required-neutral",
+      "version": "after",
+      "sha256": "258c841aafc0c00f4e9fa89c9ea32dc611fbf680c067db2a5edeb79f0054a132"
+    },
+    {
+      "file": "after-recovery-upgrade-required-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "recovery-upgrade-required-neutral",
+      "version": "after",
+      "sha256": "4fb2b69e9d92ebbea2f402d6ca47a78e5b527ae79f123abc2c8bfc019d10bc02"
+    },
+    {
+      "file": "after-identity-partial.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "identity-partial-recovery-verified",
+      "version": "after",
+      "sha256": "eeca3fe564a407237bd36b04d369451b92e0fea1c757d8ef975863daa42c1d0c"
+    },
+    {
+      "file": "after-unverified-heading.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "missing-identity-unverified-without-incomplete-heading",
+      "version": "after",
+      "sha256": "29820c12189688d1be68a5bc548d0d36486076d8df15b0b17f0ba4c00481f895"
+    }
+  ]
+}

@@ -6,14 +6,17 @@ import { useSystem } from "@/hooks/use-system"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import {
   hasUsageSnapshot,
+  isReplacementRecoveryUnavailableError,
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
+  normalizeReplacementRecovery,
   normalizeStorageInfo,
   normalizeSystemInfo,
   type ClusterDiagnostics,
   type DataUsageInfo,
   type MetricsInfo,
+  type ReplacementRecoveryStatus,
   type StorageInfo,
   type SystemInfo,
 } from "@/lib/performance-data"
@@ -22,12 +25,13 @@ export type {
   ClusterDiagnostics,
   DataUsageInfo,
   MetricsInfo,
+  ReplacementRecoveryStatus,
   ServerInfo,
   StorageInfo,
   SystemInfo,
 } from "@/lib/performance-data"
 
-export type PerformanceDataSource = "system" | "usage" | "storage" | "metrics" | "diagnostics"
+export type PerformanceDataSource = "system" | "usage" | "storage" | "metrics" | "diagnostics" | "replacementRecovery"
 export type PerformanceSourceErrors = Partial<Record<PerformanceDataSource, string>>
 
 function getErrorMessage(error: unknown, fallback: string) {
@@ -47,18 +51,28 @@ function hasMetricsSnapshot(value: MetricsInfo) {
 }
 
 export function usePerformanceData() {
-  const { getSystemInfo, getDataUsageInfo, getStorageInfo, getSystemMetrics, getClusterSnapshot } = useSystem()
+  const {
+    getSystemInfo,
+    getDataUsageInfo,
+    getStorageInfo,
+    getSystemMetrics,
+    getClusterSnapshot,
+    getReplacementRecovery,
+  } = useSystem()
 
   const [metricsInfo, setMetricsInfo] = useState<MetricsInfo>({})
   const [systemInfo, setSystemInfo] = useState<SystemInfo>({})
   const [datausageinfo, setDatausageinfo] = useState<DataUsageInfo>({})
   const [storageinfo, setStorageinfo] = useState<StorageInfo>({})
   const [diagnosticsInfo, setDiagnosticsInfo] = useState<ClusterDiagnostics | undefined>()
+  const [replacementRecoveryInfo, setReplacementRecoveryInfo] = useState<ReplacementRecoveryStatus | undefined>()
   const [hasLoaded, setHasLoaded] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [sourceErrors, setSourceErrors] = useState<PerformanceSourceErrors>({})
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null)
+  const [recoveryError, setRecoveryError] = useState<string | null>(null)
+  const [recoverySettled, setRecoverySettled] = useState(false)
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null)
   const [metricsUpdatedAt, setMetricsUpdatedAt] = useState<Date | null>(null)
   const [usageUpdatedAt, setUsageUpdatedAt] = useState<Date | null>(null)
@@ -68,6 +82,7 @@ export function usePerformanceData() {
   const hasSystemDataRef = React.useRef(false)
   const abortControllerRef = React.useRef<AbortController | null>(null)
   const diagnosticsAbortControllerRef = React.useRef<AbortController | null>(null)
+  const recoveryAbortControllerRef = React.useRef<AbortController | null>(null)
 
   const refreshDiagnostics = useCallback(
     async (path: string, requestVersion: number) => {
@@ -102,6 +117,52 @@ export function usePerformanceData() {
       }
     },
     [getClusterSnapshot],
+  )
+
+  const refreshReplacementRecovery = useCallback(
+    async (requestVersion: number) => {
+      recoveryAbortControllerRef.current?.abort()
+      const controller = new AbortController()
+      let timedOut = false
+      // Peer recovery probes can consume the server's 5s budget before the partial proof is returned.
+      const timeout = window.setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, 15_000)
+      recoveryAbortControllerRef.current = controller
+
+      try {
+        const recovery = normalizeReplacementRecovery(await getReplacementRecovery(controller.signal))
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
+        if (recovery) {
+          setReplacementRecoveryInfo(recovery)
+          setRecoveryError(null)
+        } else {
+          setRecoveryError("Replacement recovery status is unavailable.")
+        }
+      } catch (recoveryRequestError) {
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
+        if (isReplacementRecoveryUnavailableError(recoveryRequestError)) {
+          // The endpoint requires admin:Heal and older servers do not expose it. Treat those
+          // responses as unavailable instead of a source failure banner.
+          setReplacementRecoveryInfo(undefined)
+          setRecoveryError(null)
+        } else {
+          setRecoveryError(
+            timedOut ? "Replacement recovery timed out." : getErrorMessage(recoveryRequestError, "Get Data Failed"),
+          )
+        }
+      } finally {
+        window.clearTimeout(timeout)
+        if (recoveryAbortControllerRef.current === controller) {
+          recoveryAbortControllerRef.current = null
+        }
+        if (mountedRef.current && requestVersion === requestVersionRef.current) {
+          setRecoverySettled(true)
+        }
+      }
+    },
+    [getReplacementRecovery],
   )
 
   const refetch = useCallback(async () => {
@@ -192,12 +253,17 @@ export function usePerformanceData() {
       if (systemRefreshed && diagnosticsPath) {
         // Render the primary observations now, but keep refresh single-flight until diagnostics settle.
         setHasLoaded(true)
-        await refreshDiagnostics(diagnosticsPath, requestVersion)
+        await Promise.all([
+          refreshDiagnostics(diagnosticsPath, requestVersion),
+          refreshReplacementRecovery(requestVersion),
+        ])
       } else if (systemRefreshed) {
         diagnosticsAbortControllerRef.current?.abort()
         diagnosticsAbortControllerRef.current = null
         setDiagnosticsInfo(undefined)
         setDiagnosticsError(null)
+        setHasLoaded(true)
+        await refreshReplacementRecovery(requestVersion)
       }
     } finally {
       window.clearTimeout(timeout)
@@ -210,7 +276,14 @@ export function usePerformanceData() {
         }
       }
     }
-  }, [getDataUsageInfo, getStorageInfo, getSystemInfo, getSystemMetrics, refreshDiagnostics])
+  }, [
+    getDataUsageInfo,
+    getStorageInfo,
+    getSystemInfo,
+    getSystemMetrics,
+    refreshDiagnostics,
+    refreshReplacementRecovery,
+  ])
 
   useEffect(() => {
     let cancelled = false
@@ -221,11 +294,14 @@ export function usePerformanceData() {
     setDatausageinfo({})
     setStorageinfo({})
     setDiagnosticsInfo(undefined)
+    setReplacementRecoveryInfo(undefined)
+    setRecoverySettled(false)
     setHasLoaded(false)
     setRefreshing(true)
     setError(null)
     setSourceErrors({})
     setDiagnosticsError(null)
+    setRecoveryError(null)
     setLastUpdatedAt(null)
     setMetricsUpdatedAt(null)
     setUsageUpdatedAt(null)
@@ -250,6 +326,8 @@ export function usePerformanceData() {
       abortControllerRef.current = null
       diagnosticsAbortControllerRef.current?.abort()
       diagnosticsAbortControllerRef.current = null
+      recoveryAbortControllerRef.current?.abort()
+      recoveryAbortControllerRef.current = null
       refetchingRef.current = false
       window.clearInterval(interval)
       document.removeEventListener("visibilitychange", handleVisibilityChange)
@@ -262,11 +340,20 @@ export function usePerformanceData() {
     datausageinfo,
     storageinfo,
     diagnosticsInfo,
+    replacementRecoveryInfo,
+    replacementRecoveryPending: refreshing && !recoverySettled,
     loading: refreshing && !hasLoaded,
     refreshing,
     hasLoaded,
     error,
-    sourceErrors: diagnosticsError ? { ...sourceErrors, diagnostics: diagnosticsError } : sourceErrors,
+    sourceErrors:
+      diagnosticsError || recoveryError
+        ? {
+            ...sourceErrors,
+            ...(diagnosticsError ? { diagnostics: diagnosticsError } : {}),
+            ...(recoveryError ? { replacementRecovery: recoveryError } : {}),
+          }
+        : sourceErrors,
     lastUpdatedAt,
     metricsUpdatedAt,
     usageUpdatedAt,

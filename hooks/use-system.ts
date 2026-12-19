@@ -79,6 +79,17 @@ export function useSystem() {
     [api],
   )
 
+  const getReplacementRecovery = useCallback(
+    async (signal?: AbortSignal) => {
+      return api.get(api.resolveUrl("/rustfs/admin/v4/heal/replacement-recovery"), {
+        suppress403Redirect: true,
+        signal,
+        dedupe: signal ? false : undefined,
+      })
+    },
+    [api],
+  )
+
   const getLicense = useCallback(async () => {
     return api.get("/license")
   }, [api])
@@ -89,6 +100,7 @@ export function useSystem() {
     getDataUsageInfo,
     getSystemMetrics,
     getClusterSnapshot,
+    getReplacementRecovery,
     getLicense,
   }
 }

@@ -5,16 +5,24 @@ import {
   RiQuestionLine,
   RiServerLine,
 } from "@remixicon/react"
-import type { ResourceHealth, infrastructureHealth } from "@/lib/performance-data"
+import type { InfrastructureHealth, InfrastructureHealthState, ResourceHealth } from "@/lib/performance-data"
 import { cn } from "@/lib/utils"
 
 type Translate = (key: string) => string
-type Health = ReturnType<typeof infrastructureHealth>
 
-export function InfrastructureStatus({ state, stale, t }: { state: Health["state"]; stale: boolean; t: Translate }) {
+export function InfrastructureStatus({
+  state,
+  stale,
+  t,
+}: {
+  state: InfrastructureHealthState
+  stale: boolean
+  t: Translate
+}) {
   const attention = !stale && state === "attention"
+  const warning = !stale && state === "warning"
   const healthy = !stale && state === "healthy"
-  const Icon = attention ? RiErrorWarningLine : healthy ? RiCheckboxCircleFill : RiQuestionLine
+  const Icon = attention || warning ? RiErrorWarningLine : healthy ? RiCheckboxCircleFill : RiQuestionLine
   return (
     <span
       role="status"
@@ -22,9 +30,11 @@ export function InfrastructureStatus({ state, stale, t }: { state: Health["state
         "inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium",
         attention
           ? "bg-destructive/10 text-destructive"
-          : healthy
-            ? "bg-success/10 text-success"
-            : "bg-muted text-muted-foreground",
+          : warning
+            ? "bg-warning/10 text-warning"
+            : healthy
+              ? "bg-success/10 text-success"
+              : "bg-muted text-muted-foreground",
       )}
     >
       <Icon className="size-4 shrink-0" aria-hidden />
@@ -32,9 +42,11 @@ export function InfrastructureStatus({ state, stale, t }: { state: Health["state
         ? t("Stale")
         : attention
           ? t("Cluster needs attention")
-          : healthy
-            ? t("Storage ready")
-            : t("Cluster status is incomplete")}
+          : warning
+            ? t("Recovery needs attention")
+            : healthy
+              ? t("Storage ready")
+              : t("Cluster status is incomplete")}
     </span>
   )
 }
@@ -132,11 +144,65 @@ function HealthMetric({
   )
 }
 
-export function PerformanceInfrastructureCard({ health, stale, t }: { health: Health; stale: boolean; t: Translate }) {
+export function PerformanceInfrastructureCard({
+  health,
+  stale,
+  recoveryPending = false,
+  t,
+}: {
+  health: InfrastructureHealth
+  stale: boolean
+  recoveryPending?: boolean
+  t: Translate
+}) {
+  const { recovery } = health
+  const identitySummary =
+    recovery.identityState === "attention"
+      ? `${t("Needs attention")} · ${recovery.missingIdentity.length}`
+      : recovery.identityState === "healthy"
+        ? t("Verified")
+        : recovery.identityState === "partial"
+          ? t("Partial")
+          : t("Unknown")
+  const recoveryNeedsAttention =
+    recovery.blocked.length > 0 || recovery.records.some((record) => record.state !== "unknown")
+  const recoveryIssues = recovery.records.length + recovery.blocked.length
+  const recoverySummary = recoveryPending
+    ? t("Loading…")
+    : recoveryNeedsAttention
+      ? `${t("Needs attention")}${recoveryIssues ? ` · ${recoveryIssues}` : ""}`
+      : recovery.verified
+        ? t("Verified")
+        : t("Could not verify")
+  const identityTone = stale
+    ? "text-muted-foreground"
+    : recovery.identityState === "attention"
+      ? "text-warning"
+      : recovery.identityState === "healthy"
+        ? "text-success"
+        : "text-muted-foreground"
+  const recoveryTone =
+    stale || recoveryPending || recovery.state === "unknown"
+      ? "text-muted-foreground"
+      : recoveryNeedsAttention || !recovery.verified
+        ? "text-warning"
+        : "text-success"
   return (
-    <dl className="grid min-w-0 grid-cols-2 divide-x py-4 xl:py-0">
-      <HealthMetric nodes group={health.nodes} stale={stale} t={t} />
-      <HealthMetric group={health.disks} stale={stale} t={t} />
-    </dl>
+    <div className="flex min-w-0 flex-col justify-center py-4 xl:py-0">
+      <dl className="grid min-w-0 grid-cols-2 divide-x">
+        <HealthMetric nodes group={health.nodes} stale={stale} t={t} />
+        <HealthMetric group={health.disks} stale={stale} t={t} />
+      </dl>
+      <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-1 border-t px-3 pt-3 text-xs sm:px-5 2xl:px-7">
+        <div className="flex flex-wrap items-center gap-x-2">
+          <dt className="text-muted-foreground">{t("Drive identity")}</dt>
+          <dd className={cn("font-medium", identityTone)}>{identitySummary}</dd>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <dt className="text-muted-foreground">{t("Replacement recovery")}</dt>
+          <dd className={cn("font-medium", recoveryTone)}>{recoverySummary}</dd>
+        </div>
+      </dl>
+    </div>
   )
 }

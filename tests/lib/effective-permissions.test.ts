@@ -492,3 +492,193 @@ test("the corresponding narrow actions provide management page entry hints", () 
     assert.equal(hasConsoleScopes(policy, [scope]), true, action)
   }
 })
+
+// Concrete S3/Admin actions accepted by RustFS 1.1.0+ `POST /rustfs/admin/v4/account/permissions`
+// (`crates/policy/src/policy/action.rs`) for every ConsoleCapability in CAPABILITY_REQUIREMENTS.
+const BACKEND_SUPPORTED_CAPABILITY_ACTIONS = new Set([
+  "s3:CreateBucket",
+  "s3:DeleteBucket",
+  "s3:ForceDeleteBucket",
+  "s3:ForceDeleteObject",
+  "s3:DeleteBucketPolicy",
+  "s3:DeleteBucketCors",
+  "s3:DeleteObject",
+  "s3:GetBucketLocation",
+  "s3:GetBucketNotification",
+  "s3:GetBucketPolicy",
+  "s3:GetBucketCors",
+  "s3:GetObject",
+  "s3:ListAllMyBuckets",
+  "s3:ListBucket",
+  "s3:ListBucketVersions",
+  "s3:PutBucketLifecycle",
+  "s3:PutLifecycleConfiguration",
+  "s3:GetBucketLifecycle",
+  "s3:GetLifecycleConfiguration",
+  "s3:PutBucketNotification",
+  "s3:PutBucketPolicy",
+  "s3:PutBucketCors",
+  "s3:PutObject",
+  "s3:DeleteObjectVersion",
+  "s3:GetObjectVersion",
+  "s3:PutObjectRetention",
+  "s3:PutObjectLegalHold",
+  "s3:GetBucketObjectLockConfiguration",
+  "s3:PutBucketObjectLockConfiguration",
+  "s3:GetBucketTagging",
+  "s3:PutBucketTagging",
+  "s3:GetObjectTagging",
+  "s3:PutObjectTagging",
+  "s3:DeleteObjectTagging",
+  "s3:PutBucketEncryption",
+  "s3:PutEncryptionConfiguration",
+  "s3:GetBucketEncryption",
+  "s3:GetEncryptionConfiguration",
+  "s3:PutBucketVersioning",
+  "s3:GetBucketVersioning",
+  "s3:GetReplicationConfiguration",
+  "s3:PutReplicationConfiguration",
+  "admin:SetBucketQuota",
+  "admin:GetBucketOnDemandMigration",
+  "admin:SetBucketOnDemandMigration",
+  "admin:CreateServiceAccount",
+  "admin:UpdateServiceAccount",
+  "admin:RemoveServiceAccount",
+  "admin:CreateUser",
+  "admin:GetUser",
+  "admin:EnableUser",
+  "admin:DeleteUser",
+  "admin:AddUserToGroup",
+  "admin:AttachUserOrGroupPolicy",
+  "admin:CreatePolicy",
+  "admin:DeletePolicy",
+])
+
+const ALL_CONSOLE_CAPABILITIES = [
+  "bucket.create",
+  "bucket.delete",
+  "bucket.policy.put",
+  "bucket.policy.delete",
+  "bucket.policy.edit",
+  "bucket.encryption.edit",
+  "bucket.cors.edit",
+  "bucket.tag.edit",
+  "bucket.versioning.edit",
+  "bucket.objectLock.edit",
+  "bucket.quota.edit",
+  "bucket.lifecycle.edit",
+  "bucket.replication.edit",
+  "bucket.events.edit",
+  "bucket.onDemandMigration.view",
+  "bucket.onDemandMigration.edit",
+  "objects.upload",
+  "objects.view",
+  "objects.preview",
+  "objects.download",
+  "objects.rename",
+  "objects.copy",
+  "objects.move",
+  "objects.transferDestination",
+  "objects.delete",
+  "objects.forceCleanup",
+  "objects.bulkDelete",
+  "objects.tag.view",
+  "objects.tag.edit",
+  "objects.legalHold.edit",
+  "objects.retention.edit",
+  "objects.version.view",
+  "objects.version.list",
+  "objects.version.preview",
+  "objects.version.delete",
+  "objects.version.download",
+  "objects.version.restore",
+  "objects.share",
+  "accessKeys.create",
+  "accessKeys.edit",
+  "accessKeys.delete",
+  "accessKeys.bulkDelete",
+  "users.create",
+  "users.edit",
+  "users.delete",
+  "users.bulkDelete",
+  "users.assignGroups",
+  "users.policy.edit",
+  "policies.create",
+  "policies.edit",
+  "policies.delete",
+] as const
+
+test("every ConsoleCapability emits concrete actions accepted by the RustFS 1.1.0+ permissions validator", () => {
+  const sampleContext = {
+    bucket: "contract-bucket",
+    objectKey: "folder/",
+    targetObjectKey: "renamed/",
+    versionId: "v1",
+  }
+  for (const capability of ALL_CONSOLE_CAPABILITIES) {
+    const groups = capabilityCheckGroups(capability, sampleContext)
+    assert.ok(groups.length > 0, `capability ${capability} must emit at least one check group`)
+    for (const group of groups) {
+      for (const item of group.checks) {
+        const wire = permissionRequest(item, "0")
+        assert.equal(
+          BACKEND_SUPPORTED_CAPABILITY_ACTIONS.has(wire.action),
+          true,
+          `capability ${capability} emitted backend-incompatible action "${wire.action}"`,
+        )
+      }
+    }
+  }
+})
+
+test("Bucket Settings 8-check batch succeeds in a single POST against a strict 1.1.0 permissions validator (#10673)", async () => {
+  const bucketSettingsCapabilities = [
+    "bucket.policy.put",
+    "bucket.policy.delete",
+    "bucket.encryption.edit",
+    "bucket.cors.edit",
+    "bucket.tag.edit",
+    "bucket.versioning.edit",
+    "bucket.quota.edit",
+    "bucket.objectLock.edit",
+  ] as const
+  const batches: PermissionRequest[][] = []
+  const client = new EffectivePermissionClient(
+    async (requests) => {
+      batches.push(requests)
+      for (const req of requests) {
+        if (!BACKEND_SUPPORTED_CAPABILITY_ACTIONS.has(req.action)) {
+          throw Object.assign(new Error("InvalidRequest: invalid permission action"), { status: 400 })
+        }
+      }
+      return response(requests, "allowed")
+    },
+    () => {},
+  )
+  try {
+    const context = { bucket: "settings-bucket" }
+    const pending: Array<Promise<unknown>> = []
+    for (const capability of bucketSettingsCapabilities) {
+      for (const group of capabilityCheckGroups(capability, context)) {
+        for (const item of group.checks) {
+          pending.push(client.load(item))
+        }
+      }
+    }
+    await Promise.all(pending)
+    assert.equal(batches.length, 1)
+    assert.equal(batches[0].length, 8)
+    assert.equal(client.status, "supported")
+    assert.equal(client.hasPending(), false)
+    for (const capability of bucketSettingsCapabilities) {
+      const groups = capabilityCheckGroups(capability, context)
+      assert.equal(
+        capabilityDecision(groups, (item) => client.peek(item)),
+        "allowed",
+        `Bucket Settings capability ${capability} must resolve to allowed`,
+      )
+    }
+  } finally {
+    client.dispose()
+  }
+})

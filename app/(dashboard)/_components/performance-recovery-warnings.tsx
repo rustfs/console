@@ -1,4 +1,4 @@
-import { RiErrorWarningLine } from "@remixicon/react"
+import { RiErrorWarningLine, RiQuestionLine } from "@remixicon/react"
 import type { InfrastructureHealth, ReplacementRecoveryState } from "@/lib/performance-data"
 import { cn } from "@/lib/utils"
 
@@ -33,28 +33,37 @@ export function PerformanceRecoveryWarnings({
   t: Translate
 }) {
   const { recovery } = health
-  if (pending || recovery.state === "healthy") return null
-
   const { missingIdentity, records, blocked, verified, reason } = recovery
+  const warning = recovery.state === "attention"
+  const showIdentity = missingIdentity.length > 0
+  const showRecovery = !pending && (records.length > 0 || blocked.length > 0 || !verified)
+  if (!showIdentity && (pending || recovery.state === "healthy")) return null
+
+  const Icon = warning ? RiErrorWarningLine : RiQuestionLine
   return (
     <section
       aria-labelledby="recovery-warnings-title"
-      className="border border-warning/40 bg-warning/10 p-4"
+      className={cn("p-4", warning ? "border border-warning/40 bg-warning/10" : "border border-border bg-muted/30")}
       role="status"
     >
       <div className="flex min-w-0 gap-2">
-        <RiErrorWarningLine className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+        <Icon
+          className={cn("mt-0.5 size-4 shrink-0", warning ? "text-warning" : "text-muted-foreground")}
+          aria-hidden
+        />
         <div className="min-w-0 space-y-3">
           <div>
             <h2 id="recovery-warnings-title" className="text-sm font-medium">
-              {t("Recovery needs attention")}
+              {warning ? t("Recovery needs attention") : t("Replacement recovery")}
               {stale ? <span className="ms-2 text-xs font-normal text-muted-foreground">{t("Stale")}</span> : null}
             </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {t("Disk counts show connectivity, not replacement completion.")}
-            </p>
+            {warning ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                {t("Disk counts show connectivity, not replacement completion.")}
+              </p>
+            ) : null}
           </div>
-          {missingIdentity.length ? (
+          {showIdentity ? (
             <div className="space-y-1">
               <h3 className="text-sm font-medium">
                 {t("Missing drive identity")} · {missingIdentity.length}
@@ -82,11 +91,9 @@ export function PerformanceRecoveryWarnings({
               </ul>
             </div>
           ) : null}
-          {records.length || blocked.length || !verified ? (
+          {showRecovery ? (
             <div className="space-y-2">
-              <h3 className="text-sm font-medium">
-                {records.length || blocked.length ? t("Incomplete replacement recovery") : t("Replacement recovery")}
-              </h3>
+              {warning ? <h3 className="text-sm font-medium">{t("Incomplete replacement recovery")}</h3> : null}
               {records.length ? (
                 <ul className="space-y-2 text-sm">
                   {records.map((record, index) => (
@@ -95,7 +102,11 @@ export function PerformanceRecoveryWarnings({
                         <span
                           className={cn(
                             "font-medium",
-                            record.state === "unrecoverable" ? "text-destructive" : "text-warning",
+                            record.state === "unrecoverable"
+                              ? "text-destructive"
+                              : warning
+                                ? "text-warning"
+                                : "text-muted-foreground",
                           )}
                         >
                           {recoveryStateLabel(record.state, t)}

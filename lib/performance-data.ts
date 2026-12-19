@@ -673,9 +673,11 @@ function normalizeReplacementRecoveryBlock(value: unknown): ReplacementRecoveryB
   if (!taskId) return undefined
   const setDiskId = asSafeText(block.setDiskId ?? block.set_disk_id ?? block.SetDiskId)
   const reason = asSafeText(block.reason ?? block.Reason)
+  const reservesTargets = asBoolean(block.reservesTargets ?? block.reserves_targets ?? block.ReservesTargets)
+  if (reservesTargets === undefined) return undefined
   return {
     taskId,
-    reservesTargets: asBoolean(block.reservesTargets ?? block.reserves_targets ?? block.ReservesTargets) ?? false,
+    reservesTargets,
     ...(setDiskId ? { setDiskId } : {}),
     ...(reason ? { reason } : {}),
   }
@@ -697,10 +699,14 @@ export function normalizeReplacementRecovery(value: unknown): ReplacementRecover
   const localDefinitive = asBoolean(local.definitive ?? local.Definitive ?? response.localDefinitive)
   const localReason = asSafeText(local.reason ?? local.Reason ?? response.localReason)
   const reason = asSafeText(cluster.reason ?? cluster.Reason)
-  const localBlocked = asArray<unknown>(response.localBlocked ?? response.local_blocked).flatMap((value) => {
+  const rawLocalBlocked = response.localBlocked !== undefined ? response.localBlocked : response.local_blocked
+  if (!Array.isArray(rawLocalBlocked)) return undefined
+  const localBlocked: ReplacementRecoveryBlock[] = []
+  for (const value of rawLocalBlocked) {
     const block = normalizeReplacementRecoveryBlock(value)
-    return block ? [block] : []
-  })
+    if (!block) return undefined
+    localBlocked.push(block)
+  }
   return {
     definitive: asBoolean(cluster.definitive ?? cluster.Definitive) ?? false,
     ...(reason ? { reason } : {}),
@@ -709,6 +715,14 @@ export function normalizeReplacementRecovery(value: unknown): ReplacementRecover
     records,
     localBlocked,
   }
+}
+
+const unsupportedReplacementRecoveryStatuses = new Set([403, 404, 501])
+
+export function isReplacementRecoveryUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const status = (error as { status?: unknown }).status
+  return typeof status === "number" && unsupportedReplacementRecoveryStatuses.has(status)
 }
 
 function getEndpointIdentity(value: string | undefined) {
@@ -1252,10 +1266,12 @@ function assessReplacementRecovery(
   const records =
     recovery?.records.filter((record) => record.state !== "completed" && record.state !== "transferred") ?? []
   const blocked = recovery?.localBlocked ?? []
+  const identityUnverified = identityState === "partial" || identityState === "unknown"
   const unverified =
     !recovery ||
     !recovery.definitive ||
     recovery.localDefinitive === false ||
+    identityUnverified ||
     records.some((record) => record.state === "unknown") ||
     blocked.length > 0
   const attention =

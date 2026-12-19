@@ -182,7 +182,7 @@ export function PerformanceInfrastructureCard({
         ? "text-success"
         : "text-muted-foreground"
   const recoveryTone =
-    stale || recoveryPending
+    stale || recoveryPending || recovery.state === "unknown"
       ? "text-muted-foreground"
       : recoveryNeedsAttention || !recovery.verified
         ? "text-warning"

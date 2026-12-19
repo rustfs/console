@@ -24,6 +24,8 @@ test("performance refresh keeps partial data and rejects stale responses", () =>
   assert.match(hookSource, /adminDiscovery\?\.clusterSnapshot/)
   assert.match(hookSource, /getReplacementRecovery/)
   assert.match(hookSource, /normalizeReplacementRecovery/)
+  assert.match(hookSource, /isReplacementRecoveryUnavailableError/)
+  assert.match(hookSource, /setReplacementRecoveryInfo\(undefined\)\s*\n\s*setRecoveryError\(null\)/)
   assert.match(hookSource, /recoveryAbortControllerRef/)
   assert.match(hookSource, /setReplacementRecoveryInfo/)
   assert.match(hookSource, /recoverySettled/)

@@ -13,6 +13,7 @@ import {
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
+  isReplacementRecoveryUnavailableError,
   normalizeReplacementRecovery,
   normalizeStorageInfo,
   normalizeSystemInfo,
@@ -959,10 +960,16 @@ test("replacement recovery normalization fails closed on incomplete payloads", (
     normalizeReplacementRecovery({ cluster: { definitive: true, records: [{ state: "completed" }] } }),
     undefined,
   )
+  assert.equal(
+    normalizeReplacementRecovery({ cluster: { definitive: true, records: [] } }),
+    undefined,
+    "missing localBlocked must fail closed",
+  )
   assert.deepEqual(
     normalizeReplacementRecovery({
       local: { definitive: false, reason: "local inventory unavailable" },
       cluster: { definitive: false, reason: "peer unavailable", records: [] },
+      localBlocked: [],
     }),
     {
       definitive: false,
@@ -973,6 +980,42 @@ test("replacement recovery normalization fails closed on incomplete payloads", (
       localBlocked: [],
     },
   )
+})
+
+test("replacement recovery normalization fails closed on malformed local blockers", () => {
+  const cluster = { definitive: true, records: [] }
+  for (const localBlocked of [
+    null,
+    "unavailable",
+    {},
+    [null],
+    [{ setDiskId: "pool_0_set_1", reservesTargets: true }],
+    [{ taskId: "", reservesTargets: true }],
+    [{ taskId: "task-blocked" }],
+    [{ taskId: "task-blocked", reservesTargets: "yes" }],
+  ]) {
+    assert.equal(
+      normalizeReplacementRecovery({ cluster, localBlocked }),
+      undefined,
+      `localBlocked ${JSON.stringify(localBlocked)} must fail closed`,
+    )
+  }
+  assert.equal(
+    normalizeReplacementRecovery({
+      cluster,
+      local_blocked: [{ task_id: "task-blocked", reserves_targets: true }],
+    })?.localBlocked.length,
+    1,
+  )
+})
+
+test("replacement recovery treats forbidden and unsupported responses as unavailable", () => {
+  for (const status of [403, 404, 501]) {
+    assert.equal(isReplacementRecoveryUnavailableError({ status }), true)
+  }
+  for (const error of [undefined, null, new Error("network"), { status: 400 }, { status: 500 }, { status: 401 }]) {
+    assert.equal(isReplacementRecoveryUnavailableError(error), false)
+  }
 })
 
 test("a missing peer's zeroed clock is not a fresh restart", () => {

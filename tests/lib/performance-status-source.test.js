@@ -22,7 +22,22 @@ const diagnostics = {
 const backend = { onlineDisks: 2, offlineDisks: 0, unknownDisks: 0 }
 const healthyRecovery = { definitive: true, records: [], localBlocked: [] }
 function status(state = "online", storage = backend, checks = diagnostics, recovery = healthyRecovery) {
-  const view = buildRunningStatusView({ servers: [{ endpoint: "one", state }], backend: storage }, checks)
+  const view = buildRunningStatusView(
+    {
+      servers: [
+        {
+          endpoint: "one",
+          state,
+          drives: [
+            { uuid: "uuid-1", state: "ok", path: "/data1" },
+            { uuid: "uuid-2", state: "ok", path: "/data2" },
+          ],
+        },
+      ],
+      backend: storage,
+    },
+    checks,
+  )
   return infrastructureHealth(view, storage, checks, recovery)
 }
 
@@ -110,6 +125,24 @@ test("drive identity stays partial when not every expected online drive is obser
   assert.equal(result.recovery.checkedDrives, 1)
   assert.equal(result.recovery.missingIdentity.length, 0)
   assert.equal(result.recovery.identityState, "partial")
+  assert.equal(result.recovery.verified, false)
+  assert.equal(result.recovery.state, "unknown")
+  assert.equal(result.state, "unknown")
+})
+
+test("unobserved drive identities do not report storage ready", () => {
+  const info = normalizeSystemInfo({
+    backend,
+    servers: [{ endpoint: "one", state: "online" }],
+  })
+  const view = buildRunningStatusView(info, diagnostics)
+  const result = infrastructureHealth(view, info.backend, diagnostics, healthyRecovery)
+  assert.equal(result.disks.online, 2)
+  assert.equal(result.recovery.checkedDrives, 0)
+  assert.equal(result.recovery.identityState, "unknown")
+  assert.equal(result.recovery.verified, false)
+  assert.equal(result.recovery.state, "unknown")
+  assert.equal(result.state, "unknown")
 })
 
 test("incomplete replacement recovery warns without changing connectivity counts", () => {
@@ -289,6 +322,11 @@ test("all normalized observations, independent diagnostics and node filters reac
   assert.match(warnings, /Target slots/)
   assert.match(warnings, /Replacement recovery could not be verified\./)
   assert.match(warnings, /Blocked recovery records/)
+  assert.match(warnings, /recovery\.state === "attention"/)
+  assert.match(warnings, /border-border bg-muted\/30/)
+  assert.match(warnings, /!pending && \(records\.length > 0 \|\| blocked\.length > 0 \|\| !verified\)/)
+  assert.match(warnings, /if \(!showIdentity && \(pending \|\| recovery\.state === "healthy"\)\) return null/)
+  assert.doesNotMatch(warnings, /if \(pending \|\| recovery\.state === "healthy"\) return null/)
   const card = fs.readFileSync("app/(dashboard)/_components/performance-infrastructure-card.tsx", "utf8")
   assert.match(card, /Drive identity/)
   assert.match(card, /Replacement recovery/)

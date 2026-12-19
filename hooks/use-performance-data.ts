@@ -6,6 +6,7 @@ import { useSystem } from "@/hooks/use-system"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import {
   hasUsageSnapshot,
+  isReplacementRecoveryUnavailableError,
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
@@ -141,9 +142,16 @@ export function usePerformanceData() {
         }
       } catch (recoveryRequestError) {
         if (!mountedRef.current || requestVersion !== requestVersionRef.current) return
-        setRecoveryError(
-          timedOut ? "Replacement recovery timed out." : getErrorMessage(recoveryRequestError, "Get Data Failed"),
-        )
+        if (isReplacementRecoveryUnavailableError(recoveryRequestError)) {
+          // The endpoint requires admin:Heal and older servers do not expose it. Treat those
+          // responses as unavailable instead of a source failure banner.
+          setReplacementRecoveryInfo(undefined)
+          setRecoveryError(null)
+        } else {
+          setRecoveryError(
+            timedOut ? "Replacement recovery timed out." : getErrorMessage(recoveryRequestError, "Get Data Failed"),
+          )
+        }
       } finally {
         window.clearTimeout(timeout)
         if (recoveryAbortControllerRef.current === controller) {

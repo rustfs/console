@@ -13,6 +13,7 @@ import {
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
+  normalizeReplacementRecovery,
   normalizeStorageInfo,
   normalizeSystemInfo,
   resolveServerHealth,
@@ -882,16 +883,96 @@ test("drive diagnostics preserve endpoint and distinguish cached capacity from l
         drives: [
           { endpoint: "http://node/data1", capacityObservationSource: "snapshot", totalspace: 512 },
           { capacity_observation_source: "live_probe" },
-          { path: "/data3" },
+          { path: "/data3", healing: true },
+          { path: "/data4", healing: "yes" },
         ],
       },
     ],
   })
-  const [cached, live, legacy] = info.servers[0].drives
+  const [cached, live, legacy, invalidHealing] = info.servers[0].drives
   assert.equal(cached.endpoint, "http://node/data1")
   assert.equal(cached.capacityObservationSource, "snapshot")
   assert.equal(live.capacityObservationSource, "live_probe")
   assert.equal(legacy.capacityObservationSource, undefined)
+  assert.equal(legacy.healing, true)
+  assert.equal(invalidHealing.healing, undefined)
+})
+
+test("replacement recovery normalization preserves cluster proof, records and local blockers", () => {
+  const recovery = normalizeReplacementRecovery({
+    contractVersion: 2,
+    local: { definitive: true, reason: null, records: [] },
+    localBlocked: [
+      {
+        taskId: "task-blocked",
+        setDiskId: "pool_0_set_1",
+        reason: "Replacement generation conflict",
+        reservesTargets: true,
+        blockedSince: 100,
+        lastObserved: 200,
+      },
+    ],
+    cluster: {
+      definitive: true,
+      reason: null,
+      records: [
+        {
+          taskId: "task-1",
+          state: "incomplete",
+          setDiskId: "pool_0_set_0",
+          targetSlots: ["http://node-b:9000/data2"],
+          reason: "31 objects failed; retry scheduled",
+        },
+        {
+          taskId: "task-2",
+          state: "future_state",
+          targetSlots: [],
+        },
+      ],
+    },
+  })
+  assert.equal(recovery?.definitive, true)
+  assert.equal(recovery?.records.length, 2)
+  assert.deepEqual(recovery?.records[0], {
+    taskId: "task-1",
+    state: "incomplete",
+    setDiskId: "pool_0_set_0",
+    targetSlots: ["http://node-b:9000/data2"],
+    reason: "31 objects failed; retry scheduled",
+  })
+  assert.equal(recovery?.records[1].state, "unknown")
+  assert.deepEqual(recovery?.localBlocked, [
+    {
+      taskId: "task-blocked",
+      setDiskId: "pool_0_set_1",
+      reason: "Replacement generation conflict",
+      reservesTargets: true,
+    },
+  ])
+})
+
+test("replacement recovery normalization fails closed on incomplete payloads", () => {
+  assert.equal(normalizeReplacementRecovery(undefined), undefined)
+  assert.equal(normalizeReplacementRecovery({}), undefined)
+  assert.equal(normalizeReplacementRecovery({ cluster: { definitive: true } }), undefined)
+  assert.equal(
+    normalizeReplacementRecovery({ cluster: { definitive: true, records: [{ state: "completed" }] } }),
+    undefined,
+  )
+  assert.deepEqual(
+    normalizeReplacementRecovery({
+      local: { definitive: false, reason: "local inventory unavailable" },
+      cluster: { definitive: false, reason: "peer unavailable", records: [] },
+    }),
+    {
+      definitive: false,
+      reason: "peer unavailable",
+      localDefinitive: false,
+      localReason: "local inventory unavailable",
+      records: [],
+      localBlocked: [],
+    },
+  )
 })
 
 test("a missing peer's zeroed clock is not a fresh restart", () => {

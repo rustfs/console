@@ -58,9 +58,44 @@ export interface ServerInfo {
     usedspace?: number
     totalspace?: number
     availspace?: number
+    healing?: boolean
     state?: string
   }>
   network?: Record<string, string>
+}
+
+export type ReplacementRecoveryState =
+  | "waiting_for_replacement"
+  | "running"
+  | "incomplete"
+  | "unrecoverable"
+  | "transferred"
+  | "cleanup_pending"
+  | "completed"
+  | "unknown"
+
+export interface ReplacementRecoveryRecord {
+  taskId: string
+  state: ReplacementRecoveryState
+  setDiskId?: string
+  targetSlots: string[]
+  reason?: string
+}
+
+export interface ReplacementRecoveryBlock {
+  taskId: string
+  setDiskId?: string
+  reason?: string
+  reservesTargets: boolean
+}
+
+export interface ReplacementRecoveryStatus {
+  definitive: boolean
+  reason?: string
+  localDefinitive?: boolean
+  localReason?: string
+  records: ReplacementRecoveryRecord[]
+  localBlocked: ReplacementRecoveryBlock[]
 }
 
 export interface Inventory {
@@ -227,6 +262,7 @@ function normalizeDrive(value: unknown): NonNullable<ServerInfo["drives"]>[numbe
     usedspace: asNonNegativeNumber(source.usedspace ?? source.usedSpace ?? source.UsedSpace),
     totalspace: asNonNegativeNumber(source.totalspace ?? source.totalSpace ?? source.TotalSpace),
     availspace: asNonNegativeNumber(source.availspace ?? source.availableSpace ?? source.AvailableSpace),
+    healing: asBoolean(source.healing ?? source.Healing),
     state: asString(source.state ?? source.State)?.toLowerCase(),
   }
 }
@@ -589,6 +625,89 @@ export function normalizeClusterDiagnostics(value: unknown): ClusterDiagnostics 
     membership,
     topologyDrives,
     pools,
+  }
+}
+
+const replacementRecoveryStates: ReplacementRecoveryState[] = [
+  "waiting_for_replacement",
+  "running",
+  "incomplete",
+  "unrecoverable",
+  "transferred",
+  "cleanup_pending",
+  "completed",
+  "unknown",
+]
+
+function normalizeReplacementRecoveryState(value: unknown): ReplacementRecoveryState {
+  const state = asString(value)?.toLowerCase()
+  return replacementRecoveryStates.includes(state as ReplacementRecoveryState)
+    ? (state as ReplacementRecoveryState)
+    : "unknown"
+}
+
+function normalizeReplacementRecoveryRecord(value: unknown): ReplacementRecoveryRecord | undefined {
+  const record = asRecord(value)
+  const taskId = asSafeText(record.taskId ?? record.task_id ?? record.TaskId)
+  if (!taskId) return undefined
+  const setDiskId = asSafeText(record.setDiskId ?? record.set_disk_id ?? record.SetDiskId)
+  const reason = asSafeText(record.reason ?? record.Reason)
+  const targetSlots = asArray<unknown>(record.targetSlots ?? record.target_slots ?? record.TargetSlots).flatMap(
+    (slot) => {
+      const normalized = asSafeText(slot)
+      return normalized ? [normalized] : []
+    },
+  )
+  return {
+    taskId,
+    state: normalizeReplacementRecoveryState(record.state ?? record.State),
+    targetSlots,
+    ...(setDiskId ? { setDiskId } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+function normalizeReplacementRecoveryBlock(value: unknown): ReplacementRecoveryBlock | undefined {
+  const block = asRecord(value)
+  const taskId = asSafeText(block.taskId ?? block.task_id ?? block.TaskId)
+  if (!taskId) return undefined
+  const setDiskId = asSafeText(block.setDiskId ?? block.set_disk_id ?? block.SetDiskId)
+  const reason = asSafeText(block.reason ?? block.Reason)
+  return {
+    taskId,
+    reservesTargets: asBoolean(block.reservesTargets ?? block.reserves_targets ?? block.ReservesTargets) ?? false,
+    ...(setDiskId ? { setDiskId } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+export function normalizeReplacementRecovery(value: unknown): ReplacementRecoveryStatus | undefined {
+  const response = asRecord(value)
+  const cluster = asRecord(response.cluster ?? response.Cluster)
+  if (!Object.keys(cluster).length) return undefined
+  const rawRecords = cluster.records ?? cluster.Records
+  if (!Array.isArray(rawRecords)) return undefined
+  const records: ReplacementRecoveryRecord[] = []
+  for (const item of rawRecords) {
+    const record = normalizeReplacementRecoveryRecord(item)
+    if (!record) return undefined
+    records.push(record)
+  }
+  const local = asRecord(response.local ?? response.Local)
+  const localDefinitive = asBoolean(local.definitive ?? local.Definitive ?? response.localDefinitive)
+  const localReason = asSafeText(local.reason ?? local.Reason ?? response.localReason)
+  const reason = asSafeText(cluster.reason ?? cluster.Reason)
+  const localBlocked = asArray<unknown>(response.localBlocked ?? response.local_blocked).flatMap((value) => {
+    const block = normalizeReplacementRecoveryBlock(value)
+    return block ? [block] : []
+  })
+  return {
+    definitive: asBoolean(cluster.definitive ?? cluster.Definitive) ?? false,
+    ...(reason ? { reason } : {}),
+    ...(localDefinitive !== undefined ? { localDefinitive } : {}),
+    ...(localReason ? { localReason } : {}),
+    records,
+    localBlocked,
   }
 }
 
@@ -1072,11 +1191,101 @@ export type ResourceHealth = {
   reported?: number
 }
 
+export interface DriveIdentityWarning {
+  server?: string
+  drive?: string
+  healing?: boolean
+}
+
+export interface ReplacementRecoveryHealth {
+  state: "healthy" | "attention" | "unknown"
+  identityState: "healthy" | "attention" | "partial" | "unknown"
+  verified: boolean
+  checkedDrives: number
+  missingIdentity: DriveIdentityWarning[]
+  records: ReplacementRecoveryRecord[]
+  blocked: ReplacementRecoveryBlock[]
+  reason?: string
+}
+
+export type InfrastructureHealthState = "healthy" | "warning" | "attention" | "unknown"
+
+export interface InfrastructureHealth {
+  nodes: ResourceHealth
+  disks: ResourceHealth
+  recovery: ReplacementRecoveryHealth
+  state: InfrastructureHealthState
+}
+
+function assessReplacementRecovery(
+  view: RunningStatusView,
+  disks: ResourceHealth,
+  recovery?: ReplacementRecoveryStatus,
+): ReplacementRecoveryHealth {
+  let checkedDrives = 0
+  const missingIdentity: DriveIdentityWarning[] = []
+  for (const server of view.servers ?? []) {
+    for (const drive of server.drives ?? []) {
+      if (driveHealth(drive.state) !== "online") continue
+      checkedDrives += 1
+      if (drive.uuid) continue
+      const drivePath = drive.drive_path ?? drive.path ?? drive.endpoint
+      missingIdentity.push({
+        ...(server.endpoint ? { server: server.endpoint } : {}),
+        ...(drivePath ? { drive: drivePath } : {}),
+        ...(drive.healing !== undefined ? { healing: drive.healing } : {}),
+      })
+    }
+  }
+  const expectedDrives = disks.expected
+  const identityState: ReplacementRecoveryHealth["identityState"] =
+    missingIdentity.length > 0
+      ? "attention"
+      : checkedDrives === 0
+        ? "unknown"
+        : expectedDrives !== undefined &&
+            expectedDrives > 0 &&
+            disks.online === expectedDrives &&
+            checkedDrives === expectedDrives
+          ? "healthy"
+          : "partial"
+  const records =
+    recovery?.records.filter((record) => record.state !== "completed" && record.state !== "transferred") ?? []
+  const blocked = recovery?.localBlocked ?? []
+  const unverified =
+    !recovery ||
+    !recovery.definitive ||
+    recovery.localDefinitive === false ||
+    records.some((record) => record.state === "unknown") ||
+    blocked.length > 0
+  const attention =
+    missingIdentity.length > 0 || blocked.length > 0 || records.some((record) => record.state !== "unknown")
+  const state = attention ? "attention" : unverified ? "unknown" : "healthy"
+  const reason = !recovery
+    ? undefined
+    : !recovery.definitive
+      ? (recovery.reason ?? recovery.localReason)
+      : recovery.localDefinitive === false
+        ? (recovery.localReason ?? recovery.reason)
+        : undefined
+  return {
+    state,
+    identityState,
+    verified: !unverified,
+    checkedDrives,
+    missingIdentity,
+    records,
+    blocked,
+    ...(reason ? { reason } : {}),
+  }
+}
+
 export function infrastructureHealth(
   view: RunningStatusView,
   backend?: SystemInfo["backend"],
   diagnostics?: ClusterDiagnostics,
-) {
+  replacementRecovery?: ReplacementRecoveryStatus,
+): InfrastructureHealth {
   const { topology, serverSummary } = view
   const nodes: ResourceHealth = {
     ...serverSummary,
@@ -1103,8 +1312,17 @@ export function infrastructureHealth(
       (group) => !group.online || group.offline === undefined || group.unknown !== 0 || !group.expected,
     ) ||
     components.some((item) => item?.state !== "healthy")
-  const state = attention ? "attention" : incomplete ? "unknown" : "healthy"
-  return { nodes, disks, state } as const
+  const recovery = assessReplacementRecovery(view, disks, replacementRecovery)
+  const state: InfrastructureHealthState = attention
+    ? "attention"
+    : incomplete
+      ? "unknown"
+      : recovery.state === "attention"
+        ? "warning"
+        : recovery.state === "unknown"
+          ? "unknown"
+          : "healthy"
+  return { nodes, disks, recovery, state }
 }
 
 // The inventory is a separate point-in-time measurement, not a scan target.

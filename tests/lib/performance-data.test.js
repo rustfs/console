@@ -1010,7 +1010,7 @@ test("replacement recovery normalization fails closed on malformed local blocker
 })
 
 test("replacement recovery treats forbidden and unsupported responses as unavailable", () => {
-  for (const status of [403, 404, 501]) {
+  for (const status of [403, 404, 405, 426, 501]) {
     assert.equal(isReplacementRecoveryUnavailableError({ status }), true)
   }
   for (const error of [undefined, null, new Error("network"), { status: 400 }, { status: 500 }, { status: 401 }]) {

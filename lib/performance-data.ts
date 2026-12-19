@@ -717,7 +717,7 @@ export function normalizeReplacementRecovery(value: unknown): ReplacementRecover
   }
 }
 
-const unsupportedReplacementRecoveryStatuses = new Set([403, 404, 501])
+const unsupportedReplacementRecoveryStatuses = new Set([403, 404, 405, 426, 501])
 
 export function isReplacementRecoveryUnavailableError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
@@ -1266,12 +1266,10 @@ function assessReplacementRecovery(
   const records =
     recovery?.records.filter((record) => record.state !== "completed" && record.state !== "transferred") ?? []
   const blocked = recovery?.localBlocked ?? []
-  const identityUnverified = identityState === "partial" || identityState === "unknown"
   const unverified =
     !recovery ||
     !recovery.definitive ||
     recovery.localDefinitive === false ||
-    identityUnverified ||
     records.some((record) => record.state === "unknown") ||
     blocked.length > 0
   const attention =
@@ -1329,15 +1327,16 @@ export function infrastructureHealth(
     ) ||
     components.some((item) => item?.state !== "healthy")
   const recovery = assessReplacementRecovery(view, disks, replacementRecovery)
+  const identityIncomplete = recovery.identityState === "partial" || recovery.identityState === "unknown"
   const state: InfrastructureHealthState = attention
     ? "attention"
-    : incomplete
-      ? "unknown"
-      : recovery.state === "attention"
-        ? "warning"
-        : recovery.state === "unknown"
-          ? "unknown"
-          : "healthy"
+    : recovery.state === "attention"
+      ? incomplete
+        ? "unknown"
+        : "warning"
+      : incomplete || identityIncomplete || recovery.state === "unknown"
+        ? "unknown"
+        : "healthy"
   return { nodes, disks, recovery, state }
 }
 

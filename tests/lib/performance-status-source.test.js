@@ -125,9 +125,32 @@ test("drive identity stays partial when not every expected online drive is obser
   assert.equal(result.recovery.checkedDrives, 1)
   assert.equal(result.recovery.missingIdentity.length, 0)
   assert.equal(result.recovery.identityState, "partial")
-  assert.equal(result.recovery.verified, false)
-  assert.equal(result.recovery.state, "unknown")
+  assert.equal(result.recovery.verified, true)
+  assert.equal(result.recovery.state, "healthy")
   assert.equal(result.state, "unknown")
+})
+
+test("partial drive identity does not mask an incomplete replacement recovery", () => {
+  const info = normalizeSystemInfo({
+    backend,
+    servers: [
+      {
+        endpoint: "one",
+        state: "online",
+        drives: [{ uuid: "uuid-1", state: "ok", path: "/data1" }],
+      },
+    ],
+  })
+  const view = buildRunningStatusView(info, diagnostics)
+  const result = infrastructureHealth(view, info.backend, diagnostics, {
+    definitive: true,
+    records: [{ taskId: "task-partial", state: "incomplete", targetSlots: [] }],
+    localBlocked: [],
+  })
+  assert.equal(result.recovery.identityState, "partial")
+  assert.equal(result.recovery.verified, true)
+  assert.equal(result.recovery.state, "attention")
+  assert.equal(result.state, "warning")
 })
 
 test("unobserved drive identities do not report storage ready", () => {
@@ -140,8 +163,8 @@ test("unobserved drive identities do not report storage ready", () => {
   assert.equal(result.disks.online, 2)
   assert.equal(result.recovery.checkedDrives, 0)
   assert.equal(result.recovery.identityState, "unknown")
-  assert.equal(result.recovery.verified, false)
-  assert.equal(result.recovery.state, "unknown")
+  assert.equal(result.recovery.verified, true)
+  assert.equal(result.recovery.state, "healthy")
   assert.equal(result.state, "unknown")
 })
 
@@ -319,6 +342,7 @@ test("all normalized observations, independent diagnostics and node filters reac
   assert.match(warnings, /Recovery needs attention/)
   assert.match(warnings, /Missing drive identity/)
   assert.match(warnings, /Incomplete replacement recovery/)
+  assert.match(warnings, /records\.length \|\| blocked\.length \? \(\s*<h3/)
   assert.match(warnings, /Target slots/)
   assert.match(warnings, /Replacement recovery could not be verified\./)
   assert.match(warnings, /Blocked recovery records/)

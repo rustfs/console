@@ -93,7 +93,9 @@ export function PerformanceRecoveryWarnings({
           ) : null}
           {showRecovery ? (
             <div className="space-y-2">
-              {warning ? <h3 className="text-sm font-medium">{t("Incomplete replacement recovery")}</h3> : null}
+              {records.length || blocked.length ? (
+                <h3 className="text-sm font-medium">{t("Incomplete replacement recovery")}</h3>
+              ) : null}
               {records.length ? (
                 <ul className="space-y-2 text-sm">
                   {records.map((record, index) => (

@@ -24,6 +24,9 @@ export interface ConsolePolicy {
  */
 const ACTION_ALIASES: Record<string, string> = {
   "*": "s3:*",
+  "s3:GetBucketCORS": "s3:GetBucketCors",
+  "s3:PutBucketCORS": "s3:PutBucketCors",
+  "s3:DeleteBucketCORS": "s3:DeleteBucketCors",
   "s3:GetLifecycleConfiguration": "s3:GetBucketLifecycle",
   "s3:GetBucketLifecycleConfiguration": "s3:GetBucketLifecycle",
   "s3:PutLifecycleConfiguration": "s3:PutBucketLifecycle",

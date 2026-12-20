@@ -22,6 +22,8 @@ test("maps app locales to date-fns locale module codes", () => {
   assert.equal(getDateFnsLocaleCode("zh"), "zh-CN")
   assert.equal(getDateFnsLocaleCode("zh-TW"), "zh-TW")
   assert.equal(getDateFnsLocaleCode("pt-BR"), "pt-BR")
+  assert.equal(getDateFnsLocaleCode("sv-SE"), "sv")
+  assert.equal(getDateFnsLocaleCode("sv"), "sv")
   assert.equal(getDateFnsLocaleCode("en-US"), "en-US")
   assert.equal(getDateFnsLocaleCode("unknown"), "en-US")
 })
@@ -30,6 +32,7 @@ test("maps app locales to browser locale tags for display formatting", () => {
   assert.equal(getHtmlLocale("zh_CN"), "zh-CN")
   assert.equal(getHtmlLocale("ar-MA"), "ar-MA")
   assert.equal(getHtmlLocale("ja-JP"), "ja")
+  assert.equal(getHtmlLocale("sv-SE"), "sv")
 })
 
 test("formats ISO values for date and time controls", () => {
@@ -72,6 +75,7 @@ test("returns localized display text", () => {
 
   assert.notEqual(formatDisplayDateTime(value, "en"), "")
   assert.notEqual(formatDisplayDateTime(value, "zh"), "")
+  assert.notEqual(formatDisplayDateTime(value, "sv"), "")
   assert.equal(formatDisplayDateTime(null, "zh"), "")
 })
 

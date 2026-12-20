@@ -224,6 +224,7 @@ The project supports multiple languages. Currently supported languages:
 - 한국어 (KR)
 - Português (BR)
 - Русский (RU)
+- Svenska (SE)
 - Türkçe (TR)
 - العربية (AR-MA)
 

@@ -11,6 +11,9 @@ test("normalizeLocale accepts supported, browser, and legacy locale values", () 
   assert.equal(normalizeLocale("pt-BR"), "pt")
   assert.equal(normalizeLocale("pt_BR"), "pt")
   assert.equal(normalizeLocale("ar-MA"), "ar")
+  assert.equal(normalizeLocale("sv-SE"), "sv")
+  assert.equal(normalizeLocale("sv_SE"), "sv")
+  assert.equal(normalizeLocale("sv"), "sv")
   assert.equal(normalizeLocale("unknown"), "en")
 })
 
@@ -34,10 +37,12 @@ test("getLocaleFile resolves normalized locales to bundled locale files", () => 
   assert.equal(getLocaleFile("zh_CN"), "zh-CN")
   assert.equal(getLocaleFile("zh-TW"), "zh-TW")
   assert.equal(getLocaleFile("pt-BR"), "pt-BR")
+  assert.equal(getLocaleFile("sv-SE"), "sv-SE")
 })
 
 test("isRtlLocale detects right-to-left languages after normalization", () => {
   assert.equal(isRtlLocale("ar-MA"), true)
   assert.equal(isRtlLocale("ar"), true)
   assert.equal(isRtlLocale("en-US"), false)
+  assert.equal(isRtlLocale("sv-SE"), false)
 })

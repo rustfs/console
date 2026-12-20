@@ -339,16 +339,6 @@
   background: var(--accent);
 }
 
-.console-ui .capacity-panel {
-  border-block-start: 2px solid var(--brand);
-}
-.status-summary[data-health="attention"] {
-  border-inline-start-color: var(--destructive);
-}
-.status-summary[data-health="healthy"] {
-  border-inline-start-color: var(--color-success);
-}
-
 .section-navigation a[aria-current="location"] {
   border-inline-start-color: var(--brand);
   background: var(--selection);

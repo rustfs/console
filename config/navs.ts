@@ -21,6 +21,11 @@ export default [
     icon: "ri:table-line",
   },
   {
+    label: "S3 Vectors",
+    to: "/vectors",
+    icon: "ri:bubble-chart-line",
+  },
+  {
     label: "Identity",
     type: "divider",
   },
@@ -62,7 +67,7 @@ export default [
     label: "Pool Management",
     icon: "ri:stack-line",
     children: [
-      { label: "Expansion", to: "/pool-expand", icon: "ri:add-box-line" },
+      { label: "Expansion", to: "/pool-expand", icon: "ri:add-box-line", badge: "Beta" },
       { label: "Rebalance", to: "/rebalance", icon: "ri:refresh-line" },
       { label: "Decommission", to: "/pool-decommission", icon: "ri:delete-bin-5-line" },
     ],

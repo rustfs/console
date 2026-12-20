@@ -1,38 +1,50 @@
 "use client"
 
+import { RiListSettingsLine } from "@remixicon/react"
+import { PerformanceDetailRow } from "./performance-detail-sheet"
+
 export interface BackendInfoItem {
   icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>
   title: string
   value?: string | number
 }
 
-export function PerformanceBackendCard({ items, t }: { items: BackendInfoItem[]; t: (key: string) => string }) {
+export function PerformanceBackendCard({
+  items,
+  stale,
+  t,
+}: {
+  items: BackendInfoItem[]
+  stale?: boolean
+  t: (key: string) => string
+}) {
+  const title = t("Storage Configuration")
+  const hasData = items.some((item) => item.value !== undefined)
+  const backend = items[0]?.value ?? t("Unknown")
   return (
-    <section className="grid gap-6 border-t pt-6 xl:grid-cols-[minmax(0,1fr)_2fr]">
-      <div className="space-y-2">
-        <h2 id="storage-configuration-title" className="text-base font-semibold">
-          {t("Storage Configuration")}
-        </h2>
-        <p className="text-sm text-muted-foreground">{t("Parity and backend settings reported by the cluster.")}</p>
-      </div>
-      <div>
-        <dl className="grid gap-0 md:grid-cols-3" aria-labelledby="storage-configuration-title">
-          {items.map((item) => (
-            <div
-              key={item.title}
-              className="flex min-w-0 items-center gap-3 border-b py-4 last:border-b-0 md:border-e md:border-b-0 md:px-4 md:first:ps-0 md:last:border-e-0 md:last:pe-0"
-            >
-              <item.icon className="size-5 shrink-0 text-muted-foreground" aria-hidden />
-              <div className="min-w-0">
-                <dt className="text-xs text-muted-foreground">{item.title}</dt>
-                <dd className="mt-1 break-words text-base font-semibold text-foreground">
-                  {item.value ?? t("Unknown")}
-                </dd>
-              </div>
-            </div>
-          ))}
-        </dl>
-      </div>
-    </section>
+    <PerformanceDetailRow
+      title={title}
+      label={title}
+      description={t("Parity and backend settings reported by the cluster.")}
+      icon={<RiListSettingsLine className="text-muted-foreground" aria-hidden />}
+      summary={stale ? <span className="text-warning">{hasData ? t("Stale") : t("Unavailable")}</span> : backend}
+    >
+      {stale ? (
+        <p role="status" className="text-warning">
+          {hasData ? t("Previously loaded values may be stale.") : t("Unavailable")}
+        </p>
+      ) : null}
+      <dl className="divide-y">
+        {items.map((item) => (
+          <div key={item.title} className="flex items-center justify-between gap-4 py-4">
+            <dt className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <item.icon className="size-4 shrink-0" aria-hidden />
+              {item.title}
+            </dt>
+            <dd className="min-w-0 text-end font-medium tabular-nums">{item.value ?? t("Unknown")}</dd>
+          </div>
+        ))}
+      </dl>
+    </PerformanceDetailRow>
   )
 }

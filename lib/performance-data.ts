@@ -50,14 +50,52 @@ export interface ServerInfo {
   uptime?: number
   drives?: Array<{
     uuid?: string
+    endpoint?: string
+    rootDisk?: boolean
+    capacityObservationSource?: string
     drive_path?: string
     path?: string
     usedspace?: number
     totalspace?: number
     availspace?: number
+    healing?: boolean
     state?: string
   }>
   network?: Record<string, string>
+}
+
+export type ReplacementRecoveryState =
+  | "waiting_for_replacement"
+  | "running"
+  | "incomplete"
+  | "unrecoverable"
+  | "transferred"
+  | "cleanup_pending"
+  | "completed"
+  | "unknown"
+
+export interface ReplacementRecoveryRecord {
+  taskId: string
+  state: ReplacementRecoveryState
+  setDiskId?: string
+  targetSlots: string[]
+  reason?: string
+}
+
+export interface ReplacementRecoveryBlock {
+  taskId: string
+  setDiskId?: string
+  reason?: string
+  reservesTargets: boolean
+}
+
+export interface ReplacementRecoveryStatus {
+  definitive: boolean
+  reason?: string
+  localDefinitive?: boolean
+  localReason?: string
+  records: ReplacementRecoveryRecord[]
+  localBlocked: ReplacementRecoveryBlock[]
 }
 
 export interface Inventory {
@@ -80,6 +118,7 @@ export interface SystemInfo {
     offlineDisks?: number
     unknownDisks?: number
     totalDrivesPerSet?: number[]
+    totalSets?: number[]
   }
   adminDiscovery?: {
     clusterSnapshot: string
@@ -103,10 +142,14 @@ export interface RunningStatusView {
   topology: RunningStatusTopology
 }
 
+export type CapacityObservationStatus = "live" | "cached" | "partial" | "unknown"
+
 export interface DataUsageInfo {
   total_capacity?: number
   total_free_capacity?: number
   total_used_capacity?: number
+  total_capacity_status?: CapacityObservationStatus
+  used_free_capacity_status?: CapacityObservationStatus
 }
 
 export interface StorageInfo {
@@ -211,11 +254,15 @@ function normalizeDrive(value: unknown): NonNullable<ServerInfo["drives"]>[numbe
 
   return {
     uuid: asString(source.uuid ?? source.UUID),
+    endpoint: asSafeText(source.endpoint ?? source.Endpoint),
+    rootDisk: asBoolean(source.rootDisk ?? source.root_disk),
+    capacityObservationSource: asString(source.capacityObservationSource ?? source.capacity_observation_source),
     drive_path: asString(source.drive_path ?? source.drivePath ?? source.DrivePath),
     path: asString(source.path ?? source.Path),
     usedspace: asNonNegativeNumber(source.usedspace ?? source.usedSpace ?? source.UsedSpace),
     totalspace: asNonNegativeNumber(source.totalspace ?? source.totalSpace ?? source.TotalSpace),
     availspace: asNonNegativeNumber(source.availspace ?? source.availableSpace ?? source.AvailableSpace),
+    healing: asBoolean(source.healing ?? source.Healing),
     state: asString(source.state ?? source.State)?.toLowerCase(),
   }
 }
@@ -231,11 +278,18 @@ function normalizeServer(value: unknown): ServerInfo | undefined {
     }),
   )
 
+  const state = normalizeServerHealthState(source.state ?? source.State)
+  const version = asString(source.version ?? source.Version)
+  const uptime = asNonNegativeNumber(source.uptime ?? source.Uptime)
+  // Offline/degraded placeholders may contain the reporting peer's version and clock.
+  const placeholder =
+    !Object.keys(network).length &&
+    (state === "offline" || state === "degraded" || (state === "unknown" && !version && uptime === 0))
   return {
     endpoint: asString(source.endpoint ?? source.Endpoint),
-    state: normalizeServerHealthState(source.state ?? source.State),
-    version: asString(source.version ?? source.Version),
-    uptime: asNonNegativeNumber(source.uptime ?? source.Uptime),
+    state,
+    version: placeholder ? undefined : version,
+    uptime: placeholder ? undefined : uptime,
     drives: asArray<unknown>(source.drives ?? source.Drives).flatMap((drive) => {
       const normalized = normalizeDrive(drive)
       return normalized ? [normalized] : []
@@ -292,12 +346,21 @@ export function normalizeSystemInfo(value: unknown): SystemInfo {
         return normalized ? [normalized] : []
       })
     : undefined
-  const totalDrivesPerSet = asArray<unknown>(backend.totalDrivesPerSet ?? backend.TotalDrivesPerSet).flatMap(
-    (value) => {
-      const count = asNonNegativeNumber(value)
-      return count === undefined ? [] : [count]
-    },
+  // RustFS counts healthy root mounts as offline only when a non-root drive is online.
+  const drives = servers?.flatMap((server) => server.drives ?? []) ?? []
+  if (drives.some((drive) => drive.rootDisk === false && driveHealth(drive.state) === "online")) {
+    for (const drive of drives) {
+      if (drive.rootDisk && driveHealth(drive.state) === "online") drive.state = "root-mount"
+    }
+  }
+  const totalDrivesPerSet = asArray<unknown>(backend.totalDrivesPerSet ?? backend.TotalDrivesPerSet).map((value) =>
+    asCount(asNumber(value)),
   )
+  const rawSets = backend.totalSets ?? backend.TotalSets
+  const totalSets = asArray<unknown>(rawSets).map((value) => asCount(asNumber(value)))
+  const validCount = (n: number | undefined): n is number => n !== undefined && n > 0
+  const validWidths = totalDrivesPerSet.length > 0 && totalDrivesPerSet.every(validCount)
+  const validSets = totalSets.length === totalDrivesPerSet.length && totalSets.every(validCount)
 
   return {
     ...(inventory ? { inventory } : {}),
@@ -311,7 +374,8 @@ export function normalizeSystemInfo(value: unknown): SystemInfo {
             onlineDisks: asNonNegativeNumber(backend.onlineDisks ?? backend.OnlineDisks),
             offlineDisks: asNonNegativeNumber(backend.offlineDisks ?? backend.OfflineDisks),
             unknownDisks: asNonNegativeNumber(backend.unknownDisks ?? backend.UnknownDisks),
-            ...(totalDrivesPerSet.length ? { totalDrivesPerSet } : {}),
+            ...(validWidths && (rawSets == null || validSets) ? { totalDrivesPerSet } : {}),
+            ...(validWidths && validSets ? { totalSets } : {}),
           },
         }
       : {}),
@@ -564,6 +628,103 @@ export function normalizeClusterDiagnostics(value: unknown): ClusterDiagnostics 
   }
 }
 
+const replacementRecoveryStates: ReplacementRecoveryState[] = [
+  "waiting_for_replacement",
+  "running",
+  "incomplete",
+  "unrecoverable",
+  "transferred",
+  "cleanup_pending",
+  "completed",
+  "unknown",
+]
+
+function normalizeReplacementRecoveryState(value: unknown): ReplacementRecoveryState {
+  const state = asString(value)?.toLowerCase()
+  return replacementRecoveryStates.includes(state as ReplacementRecoveryState)
+    ? (state as ReplacementRecoveryState)
+    : "unknown"
+}
+
+function normalizeReplacementRecoveryRecord(value: unknown): ReplacementRecoveryRecord | undefined {
+  const record = asRecord(value)
+  const taskId = asSafeText(record.taskId ?? record.task_id ?? record.TaskId)
+  if (!taskId) return undefined
+  const setDiskId = asSafeText(record.setDiskId ?? record.set_disk_id ?? record.SetDiskId)
+  const reason = asSafeText(record.reason ?? record.Reason)
+  const targetSlots = asArray<unknown>(record.targetSlots ?? record.target_slots ?? record.TargetSlots).flatMap(
+    (slot) => {
+      const normalized = asSafeText(slot)
+      return normalized ? [normalized] : []
+    },
+  )
+  return {
+    taskId,
+    state: normalizeReplacementRecoveryState(record.state ?? record.State),
+    targetSlots,
+    ...(setDiskId ? { setDiskId } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+function normalizeReplacementRecoveryBlock(value: unknown): ReplacementRecoveryBlock | undefined {
+  const block = asRecord(value)
+  const taskId = asSafeText(block.taskId ?? block.task_id ?? block.TaskId)
+  if (!taskId) return undefined
+  const setDiskId = asSafeText(block.setDiskId ?? block.set_disk_id ?? block.SetDiskId)
+  const reason = asSafeText(block.reason ?? block.Reason)
+  const reservesTargets = asBoolean(block.reservesTargets ?? block.reserves_targets ?? block.ReservesTargets)
+  if (reservesTargets === undefined) return undefined
+  return {
+    taskId,
+    reservesTargets,
+    ...(setDiskId ? { setDiskId } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+export function normalizeReplacementRecovery(value: unknown): ReplacementRecoveryStatus | undefined {
+  const response = asRecord(value)
+  const cluster = asRecord(response.cluster ?? response.Cluster)
+  if (!Object.keys(cluster).length) return undefined
+  const rawRecords = cluster.records ?? cluster.Records
+  if (!Array.isArray(rawRecords)) return undefined
+  const records: ReplacementRecoveryRecord[] = []
+  for (const item of rawRecords) {
+    const record = normalizeReplacementRecoveryRecord(item)
+    if (!record) return undefined
+    records.push(record)
+  }
+  const local = asRecord(response.local ?? response.Local)
+  const localDefinitive = asBoolean(local.definitive ?? local.Definitive ?? response.localDefinitive)
+  const localReason = asSafeText(local.reason ?? local.Reason ?? response.localReason)
+  const reason = asSafeText(cluster.reason ?? cluster.Reason)
+  const rawLocalBlocked = response.localBlocked !== undefined ? response.localBlocked : response.local_blocked
+  if (!Array.isArray(rawLocalBlocked)) return undefined
+  const localBlocked: ReplacementRecoveryBlock[] = []
+  for (const value of rawLocalBlocked) {
+    const block = normalizeReplacementRecoveryBlock(value)
+    if (!block) return undefined
+    localBlocked.push(block)
+  }
+  return {
+    definitive: asBoolean(cluster.definitive ?? cluster.Definitive) ?? false,
+    ...(reason ? { reason } : {}),
+    ...(localDefinitive !== undefined ? { localDefinitive } : {}),
+    ...(localReason ? { localReason } : {}),
+    records,
+    localBlocked,
+  }
+}
+
+const unsupportedReplacementRecoveryStatuses = new Set([403, 404, 405, 426, 501])
+
+export function isReplacementRecoveryUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const status = (error as { status?: unknown }).status
+  return typeof status === "number" && unsupportedReplacementRecoveryStatuses.has(status)
+}
+
 function getEndpointIdentity(value: string | undefined) {
   if (!value) return undefined
   const trimmed = value.trim().toLowerCase().replace(/\/$/, "")
@@ -603,11 +764,14 @@ function findPeerDiagnostic(server: ServerInfo, diagnostics: ClusterDiagnostics)
   return member ? diagnostics.peers.find((peer) => peer.nodeId === member.nodeId) : undefined
 }
 
+export function driveHealth(state?: string) {
+  const label = state?.trim().toLowerCase()
+  if (!label || label === "unknown") return "unknown"
+  return ["online", "ok", "unformatted"].includes(label) ? "online" : "offline"
+}
+
 function hasOnlyHealthyDrives(server: ServerInfo) {
-  return Boolean(
-    server.drives?.length &&
-    server.drives.every((drive) => ["ok", "online"].includes(drive.state?.trim().toLowerCase() ?? "")),
-  )
+  return Boolean(server.drives?.length && server.drives.every((drive) => driveHealth(drive.state) === "online"))
 }
 
 export function resolveServerHealth(
@@ -661,6 +825,11 @@ export function normalizeStorageInfo(value: unknown): StorageInfo {
   }
 }
 
+function normalizeCapacityStatus(value: unknown): CapacityObservationStatus | undefined {
+  if (value === undefined || value === null) return undefined
+  return value === "live" || value === "cached" || value === "partial" ? value : "unknown"
+}
+
 export function normalizeDataUsageInfo(value: unknown): DataUsageInfo {
   const source = unwrapInfoRecord(value)
   const totalCapacity = asNonNegativeNumber(source.total_capacity ?? source.totalCapacity ?? source.TotalCapacity)
@@ -670,12 +839,49 @@ export function normalizeDataUsageInfo(value: unknown): DataUsageInfo {
   const totalUsedCapacity = asNonNegativeNumber(
     source.total_used_capacity ?? source.totalUsedCapacity ?? source.TotalUsedCapacity,
   )
+  const totalCapacityStatus = normalizeCapacityStatus(source.total_capacity_status)
+  const usageCapacityStatus = normalizeCapacityStatus(source.used_free_capacity_status)
 
   return {
     ...(totalCapacity !== undefined ? { total_capacity: totalCapacity } : {}),
     ...(totalFreeCapacity !== undefined ? { total_free_capacity: totalFreeCapacity } : {}),
     ...(totalUsedCapacity !== undefined ? { total_used_capacity: totalUsedCapacity } : {}),
+    ...(totalCapacityStatus !== undefined ? { total_capacity_status: totalCapacityStatus } : {}),
+    ...(usageCapacityStatus !== undefined ? { used_free_capacity_status: usageCapacityStatus } : {}),
   }
+}
+
+export function hasUsageSnapshot(value: DataUsageInfo): boolean {
+  return (
+    value.total_capacity !== undefined ||
+    value.total_free_capacity !== undefined ||
+    value.total_used_capacity !== undefined ||
+    value.total_capacity_status !== undefined ||
+    value.used_free_capacity_status !== undefined
+  )
+}
+
+export function capacityUsedPercent(usage: DataUsageInfo): number | undefined {
+  const { total_capacity: total, total_used_capacity: used } = usage
+  if (
+    total === undefined ||
+    used === undefined ||
+    !Number.isFinite(total) ||
+    !Number.isFinite(used) ||
+    total < 0 ||
+    used < 0
+  )
+    return undefined
+  if (
+    usage.total_capacity_status === "partial" ||
+    usage.total_capacity_status === "unknown" ||
+    usage.used_free_capacity_status === "partial" ||
+    usage.used_free_capacity_status === "unknown"
+  ) {
+    return undefined
+  }
+  if (total === 0) return used === 0 ? 0 : undefined
+  return Math.min(100, (used / total) * 100)
 }
 
 function normalizeClusterScanner(value: unknown): ClusterScanner | undefined {
@@ -913,7 +1119,12 @@ export function buildRunningStatusView(system: SystemInfo, diagnostics?: Cluster
         ),
       ).size
     : sumDefined(diagnostics?.pools.map((pool) => pool.endpointCount) ?? [])
-  const v3ExpectedDrives = system.backend?.totalDrivesPerSet?.reduce((total, count) => total + count, 0)
+  const v3ExpectedDrives = asCount(
+    system.backend?.totalDrivesPerSet?.reduce(
+      (total, width, index) => total + width * (system.backend?.totalSets?.[index] ?? 1),
+      0,
+    ),
+  )
   const reportedDrives = sumDefined([
     system.backend?.onlineDisks,
     system.backend?.offlineDisks,
@@ -951,6 +1162,21 @@ export function buildRunningStatusView(system: SystemInfo, diagnostics?: Cluster
   }
 }
 
+export function formatStatusDuration(seconds: number | undefined, locale?: string) {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined
+  const parts: [Intl.NumberFormatOptions["unit"], number][] = [
+    ["day", Math.floor(seconds / 86400)],
+    ["hour", Math.floor(seconds / 3600) % 24],
+    ["minute", Math.floor(seconds / 60) % 60],
+    ["second", Math.floor(seconds) % 60],
+  ]
+  return parts
+    .filter(([unit, n]) => n > 0 || (unit === "second" && seconds < 1))
+    .slice(0, 2)
+    .map(([unit, n]) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(n))
+    .join(" ")
+}
+
 export function formatRelativeTime(timestamp: string | Date, locale: string | undefined, now = Date.now()) {
   const time = timestamp instanceof Date ? timestamp.getTime() : Date.parse(timestamp)
   if (!Number.isFinite(time)) return undefined
@@ -966,4 +1192,171 @@ export function formatRelativeTime(timestamp: string | Date, locale: string | un
   ]
   const [unit, size] = units.find(([, unitSize]) => Math.abs(difference) >= unitSize) ?? units.at(-1)!
   return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(Math.round(difference / size), unit)
+}
+
+export type ResourceHealth = {
+  online?: number
+  offline?: number
+  unknown?: number
+  degraded?: number
+  initializing?: number
+  expected?: number
+  unreported?: number
+  reported?: number
+}
+
+export interface DriveIdentityWarning {
+  server?: string
+  drive?: string
+  healing?: boolean
+}
+
+export interface ReplacementRecoveryHealth {
+  state: "healthy" | "attention" | "unknown"
+  identityState: "healthy" | "attention" | "partial" | "unknown"
+  verified: boolean
+  checkedDrives: number
+  missingIdentity: DriveIdentityWarning[]
+  records: ReplacementRecoveryRecord[]
+  blocked: ReplacementRecoveryBlock[]
+  reason?: string
+}
+
+export type InfrastructureHealthState = "healthy" | "warning" | "attention" | "unknown"
+
+export interface InfrastructureHealth {
+  nodes: ResourceHealth
+  disks: ResourceHealth
+  recovery: ReplacementRecoveryHealth
+  state: InfrastructureHealthState
+}
+
+function assessReplacementRecovery(
+  view: RunningStatusView,
+  disks: ResourceHealth,
+  recovery?: ReplacementRecoveryStatus,
+): ReplacementRecoveryHealth {
+  let checkedDrives = 0
+  const missingIdentity: DriveIdentityWarning[] = []
+  for (const server of view.servers ?? []) {
+    for (const drive of server.drives ?? []) {
+      if (driveHealth(drive.state) !== "online") continue
+      checkedDrives += 1
+      if (drive.uuid) continue
+      const drivePath = drive.drive_path ?? drive.path ?? drive.endpoint
+      missingIdentity.push({
+        ...(server.endpoint ? { server: server.endpoint } : {}),
+        ...(drivePath ? { drive: drivePath } : {}),
+        ...(drive.healing !== undefined ? { healing: drive.healing } : {}),
+      })
+    }
+  }
+  const expectedDrives = disks.expected
+  const identityState: ReplacementRecoveryHealth["identityState"] =
+    missingIdentity.length > 0
+      ? "attention"
+      : checkedDrives === 0
+        ? "unknown"
+        : expectedDrives !== undefined &&
+            expectedDrives > 0 &&
+            disks.online === expectedDrives &&
+            checkedDrives === expectedDrives
+          ? "healthy"
+          : "partial"
+  const records =
+    recovery?.records.filter((record) => record.state !== "completed" && record.state !== "transferred") ?? []
+  const blocked = recovery?.localBlocked ?? []
+  const unverified =
+    !recovery ||
+    !recovery.definitive ||
+    recovery.localDefinitive === false ||
+    records.some((record) => record.state === "unknown") ||
+    blocked.length > 0
+  const attention =
+    missingIdentity.length > 0 || blocked.length > 0 || records.some((record) => record.state !== "unknown")
+  const state = attention ? "attention" : unverified ? "unknown" : "healthy"
+  const reason = !recovery
+    ? undefined
+    : !recovery.definitive
+      ? (recovery.reason ?? recovery.localReason)
+      : recovery.localDefinitive === false
+        ? (recovery.localReason ?? recovery.reason)
+        : undefined
+  return {
+    state,
+    identityState,
+    verified: !unverified,
+    checkedDrives,
+    missingIdentity,
+    records,
+    blocked,
+    ...(reason ? { reason } : {}),
+  }
+}
+
+export function infrastructureHealth(
+  view: RunningStatusView,
+  backend?: SystemInfo["backend"],
+  diagnostics?: ClusterDiagnostics,
+  replacementRecovery?: ReplacementRecoveryStatus,
+): InfrastructureHealth {
+  const { topology, serverSummary } = view
+  const nodes: ResourceHealth = {
+    ...serverSummary,
+    expected: topology.expectedServers,
+    reported: topology.reportedServers,
+    unreported: topology.unreportedServers,
+  }
+  const disks: ResourceHealth = {
+    online: backend?.onlineDisks,
+    offline: backend?.offlineDisks,
+    unknown: backend?.unknownDisks,
+    expected: topology.expectedDrives,
+    reported: topology.reportedDrives,
+    unreported: topology.unreportedDrives,
+  }
+  const components = [diagnostics?.peerHealth, diagnostics?.storageReadiness]
+  const attention = Boolean(
+    nodes.offline || nodes.degraded || disks.offline || components.some((item) => item?.state === "degraded"),
+  )
+  const incomplete =
+    topology.incomplete ||
+    nodes.initializing ||
+    [nodes, disks].some(
+      (group) => !group.online || group.offline === undefined || group.unknown !== 0 || !group.expected,
+    ) ||
+    components.some((item) => item?.state !== "healthy")
+  const recovery = assessReplacementRecovery(view, disks, replacementRecovery)
+  const identityIncomplete = recovery.identityState === "partial" || recovery.identityState === "unknown"
+  const state: InfrastructureHealthState = attention
+    ? "attention"
+    : recovery.state === "attention"
+      ? incomplete
+        ? "unknown"
+        : "warning"
+      : incomplete || identityIncomplete || recovery.state === "unknown"
+        ? "unknown"
+        : "healthy"
+  return { nodes, disks, recovery, state }
+}
+
+// The inventory is a separate point-in-time measurement, not a scan target.
+export function scannerActivity(metrics: MetricsInfo, failed: boolean) {
+  const cluster = metrics.clusterScanner
+  const local = localScannerView(metrics)
+  const state = failed ? "unknown" : (cluster?.state ?? local?.state ?? "unknown")
+  const current = !failed && cluster?.state === "scanning" ? cluster.current : undefined
+  const sinceStart =
+    current?.startedAt && cluster?.sampledAt ? Date.parse(cluster.sampledAt) - Date.parse(current.startedAt) : undefined
+  return {
+    state,
+    current,
+    elapsed: sinceStart !== undefined && sinceStart >= 0 ? Math.floor(sinceStart / 1000) : undefined,
+    local,
+    cluster,
+    incomplete:
+      cluster?.nodesResponded !== undefined &&
+      cluster.nodesTotal !== undefined &&
+      cluster.nodesResponded < cluster.nodesTotal,
+  }
 }

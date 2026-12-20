@@ -1,0 +1,60 @@
+{
+  "evidence_key": "running-status-64",
+  "date": "2026-12-19",
+  "route": "/status/",
+  "evidence": "Chromium rendered the Console production export with controlled Admin API responses. The recovery-forbidden captures return HTTP 403 for replacement recovery on an otherwise healthy cluster with observed drive UUIDs; identity-partial omits one node's drives while recovery reports healthy; pending delays the recovery response so the already-known missing drive identity renders during initial loading. No live cluster was used.",
+  "captures": [
+    {
+      "file": "after-recovery-forbidden.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "recovery-forbidden-neutral",
+      "version": "after",
+      "sha256": "6dfe5f38e4338532a782d82cffa849f09ea582443fcdecb0f689bf6844b2df6c"
+    },
+    {
+      "file": "after-recovery-forbidden-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "recovery-forbidden-neutral",
+      "version": "after",
+      "sha256": "a4c24f16cdd34d5f564c0cfd9e622fa92c41e47e4639097063a0fb60bf2886de"
+    },
+    {
+      "file": "after-identity-partial.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "identity-partial",
+      "version": "after",
+      "sha256": "249cbdea0bfe79639f2e31d52da70638af38e41c4ab5d23197a18e4dd3d97616"
+    },
+    {
+      "file": "after-pending-missing-identity.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "missing-identity-while-recovery-pending",
+      "version": "after",
+      "sha256": "65bb08670e7735d0365f9254c01017aa09459bda9ae72c6dae332f8e25a949c3"
+    }
+  ]
+}

@@ -3,12 +3,18 @@ import assert from "node:assert/strict"
 
 import {
   buildRunningStatusView,
+  capacityUsedPercent,
+  driveHealth,
   formatRelativeTime,
+  formatStatusDuration,
+  hasUsageSnapshot,
   localScannerView,
   scannerAttemptLabels,
   normalizeClusterDiagnostics,
   normalizeDataUsageInfo,
   normalizeMetricsInfo,
+  isReplacementRecoveryUnavailableError,
+  normalizeReplacementRecovery,
   normalizeStorageInfo,
   normalizeSystemInfo,
   resolveServerHealth,
@@ -201,6 +207,69 @@ test("normalizeDataUsageInfo keeps real zero values distinct from unavailable da
   assert.deepEqual(normalizeDataUsageInfo(undefined), {})
   assert.deepEqual(normalizeDataUsageInfo({ total_capacity: "invalid" }), {})
   assert.deepEqual(normalizeDataUsageInfo({ total_capacity: -1, total_used_capacity: -2 }), {})
+})
+
+test("capacity usage keeps known provisioning and avoids a percentage from partial usage", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_free_capacity: 30,
+    total_capacity_status: "cached",
+    used_free_capacity_status: "partial",
+  })
+  assert.deepEqual(usage, {
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_free_capacity: 30,
+    total_capacity_status: "cached",
+    used_free_capacity_status: "partial",
+  })
+  assert.equal(capacityUsedPercent(usage), undefined)
+  assert.equal(
+    capacityUsedPercent({ ...usage, total_capacity_status: "partial", used_free_capacity_status: "live" }),
+    undefined,
+  )
+  assert.equal(capacityUsedPercent({ ...usage, used_free_capacity_status: "cached" }), 20)
+  assert.equal(capacityUsedPercent({ total_capacity: 100, total_used_capacity: 20 }), 20)
+})
+
+test("capacity usage preserves explicit unknown and treats future status values conservatively", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 0,
+    total_used_capacity: 0,
+    total_capacity_status: "unknown",
+    used_free_capacity_status: "future-status",
+  })
+  assert.equal(usage.total_capacity_status, "unknown")
+  assert.equal(usage.used_free_capacity_status, "unknown")
+  assert.equal(capacityUsedPercent(usage), undefined)
+  assert.equal(capacityUsedPercent({ total_capacity: 0, total_used_capacity: 0 }), 0)
+})
+
+test("nullable capacity statuses preserve legacy values", () => {
+  const usage = normalizeDataUsageInfo({
+    total_capacity: 100,
+    total_used_capacity: 20,
+    total_capacity_status: null,
+    used_free_capacity_status: null,
+  })
+  assert.deepEqual(usage, { total_capacity: 100, total_used_capacity: 20 })
+  assert.equal(capacityUsedPercent(usage), 20)
+})
+
+test("a capacity observation can be present without quantities", () => {
+  assert.equal(hasUsageSnapshot({}), false)
+  for (const field of ["total_capacity_status", "used_free_capacity_status"]) {
+    assert.equal(hasUsageSnapshot(normalizeDataUsageInfo({ [field]: "unknown" })), true)
+    assert.equal(hasUsageSnapshot(normalizeDataUsageInfo({ [field]: null })), false)
+  }
+})
+
+test("invalid direct capacity inputs have no utilization", () => {
+  for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+    assert.equal(capacityUsedPercent({ total_capacity: invalid, total_used_capacity: 1 }), undefined)
+    assert.equal(capacityUsedPercent({ total_capacity: 10, total_used_capacity: invalid }), undefined)
+  }
 })
 
 test("normalizeDataUsageInfo preserves backend usable capacity fields without deriving free capacity", () => {
@@ -806,4 +875,199 @@ test("legacy inventory preserves exact counts and withholds fractional or unsafe
   assert.equal(info("3"), 3)
   assert.equal(info(1.25), undefined)
   assert.equal(info(Number.MAX_SAFE_INTEGER + 1), undefined)
+})
+
+test("drive diagnostics preserve endpoint and distinguish cached capacity from live and legacy samples", () => {
+  const info = normalizeSystemInfo({
+    servers: [
+      {
+        drives: [
+          { endpoint: "http://node/data1", capacityObservationSource: "snapshot", totalspace: 512 },
+          { capacity_observation_source: "live_probe" },
+          { path: "/data3", healing: true },
+          { path: "/data4", healing: "yes" },
+        ],
+      },
+    ],
+  })
+  const [cached, live, legacy, invalidHealing] = info.servers[0].drives
+  assert.equal(cached.endpoint, "http://node/data1")
+  assert.equal(cached.capacityObservationSource, "snapshot")
+  assert.equal(live.capacityObservationSource, "live_probe")
+  assert.equal(legacy.capacityObservationSource, undefined)
+  assert.equal(legacy.healing, true)
+  assert.equal(invalidHealing.healing, undefined)
+})
+
+test("replacement recovery normalization preserves cluster proof, records and local blockers", () => {
+  const recovery = normalizeReplacementRecovery({
+    contractVersion: 2,
+    local: { definitive: true, reason: null, records: [] },
+    localBlocked: [
+      {
+        taskId: "task-blocked",
+        setDiskId: "pool_0_set_1",
+        reason: "Replacement generation conflict",
+        reservesTargets: true,
+        blockedSince: 100,
+        lastObserved: 200,
+      },
+    ],
+    cluster: {
+      definitive: true,
+      reason: null,
+      records: [
+        {
+          taskId: "task-1",
+          state: "incomplete",
+          setDiskId: "pool_0_set_0",
+          targetSlots: ["http://node-b:9000/data2"],
+          reason: "31 objects failed; retry scheduled",
+        },
+        {
+          taskId: "task-2",
+          state: "future_state",
+          targetSlots: [],
+        },
+      ],
+    },
+  })
+  assert.equal(recovery?.definitive, true)
+  assert.equal(recovery?.records.length, 2)
+  assert.deepEqual(recovery?.records[0], {
+    taskId: "task-1",
+    state: "incomplete",
+    setDiskId: "pool_0_set_0",
+    targetSlots: ["http://node-b:9000/data2"],
+    reason: "31 objects failed; retry scheduled",
+  })
+  assert.equal(recovery?.records[1].state, "unknown")
+  assert.deepEqual(recovery?.localBlocked, [
+    {
+      taskId: "task-blocked",
+      setDiskId: "pool_0_set_1",
+      reason: "Replacement generation conflict",
+      reservesTargets: true,
+    },
+  ])
+})
+
+test("replacement recovery normalization fails closed on incomplete payloads", () => {
+  assert.equal(normalizeReplacementRecovery(undefined), undefined)
+  assert.equal(normalizeReplacementRecovery({}), undefined)
+  assert.equal(normalizeReplacementRecovery({ cluster: { definitive: true } }), undefined)
+  assert.equal(
+    normalizeReplacementRecovery({ cluster: { definitive: true, records: [{ state: "completed" }] } }),
+    undefined,
+  )
+  assert.equal(
+    normalizeReplacementRecovery({ cluster: { definitive: true, records: [] } }),
+    undefined,
+    "missing localBlocked must fail closed",
+  )
+  assert.deepEqual(
+    normalizeReplacementRecovery({
+      local: { definitive: false, reason: "local inventory unavailable" },
+      cluster: { definitive: false, reason: "peer unavailable", records: [] },
+      localBlocked: [],
+    }),
+    {
+      definitive: false,
+      reason: "peer unavailable",
+      localDefinitive: false,
+      localReason: "local inventory unavailable",
+      records: [],
+      localBlocked: [],
+    },
+  )
+})
+
+test("replacement recovery normalization fails closed on malformed local blockers", () => {
+  const cluster = { definitive: true, records: [] }
+  for (const localBlocked of [
+    null,
+    "unavailable",
+    {},
+    [null],
+    [{ setDiskId: "pool_0_set_1", reservesTargets: true }],
+    [{ taskId: "", reservesTargets: true }],
+    [{ taskId: "task-blocked" }],
+    [{ taskId: "task-blocked", reservesTargets: "yes" }],
+  ]) {
+    assert.equal(
+      normalizeReplacementRecovery({ cluster, localBlocked }),
+      undefined,
+      `localBlocked ${JSON.stringify(localBlocked)} must fail closed`,
+    )
+  }
+  assert.equal(
+    normalizeReplacementRecovery({
+      cluster,
+      local_blocked: [{ task_id: "task-blocked", reserves_targets: true }],
+    })?.localBlocked.length,
+    1,
+  )
+})
+
+test("replacement recovery treats forbidden and unsupported responses as unavailable", () => {
+  for (const status of [403, 404, 405, 426, 501]) {
+    assert.equal(isReplacementRecoveryUnavailableError({ status }), true)
+  }
+  for (const error of [undefined, null, new Error("network"), { status: 400 }, { status: 500 }, { status: 401 }]) {
+    assert.equal(isReplacementRecoveryUnavailableError(error), false)
+  }
+})
+
+test("a missing peer's zeroed clock is not a fresh restart", () => {
+  const [absent, justBooted] = normalizeSystemInfo({
+    servers: [
+      { state: "unknown", uptime: 0, version: "", network: {} },
+      { state: "online", uptime: 0 },
+    ],
+  }).servers
+  assert.equal(absent.uptime, undefined)
+  assert.equal(justBooted.uptime, 0)
+})
+
+test("the v3 drive denominator pairs each pool width with its set count", () => {
+  const topology = (backend) => buildRunningStatusView(normalizeSystemInfo({ backend })).topology
+  assert.equal(topology({ totalDrivesPerSet: [8, 8], totalSets: [2, 1] }).expectedDrives, 24)
+  assert.equal(topology({ totalDrivesPerSet: [8], totalSets: [2], onlineDisks: 16 }).incomplete, false)
+  assert.equal(topology({ totalDrivesPerSet: [8], totalSets: [2, 1] }).expectedDrives, undefined)
+  assert.equal(topology({ totalDrivesPerSet: [8, null], totalSets: [2, 1] }).expectedDrives, undefined)
+  assert.equal(topology({ totalDrivesPerSet: [8] }).expectedDrives, 8)
+})
+
+test("unreachable server placeholders do not advertise the observer's version or uptime", () => {
+  for (const state of ["offline", "degraded"]) {
+    const props = { state, uptime: 123, version: "observer" }
+    const [missing, observed] = normalizeSystemInfo({
+      servers: [props, { ...props, network: { host: "online" } }],
+    }).servers
+    assert.equal(missing.version, undefined)
+    assert.equal(missing.uptime, undefined)
+    assert.equal(observed.uptime, 123)
+  }
+})
+
+test("drive health accounts for root mounts only when another live data disk exists", () => {
+  const root = { rootDisk: true, state: "ok" }
+  const states = (drives) =>
+    normalizeSystemInfo({ servers: [{ drives }] }).servers[0].drives.map((d) => driveHealth(d.state))
+  assert.deepEqual(states([root, { rootDisk: false, state: "disk not found" }, { state: "unknown" }]), [
+    "online",
+    "offline",
+    "unknown",
+  ])
+  assert.deepEqual(states([root, { rootDisk: false, state: "unformatted" }]), ["offline", "online"])
+  assert.deepEqual(states([root, { path: "/data" }, { state: "online" }]), ["online", "unknown", "online"])
+  assert.deepEqual(states([root, {}, null]), ["online"])
+})
+
+test("running status uses compact local units without rounding short uptimes to zero minutes", () => {
+  assert.equal(formatStatusDuration(0, "en-US"), "0 sec")
+  assert.equal(formatStatusDuration(25, "en-US"), "25 sec")
+  assert.equal(formatStatusDuration(5100, "en-US"), "1 hr 25 min")
+  assert.equal(formatStatusDuration(-1, "en-US"), undefined)
+  assert.equal(formatStatusDuration(undefined, "en-US"), undefined)
 })

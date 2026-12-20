@@ -157,3 +157,39 @@ test("a total deny for one service does not hide a mixed-service page", () => {
 
   assert.equal(hasConsolePermission(policy, CONSOLE_SCOPES.VIEW_SSE_SETTINGS), true)
 })
+
+test("CORS action aliases match across AWS uppercase and RustFS mixed-case spellings (#10673)", () => {
+  const awsPolicy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3:GetBucketCORS", "s3:PutBucketCORS", "s3:DeleteBucketCORS"],
+        Resource: ["arn:aws:s3:::cors-bucket"],
+      },
+    ],
+  }
+  const rustfsPolicy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3:GetBucketCors", "s3:PutBucketCors", "s3:DeleteBucketCors"],
+        Resource: ["arn:aws:s3:::cors-bucket"],
+      },
+    ],
+  }
+
+  for (const policy of [awsPolicy, rustfsPolicy]) {
+    for (const action of [
+      "s3:GetBucketCors",
+      "s3:GetBucketCORS",
+      "s3:PutBucketCors",
+      "s3:PutBucketCORS",
+      "s3:DeleteBucketCors",
+      "s3:DeleteBucketCORS",
+    ]) {
+      assert.equal(hasConsolePermission(policy, action, "arn:aws:s3:::cors-bucket"), true, action)
+    }
+  }
+})

@@ -1,267 +1,264 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
-import * as React from "react"
 import Link from "next/link"
-import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { RiAlertLine, RiArrowRightLine, RiRefreshLine } from "@remixicon/react"
+import { RiAlertLine, RiArrowRightUpLine, RiPulseLine, RiRefreshLine } from "@remixicon/react"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
-import { PoolMaintenancePanel } from "@/components/pools/maintenance-panel"
-import { PoolsOverviewCard } from "@/components/pools/overview"
+import { DataTable } from "@/components/data-table/data-table"
+import {
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/dialog"
+import { OfflineGuide } from "@/components/pools/expansion-guide"
+import { ExpansionWizard } from "@/components/pools/expansion-wizard"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { usePermissions } from "@/hooks/use-permissions"
-import { usePoolOperations } from "@/hooks/use-pool-operations"
+import { useDataTable } from "@/hooks/use-data-table"
+import { usePoolExpansion } from "@/hooks/use-pool-expansion"
+import { formatDateTime } from "@/lib/functions"
 import {
   findPoolGeometry,
   formatPoolStripeGeometry,
-  type PoolGeometrySummary,
   type PoolSummary,
+  type PoolMaintenanceStatus,
   type PoolsOverview,
 } from "@/lib/pool-operations"
 
-function formatPoolLifecycleStatus(status: string, t: (key: string) => string) {
-  switch (status.trim().toLowerCase()) {
-    case "active":
-      return t("Active")
-    case "decommissioning":
-      return t("Decommissioning")
-    case "decommissioned":
-      return t("Decommissioned")
-    case "blocked":
-      return t("Blocked")
-    default:
-      return status || t("Unknown")
+function RuntimeDetails({ status }: { status: PoolMaintenanceStatus }) {
+  const { t } = useTranslation()
+  return (
+    <Dialog>
+      <DialogTrigger render={<Button variant="link" className="px-0 text-link" />}>
+        <RiPulseLine aria-hidden />
+        {t("Runtime details")}
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("Runtime details")}</DialogTitle>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          <dl className="divide-y text-sm">
+            {[
+              [t("Topology Generation"), status.topologyGeneration],
+              [t("Process PID"), status.processPid],
+              [t("Server Config File"), status.configFilePath],
+              [
+                t("Config File Status"),
+                status.configFileChanged
+                  ? t("Updated on Disk")
+                  : status.configFileLocked
+                    ? t("Pinned & Unchanged")
+                    : status.configFileExists
+                      ? t("Available")
+                      : t("Inline / API Managed"),
+              ],
+              [t("Locked By"), status.enteredBy],
+              [t("Maintenance Reason"), status.reason],
+              [t("Last Verified"), formatDateTime(status.lastPreflightAt ?? status.lastCheckAt)],
+            ].map(([label, value]) => (
+              <div className="flex justify-between gap-4 py-2" key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="text-end wrap-anywhere">{value ?? "—"}</dd>
+              </div>
+            ))}
+          </dl>
+          <h3 className="text-sm font-medium">{t("Active configuration")}</h3>
+          <pre className="bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">
+            {status.activeVolumes.join("\n")}
+          </pre>
+          {status.pendingCommit?.targetVolumes && (
+            <>
+              <h3 className="text-sm font-medium">{t("Target RUSTFS_VOLUMES")}</h3>
+              <pre className="bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">
+                {status.pendingCommit.targetVolumes.join("\n")}
+              </pre>
+            </>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <DialogClose data-slot="button" render={<Button variant="outline" />}>
+            {t("Close")}
+          </DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ActivePools({ overview, status }: { overview: PoolsOverview; status: PoolMaintenanceStatus | null }) {
+  const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
+  function lifecycle(pool: PoolSummary) {
+    switch (pool.status.trim().toLowerCase()) {
+      case "active":
+        return <span className="text-success">{t("Active")}</span>
+      case "decommissioning":
+        return t("Decommissioning")
+      case "decommissioned":
+        return t("Decommissioned")
+      case "blocked":
+        return t("Blocked")
+      default:
+        return pool.status || t("Unknown")
+    }
   }
+  function stripe(pool: PoolSummary) {
+    const geometry = findPoolGeometry(pool, status?.activePools ?? [])
+    return formatPoolStripeGeometry(geometry)
+  }
+  function usage(pool: PoolSummary) {
+    return (
+      <div className="flex min-w-28 items-center gap-2">
+        <Progress className="min-w-0 flex-1" value={pool.usagePercent} aria-label={`${pool.name} ${t("Usage")}`} />
+        <span className="text-xs tabular-nums">{Math.round(pool.usagePercent * 10) / 10}%</span>
+      </div>
+    )
+  }
+  const { table } = useDataTable<PoolSummary>({
+    data: overview.pools,
+    disablePagination: true,
+    getRowId: (row) => row.id,
+    columns: [
+      {
+        id: "name",
+        header: t("Pool"),
+        cell: ({ row }) => (
+          <code className="block max-w-sm text-xs whitespace-normal wrap-anywhere">{row.original.name}</code>
+        ),
+      },
+      { id: "status", header: t("Status"), cell: ({ row }) => lifecycle(row.original) },
+      { id: "geometry", header: t("Erasure Stripe Geometry"), cell: ({ row }) => stripe(row.original) },
+      { id: "capacity", header: t("Total Capacity"), cell: ({ row }) => formatBytes(row.original.total) },
+      { id: "available", header: t("Available"), cell: ({ row }) => formatBytes(row.original.available) },
+      { id: "usage", header: t("Usage"), cell: ({ row }) => usage(row.original) },
+    ],
+  })
+  return (
+    <section className="min-w-0 border bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 px-4 py-3 xl:px-6">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          {t("Active Storage Pools")}
+          <Badge variant="outline">{overview.poolCount}</Badge>
+        </h2>
+        {status && <RuntimeDetails status={status} />}
+      </div>
+      {overview.poolCount > 1 && (
+        <p className="px-4 pb-3 text-xs text-muted-foreground xl:px-6">
+          {t("Total Capacity")}: {formatBytes(overview.totalCapacity)} · {t("Used Capacity")}:{" "}
+          {formatBytes(overview.totalUsedCapacity)} · {t("Available")}: {formatBytes(overview.totalAvailableCapacity)}
+        </p>
+      )}
+      <div className="hidden lg:block">
+        <DataTable table={table} caption={t("Active cluster storage pools")} />
+      </div>
+      <div className="divide-y border-t lg:hidden">
+        {overview.pools.length === 0 && <p className="p-4 text-muted-foreground">{t("No Data")}</p>}
+        {overview.pools.map((pool) => (
+          <div key={pool.id} className="space-y-2 p-4 text-xs">
+            <code className="wrap-anywhere">{pool.name}</code>
+            <div className="flex flex-wrap justify-between gap-2">
+              <span>{lifecycle(pool)}</span>
+              <span>
+                {t("Erasure Stripe Geometry")}: {stripe(pool)}
+              </span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <span>
+                {t("Total Capacity")}: {formatBytes(pool.total)}
+              </span>
+              <span>
+                {t("Available")}: {formatBytes(pool.available)}
+              </span>
+            </div>
+            {usage(pool)}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
 }
 
 export default function PoolExpandPage() {
   const { t } = useTranslation()
-  const formatBytes = useFormatBytes()
   const { canAccessPath } = usePermissions()
-  const { getPoolsOverview, getMaintenanceStatus } = usePoolOperations()
-
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [dataReady, setDataReady] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [activePoolGeometries, setActivePoolGeometries] = useState<PoolGeometrySummary[]>([])
-  const [overview, setOverview] = useState<PoolsOverview>({
-    pools: [] as PoolSummary[],
-    totalCapacity: 0,
-    totalUsedCapacity: 0,
-    totalAvailableCapacity: 0,
-    poolCount: 0,
-    supportState: "unsupported",
-  })
-
-  const requestVersionRef = useRef(0)
-  const mountedRef = useRef(true)
-  const tRef = useRef(t)
-
-  useEffect(() => {
-    tRef.current = t
-  }, [t])
-
-  const loadData = useCallback(
-    async (showSpinner = true) => {
-      const requestId = ++requestVersionRef.current
-      if (showSpinner) setLoading(true)
-      else setRefreshing(true)
-      setError(null)
-      try {
-        const [overviewResult, maintenanceResult] = await Promise.allSettled([
-          getPoolsOverview(),
-          getMaintenanceStatus(),
-        ])
-        if (!mountedRef.current || requestId !== requestVersionRef.current) return
-        if (overviewResult.status === "rejected") {
-          throw overviewResult.reason
-        }
-        setOverview(overviewResult.value)
-        if (maintenanceResult.status === "fulfilled") {
-          setActivePoolGeometries(maintenanceResult.value.activePools)
-        }
-        setDataReady(true)
-      } catch (loadError) {
-        if (!mountedRef.current || requestId !== requestVersionRef.current) return
-        setError(loadError instanceof Error ? loadError.message : tRef.current("Load Failed"))
-        setDataReady(false)
-      } finally {
-        if (mountedRef.current && requestId === requestVersionRef.current) {
-          if (showSpinner) setLoading(false)
-          else setRefreshing(false)
-        }
-      }
-    },
-    [getMaintenanceStatus, getPoolsOverview],
-  )
-
-  useEffect(() => {
-    mountedRef.current = true
-    void loadData()
-    return () => {
-      mountedRef.current = false
-      requestVersionRef.current += 1
-    }
-  }, [loadData])
-
+  const wizard = usePoolExpansion()
+  const { status, statusError, overview, overviewError, busy, pending } = wizard
+  const loading = busy === "refresh" && !status && !overview
+  const canRebalance = canAccessPath("/rebalance")
+  const state =
+    statusError || !status
+      ? t("Maintenance status unknown")
+      : pending
+        ? t("Awaiting sync")
+        : status.active
+          ? t("Maintenance Active ({mode})", {
+              mode:
+                status.mode === "expand"
+                  ? t("Expansion")
+                  : status.mode === "decommission"
+                    ? t("Decommission")
+                    : t("Unknown"),
+            })
+          : t("Not in maintenance")
   return (
-    <Page>
+    <Page className="gap-5">
       <PageHeader
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {canAccessPath("/rebalance") ? (
+          <>
+            {!status?.active && !pending && !wizard.outcome && <OfflineGuide />}
+            {canRebalance && !status?.active && !pending && !wizard.outcome && (
               <Link href="/rebalance" className={buttonVariants({ variant: "outline" })}>
-                <span>{t("Rebalance")}</span>
-                <RiArrowRightLine className="size-4" aria-hidden="true" />
+                {t("Rebalance")}
+                <RiArrowRightUpLine aria-hidden />
               </Link>
-            ) : null}
-            <Button variant="outline" onClick={() => void loadData(false)} disabled={loading || refreshing}>
-              <RiRefreshLine className={refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
-              <span>{t("Refresh")}</span>
+            )}
+            <Button variant="outline" disabled={!!busy} onClick={() => void wizard.refresh()}>
+              <RiRefreshLine className={busy === "refresh" ? "animate-spin" : ""} aria-hidden />
+              {t("Refresh")}
             </Button>
-          </div>
+          </>
         }
       >
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold">{t("Pool Expansion")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              "Expand cluster storage capacity with zero-downtime maintenance lock, preflight verification, and live configuration hot-reload.",
-            )}
-          </p>
-        </div>
-      </PageHeader>
-
-      <div className="space-y-6">
-        {error ? (
-          <Alert variant="destructive">
-            <RiAlertLine className="size-4" aria-hidden="true" />
-            <AlertTitle>{t("Load Failed")}</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {loading && !dataReady ? (
-          <div className="flex items-center justify-center py-12">
-            <Spinner className="size-6 text-muted-foreground" />
-          </div>
-        ) : (
-          <>
-            {dataReady ? (
-              <PoolsOverviewCard overview={overview} operationLabel={t("Pool Expansion")} allowSinglePool />
-            ) : null}
-
-            <PoolMaintenancePanel mode="expand" onReloadCompleted={() => void loadData(false)} />
-
-            {dataReady ? (
-              <Card>
-                <CardHeader>
-                  <CardTitle>{t("Active Storage Pools")}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3 md:hidden">
-                    {overview.pools.length === 0 ? (
-                      <p className="py-6 text-center text-sm text-muted-foreground">{t("No Data")}</p>
-                    ) : (
-                      overview.pools.map((pool) => {
-                        const geometry = findPoolGeometry(pool, activePoolGeometries)
-                        return (
-                          <div key={pool.id} className="space-y-2 rounded-lg border p-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="break-all text-sm font-medium">{pool.name}</span>
-                              <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
-                            </div>
-                            <div className="text-xs tabular-nums text-muted-foreground">
-                              {t("Erasure Stripe Geometry")}: {formatPoolStripeGeometry(geometry)}
-                            </div>
-                            <div className="flex items-center justify-between text-xs text-muted-foreground">
-                              <span>
-                                {t("Total Capacity")}: {formatBytes(pool.total)}
-                              </span>
-                              <span>
-                                {t("Available")}: {formatBytes(pool.available)}
-                              </span>
-                            </div>
-                            <Progress value={pool.usagePercent} aria-label={`${pool.name} ${t("Usage")}`} />
-                          </div>
-                        )
-                      })
-                    )}
-                  </div>
-
-                  <div className="hidden md:block">
-                    <Table>
-                      <TableCaption className="sr-only">{t("Active cluster storage pools")}</TableCaption>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead scope="col">{t("Pool")}</TableHead>
-                          <TableHead scope="col">{t("Status")}</TableHead>
-                          <TableHead scope="col">{t("Erasure Stripe Geometry")}</TableHead>
-                          <TableHead scope="col">{t("Total Capacity")}</TableHead>
-                          <TableHead scope="col">{t("Usage")}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {overview.pools.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={5} className="text-center text-muted-foreground">
-                              {t("No Data")}
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          overview.pools.map((pool) => {
-                            const geometry = findPoolGeometry(pool, activePoolGeometries)
-                            return (
-                              <TableRow key={pool.id}>
-                                <TableHead scope="row" className="max-w-[30rem] whitespace-normal">
-                                  <span className="break-all font-medium">{pool.name}</span>
-                                </TableHead>
-                                <TableCell>
-                                  <Badge variant="secondary">{formatPoolLifecycleStatus(pool.status, t)}</Badge>
-                                </TableCell>
-                                <TableCell className="tabular-nums text-xs">
-                                  {formatPoolStripeGeometry(geometry)}
-                                </TableCell>
-                                <TableCell>
-                                  <p className="tabular-nums">{formatBytes(pool.total)}</p>
-                                  <p className="text-xs text-muted-foreground">
-                                    {t("Available")}: {formatBytes(pool.available)}
-                                  </p>
-                                </TableCell>
-                                <TableCell>
-                                  <div className="flex min-w-32 items-center gap-3">
-                                    <Progress
-                                      value={pool.usagePercent}
-                                      className="w-28"
-                                      aria-label={`${pool.name} ${t("Usage")}`}
-                                    />
-                                    <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
-                                      {Math.round(pool.usagePercent)}%
-                                    </span>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            )
-                          })
-                        )}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </CardContent>
-              </Card>
-            ) : null}
-          </>
+        <h1 className="text-2xl font-bold">{t("Online expansion")}</h1>
+        <Badge variant="outline">{t("Beta")}</Badge>
+        {!loading && (
+          <span
+            role="status"
+            className={`border-s ps-3 text-xs ${status?.active || pending ? "text-warning" : "text-muted-foreground"}`}
+          >
+            {state}
+          </span>
         )}
-      </div>
+      </PageHeader>
+      {loading ? (
+        <div className="flex justify-center py-12">
+          <Spinner className="size-6" />
+        </div>
+      ) : (
+        <>
+          <ExpansionWizard wizard={wizard} canRebalance={canRebalance} />
+          {overviewError && (
+            <Alert variant="destructive">
+              <RiAlertLine aria-hidden />
+              <AlertTitle>{overview ? t("Pool information is out of date.") : t("Load Failed")}</AlertTitle>
+              <AlertDescription>{overviewError}</AlertDescription>
+            </Alert>
+          )}
+          {overview && <ActivePools overview={overview} status={statusError ? null : status} />}
+        </>
+      )}
     </Page>
   )
 }

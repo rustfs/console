@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { ApiClient } from "@/lib/api-client"
 import { AwsClient } from "@/lib/aws4fetch"
+import { createVectorClient, type VectorClient } from "@/lib/vectors/client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { useAuth } from "@/contexts/auth-context"
 import { configManager } from "@/lib/config"
@@ -12,14 +13,19 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface ApiContextValue {
   api: ApiClient | null
+  vectors: VectorClient | null
   isReady: boolean
 }
 
-const ApiContext = createContext<ApiContextValue>({ api: null, isReady: false })
+const ApiContext = createContext<ApiContextValue>({ api: null, vectors: null, isReady: false })
 
 export function ApiProvider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession, isCurrentSession, getIsLoggingOut } = useAuth()
-  const [apiClient, setApiClient] = useState<{ client: ApiClient; credentials: SessionCredentials } | null>(null)
+  const [apiClient, setApiClient] = useState<{
+    client: ApiClient
+    vectors: VectorClient
+    credentials: SessionCredentials
+  } | null>(null)
   const [isReady, setIsReady] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
@@ -75,7 +81,12 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         errorHandler,
       })
 
-      setApiClient({ client, credentials })
+      const vectors = createVectorClient(
+        siteConfig.s3.endpoint,
+        { accessKeyId, secretAccessKey, sessionToken, region },
+        errorHandler,
+      )
+      setApiClient({ client, vectors, credentials })
       setIsReady(true)
     })
 
@@ -87,7 +98,13 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
   const currentClient =
     isAuthenticated && apiClient && isSameSession(credentials, apiClient.credentials) ? apiClient.client : null
   return (
-    <ApiContext.Provider value={{ api: currentClient, isReady: isReady && (!isAuthenticated || !!currentClient) }}>
+    <ApiContext.Provider
+      value={{
+        api: currentClient,
+        vectors: currentClient && apiClient ? apiClient.vectors : null,
+        isReady: isReady && (!isAuthenticated || !!currentClient),
+      }}
+    >
       {children}
     </ApiContext.Provider>
   )
@@ -104,6 +121,10 @@ export function useApi() {
 export function useApiOptional() {
   const { api } = useContext(ApiContext)
   return api
+}
+
+export function useVectorApi() {
+  return useContext(ApiContext).vectors
 }
 
 export function useApiReady() {

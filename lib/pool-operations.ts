@@ -602,6 +602,7 @@ export interface PendingPoolCommit {
 }
 
 export interface PoolMaintenanceStatus {
+  epoch?: number
   active: boolean
   mode?: PoolReloadMode
   enteredAt?: string
@@ -714,6 +715,7 @@ export interface PeerReloadResult {
 }
 
 export interface PoolHotReloadOutcome {
+  configPersistedVerified?: boolean
   reloaded: boolean
   aborted: boolean
   maintenanceExited: boolean
@@ -886,6 +888,7 @@ function normalizePendingPoolCommit(record: JsonRecord): PendingPoolCommit | und
 export function normalizePoolMaintenanceStatus(value: unknown): PoolMaintenanceStatus {
   const record = asRecord(value)
   return {
+    epoch: asOptionalNumber(record.epoch),
     active: asBoolean(record.active),
     mode: normalizeReloadMode(record.mode),
     enteredAt: asString(record.enteredAt ?? record.entered_at) || undefined,
@@ -1020,6 +1023,7 @@ export function normalizePoolHotReloadOutcome(value: unknown): PoolHotReloadOutc
   const record = asRecord(value)
   const rawPreflight = record.preflight
   return {
+    configPersistedVerified: asOptionalBoolean(record.configPersistedVerified ?? record.config_persisted_verified),
     reloaded: asBoolean(record.reloaded),
     aborted: asBoolean(record.aborted),
     maintenanceExited: asBoolean(record.maintenanceExited ?? record.maintenance_exited),

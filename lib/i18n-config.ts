@@ -16,6 +16,7 @@ export const LOCALE_FILE_MAP = {
   tr: "tr-TR",
   id: "id-ID",
   vi: "vi-VN",
+  sv: "sv-SE",
 } as const
 
 export type Locale = keyof typeof LOCALE_FILE_MAP
@@ -46,6 +47,8 @@ const LOCALE_ALIASES: Record<string, Locale> = {
   ptbr: "pt",
   ru: "ru",
   ruru: "ru",
+  sv: "sv",
+  svse: "sv",
   tr: "tr",
   trtr: "tr",
   vi: "vi",

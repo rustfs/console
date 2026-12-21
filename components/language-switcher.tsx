@@ -22,6 +22,7 @@ const languageConfig: Record<string, { text: string; icon: typeof RiTranslate2 }
   ru: { text: "Русский", icon: RiTranslate2 },
   id: { text: "Bahasa Indonesia", icon: RiTranslate2 },
   vi: { text: "Tiếng Việt", icon: RiTranslate2 },
+  sv: { text: "Svenska", icon: RiTranslate2 },
 }
 
 const options = LOCALE_CODES.map((key) => ({

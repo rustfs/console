@@ -31,7 +31,7 @@ import {
 } from "@/lib/pool-operations"
 
 export interface RebalanceViewModel {
-  overview: PoolsOverview
+  overview: PoolsOverview | null
   status: RebalanceStatus | null
   displayState: RebalanceDisplayState
 }
@@ -47,13 +47,13 @@ export function usePoolOperations() {
   const api = useApi()
 
   const getPoolsOverview = useCallback(async () => {
-    const response = await api.get("/pools/list")
+    const response = await api.get("/pools/list", { suppress403Redirect: true })
     return normalizePoolsOverview(response)
   }, [api])
 
   const getRebalanceStatus = useCallback(async () => {
     try {
-      const response = await api.get("/rebalance/status")
+      const response = await api.get("/rebalance/status", { suppress403Redirect: true })
       return normalizeRebalanceStatus(response)
     } catch (error) {
       if (isRebalanceNotStartedError(error)) {
@@ -64,18 +64,19 @@ export function usePoolOperations() {
   }, [api])
 
   const startRebalance = useCallback(async () => {
-    const response = await api.post("/rebalance/start", {})
+    const response = await api.post("/rebalance/start", {}, { suppress403Redirect: true })
     return normalizeRebalanceStatus(response)
   }, [api])
 
   const stopRebalance = useCallback(async () => {
-    const response = await api.post("/rebalance/stop", {})
+    const response = await api.post("/rebalance/stop", {}, { suppress403Redirect: true })
     return normalizeRebalanceStatus(response)
   }, [api])
 
   const getDecommissionStatus = useCallback(
     async (poolId: string) => {
       const response = await api.get("/decommission/status", {
+        suppress403Redirect: true,
         params: {
           pool: poolId,
           "by-id": "true",
@@ -87,13 +88,17 @@ export function usePoolOperations() {
   )
 
   const getDecommissionStatuses = useCallback(async () => {
-    const response = await api.get("/decommission/status")
+    const response = await api.get("/decommission/status", { suppress403Redirect: true })
     return normalizeDecommissionStatus(response)
   }, [api])
 
   const startDecommission = useCallback(
     async (poolId: string) => {
-      const response = await api.post(`/pools/decommission?pool=${encodeURIComponent(poolId)}&by-id=true`, {})
+      const response = await api.post(
+        `/pools/decommission?pool=${encodeURIComponent(poolId)}&by-id=true`,
+        {},
+        { suppress403Redirect: true },
+      )
       return normalizeDecommissionInfo(response, poolId)
     },
     [api],
@@ -101,7 +106,11 @@ export function usePoolOperations() {
 
   const cancelDecommission = useCallback(
     async (poolId: string) => {
-      const response = await api.post(`/pools/cancel?pool=${encodeURIComponent(poolId)}&by-id=true`, {})
+      const response = await api.post(
+        `/pools/cancel?pool=${encodeURIComponent(poolId)}&by-id=true`,
+        {},
+        { suppress403Redirect: true },
+      )
       return normalizeDecommissionInfo(response, poolId)
     },
     [api],
@@ -109,20 +118,31 @@ export function usePoolOperations() {
 
   const clearDecommission = useCallback(
     async (poolId: string) => {
-      const response = await api.post(`/pools/clear?pool=${encodeURIComponent(poolId)}&by-id=true`, {})
+      const response = await api.post(
+        `/pools/clear?pool=${encodeURIComponent(poolId)}&by-id=true`,
+        {},
+        { suppress403Redirect: true },
+      )
       return normalizeDecommissionInfo(response, poolId)
     },
     [api],
   )
 
-  const getRebalanceViewModel = useCallback(async (): Promise<RebalanceViewModel> => {
-    const [overview, status] = await Promise.all([getPoolsOverview(), getRebalanceStatus()])
-    return {
-      overview,
-      status,
-      displayState: deriveRebalanceDisplayState(status, overview.supportState),
-    }
-  }, [getPoolsOverview, getRebalanceStatus])
+  const getRebalanceViewModel = useCallback(
+    async (readPools: boolean): Promise<RebalanceViewModel> => {
+      // Reading the task and stopping it do not require topology access.
+      const [overview, status] = await Promise.all([
+        readPools ? getPoolsOverview().catch(() => null) : null,
+        getRebalanceStatus(),
+      ])
+      return {
+        overview,
+        status,
+        displayState: deriveRebalanceDisplayState(status, overview?.supportState ?? "supported"),
+      }
+    },
+    [getPoolsOverview, getRebalanceStatus],
+  )
 
   const getDecommissionViewModel = useCallback(
     async (poolId?: string, isConfirming = false): Promise<DecommissionViewModel> => {

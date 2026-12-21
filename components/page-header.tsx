@@ -19,8 +19,8 @@ export function PageHeader({
   const { t, i18n } = useTranslation()
   return (
     <header className={cn("page-header min-w-0", className)}>
-      <div className="flex min-w-0 flex-col justify-between gap-5 lg:flex-row lg:items-end">
-        <div className="page-heading min-w-0 space-y-3">
+      <div className="flex min-w-0 flex-col justify-between gap-3 lg:flex-row lg:items-center">
+        <div className="page-heading min-w-0 space-y-1.5">
           <div className="flex min-w-0 flex-wrap items-baseline gap-3">
             {children}
             {count !== undefined ? (
@@ -39,9 +39,7 @@ export function PageHeader({
           )}
         </div>
         {actions && (
-          <div className="page-actions flex min-w-0 flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
-            {actions}
-          </div>
+          <div className="page-actions flex min-w-0 flex-wrap items-center gap-2 lg:justify-end">{actions}</div>
         )}
       </div>
     </header>

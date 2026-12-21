@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { CopyInput } from "@/components/copy-input"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
@@ -21,12 +22,19 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { RecoveryCodesPanel } from "@/components/account/recovery-codes-panel"
 import { useAccount } from "@/hooks/use-account"
-import { formatManualSetupKey, qrSvgToDataUri, TOTP_CODE_LENGTH, type MfaEnrollment } from "@/lib/mfa"
+import {
+  isSubmittableCode,
+  formatManualSetupKey,
+  qrSvgToDataUri,
+  TOTP_CODE_LENGTH,
+  type MfaEnrollment,
+} from "@/lib/mfa"
 
-type Step = "loading" | "scan" | "codes" | "failed"
+type Step = "proof" | "loading" | "scan" | "codes" | "failed"
 
 interface MfaSetupDialogProps {
   open: boolean
+  replacing: boolean
   onOpenChange: (open: boolean) => void
   /** Called after the factor is active and the codes are acknowledged. */
   onCompleted: () => void
@@ -43,12 +51,15 @@ interface MfaSetupDialogProps {
  * The secret lives in component state only. It is never written to storage, and
  * it disappears when the dialog unmounts.
  */
-export function MfaSetupDialog({ open, onOpenChange, onCompleted }: MfaSetupDialogProps) {
+export function MfaSetupDialog({ open, replacing, onOpenChange, onCompleted }: MfaSetupDialogProps) {
   const { t } = useTranslation()
   const { enrollMfa, activateMfa } = useAccount()
   const codeInputRef = useRef<HTMLInputElement>(null)
 
-  const [step, setStep] = useState<Step>("loading")
+  const [step, setStep] = useState<Step>(replacing ? "proof" : "loading")
+  const [password, setPassword] = useState("")
+  const [factor, setFactor] = useState("")
+  const request = useRef(0)
   const [enrollment, setEnrollment] = useState<MfaEnrollment | null>(null)
   const [loadError, setLoadError] = useState("")
   const [code, setCode] = useState("")
@@ -56,33 +67,49 @@ export function MfaSetupDialog({ open, onOpenChange, onCompleted }: MfaSetupDial
   const [verifying, setVerifying] = useState(false)
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([])
 
-  const startEnrollment = useCallback(async () => {
-    setStep("loading")
-    setLoadError("")
-    setCode("")
-    setCodeError("")
-    try {
-      const result = await enrollMfa()
-      if (!result) {
-        setLoadError(t("API not ready"))
-        setStep("failed")
-        return
+  const startEnrollment = useCallback(
+    async (proof?: { code: string; current_secret_key: string }) => {
+      const id = ++request.current
+      setStep("loading")
+      setLoadError("")
+      setCode("")
+      setCodeError("")
+      try {
+        const result = await enrollMfa(proof)
+        if (id !== request.current) return
+        if (!result) throw new Error(t("API not ready"))
+        setEnrollment(result)
+        setStep("scan")
+      } catch (error) {
+        if (id !== request.current) return
+        setLoadError((error as Error)?.message || t("Failed to get data"))
+        setStep(proof ? "proof" : "failed")
       }
-      setEnrollment(result)
-      setStep("scan")
-    } catch (error) {
-      setLoadError((error as Error)?.message || t("Failed to get data"))
-      setStep("failed")
-    }
-  }, [enrollMfa, t])
+    },
+    [enrollMfa, t],
+  )
 
   useEffect(() => {
     if (!open) return
-    void startEnrollment()
-  }, [open, startEnrollment])
+    if (replacing) setStep("proof")
+    else void startEnrollment()
+    return () => {
+      request.current += 1
+    }
+  }, [open, replacing, startEnrollment])
+
+  const verifyExisting = () => {
+    if (!password || !isSubmittableCode(factor.trim())) return
+    void startEnrollment({ code: factor.trim(), current_secret_key: password })
+    setPassword("")
+    setFactor("")
+  }
 
   const reset = () => {
-    setStep("loading")
+    request.current += 1
+    setStep(replacing ? "proof" : "loading")
+    setPassword("")
+    setFactor("")
     setEnrollment(null)
     setLoadError("")
     setCode("")
@@ -112,7 +139,8 @@ export function MfaSetupDialog({ open, onOpenChange, onCompleted }: MfaSetupDial
     setCodeError("")
     try {
       const result = await activateMfa(code)
-      setRecoveryCodes(result?.recovery_codes ?? [])
+      if (!result?.recovery_codes.length) throw new Error(t("Failed to get data"))
+      setRecoveryCodes(result.recovery_codes)
       setStep("codes")
     } catch (error) {
       setCodeError((error as Error)?.message || t("Invalid verification code"))
@@ -135,11 +163,53 @@ export function MfaSetupDialog({ open, onOpenChange, onCompleted }: MfaSetupDial
           <DialogDescription>
             {step === "codes"
               ? t("Two-factor authentication is now on.")
-              : t("Scan this QR code with your authenticator app.")}
+              : step === "proof"
+                ? t("Verify your current password and second factor before replacing your authenticator.")
+                : t("Scan this QR code with your authenticator app.")}
           </DialogDescription>
         </DialogHeader>
 
         <DialogBody className="min-h-0 overflow-y-auto overscroll-contain">
+          {step === "proof" && (
+            <form
+              id="confirm-existing-mfa"
+              className="space-y-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                verifyExisting()
+              }}
+            >
+              {loadError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {loadError}
+                </p>
+              )}
+              <Field>
+                <FieldLabel htmlFor="mfa-rebind-password">{t("Current password")}</FieldLabel>
+                <Input
+                  id="mfa-rebind-password"
+                  name="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="mfa-rebind-code">{t("Authenticator or recovery code")}</FieldLabel>
+                <Input
+                  id="mfa-rebind-code"
+                  name="current-code"
+                  value={factor}
+                  onChange={(event) => setFactor(event.target.value)}
+                  autoComplete="one-time-code"
+                  spellCheck={false}
+                  required
+                />
+              </Field>
+            </form>
+          )}
           {step === "loading" && (
             <div className="space-y-4" aria-live="polite">
               <Skeleton className="mx-auto size-48" />
@@ -248,10 +318,20 @@ export function MfaSetupDialog({ open, onOpenChange, onCompleted }: MfaSetupDial
               <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} disabled={verifying}>
                 {t("Cancel")}
               </Button>
-              <Button type="button" onClick={() => void verify()} disabled={step !== "scan" || verifying}>
-                {verifying ? <Spinner className="size-4" /> : null}
-                <span>{t("Verify and enable")}</span>
-              </Button>
+              {step === "proof" ? (
+                <Button
+                  type="submit"
+                  form="confirm-existing-mfa"
+                  disabled={!password || !isSubmittableCode(factor.trim())}
+                >
+                  {t("Verify")}
+                </Button>
+              ) : (
+                <Button type="button" onClick={() => void verify()} disabled={step !== "scan" || verifying}>
+                  {verifying ? <Spinner className="size-4" /> : null}
+                  <span>{t("Verify and enable")}</span>
+                </Button>
+              )}
             </>
           )}
         </DialogFooter>

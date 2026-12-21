@@ -33,7 +33,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:AttachUserOrGroupPolicy" }])
-  const canManageAction = canAction("admin:AttachUserOrGroupPolicy")
+  const canManageAction = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const { listPolicies, setUserOrGroupPolicy } = usePolicies()
 
   const [searchTerm, setSearchTerm] = React.useState("")

@@ -13,6 +13,9 @@ import { DataTable } from "@/components/data-table/data-table"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
+import { UserDetails } from "@/components/user/details"
+import { ResourceLookup } from "@/components/resource-lookup"
+import { userKeyCreationCapability } from "@/lib/user-service-account-api"
 import { UserNewForm } from "@/components/user/new-form"
 import { UserEditForm } from "@/components/user/edit-form"
 import { UserAddToGroupForm } from "@/components/user/add-to-group-form"
@@ -51,32 +54,44 @@ export default function UsersPage() {
   const message = useMessage()
   const dialog = useDialog()
   const { listUsers, deleteUser } = useUsers()
-  const { canCapability } = usePermissions()
+  const { canCapability, mayCapability, canAction, checkAction, userInfo } = usePermissions()
+  const canList = canAction("admin:ListUsers")
+  const canView = canAction("admin:GetUser")
 
   const canCreateUser = canCapability("users.create")
-  const canEditUser =
-    canCapability("users.edit") || canCapability("users.assignGroups") || canCapability("users.policy.edit")
+  const canEditUser = (name: string) =>
+    (canView &&
+      (canCapability("users.edit") ||
+        canAction("admin:RemoveUserFromGroup") ||
+        (canCapability("users.assignGroups") && canAction("admin:ListGroups")) ||
+        (canCapability("users.policy.edit") && canAction("admin:ListUserPolicies")))) ||
+    canAction("admin:ListServiceAccounts") ||
+    name === userInfo?.account_name ||
+    mayCapability(userKeyCreationCapability(name, userInfo?.account_name))
   const canDeleteUser = canCapability("users.delete")
   const canBulkDeleteUsers = canCapability("users.bulkDelete")
-  const canAssignGroups = canCapability("users.assignGroups")
+  const canAssignGroups = canCapability("users.assignGroups") && canAction("admin:ListGroups")
 
+  const [detailsName, setDetailsName] = useState("")
   const [data, setData] = useState<UserRow[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [editFormOpen, setEditFormOpen] = useState(false)
+  const [groupTargets, setGroupTargets] = useState<string[]>([])
   const [addToGroupOpen, setAddToGroupOpen] = useState(false)
   const [editRow, setEditRow] = useState<UserRow | null>(null)
 
   const getDataList = React.useCallback(async () => {
+    if (!canList) return
     setLoading(true)
     setLoadError(false)
     try {
       const res = (await listUsers()) as Record<string, Record<string, unknown>>
       const users: UserRow[] = Object.entries(res ?? {}).map(([username, info]) => ({
-        accessKey: username,
         ...(typeof info === "object" ? info : {}),
+        accessKey: username,
       })) as UserRow[]
       setData(users)
     } catch {
@@ -85,7 +100,7 @@ export default function UsersPage() {
     } finally {
       setLoading(false)
     }
-  }, [listUsers, message, t])
+  }, [canList, listUsers, message, t])
 
   useEffect(() => {
     getDataList()
@@ -94,14 +109,28 @@ export default function UsersPage() {
   const filteredData = React.useMemo(() => {
     if (!searchTerm) return data
     const term = searchTerm.toLowerCase()
-    return data.filter((row) => row.accessKey.toLowerCase().includes(term))
+    return data.filter((row) =>
+      [row.accessKey, row.policyName, ...(row.memberOf ?? [])].some((value) => value?.toLowerCase().includes(term)),
+    )
   }, [data, searchTerm])
 
   const columns: ColumnDef<UserRow>[] = [
     {
       accessorKey: "accessKey",
       header: () => t("Name"),
-      cell: ({ row }) => <span className="font-medium">{row.original.accessKey}</span>,
+      cell: ({ row }) =>
+        canView ? (
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto px-0 text-sm"
+            onClick={() => setDetailsName(row.original.accessKey)}
+          >
+            {row.original.accessKey}
+          </Button>
+        ) : (
+          <span className="font-medium">{row.original.accessKey}</span>
+        ),
     },
     {
       accessorKey: "policyName",
@@ -135,7 +164,7 @@ export default function UsersPage() {
       meta: { width: 200 },
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          {canEditUser ? (
+          {canEditUser(row.original.accessKey) ? (
             <Button type="button" variant="outline" size="sm" onClick={() => openEditItem(row.original)}>
               <RiEdit2Line className="size-4" aria-hidden />
               <span>{t("Edit")}</span>
@@ -183,6 +212,7 @@ export default function UsersPage() {
 
   const deleteItem = async (row: UserRow) => {
     try {
+      if (!(await checkAction("admin:DeleteUser"))) throw new Error(t("Access Denied"))
       await deleteUser(row.accessKey)
       message.success(t("Delete Success"))
       table.resetRowSelection()
@@ -202,6 +232,10 @@ export default function UsersPage() {
       positiveText: t("Delete"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
+        if (!(await checkAction("admin:DeleteUser"))) {
+          message.error(t("Access Denied"))
+          return
+        }
         const results = await Promise.allSettled(selectedKeys.map((key) => deleteUser(key)))
         const failures = results.filter((result) => result.status === "rejected")
 
@@ -220,13 +254,14 @@ export default function UsersPage() {
   }
 
   const addToGroup = () => {
+    setGroupTargets([...selectedKeys])
     setAddToGroupOpen(true)
   }
 
   return (
     <Page>
       <PageHeader
-        count={!loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError ? data.length : undefined}
         actions={
           <>
             {canCreateUser ? (
@@ -242,56 +277,79 @@ export default function UsersPage() {
       </PageHeader>
 
       <div className="space-y-4">
-        <DataTable
-          toolbar={
-            <>
-              <SearchInput
-                value={searchTerm}
-                onChange={setSearchTerm}
-                placeholder={t("Search Access User")}
-                clearable
-                className="max-w-xs"
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!canBulkDeleteUsers || !selectedKeys.length}
-                  onClick={deleteByList}
-                >
-                  <RiDeleteBin5Line className="size-4" aria-hidden />
-                  {t("Delete Selected")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!canAssignGroups || !selectedKeys.length}
-                  onClick={addToGroup}
-                >
-                  <RiGroup2Fill className="size-4" aria-hidden />
-                  {t("Add to Group")}
-                </Button>
-              </div>
-            </>
-          }
-          keepPreviousData
-          caption={t("Users")}
-          errorTitle={loadError ? t("Failed to get data") : undefined}
-          onRetry={() => void getDataList()}
-          table={table}
-          isLoading={loading}
-          emptyTitle={t("No Data")}
-          emptyDescription={t("Create a user to get started")}
-          tableClass="min-w-full"
-        />
-        <DataTablePagination table={table} />
+        {!canList && canView && <ResourceLookup id="user-lookup" label={t("Username")} onOpen={setDetailsName} />}
+        {canList && (
+          <>
+            <DataTable
+              toolbar={
+                <>
+                  <SearchInput
+                    value={searchTerm}
+                    onChange={setSearchTerm}
+                    placeholder={t("Search Access User")}
+                    clearable
+                    className="max-w-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!canBulkDeleteUsers || !selectedKeys.length}
+                      onClick={deleteByList}
+                    >
+                      <RiDeleteBin5Line className="size-4" aria-hidden />
+                      {t("Delete Selected")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!canAssignGroups || !selectedKeys.length}
+                      onClick={addToGroup}
+                    >
+                      <RiGroup2Fill className="size-4" aria-hidden />
+                      {t("Add to Group")}
+                    </Button>
+                  </div>
+                </>
+              }
+              keepPreviousData
+              caption={t("Users")}
+              errorTitle={loadError ? t("Failed to get data") : undefined}
+              onRetry={() => void getDataList()}
+              table={table}
+              isLoading={loading}
+              emptyTitle={t("No Data")}
+              emptyDescription={t("Create a user to get started")}
+              tableClass="min-w-full"
+            />
+            <DataTablePagination table={table} />
+          </>
+        )}
+
+        {canView && detailsName && (
+          <UserDetails
+            key={detailsName}
+            name={detailsName}
+            onClose={() => setDetailsName("")}
+            onEdit={
+              canEditUser(detailsName)
+                ? () => {
+                    setDetailsName("")
+                    openEditItem(
+                      data.find((user) => user.accessKey === detailsName) ?? { accessKey: detailsName, status: "" },
+                    )
+                  }
+                : undefined
+            }
+          />
+        )}
 
         <UserNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
         <UserEditForm open={editFormOpen} onOpenChange={setEditFormOpen} row={editRow} onSuccess={getDataList} />
         <UserAddToGroupForm
           open={addToGroupOpen}
           onOpenChange={setAddToGroupOpen}
-          selectedUsers={selectedKeys}
+          selectedUsers={groupTargets}
           onSuccess={() => {
             table.resetRowSelection()
             getDataList()

@@ -10,7 +10,9 @@ export function getVisibleNavigation(items: NavItem[], canAccessPath: (path: str
     if (item.type === "divider") return [item]
     if (item.key === "buckets") {
       const to = getBucketEntryRoute(canAccessPath)
-      return to ? [{ ...item, to }] : []
+      if (!to) return []
+      const children = getVisibleNavigation(item.children ?? [], canAccessPath)
+      return [{ ...item, to, children }]
     }
     if (item.children?.length) {
       const children = getVisibleNavigation(item.children, canAccessPath)
@@ -36,7 +38,8 @@ export function groupNavigation(items: NavItem[]): { label: string; items: NavIt
 }
 
 export function isNavigationItemActive(item: NavItem, pathname: string): boolean {
-  if (item.children?.length) return item.children.some((child) => isNavigationItemActive(child, pathname))
+  if (item.key !== "buckets" && item.children?.length)
+    return item.children.some((child) => isNavigationItemActive(child, pathname))
   if (isExternalNav(item)) return false
   const paths = item.key === "buckets" ? BUCKET_WORKSPACE_ROUTES : item.to ? [item.to] : []
   return paths.some((path) => pathname === path || (path !== "/" && pathname.startsWith(`${path}/`)))

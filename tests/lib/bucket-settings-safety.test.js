@@ -35,6 +35,10 @@ const replicationFormSource = await readFile(
   new URL("../../components/replication/new-form.tsx", import.meta.url),
   "utf8",
 )
+const replicationEditSource = await readFile(
+  new URL("../../components/replication/edit-form.tsx", import.meta.url),
+  "utf8",
+)
 const runtimeCapabilitiesHookSource = await readFile(
   new URL("../../hooks/use-runtime-capabilities.ts", import.meta.url),
   "utf8",
@@ -299,7 +303,15 @@ test("replication controls fail closed on missing capabilities and preserve targ
   assert.match(replicationFormSource, /controlsLocked/)
   assert.match(replicationFormSource, /requiredBucketFieldsSupported/)
   assert.match(replicationFormSource, /requiredTargetFieldsSupported/)
-  assert.match(replicationFormSource, /canEditTargetField\("healthCheckDuration"\)/)
+  assert.match(replicationEditSource, /canEditTargetField\("healthCheckDuration"\)/)
+  assert.match(replicationEditSource, /target\.healthCheckDuration !== undefined/)
+  assert.match(replicationEditSource, /healthCheckDuration: target\.healthCheckDuration/)
+  assert.doesNotMatch(replicationEditSource, /["']healthcheck["']/i)
+  assert.doesNotMatch(replicationFormSource, /healthCheckDuration:/)
+  for (const source of [replicationFormSource, replicationEditSource]) {
+    assert.doesNotMatch(source, /health-check-interval|storage-class/)
+    assert.match(source, /StorageClass: .*"STANDARD"/)
+  }
   assert.match(replicationFormSource, /canEditBucketField\("Rule\.DeleteReplication\.Status"\)/)
   assert.match(replicationFormSource, /canEditBucketField\("Rule\.Filter\.Prefix"\)/)
   assert.match(replicationFormSource, /Advanced Settings/)
@@ -336,7 +348,10 @@ test("bucket setting controls expose names, field errors, and unresolved depende
   assert.match(eventsFormSource, /setArnReloadVersion/)
 
   assert.match(replicationFormSource, /aria-invalid=\{Boolean\(fieldErrors\.endpoint\)\}/)
-  assert.match(replicationFormSource, /aria-invalid=\{Boolean\(fieldErrors\.timecheck\)\}/)
+  for (const source of [replicationFormSource, replicationEditSource]) {
+    assert.match(source, /aria-invalid=\{Boolean\(fieldErrors\.caCertPem\)\}/)
+    assert.doesNotMatch(source, /timecheck|health-check-interval/)
+  }
 
   assert.match(eventsFormSource, /<fieldset[\s\S]{0,120}aria-describedby=\{eventsError/)
   assert.match(eventsFormSource, /if \(isChecked\) setEventsError\(""\)/)

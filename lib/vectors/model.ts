@@ -18,6 +18,24 @@ export function indexScope(index: Scope): Scope {
 }
 
 export class VectorInputError extends Error {}
+
+export function checkVectorName(name: string, index: boolean) {
+  if (!(index ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name))
+    throw new VectorInputError("Start and end the name with a letter or number. Check length and punctuation.")
+}
+
+export function vectorCreationTags(key: string, value: string) {
+  if (!key && !value) return undefined
+  if (
+    !key.trim() ||
+    [...key].length > 128 ||
+    [...value].length > 256 ||
+    ![key, value].every((text) => /^[\p{L}\p{Z}\p{N}_.:/=+@-]*$/u.test(text))
+  )
+    throw new VectorInputError("Check the tag key and value.")
+  return { [key.trim()]: value }
+}
+
 export function parseJson(value: string): unknown {
   try {
     return JSON.parse(value, (_, item: unknown) => {
@@ -117,7 +135,7 @@ export async function existingKeys(client: VectorClient, scope: Scope, keys: str
 
 export type QueryTarget = Scope & Pick<IndexInfo, "indexArn"> & Partial<IndexInfo>
 export function enabledFields(index: QueryTarget) {
-  return index.metadataConfiguration?.textSearchConfigurations?.filter((f) => !f.status || f.status === "ACTIVE") ?? []
+  return index.metadataConfiguration?.textSearchConfigurations?.filter((f) => f.status === "ACTIVE") ?? []
 }
 export type QueryForm = {
   mode: Mode

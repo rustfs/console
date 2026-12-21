@@ -28,7 +28,6 @@ export const CONSOLE_SCOPES = {
 export const PAGE_PERMISSIONS: Record<string, ConsoleScope[]> = {
   "/browser": [CONSOLE_SCOPES.VIEW_BROWSER],
   "/buckets": [CONSOLE_SCOPES.VIEW_BROWSER],
-  "/on-demand-migration": [CONSOLE_SCOPES.VIEW_BROWSER],
   "/table-catalog": [CONSOLE_SCOPES.VIEW_TABLE_CATALOG],
   "/vectors": [CONSOLE_SCOPES.VIEW_VECTORS],
   "/access-keys": [CONSOLE_SCOPES.VIEW_ACCESS_KEYS],
@@ -36,19 +35,35 @@ export const PAGE_PERMISSIONS: Record<string, ConsoleScope[]> = {
   "/users": [CONSOLE_SCOPES.VIEW_USERS],
   "/user-groups": [CONSOLE_SCOPES.VIEW_USER_GROUPS],
   "/import-export": [CONSOLE_SCOPES.VIEW_IMPORT_EXPORT],
-  "/status": [CONSOLE_SCOPES.VIEW_PERFORMANCE],
-  "/pool-expand": [CONSOLE_SCOPES.VIEW_POOL_DECOMMISSION],
-  "/rebalance": [CONSOLE_SCOPES.VIEW_REBALANCE],
-  "/pool-decommission": [CONSOLE_SCOPES.VIEW_POOL_DECOMMISSION],
-  "/site-replication": [CONSOLE_SCOPES.VIEW_SITE_REPLICATION],
   "/events": [CONSOLE_SCOPES.VIEW_BUCKET_EVENTS],
   "/replication": [CONSOLE_SCOPES.VIEW_BUCKET_REPLICATION],
   "/lifecycle": [CONSOLE_SCOPES.VIEW_BUCKET_LIFECYCLE],
-  "/tiers": [CONSOLE_SCOPES.VIEW_TIERED_STORAGE],
-  "/events-target": [CONSOLE_SCOPES.VIEW_EVENT_DESTINATIONS],
-  "/audit-target": [CONSOLE_SCOPES.VIEW_EVENT_DESTINATIONS],
-  "/sse": [CONSOLE_SCOPES.VIEW_SSE_SETTINGS],
   "/oidc": [CONSOLE_SCOPES.VIEW_OIDC_SETTINGS],
   "/settings": [CONSOLE_SCOPES.VIEW_SETTINGS],
   "/license": [CONSOLE_SCOPES.VIEW_LICENSE],
+}
+
+// These workspaces depend on concrete, independent server actions. A navigation
+// scope for browsing objects or viewing diagnostics cannot grant these actions.
+export const PAGE_ANY_ACTION: Record<string, readonly string[]> = {
+  "/on-demand-migration": ["admin:GetBucketOnDemandMigration"],
+  "/site-replication": [
+    "admin:SiteReplicationInfo",
+    "admin:SiteReplicationAdd",
+    "admin:SiteReplicationRemove",
+    "admin:SiteReplicationResync",
+  ],
+  "/tiers": ["admin:ListTier", "admin:SetTier"],
+  "/events-target": ["admin:GetBucketTarget", "admin:SetBucketTarget"],
+  "/audit-target": ["admin:GetBucketTarget", "admin:SetBucketTarget"],
+  "/sse": ["kms:ListKeys", "kms:Configure", "kms:ServiceControl", "kms:ClearCache", "kms:Rekey"],
+  "/status": ["admin:ServerInfo", "admin:StorageInfo", "admin:DataUsageInfo", "s3:ListBucket"],
+  "/rebalance": ["admin:Rebalance"],
+  "/pool-expand": ["admin:ServerInfo", "admin:Decommission"],
+  "/pool-decommission": ["admin:ServerInfo", "admin:Decommission"],
+}
+
+export function dashboardActions(path: string): readonly string[] | undefined {
+  const route = path.split(/[?#]/, 1)[0].split("/")[1]
+  return PAGE_ANY_ACTION[`/${route}`]
 }

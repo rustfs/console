@@ -39,6 +39,7 @@ const mockExports: Record<string, string[]> = {
     "DialogTitle",
   ],
   "@/components/page": ["Page"],
+  "@/components/search-input": ["SearchInput"],
   "@/components/page-header": ["PageHeader"],
   "@/components/data-table/data-table": ["DataTable"],
   "@/hooks/use-data-table": ["useDataTable"],
@@ -120,7 +121,7 @@ async function mount(
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
   const calls: { path: string; method: string; body: unknown; suppress403Redirect: unknown }[] = []
-  let check: unknown = options.check ?? blocked()
+  let check: unknown = options.check ?? (options.page ? clear : blocked())
   let checkStatus = options.checkStatus ?? 200
   let retry: unknown = {
     tierName: "ARCHIVE",
@@ -175,6 +176,8 @@ async function mount(
       } else if (method === "DELETE") {
         await deleteWait
         status = deleteStatus
+        // A new reference may appear between a clean advisory check and the authoritative delete.
+        if (options.page && !options.check && status === 409) check = blocked()
         data = { Code: options.deleteCode ?? "XMinioAdminTierBackendInUse", Message: "original deletion error" }
       } else {
         lists++
@@ -223,6 +226,7 @@ async function mount(
     DialogHeader: passthrough,
     DialogTitle: passthrough,
     Page: passthrough,
+    SearchInput: () => null,
     PageHeader: ({ children, actions }: UiProps) => React.createElement("header", null, children, actions),
     useDataTable: (props: unknown) => ({ table: props }),
     DataTable: ({
@@ -624,4 +628,36 @@ test("tiers page degrades gracefully when /tier-stats fails", async (t) => {
   assert.match(text, /Unavailable/)
   assert.match(text, /Failed to load tier usage statistics/)
   assert.equal(ui.isDisabled("Delete"), false)
+})
+
+test("a write-only tier operator can start or look up jobs without reading the tier list", async (t) => {
+  const ui = await mount(t, { page: true, deniedActions: ["admin:ListTier"] })
+  assert.equal(ui.calls.length, 0)
+  assert.equal(ui.isDisabled("Add Tier"), false)
+  assert.ok(ui.hasButton("Manual Transition"))
+  assert.ok(ui.hasButton("Find transition job"))
+  assert.equal(ui.hasButton("Delete"), false)
+})
+
+test("ListTier exposes an independent advisory check with no deletion failure or mutation", async (t) => {
+  const ui = await mount(t, { page: true, deniedActions: ["admin:SetTier"] })
+  await ui.click("Tier deletion check")
+  assert.match(ui.text(), /No local deletion blockers were found/)
+  assert.doesNotMatch(ui.text(), /Delete Failed/)
+  assert.equal(ui.hasButton("Retry deletion"), false)
+  assert.ok(ui.calls.some((c) => c.path.endsWith("/deletion-check")))
+  assert.ok(ui.calls.every((c) => c.method === "GET"))
+})
+
+test("a blocked check prevents the first DELETE and requires a recheck after cleanup", async (t) => {
+  const ui = await mount(t, { page: true, check: blocked() })
+  await ui.click("Delete")
+  await ui.confirmDelete()
+  assert.ok(ui.calls.every((c) => c.method !== "DELETE"))
+  assert.equal(ui.calls.filter((c) => c.path.endsWith("/deletion-check")).length, 1)
+  await ui.click("Retry object cleanup")
+  assert.equal(ui.hasButton("Retry object cleanup"), false)
+  assert.equal(ui.hasButton("Retry deletion"), false)
+  assert.ok(ui.hasButton("Recheck"))
+  assert.deepEqual(ui.successes, [])
 })

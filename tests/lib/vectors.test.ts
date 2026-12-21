@@ -11,6 +11,9 @@ import {
 import { createVectorClient, type IndexInfo } from "../../lib/vectors/client"
 import { sampleVectors } from "../../lib/vectors/examples"
 import {
+  checkVectorName,
+  enabledFields,
+  vectorCreationTags,
   checkedRecords,
   checkedVector,
   existingKeys,
@@ -241,4 +244,48 @@ test("tag requests distinguish literal plus signs from spaces", async (t) => {
     return new Response(null, { status: 204 })
   })
   await client.untag(index.indexArn, ["a b", "a+b"])
+})
+
+test("full-text search exposes only fields explicitly marked active", async () => {
+  const partial = {
+    ...index,
+    metadataConfiguration: {
+      textSearchConfigurations: [
+        { metadataKey: "title", status: "ACTIVE" },
+        { metadataKey: "body", status: "BUILDING" },
+        { metadataKey: "missing" },
+        { metadataKey: "future", status: "OTHER" },
+      ],
+    },
+  }
+  assert.deepEqual(
+    enabledFields(partial).map((field) => field.metadataKey),
+    ["title"],
+  )
+  for (const field of ["body", "missing", "future"]) {
+    for (const mode of ["text", "hybrid"] as const)
+      await assert.rejects(makeQuery(client, partial, { ...form, mode, field, text: "RustFS" }), VectorInputError)
+  }
+  assert.deepEqual((await makeQuery(client, partial, form)).queryVector?.float32, [1, 0, 0, 0])
+})
+
+test("direct vector resources and optional creation tags reject malformed input before submitting", () => {
+  checkVectorName("analytics-lake", false)
+  checkVectorName("docs.zh", true)
+  for (const name of ["", "data/index", "docs with spaces", "bucket*"]) {
+    assert.throws(() => checkVectorName(name, true), VectorInputError)
+    assert.throws(() => checkVectorName(name, false), VectorInputError)
+  }
+  assert.equal(vectorCreationTags("", ""), undefined)
+  assert.deepEqual(vectorCreationTags(" region ", "华东"), { region: "华东" })
+  assert.deepEqual(vectorCreationTags("team", ""), { team: "" })
+  for (const [key, value] of [
+    ["", "value"],
+    ["  ", "value"],
+    ["team", "<invalid>"],
+    ["x".repeat(129), "a"],
+    ["x", "y".repeat(257)],
+  ]) {
+    assert.throws(() => vectorCreationTags(key, value), VectorInputError)
+  }
 })

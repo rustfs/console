@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useAccessKeys } from "@/hooks/use-access-keys"
 import { useApi } from "@/contexts/api-context"
 import { makeRandomString } from "@/lib/functions"
@@ -28,6 +29,7 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
   const { t } = useTranslation()
   const message = useMessage()
   const api = useApi()
+  const { checkCapability } = usePermissions()
   const { createServiceAccount } = useAccessKeys()
 
   const [accessKey, setAccessKey] = React.useState("")
@@ -64,7 +66,7 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
       setErrors({ accessKey: "", secretKey: "", name: "" })
       setSubmitError("")
       api
-        .get("/accountinfo")
+        .get("/accountinfo", { suppress403Redirect: true })
         .then((userInfo: { policy?: unknown; Policy?: unknown }) => {
           const rawPolicy = userInfo.policy ?? userInfo.Policy ?? {}
 
@@ -175,13 +177,16 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
         expiration: expiry ? expiry : "9999-01-01T00:00:00.000Z",
       }
 
+      if (!(await checkCapability("accessKeys.create"))) {
+        setSubmitError(t("Access Denied"))
+        return
+      }
       const res = await createServiceAccount(payload)
       message.success(t("Added successfully"))
       onNotice(res)
       closeModal()
       onSuccess()
     } catch (error) {
-      console.error(error)
       const reason = error instanceof Error && error.message ? error.message : ""
       const handledByField = reason ? applyServerError(reason) : false
       if (!handledByField) {

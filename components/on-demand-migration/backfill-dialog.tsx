@@ -20,12 +20,17 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { Switch } from "@/components/ui/switch"
+import { Checkbox } from "@/components/ui/checkbox"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useOnDemandMigration } from "@/hooks/use-on-demand-migration"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatInteger } from "@/lib/functions"
-import { getOnDemandMigrationErrorKind, isOnDemandMigrationBackfillActive } from "@/lib/on-demand-migration"
+import {
+  getOnDemandMigrationErrorKind,
+  isOnDemandMigrationBackfillActive,
+  migrationSourceChangeAllowed,
+} from "@/lib/on-demand-migration"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import type { OnDemandMigrationBackfillJob, OnDemandMigrationSkipExisting } from "@/types/on-demand-migration"
 
@@ -35,6 +40,8 @@ interface BackfillDialogProps {
   bucketName: string
   moduleEnabled: boolean
   job: OnDemandMigrationBackfillJob | null
+  configUpdatedAt?: string
+  onCancelRequested: (jobId: string) => void
   onChanged: () => void | Promise<void>
 }
 
@@ -48,16 +55,19 @@ export function OnDemandMigrationBackfillDialog({
   bucketName,
   moduleEnabled,
   job,
+  configUpdatedAt,
+  onCancelRequested,
   onChanged,
 }: BackfillDialogProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { startBackfill, cancelBackfill } = useOnDemandMigration()
+  const { startBackfill, cancelBackfill, getStatus } = useOnDemandMigration()
+  const { checkCapability } = usePermissions()
   const [prefix, setPrefix] = React.useState("")
   const [skipExisting, setSkipExisting] = React.useState<OnDemandMigrationSkipExisting>("always")
-  const [dryRun, setDryRun] = React.useState(false)
+  const [dryRun, setDryRun] = React.useState(true)
   const [operationError, setOperationError] = React.useState<unknown>(null)
   const [submitting, setSubmitting] = React.useState<"start" | "cancel" | null>(null)
   const active = isOnDemandMigrationBackfillActive(job?.state)
@@ -67,7 +77,7 @@ export function OnDemandMigrationBackfillDialog({
     scheduleMicrotask(() => {
       setPrefix("")
       setSkipExisting("always")
-      setDryRun(false)
+      setDryRun(true)
       setOperationError(null)
       setSubmitting(null)
     })
@@ -78,6 +88,18 @@ export function OnDemandMigrationBackfillDialog({
     setSubmitting("start")
     setOperationError(null)
     try {
+      if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
+      const current = await getStatus(bucketName)
+      if (
+        !current.enabled ||
+        !current.module_enabled ||
+        current.updated_at !== configUpdatedAt ||
+        (current.backfill?.state !== "paused" && !migrationSourceChangeAllowed(current.backfill?.state)) ||
+        current.backfill?.job_id !== job?.job_id
+      ) {
+        throw new Error(t("Configuration changed. Refresh and try again."))
+      }
+      if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
       await startBackfill(bucketName, {
         ...(prefix ? { prefix } : {}),
         skip_existing: skipExisting,
@@ -94,11 +116,18 @@ export function OnDemandMigrationBackfillDialog({
   }
 
   const performCancel = async () => {
-    if (!active || submitting) return
+    if (!active || !job || submitting) return
     setSubmitting("cancel")
     setOperationError(null)
     try {
+      if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
+      const current = await getStatus(bucketName)
+      if (current.backfill?.job_id !== job.job_id || !isOnDemandMigrationBackfillActive(current.backfill.state)) {
+        throw new Error(t("Configuration changed. Refresh and try again."))
+      }
+      if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
       await cancelBackfill(bucketName)
+      onCancelRequested(job.job_id)
       message.success(t("Backfill cancellation requested"))
       await onChanged()
       onOpenChange(false)
@@ -111,7 +140,7 @@ export function OnDemandMigrationBackfillDialog({
 
   const confirmCancel = () => {
     dialog.warning({
-      title: t("Cancel the running backfill?"),
+      title: `${t("Cancel the running backfill?")} · ${bucketName}`,
       content: t("Objects already migrated remain in the local bucket. You can start a new job later."),
       positiveText: t("Cancel backfill"),
       negativeText: t("Keep running"),
@@ -187,26 +216,32 @@ export function OnDemandMigrationBackfillDialog({
                   <dt className="text-xs text-muted-foreground">{t("Objects listed")}</dt>
                   <dd className="mt-1 text-base font-medium tabular-nums">{formatInteger(job.listed)}</dd>
                 </div>
-                <div className="p-3">
-                  <dt className="text-xs text-muted-foreground">{t("Objects pulled")}</dt>
-                  <dd className="mt-1 text-base font-medium tabular-nums">{formatInteger(job.pulled)}</dd>
-                </div>
+                {!job.dry_run ? (
+                  <div className="p-3">
+                    <dt className="text-xs text-muted-foreground">{t("Objects pulled")}</dt>
+                    <dd className="mt-1 text-base font-medium tabular-nums">{formatInteger(job.pulled)}</dd>
+                  </div>
+                ) : null}
               </dl>
               <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-muted-foreground">{t("Skipped existing")}</dt>
-                  <dd className="tabular-nums">{formatInteger(job.skipped_existing)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Failed objects")}</dt>
-                  <dd className={job.failed > 0 ? "text-destructive tabular-nums" : "tabular-nums"}>
-                    {formatInteger(job.failed)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Migrated data")}</dt>
-                  <dd className="tabular-nums">{formatBytes(job.bytes)}</dd>
-                </div>
+                {!job.dry_run ? (
+                  <>
+                    <div>
+                      <dt className="text-muted-foreground">{t("Skipped existing")}</dt>
+                      <dd className="tabular-nums">{formatInteger(job.skipped_existing)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t("Failed objects")}</dt>
+                      <dd className={job.failed > 0 ? "text-destructive tabular-nums" : "tabular-nums"}>
+                        {formatInteger(job.failed)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t("Migrated data")}</dt>
+                      <dd className="tabular-nums">{formatBytes(job.bytes)}</dd>
+                    </div>
+                  </>
+                ) : null}
                 <div>
                   <dt className="text-muted-foreground">{t("Job ID")}</dt>
                   <dd className="break-all font-mono text-xs">{job.job_id}</dd>
@@ -236,51 +271,53 @@ export function OnDemandMigrationBackfillDialog({
                 </FieldContent>
               </Field>
 
-              <Field>
-                <FieldLabel htmlFor="odm-backfill-skip-existing">{t("Existing local objects")}</FieldLabel>
-                <FieldContent>
-                  <Select
-                    name="skipExisting"
-                    items={[
-                      { value: "always", label: t("Always skip") },
-                      { value: "etag_or_size", label: t("Compare source ETag and size") },
-                    ]}
-                    value={skipExisting}
-                    onValueChange={(value) => value && setSkipExisting(value as OnDemandMigrationSkipExisting)}
-                  >
-                    <SelectTrigger id="odm-backfill-skip-existing" className="w-full">
-                      <SelectValue>
-                        {skipExisting === "always" ? t("Always skip") : t("Compare source ETag and size")}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="always">{t("Always skip")}</SelectItem>
-                        <SelectItem value="etag_or_size">{t("Compare source ETag and size")}</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription>
-                    {skipExisting === "always"
-                      ? t("Any current local object is skipped.")
-                      : t("Objects whose recorded source ETag and size differ are pulled again.")}
-                  </FieldDescription>
-                </FieldContent>
-              </Field>
+              {!dryRun ? (
+                <Field>
+                  <FieldLabel htmlFor="odm-backfill-skip-existing">{t("Existing local objects")}</FieldLabel>
+                  <FieldContent>
+                    <Select
+                      name="skipExisting"
+                      items={[
+                        { value: "always", label: t("Always skip") },
+                        { value: "etag_or_size", label: t("Compare source ETag and size") },
+                      ]}
+                      value={skipExisting}
+                      onValueChange={(value) => value && setSkipExisting(value as OnDemandMigrationSkipExisting)}
+                    >
+                      <SelectTrigger id="odm-backfill-skip-existing" className="w-full">
+                        <SelectValue>
+                          {skipExisting === "always" ? t("Always skip") : t("Compare source ETag and size")}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="always">{t("Always skip")}</SelectItem>
+                          <SelectItem value="etag_or_size">{t("Compare source ETag and size")}</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <FieldDescription>
+                      {skipExisting === "always"
+                        ? t("Any current local object is skipped.")
+                        : t("Differences may trigger a pull. Existing local objects are not overwritten.")}
+                    </FieldDescription>
+                  </FieldContent>
+                </Field>
+              ) : null}
 
               <Field orientation="horizontal">
                 <FieldContent>
-                  <FieldLabel htmlFor="odm-backfill-dry-run">{t("Dry Run")}</FieldLabel>
+                  <FieldLabel htmlFor="odm-backfill-dry-run">{t("List source objects only")}</FieldLabel>
                   <FieldDescription id="odm-backfill-dry-run-description">
                     {t("List matching objects without queueing or writing any object.")}
                   </FieldDescription>
                 </FieldContent>
-                <Switch
+                <Checkbox
                   id="odm-backfill-dry-run"
                   name="dryRun"
                   checked={dryRun}
                   aria-describedby="odm-backfill-dry-run-description"
-                  onCheckedChange={setDryRun}
+                  onCheckedChange={(checked) => setDryRun(checked === true)}
                 />
               </Field>
             </FieldGroup>

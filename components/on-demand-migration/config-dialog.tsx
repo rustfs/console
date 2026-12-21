@@ -39,11 +39,13 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useOnDemandMigration } from "@/hooks/use-on-demand-migration"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import {
   buildOnDemandMigrationConfig,
+  migrationSourceChangeAllowed,
   createOnDemandMigrationFormValues,
   getOnDemandMigrationErrorKind,
   getOnDemandMigrationServerField,
@@ -67,6 +69,7 @@ interface ConfigDialogProps {
   onOpenChange: (open: boolean) => void
   bucketName: string
   config: OnDemandMigrationConfig | null
+  configUpdatedAt?: string
   moduleEnabled: boolean
   backfillActive: boolean
   onSaved: () => void | Promise<void>
@@ -133,6 +136,7 @@ export function OnDemandMigrationConfigDialog({
   onOpenChange,
   bucketName,
   config,
+  configUpdatedAt,
   moduleEnabled,
   backfillActive,
   onSaved,
@@ -141,7 +145,8 @@ export function OnDemandMigrationConfigDialog({
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { setConfig } = useOnDemandMigration()
+  const { setConfig, getStatus } = useOnDemandMigration()
+  const { checkCapability } = usePermissions()
   const [values, setValues] = React.useState<OnDemandMigrationFormValues>(() =>
     createOnDemandMigrationFormValues(config ?? undefined),
   )
@@ -262,6 +267,7 @@ export function OnDemandMigrationConfigDialog({
     setOperationError(null)
     setProbe(null)
     try {
+      if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
       const response = await setConfig(bucketName, buildOnDemandMigrationConfig(values), true)
       setProbe(response.probe)
       message.success(t("Connection test passed"))
@@ -273,10 +279,19 @@ export function OnDemandMigrationConfigDialog({
   }
 
   const handleSave = async () => {
-    if (!moduleEnabled || testing || saving || !validate()) return
+    if (backfillActive || !moduleEnabled || testing || saving || !validate()) return
     setSaving(true)
     setOperationError(null)
     try {
+      if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
+      const current = await getStatus(bucketName)
+      if (!migrationSourceChangeAllowed(current.backfill?.state)) {
+        throw new Error(t("Wait for backfill to finish or cancel it before changing the source."))
+      }
+      if (current.configured !== Boolean(config) || (current.configured && current.updated_at !== configUpdatedAt)) {
+        throw new Error(t("Configuration changed. Refresh and try again."))
+      }
+      if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
       await setConfig(bucketName, buildOnDemandMigrationConfig(values), false)
       message.success(editing ? t("Migration configuration updated") : t("On-demand migration enabled"))
       setInitialFingerprint("")
@@ -405,11 +420,9 @@ export function OnDemandMigrationConfigDialog({
           {backfillActive ? (
             <Alert>
               <RiInformationLine aria-hidden />
-              <AlertTitle>{t("Editing cancels the active backfill")}</AlertTitle>
+              <AlertTitle>{t("Backfill in progress")}</AlertTitle>
               <AlertDescription>
-                {t(
-                  "Saving a replacement configuration cancels the current job. You can start a new backfill afterward.",
-                )}
+                {t("Wait for backfill to finish or cancel it before changing the source.")}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -952,7 +965,7 @@ export function OnDemandMigrationConfigDialog({
             type="button"
             className="min-h-11 sm:min-h-0"
             onClick={handleSave}
-            disabled={!moduleEnabled || testing || saving}
+            disabled={!moduleEnabled || testing || saving || backfillActive}
           >
             {saving ? <Spinner data-icon="inline-start" /> : <RiSaveLine data-icon="inline-start" aria-hidden />}
             {saving ? t("Saving") : editing ? t("Save changes") : t("Enable migration")}

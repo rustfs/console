@@ -25,6 +25,7 @@ export function useOnDemandMigration() {
       setConfig: (bucket: string, config: OnDemandMigrationConfig, dryRun = false) =>
         api.put(pathFor(bucket), config, {
           ...requestOptions,
+          suppressBodyLogging: true,
           params: dryRun ? { "dry-run": "true" } : undefined,
         }) as Promise<OnDemandMigrationSetResponse>,
       deleteConfig: (bucket: string) => api.delete(pathFor(bucket), requestOptions) as Promise<null>,

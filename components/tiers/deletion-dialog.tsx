@@ -28,11 +28,18 @@ import {
 interface TierDeletionDialogProps {
   tierName: string
   originalError: string
+  initialCheck?: TierDeletionCheck | null
   onClose: () => void
   onDeleted: () => void
 }
 
-export function TierDeletionDialog({ tierName, originalError, onClose, onDeleted }: TierDeletionDialogProps) {
+export function TierDeletionDialog({
+  tierName,
+  originalError,
+  initialCheck,
+  onClose,
+  onDeleted,
+}: TierDeletionDialogProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
@@ -82,11 +89,15 @@ export function TierDeletionDialog({ tierName, originalError, onClose, onDeleted
     pending.current = false
     setRetryStatus("")
     setDeleteError(originalError)
-    void runCheck()
+    if (initialCheck !== undefined) {
+      setCheck(initialCheck)
+      setBusy(false)
+      setError(initialCheck ? "" : t("The deletion check was incomplete. Recheck before deleting."))
+    } else void runCheck()
     return () => {
       generation.current += 1
     }
-  }, [runCheck, originalError])
+  }, [runCheck, originalError, initialCheck, t])
 
   const retryCleanup = async () => {
     if (pending.current || !check?.reasons.includes("CLEANUP_PENDING")) return
@@ -100,6 +111,7 @@ export function TierDeletionDialog({ tierName, originalError, onClose, onDeleted
       const response = parseTierCleanupRetry(await retryTierCleanup(tierName), tierName)
       if (request !== generation.current) return
       if (response.status === "accepted") {
+        setCheck(null)
         setRetryStatus(
           t(
             "A limited object cleanup retry pass was accepted. Cleanup may still be pending. Recheck, then retry deletion.",
@@ -165,19 +177,23 @@ export function TierDeletionDialog({ tierName, originalError, onClose, onDeleted
           <DialogDescription className="break-all">{tierName}</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <Alert variant="destructive" role="alert">
-            <AlertTitle>{t("Delete Failed")}</AlertTitle>
-            <AlertDescription className="break-words">{deleteError}</AlertDescription>
-          </Alert>
+          {deleteError && (
+            <Alert variant="destructive" role="alert">
+              <AlertTitle>{t("Delete Failed")}</AlertTitle>
+              <AlertDescription className="break-words">{deleteError}</AlertDescription>
+            </Alert>
+          )}
           <div role="status" aria-live="polite" className="space-y-3 text-sm">
             {busy ? <p>{t("Checking or submitting request…")}</p> : null}
             {check ? (
               <>
                 {canRetryTierDeletion(check) ? (
                   <p>
-                    {t(
-                      "No local blockers were found in this check. Retry deletion to ask the server to remove the tier configuration.",
-                    )}
+                    {deleteError && canManageTier
+                      ? t(
+                          "No local blockers were found in this check. Retry deletion to ask the server to remove the tier configuration.",
+                        )
+                      : t("No local deletion blockers were found.")}
                   </p>
                 ) : (
                   <>
@@ -234,7 +250,7 @@ export function TierDeletionDialog({ tierName, originalError, onClose, onDeleted
               {t("Retry object cleanup")}
             </Button>
           ) : null}
-          {canRetryTierDeletion(check) ? (
+          {canRetryTierDeletion(check) && canManageTier && deleteError ? (
             <Button
               type="button"
               variant="destructive"

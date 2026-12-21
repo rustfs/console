@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Spinner } from "@/components/ui/spinner"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useGroups } from "@/hooks/use-groups"
 import { useMessage } from "@/lib/feedback/message"
 import { buildAddUsersToGroupsRequests } from "@/lib/user-group-memberships"
@@ -22,6 +23,7 @@ interface UserAddToGroupFormProps {
 export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSuccess }: UserAddToGroupFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const { checkAction } = usePermissions()
   const { listGroup, updateGroupMembers } = useGroups()
   const [groups, setGroups] = React.useState<string[]>([])
   const [groupsList, setGroupsList] = React.useState<{ label: string; value: string }[]>([])
@@ -79,6 +81,7 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
     setSubmitting(true)
     setSubmitError("")
     try {
+      if (!(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
       const results = await Promise.allSettled(requests.map((request) => updateGroupMembers(request)))
       const failedGroups = results.flatMap((result, index) =>
         result.status === "rejected" ? [requests[index].group] : [],

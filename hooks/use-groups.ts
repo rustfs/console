@@ -6,13 +6,19 @@ import { useApi } from "@/contexts/api-context"
 export function useGroups() {
   const api = useApi()
 
-  const listGroup = useCallback(async () => api.get("/groups"), [api])
+  const listGroup = useCallback(async () => api.get("/groups", { suppress403Redirect: true }), [api])
 
-  const getGroup = useCallback(async (name: string) => api.get(`/group?group=${encodeURIComponent(name)}`), [api])
+  const getGroup = useCallback(
+    async (name: string) => api.get(`/group?group=${encodeURIComponent(name)}`, { suppress403Redirect: true }),
+    [api],
+  )
 
   const createGroup = useCallback(async (data: Record<string, unknown>) => api.post("/groups", data), [api])
 
-  const removeGroup = useCallback(async (name: string) => api.delete(`/group/${encodeURIComponent(name)}`), [api])
+  const removeGroup = useCallback(
+    async (name: string) => api.delete(`/group/${encodeURIComponent(name)}`, { suppress403Redirect: true }),
+    [api],
+  )
 
   const updateGroup = useCallback(
     async (name: string, data: Record<string, unknown>) => api.put(`/group/${encodeURIComponent(name)}`, data),
@@ -21,13 +27,15 @@ export function useGroups() {
 
   const updateGroupStatus = useCallback(
     async (name: string, data: { status: string }) =>
-      api.put(`/set-group-status?group=${encodeURIComponent(name)}&status=${data.status}`, data),
+      api.put(`/set-group-status?group=${encodeURIComponent(name)}&status=${data.status}`, data, {
+        suppress403Redirect: true,
+      }),
     [api],
   )
 
   const updateGroupMembers = useCallback(
     async (data: { group: string; members: string[]; isRemove: boolean; groupStatus?: string }) =>
-      api.put("/update-group-members", data),
+      api.put("/update-group-members", data, { suppress403Redirect: true }),
     [api],
   )
 

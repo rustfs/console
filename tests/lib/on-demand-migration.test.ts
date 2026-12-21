@@ -7,6 +7,7 @@ import {
   getOnDemandMigrationErrorKind,
   isOnDemandMigrationRouteMissing,
   isOnDemandMigrationBackfillActive,
+  migrationSourceChangeAllowed,
   ODM_REDACTED_SECRET,
   validateOnDemandMigrationForm,
 } from "../../lib/on-demand-migration"
@@ -214,4 +215,13 @@ test("read and write migration permissions remain independent admin actions", ()
 
   assert.equal(hasConsoleCapability(readOnly, "bucket.onDemandMigration.view"), true)
   assert.equal(hasConsoleCapability(readOnly, "bucket.onDemandMigration.edit"), false)
+})
+
+test("changes to a migration source wait for a confirmed terminal backfill state", () => {
+  for (const state of ["pending", "running", "paused", "cancelling", "unknown"]) {
+    assert.equal(migrationSourceChangeAllowed(state), false)
+  }
+  for (const state of [undefined, "completed", "completed_with_failures", "failed", "cancelled"]) {
+    assert.equal(migrationSourceChangeAllowed(state), true)
+  }
 })

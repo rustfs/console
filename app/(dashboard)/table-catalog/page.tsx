@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import {
   RiAddLine,
@@ -42,6 +43,7 @@ import {
 } from "@/hooks/use-table-catalog"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import { tableCatalogPermissionContext } from "@/components/table-catalog/permission-context"
+import { OpenBucketDialog } from "@/components/table-catalog/open-bucket-dialog"
 import { NamespaceDialog } from "@/components/table-catalog/namespace-dialog"
 import { TableDialog } from "@/components/table-catalog/table-dialog"
 import { TableDetailDialog } from "@/components/table-catalog/table-detail-dialog"
@@ -53,7 +55,12 @@ import { useMessage } from "@/lib/feedback/message"
 import { confirmTableBucketDisable } from "@/lib/table-catalog-disable"
 import { copyToClipboard } from "@/lib/clipboard"
 import { cn } from "@/lib/utils"
-import { displayNamespace, resolveTableCatalogPrefix, TABLE_CATALOG_PREFIX } from "@/lib/table-catalog-paths"
+import {
+  displayNamespace,
+  resolveTableCatalogPrefix,
+  TABLE_CATALOG_PREFIX,
+  tableBucketName,
+} from "@/lib/table-catalog-paths"
 
 type CatalogTab = "tables" | "views" | "namespaces"
 
@@ -94,6 +101,41 @@ function tableMetadataCount(config: CatalogConfig | null) {
 }
 
 export default function TableCatalogPage() {
+  return (
+    <React.Suspense fallback={<Spinner />}>
+      <TableCatalogRoute />
+    </React.Suspense>
+  )
+}
+
+function TableCatalogRoute() {
+  const requested = useSearchParams().get("bucket")
+  const { canAction } = usePermissions()
+  useActionChecks([{ action: "s3:ListAllMyBuckets" }, { action: "admin:GetTableCatalog" }])
+  const canList = canAction("s3:ListAllMyBuckets")
+  const canReadConfig = canAction("admin:GetTableCatalog")
+  // Changing scope must discard previous selections, in-flight reads and open editors.
+  return (
+    <TableCatalog
+      key={JSON.stringify([requested, canList, canReadConfig])}
+      requested={requested}
+      canList={canList}
+      canReadConfig={canReadConfig}
+    />
+  )
+}
+
+function TableCatalog({
+  requested,
+  canList,
+  canReadConfig,
+}: {
+  requested: string | null
+  canList: boolean
+  canReadConfig: boolean
+}) {
+  const direct = requested !== null
+  const namedBucket = direct ? tableBucketName(requested) : ""
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
@@ -112,7 +154,8 @@ export default function TableCatalogPage() {
     listViews,
     dropView,
   } = useTableCatalog(catalogRequestPrefix)
-  const { canAction, checkAction } = usePermissions()
+  const { canAction, checkAction, canAccessPath } = usePermissions()
+  const canBrowse = canAccessPath("/browser")
 
   const [bucketNames, setBucketNames] = React.useState<string[]>([])
   const [bucketSearch, setBucketSearch] = React.useState("")
@@ -167,7 +210,16 @@ export default function TableCatalogPage() {
   const tableContext = tableCatalogPermissionContext(selectedBucket, currentTable?.namespace, currentTable?.name)
   const viewContext = tableCatalogPermissionContext(selectedBucket, currentView?.namespace, currentView?.name, "views")
   useActionChecks([
-    { action: "admin:SetTableBucket", context: bucketContext },
+    ...bucketNames.map((bucket) => ({
+      action: "admin:GetTableBucket",
+      context: tableCatalogPermissionContext(bucket),
+    })),
+    ...(selectedBucket
+      ? ["admin:SetTableBucket", "admin:GetTableNamespace", "admin:SetTableNamespace"].map((action) => ({
+          action,
+          context: bucketContext,
+        }))
+      : []),
     ...namespaces.flatMap(({ namespace }) => [
       {
         action: "admin:UpdateTableNamespaceProperties",
@@ -176,19 +228,23 @@ export default function TableCatalogPage() {
       { action: "admin:DeleteTableNamespace", context: tableCatalogPermissionContext(selectedBucket, namespace) },
     ]),
     ...tables.flatMap(({ namespace, name }) => [
+      { action: "admin:GetTableMetadata", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
       { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
       { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
     ]),
     ...views.flatMap(({ namespace, name }) => [
+      {
+        action: "admin:GetTableMetadata",
+        context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views"),
+      },
       { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
       { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
     ]),
   ])
-  const canEnableBucket = Boolean(selectedBucket) && canAction("admin:SetTableBucket", bucketContext)
-  // Creation names are entered in the dialogs; those dialogs authorize the exact target before saving.
-  const canCreateNamespace = Boolean(selectedBucket)
-  const canCreateTable = Boolean(selectedBucket)
-  const canCreateView = Boolean(selectedBucket)
+  const canReadBucket = Boolean(selectedBucket) && canAction("admin:GetTableBucket", bucketContext)
+  const canReadNamespaces = canReadBucket && canAction("admin:GetTableNamespace", bucketContext)
+  const canEnableBucket = canReadBucket && canAction("admin:SetTableBucket", bucketContext)
+  const canCreateNamespace = canReadBucket && canAction("admin:SetTableNamespace", bucketContext)
   const canUpdateNamespace =
     Boolean(namespaceDialogNamespace) && canAction("admin:UpdateTableNamespaceProperties", namespaceContext)
   const canCommitTable = Boolean(currentTable) && canAction("admin:CommitTable", tableContext)
@@ -196,12 +252,36 @@ export default function TableCatalogPage() {
   const canReplaceView = Boolean(currentView) && canAction("admin:CommitTable", viewContext)
   const canDeleteView = Boolean(currentView) && canAction("admin:DeleteTable", viewContext)
 
-  const selectedInfo = selectedBucket ? bucketInfo[selectedBucket] : undefined
+  const selectedInfo = canReadBucket ? bucketInfo[selectedBucket] : undefined
   const selectedBucketEnabled = Boolean(selectedInfo?.enabled)
   const selectedNamespaceSegments = React.useMemo(() => {
     const match = namespaces.find((item) => displayNamespace(item.namespace) === selectedNamespace)
     return match?.namespace ?? []
   }, [namespaces, selectedNamespace])
+
+  const selectedContext = tableCatalogPermissionContext(selectedBucket, selectedNamespaceSegments)
+  const hasNamespace = canReadNamespaces && selectedNamespaceSegments.length > 0
+  const canReadTables = hasNamespace && canAction("admin:GetTable", selectedContext)
+  const canReadViews = hasNamespace && canAction("admin:GetTableMetadata", selectedContext)
+  const canCreateTable = hasNamespace && canAction("admin:CreateTable", selectedContext)
+  const canCreateView = canCreateTable
+  useActionChecks(
+    hasNamespace
+      ? ["admin:GetTable", "admin:GetTableMetadata", "admin:CreateTable"].map((action) => ({
+          action,
+          context: selectedContext,
+        }))
+      : [],
+  )
+
+  const readBucket = React.useCallback(
+    async (bucket: string, prefix?: string) => {
+      if (!(await checkAction("admin:GetTableBucket", tableCatalogPermissionContext(bucket))))
+        throw new Error(t("Access Denied"))
+      return getTableBucket(bucket, prefix)
+    },
+    [checkAction, getTableBucket, t],
+  )
 
   const loadBucketStatuses = React.useCallback(
     async (
@@ -225,7 +305,7 @@ export default function TableCatalogPage() {
         return next
       })
 
-      const results = await Promise.allSettled(names.map((name) => getTableBucket(name, requestPrefix)))
+      const results = await Promise.allSettled(names.map((name) => readBucket(name, requestPrefix)))
       if (requestId !== pageRequestId.current) return
 
       setBucketInfo((current) => {
@@ -258,7 +338,7 @@ export default function TableCatalogPage() {
       })
       if (refreshChildren) setWorkspaceRefreshVersion((version) => version + 1)
     },
-    [getTableBucket, t],
+    [readBucket, t],
   )
 
   const loadPage = React.useCallback(
@@ -276,14 +356,16 @@ export default function TableCatalogPage() {
       setBucketStatusLoading({})
 
       const [bucketResult, configResult] = await Promise.allSettled([
-        listBuckets(force ? { force: true } : undefined),
-        getCatalogConfig(),
+        direct || !canList
+          ? Promise.resolve(namedBucket ? [namedBucket] : [])
+          : listBuckets(force ? { force: true } : undefined).then(parseBucketNames),
+        canReadConfig ? getCatalogConfig() : Promise.resolve(null),
       ])
       if (requestId !== pageRequestId.current) return
 
       let names = bucketNamesRef.current
       if (bucketResult.status === "fulfilled") {
-        names = parseBucketNames(bucketResult.value)
+        names = bucketResult.value
         bucketNamesRef.current = names
         setBucketNames(names)
         setSelectedBucket((current) => (current && names.includes(current) ? current : (names[0] ?? "")))
@@ -321,7 +403,7 @@ export default function TableCatalogPage() {
       setRefreshing(false)
       void loadBucketStatuses(names, requestId, !isInitial, nextCatalogPrefix)
     },
-    [getCatalogConfig, listBuckets, loadBucketStatuses, t],
+    [canList, canReadConfig, direct, namedBucket, getCatalogConfig, listBuckets, loadBucketStatuses, t],
   )
 
   React.useEffect(() => {
@@ -356,9 +438,15 @@ export default function TableCatalogPage() {
       return
     }
 
+    if (!canReadNamespaces) {
+      setNamespaceLoading(false)
+      return
+    }
     setNamespaceLoading(true)
     try {
-      const result = await listNamespaces(selectedBucket)
+      const result = await listNamespaces(selectedBucket, (parent) =>
+        checkAction("admin:GetTableNamespace", tableCatalogPermissionContext(selectedBucket, parent)),
+      )
       if (requestId !== namespaceRequestId.current) return
       const sorted = [...result].sort((a, b) =>
         displayNamespace(a.namespace).localeCompare(displayNamespace(b.namespace)),
@@ -374,7 +462,7 @@ export default function TableCatalogPage() {
     } finally {
       if (requestId === namespaceRequestId.current) setNamespaceLoading(false)
     }
-  }, [listNamespaces, selectedBucket, selectedBucketEnabled, t])
+  }, [checkAction, canReadNamespaces, listNamespaces, selectedBucket, selectedBucketEnabled, t])
 
   React.useEffect(() => {
     void loadWorkspace()
@@ -385,12 +473,13 @@ export default function TableCatalogPage() {
 
   const loadTables = React.useCallback(async () => {
     const requestId = ++tableRequestId.current
-    if (!selectedBucket || !selectedBucketEnabled || !selectedNamespaceSegments.length) {
+    if (!selectedBucketEnabled || !canReadTables) {
       setTables([])
       setTableLoading(false)
       return
     }
 
+    setTables([])
     setTableLoading(true)
     setTableError("")
     try {
@@ -403,7 +492,7 @@ export default function TableCatalogPage() {
     } finally {
       if (requestId === tableRequestId.current) setTableLoading(false)
     }
-  }, [listTables, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
+  }, [canReadTables, listTables, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
 
   React.useEffect(() => {
     void loadTables()
@@ -411,12 +500,13 @@ export default function TableCatalogPage() {
 
   const loadViews = React.useCallback(async () => {
     const requestId = ++viewRequestId.current
-    if (!selectedBucket || !selectedBucketEnabled || !selectedNamespaceSegments.length) {
+    if (!selectedBucketEnabled || !canReadViews) {
       setViews([])
       setViewLoading(false)
       return
     }
 
+    setViews([])
     setViewLoading(true)
     setViewError("")
     try {
@@ -429,7 +519,7 @@ export default function TableCatalogPage() {
     } finally {
       if (requestId === viewRequestId.current) setViewLoading(false)
     }
-  }, [listViews, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
+  }, [canReadViews, listViews, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
 
   React.useEffect(() => {
     void loadViews()
@@ -454,7 +544,7 @@ export default function TableCatalogPage() {
       return next
     })
     try {
-      const info = await getTableBucket(bucket)
+      const info = await readBucket(bucket)
       if (requestId !== workspaceStatusRequestId.current) return
       setBucketInfo((current) => ({ ...current, [bucket]: info }))
       setBucketErrors((current) => {
@@ -478,7 +568,7 @@ export default function TableCatalogPage() {
         setBucketStatusLoading((current) => ({ ...current, [bucket]: false }))
       }
     }
-  }, [getTableBucket, message, selectedBucket, t])
+  }, [readBucket, message, selectedBucket, t])
 
   const handleEnableBucket = () => {
     if (!selectedBucket || !canEnableBucket) return
@@ -699,6 +789,12 @@ export default function TableCatalogPage() {
           <button
             type="button"
             className="flex min-w-0 items-center gap-2 text-start text-primary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+            disabled={
+              !canAction(
+                "admin:GetTableMetadata",
+                tableCatalogPermissionContext(selectedBucket, row.original.namespace, row.original.name),
+              )
+            }
             onClick={() => setDetailIdentifier(row.original)}
           >
             <RiTableLine className="size-4 shrink-0" aria-hidden />
@@ -720,14 +816,24 @@ export default function TableCatalogPage() {
         enableSorting: false,
         meta: { width: 100 },
         cell: ({ row }) => (
-          <Button variant="outline" size="sm" onClick={() => setDetailIdentifier(row.original)}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={
+              !canAction(
+                "admin:GetTableMetadata",
+                tableCatalogPermissionContext(selectedBucket, row.original.namespace, row.original.name),
+              )
+            }
+            onClick={() => setDetailIdentifier(row.original)}
+          >
             <RiArrowRightSLine className="size-4" aria-hidden />
             {t("View")}
           </Button>
         ),
       },
     ],
-    [t],
+    [canAction, selectedBucket, t],
   )
 
   const namespaceColumns = React.useMemo<ColumnDef<NamespaceSummary>[]>(
@@ -803,6 +909,12 @@ export default function TableCatalogPage() {
           <button
             type="button"
             className="flex min-w-0 items-center gap-2 text-start text-primary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+            disabled={
+              !canAction(
+                "admin:GetTableMetadata",
+                tableCatalogPermissionContext(selectedBucket, row.original.namespace, row.original.name, "views"),
+              )
+            }
             onClick={() => setViewDetailIdentifier(row.original)}
           >
             <RiEyeLine className="size-4 shrink-0" aria-hidden />
@@ -825,7 +937,17 @@ export default function TableCatalogPage() {
         meta: { width: 180 },
         cell: ({ row }) => (
           <div className="flex flex-wrap gap-1">
-            <Button variant="outline" size="sm" onClick={() => setViewDetailIdentifier(row.original)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={
+                !canAction(
+                  "admin:GetTableMetadata",
+                  tableCatalogPermissionContext(selectedBucket, row.original.namespace, row.original.name, "views"),
+                )
+              }
+              onClick={() => setViewDetailIdentifier(row.original)}
+            >
               <RiArrowRightSLine className="size-4" aria-hidden />
               {t("View")}
             </Button>
@@ -882,8 +1004,9 @@ export default function TableCatalogPage() {
     config?.overrides["rustfs.catalog-backing"] ?? config?.defaults["rustfs.catalog-backing"],
     t("Unknown"),
   )
-  const credentialMode =
-    selectedInfo?.credentialVending === "supported"
+  const credentialMode = !selectedInfo?.credentialVending
+    ? t("Unknown")
+    : selectedInfo.credentialVending === "supported"
       ? t("Catalog-vended temporary credentials")
       : t("Client-provided S3 credentials")
   const renderWorkspace = () => {
@@ -922,6 +1045,17 @@ export default function TableCatalogPage() {
       )
     }
 
+    if (direct && !namedBucket) return <p role="alert">{t("Invalid bucket name")}</p>
+    if (!direct && !canList) {
+      return (
+        <EmptyState
+          className="min-h-96"
+          icon={<RiTableLine aria-hidden />}
+          title={t("Open by name")}
+          description={t("Open an authorized table bucket without listing S3 buckets.")}
+        />
+      )
+    }
     if (!bucketNames.length) {
       return (
         <EmptyState
@@ -930,10 +1064,12 @@ export default function TableCatalogPage() {
           title={t("No S3 buckets")}
           description={t("Create a bucket first, then enable it as a table bucket from this page.")}
         >
-          <Button variant="outline" nativeButton={false} render={<Link href="/browser" />}>
-            <RiAddLine className="size-4" aria-hidden />
-            {t("Create bucket")}
-          </Button>
+          {canBrowse && (
+            <Button variant="outline" nativeButton={false} render={<Link href="/browser" />}>
+              <RiAddLine className="size-4" aria-hidden />
+              {t("Create bucket")}
+            </Button>
+          )}
         </EmptyState>
       )
     }
@@ -944,20 +1080,22 @@ export default function TableCatalogPage() {
           title={t("Table buckets")}
           description={t("Select an S3 bucket to inspect its catalog.")}
           action={
-            <Button
-              variant="ghost"
-              size="sm"
-              nativeButton={false}
-              render={<Link href="/browser" />}
-              title={t("Manage buckets")}
-            >
-              <RiArchiveLine aria-hidden />
-              <span>{t("Manage buckets")}</span>
-            </Button>
+            canBrowse && (
+              <Button
+                variant="ghost"
+                size="sm"
+                nativeButton={false}
+                render={<Link href="/browser" />}
+                title={t("Manage buckets")}
+              >
+                <RiArchiveLine aria-hidden />
+                <span>{t("Manage buckets")}</span>
+              </Button>
+            )
           }
           search={bucketSearch}
           onSearch={setBucketSearch}
-          searchLabel={t("Search table buckets")}
+          searchLabel={direct ? undefined : t("Search table buckets")}
           names={filteredBuckets}
           selected={selectedBucket}
           onSelect={setSelectedBucket}
@@ -965,7 +1103,9 @@ export default function TableCatalogPage() {
           badge={(name) =>
             bucketStatusLoading[name] ? (
               <Spinner className="size-3.5 shrink-0" aria-label={t("Loading…")} />
-            ) : bucketErrors[name] ? (
+            ) : bucketErrors[name] ||
+              !bucketInfo[name] ||
+              !canAction("admin:GetTableBucket", tableCatalogPermissionContext(name)) ? (
               <Badge variant="outline" title={bucketErrors[name]}>
                 {t("Unknown")}
               </Badge>
@@ -998,7 +1138,7 @@ export default function TableCatalogPage() {
                 <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <RiCloudLine className="size-4" aria-hidden />
-                    {selectedInfo.catalogType || "rest"}
+                    {selectedInfo.catalogType || t("Unknown")}
                   </span>
                   <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
                     <span className="shrink-0">{t("Catalog URI")}</span>
@@ -1018,11 +1158,11 @@ export default function TableCatalogPage() {
                     </Button>
                   </span>
                 </div>
-              ) : (
+              ) : selectedInfo ? (
                 <p className="text-sm text-muted-foreground">
                   {t("Enable this bucket to create namespaces and tables.")}
                 </p>
-              )}
+              ) : null}
             </div>
             {selectedInfo?.enabled && selectedInfo.disableSupported ? (
               <Button
@@ -1054,7 +1194,11 @@ export default function TableCatalogPage() {
             </div>
           ) : null}
 
-          {!selectedInfo && !bucketErrors[selectedBucket] ? (
+          {!canReadBucket && bucketInfo[selectedBucket] ? (
+            <p role="status" className="p-5">
+              {t("Access Denied")}
+            </p>
+          ) : !selectedInfo && !bucketErrors[selectedBucket] ? (
             <div
               className="flex min-h-96 items-center justify-center gap-3 text-sm text-muted-foreground"
               role="status"
@@ -1093,6 +1237,7 @@ export default function TableCatalogPage() {
                   </Alert>
                 ) : null}
 
+                {!canReadNamespaces && <p role="status">{t("Access Denied")}</p>}
                 <Tabs
                   value={activeTab}
                   onValueChange={(value) => setActiveTab((value as CatalogTab) || "tables")}
@@ -1177,26 +1322,34 @@ export default function TableCatalogPage() {
                         </AlertDescription>
                       </Alert>
                     ) : null}
-                    <DataTable
-                      table={tableTable}
-                      toolbar={
-                        <SearchInput
-                          value={tableSearch}
-                          onChange={setTableSearch}
-                          placeholder={t("Search tables")}
-                          aria-label={t("Search tables")}
-                          clearable
+                    {hasNamespace && !canReadTables ? (
+                      <p role="status">{t("Access Denied")}</p>
+                    ) : (
+                      !tableError &&
+                      canReadNamespaces &&
+                      !namespaceError && (
+                        <DataTable
+                          table={tableTable}
+                          toolbar={
+                            <SearchInput
+                              value={tableSearch}
+                              onChange={setTableSearch}
+                              placeholder={t("Search tables")}
+                              aria-label={t("Search tables")}
+                              clearable
+                            />
+                          }
+                          isLoading={tableLoading}
+                          caption={t("Iceberg tables")}
+                          emptyTitle={tableSearch ? t("No matching tables") : t("No tables")}
+                          emptyDescription={
+                            tableSearch
+                              ? t("Try a different table name.")
+                              : t("Create a table in this namespace to start publishing data.")
+                          }
                         />
-                      }
-                      isLoading={tableLoading}
-                      caption={t("Iceberg tables")}
-                      emptyTitle={tableSearch ? t("No matching tables") : t("No tables")}
-                      emptyDescription={
-                        tableSearch
-                          ? t("Try a different table name.")
-                          : t("Create a table in this namespace to start publishing data.")
-                      }
-                    />
+                      )
+                    )}
                   </TabsContent>
 
                   <TabsContent value="views" className="mt-0 space-y-3">
@@ -1213,39 +1366,49 @@ export default function TableCatalogPage() {
                         </AlertDescription>
                       </Alert>
                     ) : null}
-                    <DataTable
-                      table={viewTable}
-                      toolbar={
-                        <SearchInput
-                          value={viewSearch}
-                          onChange={setViewSearch}
-                          placeholder={t("Search views")}
-                          aria-label={t("Search views")}
-                          clearable
+                    {hasNamespace && !canReadViews ? (
+                      <p role="status">{t("Access Denied")}</p>
+                    ) : (
+                      !viewError &&
+                      canReadNamespaces &&
+                      !namespaceError && (
+                        <DataTable
+                          table={viewTable}
+                          toolbar={
+                            <SearchInput
+                              value={viewSearch}
+                              onChange={setViewSearch}
+                              placeholder={t("Search views")}
+                              aria-label={t("Search views")}
+                              clearable
+                            />
+                          }
+                          isLoading={viewLoading}
+                          caption={t("Iceberg views")}
+                          emptyTitle={viewSearch ? t("No matching views") : t("No views")}
+                          emptyDescription={
+                            viewSearch
+                              ? t("Try a different view name.")
+                              : t("Create a view in this namespace to expose SQL.")
+                          }
                         />
-                      }
-                      isLoading={viewLoading}
-                      caption={t("Iceberg views")}
-                      emptyTitle={viewSearch ? t("No matching views") : t("No views")}
-                      emptyDescription={
-                        viewSearch
-                          ? t("Try a different view name.")
-                          : t("Create a view in this namespace to expose SQL.")
-                      }
-                    />
+                      )
+                    )}
                   </TabsContent>
 
                   <TabsContent value="namespaces" className="mt-0 space-y-3">
                     <p className="text-sm text-muted-foreground">
                       {t("Namespaces group tables and carry optional catalog properties.")}
                     </p>
-                    <DataTable
-                      table={namespaceTable}
-                      isLoading={namespaceLoading}
-                      caption={t("Iceberg namespaces")}
-                      emptyTitle={t("No namespaces")}
-                      emptyDescription={t("Create a namespace before creating an Iceberg table.")}
-                    />
+                    {canReadNamespaces && !namespaceError && (
+                      <DataTable
+                        table={namespaceTable}
+                        isLoading={namespaceLoading}
+                        caption={t("Iceberg namespaces")}
+                        emptyTitle={t("No namespaces")}
+                        emptyDescription={t("Create a namespace before creating an Iceberg table.")}
+                      />
+                    )}
                   </TabsContent>
                 </Tabs>
               </div>
@@ -1265,13 +1428,21 @@ export default function TableCatalogPage() {
           </p>
         }
         actions={
-          <Button variant="outline" onClick={() => void loadPage(true)} disabled={refreshing}>
-            <RiRefreshLine
-              className={cn("size-4", refreshing && "animate-spin motion-reduce:animate-none")}
-              aria-hidden
-            />
-            {refreshing ? t("Refreshing…") : t("Refresh")}
-          </Button>
+          <>
+            {direct && canList && (
+              <Button variant="outline" nativeButton={false} render={<Link href="/table-catalog" />}>
+                {t("Table buckets")}
+              </Button>
+            )}
+            <OpenBucketDialog selected={selectedBucket} />
+            <Button variant="outline" onClick={() => void loadPage(true)} disabled={refreshing}>
+              <RiRefreshLine
+                className={cn("size-4", refreshing && "animate-spin motion-reduce:animate-none")}
+                aria-hidden
+              />
+              {refreshing ? t("Refreshing…") : t("Refresh")}
+            </Button>
+          </>
         }
       >
         <div className="flex flex-wrap items-center gap-2">

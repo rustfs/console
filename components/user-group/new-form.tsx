@@ -99,13 +99,15 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
               />
             </FieldContent>
           </Field>
-          <UserSelector
-            value={members}
-            onChange={setMembers}
-            label={t("Users")}
-            placeholder={t("Select user group members")}
-            disabled={submitting}
-          />
+          {canAction("admin:ListUsers") && (
+            <UserSelector
+              value={members}
+              onChange={setMembers}
+              label={t("Users")}
+              placeholder={t("Select user group members")}
+              disabled={submitting}
+            />
+          )}
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={closeModal} disabled={submitting}>

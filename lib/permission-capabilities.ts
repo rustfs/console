@@ -47,6 +47,8 @@ export type ConsoleCapability =
   | "objects.version.download"
   | "objects.version.restore"
   | "objects.share"
+  | "kms.describe"
+  | "accessKeys.delegate"
   | "accessKeys.create"
   | "accessKeys.edit"
   | "accessKeys.delete"
@@ -61,7 +63,7 @@ export type ConsoleCapability =
   | "policies.edit"
   | "policies.delete"
 
-type ResourceTarget = "none" | "bucket" | "object" | "exactObject" | "objectPattern" | "allBuckets"
+type ResourceTarget = "none" | "key" | "bucket" | "object" | "exactObject" | "objectPattern" | "allBuckets"
 type RequirementMode = "all" | "any"
 
 interface CapabilityRequirement {
@@ -112,6 +114,10 @@ const CAPABILITY_REQUIREMENTS: Record<ConsoleCapability, CapabilityRequirement[]
   "objects.version.download": [{ actions: ["s3:GetObjectVersion"], resource: "exactObject" }],
   "objects.version.restore": [{ actions: ["s3:GetObjectVersion", "s3:PutObject"], resource: "exactObject" }],
   "objects.share": [{ actions: ["s3:GetObject"], resource: "object" }],
+  "kms.describe": [{ actions: ["kms:DescribeKey"], resource: "key" }],
+  "accessKeys.delegate": [
+    { actions: ["admin:CreateServiceAccount", "admin:CreateServiceAccountForUser"], resource: "none" },
+  ],
   "accessKeys.create": [{ actions: ["admin:CreateServiceAccount"], resource: "none" }],
   "accessKeys.edit": [{ actions: ["admin:UpdateServiceAccount"], resource: "none" }],
   "accessKeys.delete": [{ actions: ["admin:RemoveServiceAccount"], resource: "none" }],
@@ -132,6 +138,8 @@ const CAPABILITY_REQUIREMENTS: Record<ConsoleCapability, CapabilityRequirement[]
 
 function resolveResource(resource: ResourceTarget, context: PermissionResourceContext): string {
   switch (resource) {
+    case "key":
+      return context.keyId ?? "*"
     case "none":
       return "*"
     case "bucket":

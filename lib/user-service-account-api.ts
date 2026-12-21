@@ -9,8 +9,12 @@ export function buildCreateUserServiceAccountRequest(userName: string, data: Rec
   return {
     url: "/add-service-account",
     body: {
-      targetUser: userName,
       ...data,
+      targetUser: userName,
     },
   }
+}
+
+export function userKeyCreationCapability(owner: string, self: unknown) {
+  return owner && owner === self ? "accessKeys.create" : "accessKeys.delegate"
 }

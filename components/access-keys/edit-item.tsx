@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useAccessKeys } from "@/hooks/use-access-keys"
 
 interface RowData {
@@ -33,6 +34,7 @@ interface AccessKeysEditItemProps {
 export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: AccessKeysEditItemProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const { checkAction } = usePermissions()
   const { getServiceAccount, updateServiceAccount } = useAccessKeys()
 
   const [accesskey, setAccesskey] = React.useState("")
@@ -166,6 +168,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
       if (description !== initialDescription) {
         payload.newDescription = description
       }
+      if (!(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
       await updateServiceAccount(accesskey, payload)
       message.success(t("Updated successfully"))
       closeModal()

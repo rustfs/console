@@ -19,7 +19,7 @@ import { ResourceTable } from "@/components/vectors/resource-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useVectorApi } from "@/contexts/api-context"
 import type { IndexSummary, VectorClient } from "@/lib/vectors/client"
-import { bucketArn, vectorHref } from "@/lib/vectors/model"
+import { bucketArn, checkVectorName, vectorHref } from "@/lib/vectors/model"
 import { CreateDialog } from "@/components/vectors/create-dialog"
 import { VectorIndex } from "@/components/vectors/vector-index"
 import { BucketSettings, BucketPolicy, ResourceTags } from "@/components/vectors/settings"
@@ -196,6 +196,8 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
           submit={t("Open")}
           close={() => setDialog(undefined)}
           onSubmit={async () => {
+            checkVectorName(bucketName.trim(), false)
+            if (indexName.trim()) checkVectorName(indexName.trim(), true)
             setDialog(undefined)
             router.push(vectorHref(bucketName.trim(), indexName.trim()))
           }}

@@ -200,7 +200,12 @@ function IndexPanel({
           </form>
         )}
         {page.items.length ? (
-          <VectorRows {...actions} items={page.items} deleted={page.reset} />
+          <>
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("Loaded {count} vectors", { count: page.items.length })}
+            </p>
+            <VectorRows {...actions} items={page.items} deleted={page.reset} />
+          </>
         ) : !page.loading && !page.error ? (
           <EmptyState
             icon={<RiBubbleChartLine />}
@@ -214,7 +219,7 @@ function IndexPanel({
         {query && (queried || current === "query") && (
           <VectorQuery
             {...actions}
-            key={`${version}-${source?.id}`}
+            key={`${version}-${source?.id}-${read}`}
             source={source?.key}
             keys={page.items.map((r) => r.key)}
           />

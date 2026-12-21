@@ -49,6 +49,7 @@ interface PermissionsContextValue {
   permissionVersion: number
   canAccessPath: (path: string) => boolean
   isAdmin: boolean
+  isOwner: boolean
   /** True when user has consoleAdmin (or is admin). Only these users can change password per RustFS backend. */
   canChangePassword: boolean
 }
@@ -90,7 +91,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   const [userPolicy, setUserPolicy] = useState<ConsolePolicy | null>(null)
   const [userInfo, setUserInfo] = useState<Record<string, unknown> | null>(null)
-  const [isOwner, setIsOwner] = useState(false)
+  const [isOwner, setIsOwner] = useState<boolean>()
   const [isLoading, setIsLoading] = useState(false)
   const [hasResolvedAdmin, setHasResolvedAdmin] = useState(false)
   const [hasFetchedPolicy, setHasFetchedPolicy] = useState(false)
@@ -131,7 +132,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     requestEpochRef.current += 1
     setUserInfo(null)
     setUserPolicy(null)
-    setIsOwner(false)
+    setIsOwner(undefined)
     setIsLoading(false)
     setHasResolvedAdmin(false)
     setHasFetchedPolicy(false)
@@ -238,6 +239,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     (path?: string) => {
       const check = path ? bucketRouteCheck(path) : null
       if (!path) return permissionClient.hasPending()
+      if (/^\/vectors\/?(?:[?#]|$)/.test(path)) return !hasFetchedPolicy || (isAdmin && isOwner === undefined)
       if (!check) return false
       const upload =
         check.action === "s3:ListBucket"
@@ -245,7 +247,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           : null
       return permissionClient.hasPending(check) || Boolean(upload && permissionClient.hasPending(upload))
     },
-    [permissionClient],
+    [permissionClient, hasFetchedPolicy, isAdmin, isOwner],
   )
   const retryPermissions = useCallback(() => permissionClient.invalidate(), [permissionClient])
 
@@ -296,13 +298,14 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const hasPermission = useCallback(
     (action: string | string[], matchAll: boolean = true) => {
       const actions = Array.isArray(action) ? action : [action]
-      const allowed = (item: string) =>
-        item.startsWith("console:") || item === CONSOLE_SCOPES.CONSOLE_ADMIN
-          ? isAdmin || hasConsoleScopes(userPolicy ?? undefined, [item])
-          : canAction(item)
+      const allowed = (item: string) => {
+        if (!item.startsWith("console:") && item !== CONSOLE_SCOPES.CONSOLE_ADMIN) return canAction(item)
+        const privileged = item === CONSOLE_SCOPES.VIEW_VECTORS ? isOwner : isAdmin
+        return privileged || hasConsoleScopes(userPolicy ?? undefined, [item])
+      }
       return matchAll ? actions.every(allowed) : actions.some(allowed)
     },
-    [isAdmin, userPolicy, canAction],
+    [isAdmin, isOwner, userPolicy, canAction],
   )
 
   const canCapability = useCallback(
@@ -371,8 +374,6 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   const canAccessPath = useCallback(
     (path: string) => {
-      if (isAdmin) return true
-
       const pathname = path.split(/[?#]/, 1)[0]
 
       let requiredScopes = PAGE_PERMISSIONS[pathname]
@@ -396,7 +397,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         check.action === "s3:ListBucket" && mayCapability("objects.upload", { bucket: check.context?.bucket })
       return readable || writable
     },
-    [isAdmin, hasPermission, permissionClient, canAction, mayCapability],
+    [hasPermission, permissionClient, canAction, mayCapability],
   )
 
   useEffect(() => {
@@ -442,6 +443,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       permissionVersion: permissionRevision,
       canAccessPath,
       isAdmin,
+      isOwner: isOwner === true,
       canChangePassword,
     }),
     [
@@ -465,6 +467,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       permissionClient.status,
       canAccessPath,
       isAdmin,
+      isOwner,
       canChangePassword,
     ],
   )

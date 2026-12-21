@@ -17,16 +17,15 @@ import {
 } from "@/components/dialog"
 import { CopyButton } from "@/components/copy-button"
 import { usePermissions } from "@/hooks/use-permissions"
-import { hasConsoleActionPotential } from "@/lib/console-policy-parser"
+import { vectorAccess } from "@/lib/vectors/access"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import type { PageResult, VectorAction } from "@/lib/vectors/client"
+import type { PageResult } from "@/lib/vectors/client"
 import { VectorInputError } from "@/lib/vectors/model"
 
 export function useAccess() {
-  const { isAdmin, userPolicy } = usePermissions()
-  return (action: VectorAction, arn?: string) =>
-    isAdmin || hasConsoleActionPotential(userPolicy, "s3vectors:" + action, arn)
+  const { isOwner, userPolicy } = usePermissions()
+  return vectorAccess(isOwner, userPolicy)
 }
 
 type Loader<T> = (signal: AbortSignal) => Promise<T>
@@ -74,11 +73,15 @@ export function usePages<T>(
   }
 }
 
+export function serviceUnavailable(error: unknown) {
+  return error instanceof Error && "status" in error && error.status === 503
+}
+
 export function useErrorText() {
   const { t } = useTranslation()
   return (e: unknown) => {
     if (e instanceof VectorInputError) return t(e.message)
-    if (e instanceof Error && "status" in e && e.status === 503)
+    if (serviceUnavailable(e))
       return t("S3 Vectors is unavailable. Check RUSTFS_S3VECTORS_ENABLE and the storage service.")
     return e instanceof Error ? e.message : t("Request failed")
   }

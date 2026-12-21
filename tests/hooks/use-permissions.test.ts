@@ -221,3 +221,26 @@ test("switching the API client clears the previous server's owner grant", async 
   )
   assert.equal(mounted.permissions.canCapability("objects.forceCleanup", target), false)
 })
+
+test("Vector routes distinguish IAM administrators from the account owner", async (t) => {
+  const mounted = await mountPermissions(t, makeApi(false))
+  assert.equal(mounted.permissions.canAccessPath("/vectors/"), false)
+  assert.equal(mounted.permissions.canAccessPath("/browser/"), true)
+  const next = { AccessKeyId: "owner", SecretAccessKey: "secret", SessionToken: "token" }
+  await mounted.changeCredentials(next, makeApi(true))
+  assert.equal(mounted.permissions.canAccessPath("/vectors/?bucket=docs"), true)
+})
+
+test("a direct Vector link waits for the owner check before redirecting an administrator", async (t) => {
+  const owner = Promise.withResolvers<unknown>()
+  const mounted = await mountPermissions(t, {
+    async get(path) {
+      if (path === "/account/info") return owner.promise
+      return makeApi(false).get(path)
+    },
+  })
+  assert.equal(mounted.permissions.hasPendingChecks("/vectors/?bucket=docs"), true)
+  await act(async () => owner.resolve({ is_admin: true }))
+  assert.equal(mounted.permissions.hasPendingChecks("/vectors/?bucket=docs"), false)
+  assert.equal(mounted.permissions.canAccessPath("/vectors/?bucket=docs"), true)
+})

@@ -76,7 +76,8 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
   const read = can("GetVectors", index.indexArn)
   const fields = enabledFields(index)
   const textEnabled = read && fields.length > 0
-  const [form, setForm] = useState<QueryForm>({
+  const [draft, setDraft] = useState<QueryForm>()
+  const form: QueryForm = draft ?? {
     mode: "vector",
     key: read ? (source ?? keys[0] ?? "") : undefined,
     values: "",
@@ -85,10 +86,10 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
     topK: 5,
     filter: "",
     returnMetadata: read,
-  })
+  }
   const [submitted, setSubmitted] = useState<QueryForm | undefined>(source ? form : undefined)
   const request = useQueryRequest(client, index, submitted)
-  const update = (patch: Partial<QueryForm>) => setForm((prev) => ({ ...prev, ...patch }))
+  const update = (patch: Partial<QueryForm>) => setDraft({ ...form, ...patch })
   const changed = submitted && JSON.stringify(form) !== JSON.stringify(submitted)
   return (
     <div className="grid min-w-0 gap-5 xl:grid-cols-[18rem_minmax(0,1fr)]">
@@ -112,7 +113,9 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
           </NativeSelect>
           {!textEnabled && read && (
             <span className="text-xs text-muted-foreground">
-              {t("Add a text field to enable full-text and hybrid search.")}
+              {index.metadataConfiguration?.textSearchConfigurations?.some((f) => f.status === "BUILDING")
+                ? t("Text index is building. Refresh to check its status.")
+                : t("Add a text field to enable full-text and hybrid search.")}
             </span>
           )}
         </label>

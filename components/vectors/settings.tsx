@@ -9,7 +9,14 @@ import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { useMessage } from "@/lib/feedback/message"
 import type { BucketInfo, IndexInfo, TextField, VectorClient } from "@/lib/vectors/client"
-import { indexScope, parseObject, vectorHref, VectorInputError } from "@/lib/vectors/model"
+import {
+  deleteVectorBucket,
+  indexScope,
+  parseObject,
+  vectorHref,
+  VectorInputError,
+  type QueryTarget,
+} from "@/lib/vectors/model"
 import { Failure, FormDialog, Identifier, useAccess, useDelete, useResource } from "./shared"
 import { TextConfig } from "./create-dialog"
 
@@ -71,7 +78,7 @@ export function BucketSettings({ client, bucket, arn, deleted }: BucketProps & {
           variant="destructive"
           onClick={() =>
             remove(t("Delete vector bucket"), bucket, async () => {
-              await client.call("DeleteVectorBucket", { vectorBucketName: bucket })
+              await deleteVectorBucket(client, bucket)
               deleted()
             })
           }
@@ -260,26 +267,16 @@ export function ResourceTags({ client, arn }: Resource) {
   )
 }
 
-export function IndexSettings({
-  client,
-  index,
-  reload,
-}: {
-  client: VectorClient
-  index: IndexInfo
-  reload: () => void
-}) {
+function IndexDetails({ client, index, reload }: { client: VectorClient; index: IndexInfo; reload: () => void }) {
   const { t } = useTranslation()
   const can = useAccess()
   const remove = useDelete()
-  const router = useRouter()
   const [field, setField] = useState<TextField>()
   const config = index.metadataConfiguration?.textSearchConfigurations ?? []
   const building = config.some((f) => f.status === "BUILDING")
   const edit = can("UpdateMetadataConfiguration", index.indexArn)
   return (
-    <div className="space-y-6">
-      <Identifier value={index.indexArn} />
+    <>
       <Properties resource={index} />
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -348,6 +345,29 @@ export function IndexSettings({
           </FormDialog>
         )}
       </section>
+    </>
+  )
+}
+
+export function IndexSettings({
+  client,
+  index,
+  info,
+  reload,
+}: {
+  client: VectorClient
+  index: QueryTarget
+  info?: IndexInfo
+  reload: () => void
+}) {
+  const { t } = useTranslation()
+  const can = useAccess()
+  const remove = useDelete()
+  const router = useRouter()
+  return (
+    <div className="space-y-6">
+      <Identifier value={index.indexArn} />
+      {info && <IndexDetails client={client} index={info} reload={reload} />}
       {can("ListTagsForResource", index.indexArn) && <ResourceTags client={client} arn={index.indexArn} />}
       {can("DeleteIndex", index.indexArn) && (
         <Button

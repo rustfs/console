@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
 import type { IndexInfo, Vector, VectorClient } from "@/lib/vectors/client"
+import { indexAccess } from "@/lib/vectors/access"
 import { bucketArn, indexScope, vectorHref, type QueryTarget } from "@/lib/vectors/model"
 import { Failure, More, Refresh, SectionTabs, useAccess, usePages, useResource } from "./shared"
 import { VectorRows } from "./vector-rows"
@@ -74,19 +75,16 @@ function IndexPanel({
   const router = useRouter()
   const can = useAccess()
   const { vectorBucketName: bucket, indexName: name, indexArn: arn } = target
-  const read = can("GetVectors", arn)
-  const list = can("ListVectors", arn)
-  const query = can("QueryVectors", arn)
-  const write = can("PutVectors", arn)
+  const { read, list, write, data, query, settings } = indexAccess(can, arn)
   const [draft, setDraft] = useState<Vector | "new">()
   const [source, setSource] = useState<{ key: string; id: number }>()
   const [search, setSearch] = useState("")
   const [lookup, setLookup] = useState("")
   const [version, setVersion] = useState(0)
   const tabs = {
-    ...(list || read || write ? { data: t("Vector data") } : {}),
+    ...(data ? { data: t("Vector data") } : {}),
     ...(query ? { query: t("Query") } : {}),
-    ...(info ? { settings: t("Index settings") } : {}),
+    ...(settings ? { settings: t("Index settings") } : {}),
   }
   const current = Object.hasOwn(tabs, tab) ? tab : Object.keys(tabs)[0]
   const [visited, setVisited] = useState(current === "data")
@@ -116,7 +114,7 @@ function IndexPanel({
       },
       [client, target, lookup, read],
     ),
-    (visited || current === "data") && (lookup ? read : list),
+    (visited || current === "data" || (current === "query" && read)) && (lookup ? read : list),
   )
   const actions = {
     client,
@@ -126,6 +124,11 @@ function IndexPanel({
       setSource((prev) => ({ key, id: (prev?.id ?? 0) + 1 }))
       go("query")
     },
+  }
+  const refreshVectors = () => {
+    setSource(undefined)
+    setQueried(false)
+    page.reset()
   }
   const refresh = () => {
     if (info) reload()
@@ -200,11 +203,19 @@ function IndexPanel({
           </form>
         )}
         {page.items.length ? (
-          <VectorRows {...actions} items={page.items} deleted={page.reset} />
+          <VectorRows {...actions} items={page.items} deleted={refreshVectors} />
         ) : !page.loading && !page.error ? (
           <EmptyState
             icon={<RiBubbleChartLine />}
-            title={lookup ? t("Vector key not found.") : list ? t("No vectors") : t("Open a record by key.")}
+            title={
+              lookup
+                ? t("Vector key not found.")
+                : list
+                  ? t("No vectors")
+                  : read
+                    ? t("Open a record by key.")
+                    : t("Write vectors")
+            }
             description={!lookup && write ? t("Write a vector or fill a batch with examples.") : undefined}
           />
         ) : null}
@@ -221,7 +232,7 @@ function IndexPanel({
         )}
       </TabsContent>
       <TabsContent value="settings" className="min-w-0">
-        {info && <IndexSettings index={info} client={client} reload={reload} />}
+        {settings && <IndexSettings index={target} info={info} client={client} reload={reload} />}
       </TabsContent>
       {draft && write && (
         <WriteDialog
@@ -233,9 +244,7 @@ function IndexPanel({
             setDraft(undefined)
             setSearch("")
             setLookup("")
-            setSource(undefined)
-            setQueried(false)
-            page.reset()
+            refreshVectors()
             go("data")
           }}
         />

@@ -18,6 +18,24 @@ export function indexScope(index: Scope): Scope {
 }
 
 export class VectorInputError extends Error {}
+export function checkName(name: string, kind: "bucket" | "index") {
+  if (!(kind === "index" ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name))
+    throw new VectorInputError("Start and end the name with a letter or number. Check length and punctuation.")
+  return name
+}
+
+export async function deleteVectorBucket(client: VectorClient, vectorBucketName: string) {
+  try {
+    await client.call("DeleteVectorBucket", { vectorBucketName })
+  } catch (error) {
+    if (error instanceof Error && "status" in error && error.status === 409)
+      throw new VectorInputError(
+        "Delete all indexes, then wait for RustFS to finish cleaning up the bucket before retrying.",
+      )
+    throw error
+  }
+}
+
 export function parseJson(value: string): unknown {
   try {
     return JSON.parse(value, (_, item: unknown) => {

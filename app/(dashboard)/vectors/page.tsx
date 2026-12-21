@@ -19,11 +19,22 @@ import { ResourceTable } from "@/components/vectors/resource-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useVectorApi } from "@/contexts/api-context"
 import type { IndexSummary, VectorClient } from "@/lib/vectors/client"
-import { bucketArn, vectorHref } from "@/lib/vectors/model"
+import { indexAccess } from "@/lib/vectors/access"
+import { bucketArn, checkName, vectorHref } from "@/lib/vectors/model"
 import { CreateDialog } from "@/components/vectors/create-dialog"
 import { VectorIndex } from "@/components/vectors/vector-index"
 import { BucketSettings, BucketPolicy, ResourceTags } from "@/components/vectors/settings"
-import { FormDialog, Identifier, More, Refresh, SectionTabs, useAccess, usePages } from "@/components/vectors/shared"
+import {
+  Failure,
+  FormDialog,
+  Identifier,
+  More,
+  Refresh,
+  SectionTabs,
+  serviceUnavailable,
+  useAccess,
+  usePages,
+} from "@/components/vectors/shared"
 
 export default function VectorsPage() {
   return (
@@ -70,10 +81,19 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
     ),
     listable,
   )
+  if (serviceUnavailable(buckets.error))
+    return (
+      <>
+        <PageHeader>
+          <h1>{t("S3 Vectors")}</h1>
+        </PageHeader>
+        <Failure error={buckets.error} retry={buckets.reload} />
+      </>
+    )
   const bucket = selected || buckets.items[0]?.vectorBucketName || ""
   const summary = buckets.items.find((b) => b.vectorBucketName === bucket)
   const arn = summary?.vectorBucketArn || bucketArn(client.region, bucket)
-  const create = can("CreateVectorBucket") && (
+  const create = can("CreateVectorBucket", bucketArn(client.region, "*")) && (
     <Button onClick={() => setDialog("bucket")}>
       <RiAddLine aria-hidden />
       {t("Create vector bucket")}
@@ -171,7 +191,7 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
               </>
             ) : buckets.loading ? (
               <Spinner />
-            ) : (
+            ) : buckets.error ? null : (
               <EmptyState icon={<RiArchiveLine />} title={t("Select a vector bucket")} />
             )}
           </section>
@@ -196,8 +216,10 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
           submit={t("Open")}
           close={() => setDialog(undefined)}
           onSubmit={async () => {
+            const name = checkName(bucketName.trim(), "bucket")
+            const index = indexName.trim() && checkName(indexName.trim(), "index")
             setDialog(undefined)
-            router.push(vectorHref(bucketName.trim(), indexName.trim()))
+            router.push(vectorHref(name, index))
           }}
         >
           <label className="grid gap-2 text-sm">
@@ -239,15 +261,19 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
     {
       accessorKey: "indexName",
       header: t("Index name"),
-      cell: ({ row: { original: r } }) => (
-        <Link
-          className="inline-flex items-center gap-2 font-mono text-xs text-link hover:underline"
-          href={vectorHref(bucket, r.indexName)}
-        >
-          <RiBubbleChartLine className="size-4" aria-hidden />
-          {r.indexName}
-        </Link>
-      ),
+      cell: ({ row: { original: r } }) => {
+        const { data, query, settings } = indexAccess(can, r.indexArn)
+        if (!data && !query && !settings) return <span className="font-mono text-xs">{r.indexName}</span>
+        return (
+          <Link
+            className="inline-flex items-center gap-2 font-mono text-xs text-link hover:underline"
+            href={vectorHref(bucket, r.indexName)}
+          >
+            <RiBubbleChartLine className="size-4" aria-hidden />
+            {r.indexName}
+          </Link>
+        )
+      },
     },
     {
       accessorKey: "creationTime",
@@ -258,21 +284,28 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
       id: "actions",
       header: t("Actions"),
       meta: { align: "end" },
-      cell: ({ row: { original: r } }) => (
-        <div className="flex justify-end gap-1">
-          {can("QueryVectors", r.indexArn) && (
-            <Button variant="ghost" size="sm" onClick={() => router.push(vectorHref(bucket, r.indexName, "query"))}>
-              <RiSearchLine aria-hidden />
-              {t("Query")}
-            </Button>
-          )}
-          {can("GetIndex", r.indexArn) && (
-            <Button variant="ghost" size="sm" onClick={() => router.push(vectorHref(bucket, r.indexName, "settings"))}>
-              {t("Settings")}
-            </Button>
-          )}
-        </div>
-      ),
+      cell: ({ row: { original: r } }) => {
+        const { query, settings } = indexAccess(can, r.indexArn)
+        return (
+          <div className="flex justify-end gap-1">
+            {query && (
+              <Button variant="ghost" size="sm" onClick={() => router.push(vectorHref(bucket, r.indexName, "query"))}>
+                <RiSearchLine aria-hidden />
+                {t("Query")}
+              </Button>
+            )}
+            {settings && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => router.push(vectorHref(bucket, r.indexName, "settings"))}
+              >
+                {t("Settings")}
+              </Button>
+            )}
+          </div>
+        )
+      },
     },
   ]
   const { table } = useDataTable({ columns, data: page.items, getRowId: (r) => r.indexName, disablePagination: true })
@@ -291,7 +324,7 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
             <Refresh onClick={page.reset} disabled={page.loading} />
           </>
         )}
-        {can("CreateIndex") && (
+        {can("CreateIndex", arn + "/index/*") && (
           <Button className="ms-auto" onClick={() => setCreating(true)}>
             <RiAddLine aria-hidden />
             {t("Create index")}

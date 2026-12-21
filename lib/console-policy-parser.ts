@@ -1,3 +1,4 @@
+import { hasVectorPermission } from "./vectors/access"
 import { resourceMatch } from "./bucket-policy"
 import { CONSOLE_SCOPES } from "./console-permissions"
 
@@ -289,6 +290,7 @@ export function hasConsoleActionPotential(
   resource?: string,
 ): boolean {
   if (!policy) return false
+  if (action.startsWith("s3vectors:")) return hasVectorPermission(policy.Statement, action, resource, true)
   if (resource !== undefined) {
     // Only the server can evaluate request conditions such as resource tags.
     const candidates = policy.Statement.filter((s) => !s.Condition || s.Effect === "Allow").map((s) =>
@@ -389,6 +391,10 @@ export function hasConsolePermission(
 
   const statements = Array.isArray(policy) ? policy : policy.Statement || []
   if (statements.length === 0) return false
+
+  if (action === CONSOLE_SCOPES.VIEW_VECTORS)
+    return IMPLIED_SCOPES[action].some((operation) => hasVectorPermission(statements, operation, undefined, true))
+  if (action.startsWith("s3vectors:")) return hasVectorPermission(statements, action, resource, false)
 
   // Check Deny statements first
   const denied = statements.some((s) => {

@@ -9,10 +9,14 @@ import {
   type ConsolePolicy,
 } from "../../lib/console-policy-parser"
 import { createVectorClient, type IndexInfo } from "../../lib/vectors/client"
+import { indexAccess, vectorAccess } from "../../lib/vectors/access"
 import { sampleVectors } from "../../lib/vectors/examples"
 import {
+  bucketArn,
+  checkName,
   checkedRecords,
   checkedVector,
+  deleteVectorBucket,
   existingKeys,
   makeQuery,
   parseObject,
@@ -241,4 +245,128 @@ test("tag requests distinguish literal plus signs from spaces", async (t) => {
     return new Response(null, { status: 204 })
   })
   await client.untag(index.indexArn, ["a b", "a+b"])
+})
+
+test("admin and S3 wildcards do not grant Vector access", () => {
+  for (const action of ["admin:*", "*", "s3:*"]) {
+    assert.equal(
+      hasConsoleScopes([{ Effect: "Allow", Action: [action], Resource: ["*"] }], PAGE_PERMISSIONS["/vectors"]),
+      false,
+    )
+  }
+})
+
+test("deny-all overrides Vector page and resource grants", () => {
+  const policy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      { Effect: "Allow", Action: ["s3vectors:*"], Resource: ["*"] },
+      { Effect: "Deny", Action: ["*"], Resource: ["*"] },
+    ],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), false)
+  assert.equal(hasConsoleActionPotential(policy, "s3vectors:GetVectors", index.indexArn), false)
+  assert.equal(hasConsoleActionPotential(policy, "s3vectors:CreateVectorBucket"), false)
+})
+
+test("an index wildcard does not authorize listing buckets or creating indexes in a different bucket", () => {
+  const arn = bucketArn("us-east-1", scope.vectorBucketName)
+  const can = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:*"], Resource: [arn + "/index/team-*"] }],
+  })
+  assert.equal(can("ListVectorBuckets"), false)
+  assert.equal(can("CreateIndex", arn + "/index/*"), true)
+  assert.equal(can("CreateIndex", arn + "-other/index/*"), false)
+  assert.equal(can("CreateIndex", arn + "/index/team-docs"), true)
+  assert.equal(can("CreateIndex", index.indexArn), false)
+  assert.equal(vectorAccess(true, null)("ListVectorBuckets"), true)
+})
+
+test("index links and tabs reflect independent data, query and settings grants", () => {
+  for (const [action, expected] of [
+    ["ListIndexes", []],
+    ["QueryVectors", ["query"]],
+    ["ListVectors", ["data"]],
+    ["GetVectors", ["data"]],
+    ["PutVectors", ["data"]],
+    ["GetIndex", ["settings"]],
+    ["DeleteIndex", ["settings"]],
+    ["ListTagsForResource", ["settings"]],
+  ] as const) {
+    const can = vectorAccess(false, {
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Action: ["s3vectors:" + action], Resource: ["*"] }],
+    })
+    const access = indexAccess(can, index.indexArn)
+    assert.deepEqual(
+      (["data", "query", "settings"] as const).filter((tab) => access[tab]),
+      expected,
+      action,
+    )
+  }
+})
+
+test("opening by name validates the trimmed bucket and optional index with the creation rules", () => {
+  assert.equal(checkName("my-bucket", "bucket"), "my-bucket")
+  assert.equal(checkName("docs.v1", "index"), "docs.v1")
+  for (const name of ["", "   ", "docs.v1", "ab", "-abc", "a".repeat(64)])
+    assert.throws(() => checkName(name, "bucket"), VectorInputError)
+  assert.throws(() => checkName("docs/2026", "index"), VectorInputError)
+})
+
+test("bucket and index creation check the resource type, region and name pattern", () => {
+  const arn = bucketArn("us-east-1", scope.vectorBucketName)
+  const can = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:*"], Resource: [arn + "/index/doc-??"] }],
+  })
+  assert.equal(can("CreateVectorBucket", bucketArn("us-east-1", "*")), false)
+  assert.equal(can("CreateIndex", arn + "/index/*"), true)
+  assert.equal(can("CreateIndex", arn + "/index/doc-12"), true)
+  assert.equal(can("CreateIndex", arn + "/index/doc-1"), false)
+  assert.equal(can("CreateIndex", bucketArn("us-west-2", scope.vectorBucketName) + "/index/*"), false)
+})
+
+test("NotAction grants stay in their service and an explicit Vector exception remains accessible", () => {
+  const other: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", NotAction: ["s3:GetObject"], Resource: ["*"] }],
+  }
+  assert.equal(hasConsoleScopes(other, PAGE_PERMISSIONS["/vectors"]), false)
+  assert.equal(vectorAccess(false, other)("PutVectors", index.indexArn), false)
+  const policy: ConsolePolicy = {
+    ...other,
+    Statement: [
+      { Effect: "Allow", Action: ["s3vectors:*"], Resource: ["*"] },
+      { Effect: "Deny", NotAction: ["s3vectors:GetVectors"], Resource: ["*"] },
+    ],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), true)
+  assert.equal(vectorAccess(false, policy)("GetVectors", index.indexArn), true)
+  assert.equal(vectorAccess(false, policy)("PutVectors", index.indexArn), false)
+})
+
+test("bucket deletion explains pending index cleanup and preserves other service errors", async (t) => {
+  const conflict = Object.assign(new Error("Vector operation failed"), { status: 409 })
+  const denied = Object.assign(new Error("Access denied"), { status: 403 })
+  const call = t.mock.method(client, "call", async () => {
+    throw conflict
+  })
+  await assert.rejects(deleteVectorBucket(client, scope.vectorBucketName), /finish cleaning up the bucket/)
+  call.mock.mockImplementation(async () => {
+    throw denied
+  })
+  await assert.rejects(deleteVectorBucket(client, scope.vectorBucketName), (error) => error === denied)
+})
+
+test("listing vector buckets needs the service resource even when no bucket has been selected", () => {
+  const policy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:ListVectorBuckets"], Resource: [index.indexArn] }],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), false)
+  policy.Statement[0].Resource = ["*"]
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), true)
+  assert.equal(vectorAccess(false, policy)("ListVectorBuckets"), true)
 })

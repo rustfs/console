@@ -244,3 +244,48 @@ test("a direct Vector link waits for the owner check before redirecting an admin
   assert.equal(mounted.permissions.hasPendingChecks("/vectors/?bucket=docs"), false)
   assert.equal(mounted.permissions.canAccessPath("/vectors/?bucket=docs"), true)
 })
+
+test("a bucket policy can authorize a named query without granting catalog access", async (t) => {
+  const { permissions } = await mountPermissions(t, makeApi(false))
+  assert.equal(permissions.canAccessPath("/vectors/?bucket=docs&index=main&tab=query"), true)
+  for (const path of [
+    "/vectors",
+    "/vectors/?bucket=docs",
+    "/vectors/?index=main&tab=query",
+    "/vectors/?bucket=docs&index=main&tab=settings",
+  ])
+    assert.equal(permissions.canAccessPath(path), false, path)
+})
+
+test("a failed owner request offers a route-specific retry and recovers without signing in again", async (t) => {
+  const route = "/vectors/?bucket=docs&index=main&tab=query"
+  let calls = 0
+  const mounted = await mountPermissions(t, {
+    async get(path) {
+      if (path === "/account/info" && ++calls === 1) throw Object.assign(new Error("Offline"), { status: 503 })
+      return makeApi(true).get(path)
+    },
+  })
+  assert.equal(mounted.permissions.canAccessPath(route), false)
+  assert.equal(mounted.permissions.hasPendingChecks(route), false)
+  assert.equal(mounted.permissions.hasUnavailableChecks(route), true)
+  assert.equal(mounted.permissions.hasUnavailableChecks("/browser"), false)
+  await act(async () => mounted.permissions.retryPermissions())
+  assert.equal(calls, 2)
+  assert.equal(mounted.permissions.hasUnavailableChecks(route), false)
+  assert.equal(mounted.permissions.canAccessPath("/vectors"), true)
+})
+
+test("an unavailable admin endpoint does not end an outstanding Vector owner check", async (t) => {
+  const owner = Promise.withResolvers<unknown>()
+  const mounted = await mountPermissions(t, {
+    async get(path) {
+      if (path === "/is-admin") throw new Error("Offline")
+      if (path === "/account/info") return owner.promise
+      return { policy: ordinaryPolicy }
+    },
+  })
+  assert.equal(mounted.permissions.hasPendingChecks("/vectors/"), true)
+  await act(async () => owner.resolve({ is_admin: true }))
+  assert.equal(mounted.permissions.canAccessPath("/vectors/"), true)
+})

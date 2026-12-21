@@ -7,8 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useMessage } from "@/lib/feedback/message"
 import type { Encryption, IndexOptions, TextField, VectorClient } from "@/lib/vectors/client"
-import { bucketArn, checkName, VectorInputError } from "@/lib/vectors/model"
-import { FormDialog, useAccess } from "./shared"
+import { checkName, VectorInputError } from "@/lib/vectors/model"
+import { FormDialog } from "./shared"
 
 export function TextConfig({ value, onChange }: { value: TextField; onChange: (f: TextField) => void }) {
   const { t, i18n } = useTranslation()
@@ -55,7 +55,6 @@ export function CreateDialog({
 }) {
   const { t, i18n } = useTranslation()
   const message = useMessage()
-  const can = useAccess()
   const [name, setName] = useState("")
   const [dimension, setDimension] = useState("1536")
   const [metric, setMetric] = useState<IndexOptions["distanceMetric"]>("cosine")
@@ -80,9 +79,6 @@ export function CreateDialog({
       }
       onSubmit={async () => {
         checkName(name, bucket ? "index" : "bucket")
-        const arn = bucketArn(client.region, bucket || name)
-        if (!(bucket ? can("CreateIndex", arn + "/index/" + name) : can("CreateVectorBucket", arn)))
-          throw new VectorInputError("Access denied")
         const encryptionConfiguration = encryption
           ? { sseType: encryption, kmsKeyArn: encryption === "aws:kms" ? keyArn.trim() : undefined }
           : undefined

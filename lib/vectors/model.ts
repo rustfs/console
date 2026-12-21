@@ -13,6 +13,10 @@ export function vectorHref(bucket?: string, index?: string, tab?: string) {
 export function bucketArn(region: string, bucket: string) {
   return `arn:aws:s3vectors:${region}::bucket/${bucket}`
 }
+export function indexArn(bucket: string, name: string) {
+  return bucket + "/index/" + name
+}
+
 export function indexScope(index: Scope): Scope {
   return { vectorBucketName: index.vectorBucketName, indexName: index.indexName }
 }
@@ -134,6 +138,30 @@ export async function existingKeys(client: VectorClient, scope: Scope, keys: str
 }
 
 export type QueryTarget = Scope & Pick<IndexInfo, "indexArn"> & Partial<IndexInfo>
+export function accessDenied(error: unknown) {
+  return object(error) && error.status === 403
+}
+
+export async function listVectorPage(
+  client: VectorClient,
+  index: Scope,
+  nextToken: string | undefined,
+  read: boolean,
+  signal: AbortSignal,
+) {
+  const list = (returnMetadata: boolean) =>
+    client.call("ListVectors", { ...indexScope(index), returnMetadata, maxResults: 100, nextToken }, signal)
+  try {
+    const { vectors, nextToken } = await list(read)
+    return { items: vectors, nextToken, keysOnly: false }
+  } catch (error) {
+    // RustFS also requires GetVectors when returning metadata.
+    if (!read || signal.aborted || !accessDenied(error)) throw error
+    const page = await list(false)
+    return { items: page.vectors, nextToken: page.nextToken, keysOnly: true }
+  }
+}
+
 export function enabledFields(index: QueryTarget) {
   return index.metadataConfiguration?.textSearchConfigurations?.filter((f) => !f.status || f.status === "ACTIVE") ?? []
 }

@@ -11,7 +11,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { EmptyState } from "@/components/empty-state"
 import { enabledFields, makeQuery, type Mode, type QueryForm } from "@/lib/vectors/model"
 import type { Query, VectorClient } from "@/lib/vectors/client"
-import { Failure, FormDialog, JsonView, More, useAccess, usePages, useResource } from "./shared"
+import { Failure, FormDialog, JsonView, More, usePages, useResource } from "./shared"
 import { VectorRows, type RowActions } from "./vector-rows"
 
 function QueryResults({ query, mode, source, ...actions }: RowActions & { query: Query; mode: Mode; source?: string }) {
@@ -72,8 +72,7 @@ function useQueryRequest(client: VectorClient, index: RowActions["index"], submi
 export function VectorQuery({ source, keys, ...actions }: RowActions & { source?: string; keys: string[] }) {
   const { t } = useTranslation()
   const { client, index } = actions
-  const can = useAccess()
-  const read = can("GetVectors", index.indexArn)
+  const { read, manualKey } = actions.access
   const fields = enabledFields(index)
   const textEnabled = read && fields.length > 0
   const [draft, setDraft] = useState<QueryForm>()
@@ -111,7 +110,7 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
               {t("Hybrid search")}
             </option>
           </NativeSelect>
-          {!textEnabled && read && (
+          {!textEnabled && read && index.dimension !== undefined && (
             <span className="text-xs text-muted-foreground">
               {index.metadataConfiguration?.textSearchConfigurations?.some((f) => f.status === "BUILDING")
                 ? t("Text index is building. Refresh to check its status.")
@@ -121,7 +120,7 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
         </label>
         {form.mode !== "text" && (
           <>
-            {read && (
+            {(read || manualKey) && (
               <label className="grid gap-2">
                 {t("Vector source")}
                 <NativeSelect

@@ -19,15 +19,17 @@ import {
   type QueryTarget,
 } from "@/lib/vectors/model"
 import { sampleVectors } from "@/lib/vectors/examples"
-import { FormDialog, SectionTabs, useAccess } from "./shared"
+import { FormDialog, SectionTabs } from "./shared"
 
 export function WriteDialog({
+  canRead,
   client,
   index,
   row,
   close,
   saved,
 }: {
+  canRead: boolean
   client: VectorClient
   index: QueryTarget
   row?: Vector
@@ -36,8 +38,6 @@ export function WriteDialog({
 }) {
   const { t } = useTranslation()
   const message = useMessage()
-  const can = useAccess()
-  const canRead = can("GetVectors", index.indexArn)
   const target = `${index.vectorBucketName} / ${index.indexName}`
   const warning = useId()
   const [mode, setMode] = useState("one")

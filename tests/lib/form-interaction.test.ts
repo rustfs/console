@@ -105,6 +105,7 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
   const { container } = await mount(
     t,
     React.createElement(WriteDialog, {
+      canRead,
       index: { ...vectorScope, dimension: 2, indexArn: "index" },
       row: edit ? draft : undefined,
       client: { call },
@@ -113,7 +114,6 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
     }),
     {
       ...vectorModel,
-      useAccess: () => () => canRead,
       useMessage: () => ({ success: () => {} }),
       FormDialog: (props: typeof form & Props) => {
         form = props

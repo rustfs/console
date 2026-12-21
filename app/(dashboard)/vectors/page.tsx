@@ -19,8 +19,7 @@ import { ResourceTable } from "@/components/vectors/resource-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useVectorApi } from "@/contexts/api-context"
 import type { IndexSummary, VectorClient } from "@/lib/vectors/client"
-import { indexAccess } from "@/lib/vectors/access"
-import { bucketArn, checkName, vectorHref } from "@/lib/vectors/model"
+import { bucketArn, checkName, indexArn, vectorHref } from "@/lib/vectors/model"
 import { CreateDialog } from "@/components/vectors/create-dialog"
 import { VectorIndex } from "@/components/vectors/vector-index"
 import { BucketSettings, BucketPolicy, ResourceTags } from "@/components/vectors/settings"
@@ -61,7 +60,7 @@ function Vectors() {
 function Catalog({ client, selected, tab }: { client: VectorClient; selected: string; tab: string }) {
   const { t } = useTranslation()
   const router = useRouter()
-  const can = useAccess()
+  const { can, canCreateBucket } = useAccess()
   const [prefix, setPrefix] = useState("")
   const [dialog, setDialog] = useState<"bucket" | "open">()
   const [bucketName, setBucketName] = useState("")
@@ -93,7 +92,7 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
   const bucket = selected || buckets.items[0]?.vectorBucketName || ""
   const summary = buckets.items.find((b) => b.vectorBucketName === bucket)
   const arn = summary?.vectorBucketArn || bucketArn(client.region, bucket)
-  const create = can("CreateVectorBucket", bucketArn(client.region, "*")) && (
+  const create = canCreateBucket(client.region) && (
     <Button onClick={() => setDialog("bucket")}>
       <RiAddLine aria-hidden />
       {t("Create vector bucket")}
@@ -132,7 +131,7 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
       {empty ? (
         <EmptyState
           title={t("No vector buckets")}
-          description={t("Create a vector bucket to store your first index.")}
+          description={create ? t("Create a vector bucket to store your first index.") : undefined}
           icon={<RiArchiveLine />}
         />
       ) : (
@@ -238,11 +237,12 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
 
 function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string; arn: string }) {
   const { t, i18n } = useTranslation()
-  const can = useAccess()
+  const { can, canCreateIndex, index: indexAccess } = useAccess()
   const router = useRouter()
   const [prefix, setPrefix] = useState("")
   const [creating, setCreating] = useState(false)
   const listable = can("ListIndexes", arn)
+  const creatable = canCreateIndex(arn)
   const page = usePages(
     useCallback(
       async (nextToken: string | undefined, signal: AbortSignal) => {
@@ -262,8 +262,7 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
       accessorKey: "indexName",
       header: t("Index name"),
       cell: ({ row: { original: r } }) => {
-        const { data, query, settings } = indexAccess(can, r.indexArn)
-        if (!data && !query && !settings) return <span className="font-mono text-xs">{r.indexName}</span>
+        if (!indexAccess(r.indexArn).open) return <span className="font-mono text-xs">{r.indexName}</span>
         return (
           <Link
             className="inline-flex items-center gap-2 font-mono text-xs text-link hover:underline"
@@ -285,7 +284,7 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
       header: t("Actions"),
       meta: { align: "end" },
       cell: ({ row: { original: r } }) => {
-        const { query, settings } = indexAccess(can, r.indexArn)
+        const { query, settings } = indexAccess(r.indexArn)
         return (
           <div className="flex justify-end gap-1">
             {query && (
@@ -324,7 +323,7 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
             <Refresh onClick={page.reset} disabled={page.loading} />
           </>
         )}
-        {can("CreateIndex", arn + "/index/*") && (
+        {creatable && (
           <Button className="ms-auto" onClick={() => setCreating(true)}>
             <RiAddLine aria-hidden />
             {t("Create index")}
@@ -339,7 +338,7 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
         <EmptyState
           icon={<RiBubbleChartLine />}
           title={prefix ? t("No matching indexes") : t("No indexes")}
-          description={prefix ? undefined : t("Create an index to write and query vectors.")}
+          description={prefix || !creatable ? undefined : t("Create an index to write and query vectors.")}
         />
       ) : null}
       <More page={page} />
@@ -348,9 +347,13 @@ function Indexes({ client, bucket, arn }: { client: VectorClient; bucket: string
           client={client}
           bucket={bucket}
           close={() => setCreating(false)}
-          created={(index) => {
+          created={(name) => {
             setCreating(false)
-            router.push(vectorHref(bucket, index))
+            if (indexAccess(indexArn(arn, name)).open) router.push(vectorHref(bucket, name))
+            else {
+              setPrefix("")
+              page.reset()
+            }
           }}
         />
       )}

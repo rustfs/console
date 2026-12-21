@@ -8,11 +8,13 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { ResourceTable } from "./resource-table"
 import { useDataTable } from "@/hooks/use-data-table"
+import type { IndexAccess } from "@/lib/vectors/access"
 import type { VectorClient, Vector } from "@/lib/vectors/client"
 import { indexScope, score, type Mode, type QueryTarget, VectorInputError } from "@/lib/vectors/model"
-import { Failure, FormDialog, Identifier, JsonView, useAccess, useDelete, useResource } from "./shared"
+import { Failure, FormDialog, Identifier, JsonView, useDelete, useResource } from "./shared"
 
 export type RowActions = {
+  access: IndexAccess
   client: VectorClient
   index: QueryTarget
   similar: (key: string) => void
@@ -23,9 +25,16 @@ function metric(value?: number | "Infinity") {
   return typeof value === "number" ? String(Number(value.toPrecision(7))) : (value ?? "—")
 }
 
-function Details({ client, index, row, close, edit, similar }: RowActions & { row: Vector; close: () => void }) {
+function Details({
+  access,
+  client,
+  index,
+  row,
+  close,
+  edit,
+  similar,
+}: RowActions & { row: Vector; close: () => void }) {
   const { t } = useTranslation()
-  const can = useAccess()
   const details = useResource(
     useCallback(
       async (signal: AbortSignal) => {
@@ -51,7 +60,7 @@ function Details({ client, index, row, close, edit, similar }: RowActions & { ro
           <JsonView label={t("Vector values") + " · float32"} data={details.data.data?.float32} />
           {row.scores && <JsonView label={t("Scores")} data={row.scores} />}
           <div className="flex flex-wrap gap-2">
-            {can("QueryVectors", index.indexArn) && (
+            {access.query && (
               <Button
                 type="button"
                 variant="outline"
@@ -88,13 +97,12 @@ export function VectorRows({
   deleted,
   ...actions
 }: RowActions & { items: Vector[]; mode?: Mode; source?: string; deleted?: () => void }) {
-  const { index, client, similar } = actions
+  const { index, client, similar, access } = actions
   const { t } = useTranslation()
-  const can = useAccess()
   const remove = useDelete()
   const [selected, setSelected] = useState<Vector>()
-  const readable = can("GetVectors", index.indexArn)
-  const selectable = !!deleted && can("DeleteVectors", index.indexArn)
+  const readable = access.read
+  const selectable = !!deleted && access.deleteVectors
   const columns: ColumnDef<Vector>[] = []
   if (mode) columns.push({ id: "rank", header: t("Rank"), cell: ({ row }) => row.index + 1 })
   columns.push({
@@ -144,7 +152,7 @@ export function VectorRows({
         cell: ({ row }) => <span className="font-mono text-xs tabular-nums">{metric(score(row.original, m))}</span>,
       })
   } else if (index.dimension) columns.push({ id: "dimension", header: t("Dimension"), cell: () => index.dimension })
-  if (readable && can("QueryVectors", index.indexArn))
+  if (readable && access.query)
     columns.push({
       id: "actions",
       header: t("Actions"),

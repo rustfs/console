@@ -1,20 +1,8 @@
-import { hasVectorPermission } from "./vectors/access"
 import { resourceMatch } from "./bucket-policy"
-import { CONSOLE_SCOPES } from "./console-permissions"
+import { CONSOLE_SCOPES, type ConsolePolicy, type ConsoleStatement } from "./console-permissions"
+import { hasVectorPermission } from "./vector-policy"
 
-export interface ConsoleStatement {
-  Effect: "Allow" | "Deny"
-  Action?: string[]
-  NotAction?: string[]
-  Resource?: string[]
-  NotResource?: string[]
-  Condition?: Record<string, unknown>
-}
-
-export interface ConsolePolicy {
-  Version: string
-  Statement: ConsoleStatement[]
-}
+export type { ConsolePolicy, ConsoleStatement } from "./console-permissions"
 
 /**
  * Check if an action matches the policy actions
@@ -105,18 +93,12 @@ const IMPLIED_SCOPES: Record<string, string[]> = {
     "s3vectors:CreateIndex",
     "s3vectors:GetIndex",
     "s3vectors:DeleteIndex",
-    "s3vectors:UpdateMetadataConfiguration",
     "s3vectors:ListVectors",
     "s3vectors:GetVectors",
     "s3vectors:PutVectors",
-    "s3vectors:DeleteVectors",
     "s3vectors:QueryVectors",
     "s3vectors:GetVectorBucketPolicy",
-    "s3vectors:PutVectorBucketPolicy",
-    "s3vectors:DeleteVectorBucketPolicy",
     "s3vectors:ListTagsForResource",
-    "s3vectors:TagResource",
-    "s3vectors:UntagResource",
   ],
   [CONSOLE_SCOPES.VIEW_TABLE_CATALOG]: [
     "s3:ListAllMyBuckets",
@@ -290,6 +272,7 @@ export function hasConsoleActionPotential(
   resource?: string,
 ): boolean {
   if (!policy) return false
+  if (action === CONSOLE_SCOPES.VIEW_VECTORS) return hasConsolePermission(policy, action)
   if (action.startsWith("s3vectors:")) return hasVectorPermission(policy.Statement, action, resource, true)
   if (resource !== undefined) {
     // Only the server can evaluate request conditions such as resource tags.

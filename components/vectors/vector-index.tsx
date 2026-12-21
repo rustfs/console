@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useMemo, useState } from "react"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiBubbleChartLine, RiSearchLine } from "@remixicon/react"
@@ -12,8 +13,16 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
 import type { IndexInfo, Vector, VectorClient } from "@/lib/vectors/client"
-import { indexAccess } from "@/lib/vectors/access"
-import { bucketArn, indexScope, vectorHref, type QueryTarget } from "@/lib/vectors/model"
+import type { IndexAccess } from "@/lib/vectors/access"
+import {
+  accessDenied,
+  bucketArn,
+  indexArn,
+  indexScope,
+  listVectorPage,
+  vectorHref,
+  type QueryTarget,
+} from "@/lib/vectors/model"
 import { Failure, More, Refresh, SectionTabs, useAccess, usePages, useResource } from "./shared"
 import { VectorRows } from "./vector-rows"
 import { WriteDialog } from "./write-dialog"
@@ -24,23 +33,24 @@ type IndexProps = { client: VectorClient; bucket: string; name: string; tab: str
 
 export function VectorIndex({ client, bucket, name, tab }: IndexProps) {
   const router = useRouter()
-  const can = useAccess()
+  const { can, index } = useAccess()
   const target = useMemo(
     () => ({
       vectorBucketName: bucket,
       indexName: name,
-      indexArn: bucketArn(client.region, bucket) + "/index/" + name,
+      indexArn: indexArn(bucketArn(client.region, bucket), name),
     }),
     [bucket, name, client],
   )
-  const allowed = can("GetIndex", target.indexArn)
   const load = useCallback(
     async (signal: AbortSignal) => (await client.call("GetIndex", indexScope(target), signal)).index,
     [client, target],
   )
-  const info = useResource(allowed ? load : null)
+  const info = useResource(can("GetIndex", target.indexArn) ? load : null)
   if (info.loading) return <Spinner />
-  if (info.error)
+  const denied = accessDenied(info.error)
+  const access = index(target.indexArn, tab, denied)
+  if (info.error && (!denied || !access.open))
     return (
       <>
         <PageHeader
@@ -55,16 +65,27 @@ export function VectorIndex({ client, bucket, name, tab }: IndexProps) {
         <Failure error={info.error} retry={info.reload} />
       </>
     )
-  return <IndexPanel client={client} target={info.data ?? target} info={info.data} tab={tab} reload={info.reload} />
+  return (
+    <IndexPanel
+      access={access}
+      client={client}
+      target={info.data ?? target}
+      info={info.data}
+      tab={tab}
+      reload={info.reload}
+    />
+  )
 }
 
 function IndexPanel({
+  access,
   client,
   target,
   tab,
   info,
   reload,
 }: {
+  access: IndexAccess
   client: VectorClient
   target: QueryTarget
   tab: string
@@ -73,9 +94,12 @@ function IndexPanel({
 }) {
   const { t } = useTranslation()
   const router = useRouter()
-  const can = useAccess()
-  const { vectorBucketName: bucket, indexName: name, indexArn: arn } = target
-  const { read, list, write, data, query, settings } = indexAccess(can, arn)
+  const { vectorBucketName: bucket, indexName: name } = target
+  const { list, write, data, query, settings } = access
+  const { canAccessPath } = usePermissions()
+  const back = vectorHref(bucket)
+  const [keysOnly, setKeysOnly] = useState(false)
+  const read = access.read && !keysOnly
   const [draft, setDraft] = useState<Vector | "new">()
   const [source, setSource] = useState<{ key: string; id: number }>()
   const [search, setSearch] = useState("")
@@ -105,18 +129,16 @@ function IndexPanel({
           )
           return { items: r.vectors }
         }
-        const r = await client.call(
-          "ListVectors",
-          { ...indexScope(target), returnMetadata: read, maxResults: 100, nextToken },
-          signal,
-        )
-        return { items: r.vectors, nextToken: r.nextToken }
+        const result = await listVectorPage(client, target, nextToken, access.read, signal)
+        if (result.keysOnly && !signal.aborted) setKeysOnly(true)
+        return result
       },
-      [client, target, lookup, read],
+      [client, target, lookup, access.read],
     ),
-    (visited || current === "data" || (current === "query" && read)) && (lookup ? read : list),
+    (visited || current === "data" || (current === "query" && access.read)) && (lookup ? read : list),
   )
   const actions = {
+    access: { ...access, read },
     client,
     index: target,
     edit: write ? (row: Vector) => setDraft(row) : undefined,
@@ -131,8 +153,9 @@ function IndexPanel({
     page.reset()
   }
   const refresh = () => {
-    if (info) reload()
-    else {
+    setKeysOnly(false)
+    reload()
+    if (!info) {
       page.reset()
       setVersion((v) => v + 1)
     }
@@ -146,7 +169,7 @@ function IndexPanel({
           {[bucket, info && `${info.dimension} × float32`, info?.distanceMetric].filter(Boolean).join(" · ")}
         </span>
       }
-      href={vectorHref(bucket)}
+      href={canAccessPath(back) ? back : undefined}
       actions={
         <>
           <Refresh onClick={refresh} />
@@ -225,17 +248,20 @@ function IndexPanel({
         {query && (queried || current === "query") && (
           <VectorQuery
             {...actions}
-            key={`${version}-${source?.id}`}
+            key={`${version}-${source?.id}-${read}`}
             source={source?.key}
             keys={page.items.map((r) => r.key)}
           />
         )}
       </TabsContent>
       <TabsContent value="settings" className="min-w-0">
-        {settings && <IndexSettings index={target} info={info} client={client} reload={reload} />}
+        {settings && (
+          <IndexSettings key={version} access={access} index={target} info={info} client={client} reload={reload} />
+        )}
       </TabsContent>
       {draft && write && (
         <WriteDialog
+          canRead={read}
           client={client}
           index={target}
           row={draft === "new" ? undefined : draft}

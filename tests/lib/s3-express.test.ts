@@ -589,7 +589,7 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
     .readdirSync(localeDir)
     .filter((f) => f.endsWith(".json"))
     .sort()
-  assert.equal(localeFiles.length, 15)
+  assert.equal(localeFiles.length, 16)
 
   const enUS = JSON.parse(fs.readFileSync(path.join(localeDir, "en-US.json"), "utf8")) as Record<string, string>
   const coreKeys = [

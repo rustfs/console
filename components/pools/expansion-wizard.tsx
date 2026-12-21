@@ -36,23 +36,34 @@ import { ExpansionTopology } from "@/components/pools/expansion-topology"
 import type { PoolExpansion } from "@/hooks/use-pool-expansion"
 import { useDialog } from "@/lib/feedback/dialog"
 import { isExpansion, readyToApply, expansionResult } from "@/lib/pool-expansion"
+import { hasJoiningNodes } from "@/lib/expansion-topology"
 import { formatDateTime } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 
 function Steps({ wizard: w }: { wizard: PoolExpansion }) {
   const { t } = useTranslation()
-  const active = w.pending ? 3 : { configure: 0, preflight: 1, confirm: 2, result: 3 }[w.phase.step]
+  if (w.step === "offline") return null
+  const labels = {
+    enter: t("Maintenance"),
+    configure: t("Configure pools"),
+    preflight: t("Preflight"),
+    confirm: t("Review"),
+    result: t("Result"),
+  }
+  const current =
+    w.step === "pending" ? "result" : w.step === "configure" && isExpansion(w.report) ? "preflight" : w.step
+  const active = Object.keys(labels).indexOf(current)
   const complete = w.outcome && !w.pending && expansionResult(w.outcome) === "complete"
   return (
-    <ol className="flex min-w-0 items-start sm:items-center">
-      {[t("Configure pools"), t("Preflight"), t("Review"), t("Result")].map((name, i) => {
+    <ol aria-label={t("Online expansion")} className="flex min-w-0 items-start lg:items-center">
+      {Object.values(labels).map((name, i, steps) => {
         const done = complete || (i < active && (!w.outcome || w.pending))
         return (
           <li
             key={i}
             aria-current={i === active ? "step" : undefined}
             className={cn(
-              "relative flex min-w-0 flex-1 flex-col items-center gap-2 text-center text-xs font-medium text-muted-foreground sm:flex-row sm:text-sm sm:last:flex-none",
+              "relative flex min-w-0 flex-1 flex-col items-center gap-2 text-center text-xs font-medium text-muted-foreground lg:flex-row lg:text-sm lg:last:flex-none",
               i === active && "text-link",
             )}
           >
@@ -65,11 +76,11 @@ function Steps({ wizard: w }: { wizard: PoolExpansion }) {
               {done ? <RiCheckLine aria-hidden className="size-4" /> : i + 1}
             </span>
             <span className="wrap-anywhere">{name}</span>
-            {i < 3 && (
+            {i < steps.length - 1 && (
               <span
                 aria-hidden
                 className={cn(
-                  "absolute start-[calc(50%+1rem)] top-3 h-px w-[calc(100%-2rem)] bg-border sm:static sm:mx-3 sm:flex-1",
+                  "absolute start-[calc(50%+1rem)] top-3 h-px w-[calc(100%-2rem)] bg-border lg:static lg:mx-3 lg:flex-1",
                   done && "bg-primary/60",
                 )}
               />
@@ -89,7 +100,7 @@ function EnterMaintenance({ wizard: w }: { wizard: PoolExpansion }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger disabled={!w.allowed.enter} render={<Button />}>
         {w.busy === "enter" ? <Spinner /> : null}
-        {t("Enter maintenance and preflight")}
+        {t("Enter Maintenance Mode")}
         <RiArrowRightLine aria-hidden />
       </DialogTrigger>
       <DialogContent>
@@ -97,16 +108,11 @@ function EnterMaintenance({ wizard: w }: { wizard: PoolExpansion }) {
           <DialogTitle>{t("Enter Maintenance Mode")}</DialogTitle>
           <DialogDescription>
             {t(
-              "Lock the active topology and check the target nodes and disks. You will review the results before applying any changes.",
+              "Finish any rebalance or decommission operation first. Maintenance ends automatically after a successful expansion.",
             )}
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="space-y-4">
-          <p className="text-sm">
-            {t(
-              "Start new nodes with the target topology first. Finish any rebalance or decommission operation before entering maintenance.",
-            )}
-          </p>
+        <DialogBody>
           <div className="space-y-2">
             <Label htmlFor="expansion-reason">{t("Maintenance Reason (Optional)")}</Label>
             <Input
@@ -226,6 +232,11 @@ function Result({ wizard: w }: { wizard: PoolExpansion }) {
                 ? t("Maintenance Mode Exited (No Topology Changes)")
                 : t("Expansion could not be verified")}
         </h2>
+        {success && (
+          <p role="status" className="text-sm">
+            {t("Maintenance mode ended automatically.")}
+          </p>
+        )}
         {outcome.message && <p className="text-sm wrap-anywhere text-muted-foreground">{outcome.message}</p>}
       </div>
       <dl className="space-y-3 text-sm">
@@ -264,7 +275,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
   const { allowed, preflight, report, status, busy } = w
   const checked = isExpansion(report)
   const spec = report?.candidateVolumes.join("\n") || w.payload?.volumes?.join("\n") || w.payload?.volumesSpec
-  const action = w.pending ? "retry" : w.phase.step
+  const action = w.step
   return (
     <CardFooter className="mt-auto min-w-0 flex-wrap justify-between gap-2 px-4 py-3 xl:px-6 [&_button]:h-auto [&_button]:max-w-full [&_button]:py-2 [&_button]:whitespace-normal [&_button]:wrap-anywhere max-sm:[&_button]:min-h-11">
       {status?.active && !w.pending && !w.outcome ? (
@@ -285,47 +296,50 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
           {busy === "abort" && <Spinner />}
           {t("Abort Maintenance Mode")}
         </Button>
-      ) : action === "configure" && spec && !w.exportConfig ? (
-        <Dialog>
-          <DialogTrigger render={<Button variant="link" className="px-0 text-link" />}>
-            <RiCodeSSlashLine aria-hidden />
-            {t("View configuration")}
-          </DialogTrigger>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>{t("Target RUSTFS_VOLUMES")}</DialogTitle>
-            </DialogHeader>
-            <DialogBody>
-              <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{spec}</pre>
-            </DialogBody>
-            <DialogFooter>
-              <DialogClose data-slot="button" render={<Button variant="outline" />}>
-                {t("Close")}
-              </DialogClose>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+      ) : action === "offline" ? (
+        <Button variant="outline" disabled={!!busy} onClick={w.back}>
+          {t("Back")}
+        </Button>
       ) : null}
       <div className="ms-auto flex min-w-0 max-w-full flex-wrap justify-end gap-2">
-        {action === "configure" && (
+        {action === "enter" && <EnterMaintenance wizard={w} />}
+        {(action === "configure" || action === "offline") && spec && !w.exportConfig && (
+          <Dialog>
+            <DialogTrigger render={<Button variant="link" className="px-0 text-link" />}>
+              <RiCodeSSlashLine aria-hidden />
+              {t("View configuration")}
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>{t("Target RUSTFS_VOLUMES")}</DialogTitle>
+              </DialogHeader>
+              <DialogBody>
+                <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{spec}</pre>
+              </DialogBody>
+              <DialogFooter>
+                <DialogClose data-slot="button" render={<Button variant="outline" />}>
+                  {t("Close")}
+                </DialogClose>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
+        {(action === "configure" || action === "offline") && (
           <>
             <Button
-              variant={checked ? "outline" : "default"}
+              variant={checked && action === "configure" ? "outline" : "default"}
               disabled={!allowed.check}
               onClick={() => void w.run("check")}
             >
               {busy === "check" && <Spinner />}
               {t("Check Configuration")}
             </Button>
-            {checked &&
-              (status?.active ? (
-                <Button disabled={!allowed.preflight} onClick={() => void w.run("preflight")}>
-                  {busy === "preflight" && <Spinner />}
-                  {t("Run Preflight Check")}
-                </Button>
-              ) : (
-                <EnterMaintenance wizard={w} />
-              ))}
+            {checked && action === "configure" && (
+              <Button disabled={!allowed.preflight} onClick={() => void w.run("preflight")}>
+                {busy === "preflight" && <Spinner />}
+                {t("Run Preflight Check")}
+              </Button>
+            )}
           </>
         )}
         {action === "preflight" && preflight && w.draft && (
@@ -355,7 +369,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
               disabled={!allowed.apply}
               onClick={() =>
                 dialog.warning({
-                  title: t("Exit Maintenance & Hot-Reload"),
+                  title: t("Apply expansion"),
                   content: t(
                     "Apply the checked topology to the cluster ({from} → {to} pools)? You cannot undo this change by aborting maintenance.",
                     { from: status?.activePoolCount ?? "—", to: report?.diff?.targetPools.length ?? "—" },
@@ -371,7 +385,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
             </Button>
           </>
         )}
-        {action === "retry" && (
+        {action === "pending" && (
           <Button disabled={!allowed.retry} onClick={() => void w.run("retry")}>
             {busy === "retry" ? <Spinner /> : <RiRefreshLine aria-hidden />}
             {t("Retry Unacknowledged Peers")}
@@ -397,7 +411,7 @@ function Actions({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebala
 
 export function ExpansionWizard({ wizard: w, canRebalance }: { wizard: PoolExpansion; canRebalance: boolean }) {
   const { t } = useTranslation()
-  const { status, phase, draft } = w
+  const { status, step, draft } = w
   return (
     <>
       <Steps wizard={w} />
@@ -443,19 +457,49 @@ export function ExpansionWizard({ wizard: w, canRebalance }: { wizard: PoolExpan
               </Alert>
             ) : w.pending || w.outcome ? (
               <Result wizard={w} />
-            ) : phase.step === "confirm" ? (
+            ) : step === "enter" && status ? (
+              <>
+                <h2 className="text-base font-semibold">{t("Maintenance")}</h2>
+                <p className="text-sm">
+                  {t(
+                    "Enter maintenance mode to lock the current topology before configuring new pools. S3 traffic continues.",
+                  )}
+                </p>
+                <div className="space-y-2">
+                  <h3 className="text-sm font-medium">{t("Active configuration")}</h3>
+                  <pre dir="ltr" className="max-h-48 overflow-auto bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
+                    {status.activeVolumes.join("\n") || "—"}
+                  </pre>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    "Finish any rebalance or decommission operation first. Maintenance ends automatically after a successful expansion.",
+                  )}
+                </p>
+              </>
+            ) : step === "confirm" ? (
               <Review wizard={w} />
             ) : (
               status &&
               draft && (
                 <>
-                  {phase.step === "configure" ? (
+                  {step === "configure" || step === "offline" ? (
                     <ExpansionEditor draft={draft} onChange={w.edit} status={status} disabled={w.disabled} />
                   ) : (
                     <h2 className="text-base font-semibold">{t("Preflight")}</h2>
                   )}
-                  {w.exportConfig && <ConfigExport config={w.exportConfig} />}
                   {w.report && <ExpansionReport report={w.report} preflight={w.preflight} />}
+                  {w.exportConfig && <ConfigExport config={w.exportConfig} />}
+                  {step === "configure" && w.report && isExpansion(w.report) && hasJoiningNodes(w.report, status) && (
+                    <div role="status" className="space-y-1 bg-muted p-3 text-sm wrap-anywhere">
+                      <h3 className="font-semibold">{t("Start the new nodes")}</h3>
+                      <p>
+                        {t(
+                          "Start only the new nodes with the full target RUSTFS_VOLUMES. Wait for pool_join_standby in their logs before running preflight.",
+                        )}
+                      </p>
+                    </div>
+                  )}
                 </>
               )
             )}

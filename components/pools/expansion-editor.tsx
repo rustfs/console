@@ -53,7 +53,7 @@ function ConfigurationHelp() {
         <DialogHeader>
           <DialogTitle>{t("Configure storage pools")}</DialogTitle>
           <DialogDescription>
-            {t("Start new nodes with the target topology before running preflight.")}
+            {t("Keep existing pools in order. Each new pool must match the current drives per set and erasure parity.")}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4 text-sm">
@@ -70,11 +70,7 @@ function ConfigurationHelp() {
           </div>
           <div className="space-y-2">
             <h3 className="font-semibold">{t("Full expression")}</h3>
-            <p>
-              {t(
-                "Keep existing pools in order. Each new pool must match the current drives per set and erasure parity.",
-              )}
-            </p>
+            <p>{t("Keep existing pools in their original order and append new pools at the end.")}</p>
           </div>
           <div className="space-y-2">
             <h3 className="font-semibold">{t("Read config file")}</h3>

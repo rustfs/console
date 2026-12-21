@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { RiBookOpenLine, RiDownload2Line } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import { CopyButton } from "@/components/copy-button"
@@ -6,6 +7,7 @@ import {
   DialogBody,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -13,10 +15,11 @@ import {
 import { Button } from "@/components/ui/button"
 import { download } from "@/lib/export-file"
 
-export function OfflineGuide() {
+export function OfflineGuide({ onPlan }: { onPlan?: () => void }) {
   const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
         render={<Button variant="outline" className="h-auto max-w-full whitespace-normal wrap-anywhere" />}
       >
@@ -41,6 +44,19 @@ export function OfflineGuide() {
             <li>{t("Start all nodes together. Verify pools, disks and object reads before resuming writes.")}</li>
           </ol>
         </DialogBody>
+        {onPlan && (
+          <DialogFooter>
+            <Button
+              className="h-auto max-w-full whitespace-normal"
+              onClick={() => {
+                setOpen(false)
+                onPlan()
+              }}
+            >
+              {t("Plan offline expansion")}
+            </Button>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   )

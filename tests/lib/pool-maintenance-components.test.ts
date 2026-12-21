@@ -175,7 +175,22 @@ function baseStatus(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function readyPreflight(overrides: Record<string, unknown> = {}) {
+const newPool = "https://node{5...8}:9000/data/rustfs{1...8}"
+const existingHostPool = {
+  ...baseStatus().activePools[0],
+  poolIndex: 1,
+  cmdLine: "https://node{1...4}:9000/data/rustfs{5...8}",
+}
+const newHostPool = {
+  ...existingHostPool,
+  cmdLine: newPool,
+  setCount: 2,
+  endpointCount: 32,
+  localEndpointCount: 0,
+  hosts: ["node5:9000", "node6:9000", "node7:9000", "node8:9000"],
+}
+function readyPreflight(overrides: Record<string, unknown> = {}, added = newHostPool) {
+  const current = baseStatus().activePools[0]
   return {
     ready: true,
     canExitMaintenance: true,
@@ -189,35 +204,14 @@ function readyPreflight(overrides: Record<string, unknown> = {}) {
       source: "inline_volumes_spec",
       mode: "expand",
       transitionKind: "expand",
-      candidateVolumes: ["https://node{1...4}:9000/data/rustfs{1...4}", "https://node{5...8}:9000/data/rustfs{1...8}"],
+      candidateVolumes: [current.cmdLine, added.cmdLine],
       diff: {
         kind: "expand",
-        currentPools: [],
-        targetPools: [
-          {
-            poolIndex: 0,
-            cmdLine: "https://node{1...4}:9000/data/rustfs{1...4}",
-            setCount: 1,
-            drivesPerSet: 16,
-            parityDrives: 4,
-            dataDrives: 12,
-            endpointCount: 16,
-            hosts: ["node1:9000"],
-          },
-          {
-            poolIndex: 1,
-            cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}",
-            setCount: 1,
-            drivesPerSet: 16,
-            parityDrives: 4,
-            dataDrives: 12,
-            endpointCount: 16,
-            hosts: ["node5:9000"],
-          },
-        ],
-        addedPools: [{ poolIndex: 1, cmdLine: "https://node{5...8}:9000/data/rustfs{1...8}" }],
+        currentPools: [current],
+        targetPools: [current, added],
+        addedPools: [added],
         removedPools: [],
-        retainedPools: [{ poolIndex: 0, cmdLine: "https://node{1...4}:9000/data/rustfs{1...4}" }],
+        retainedPools: [current],
         errors: [],
         warnings: [],
       },
@@ -389,6 +383,7 @@ async function mountTest(
           data = checkPayload
           code = checkHttp
         } else if (path.endsWith("/pools/preflight")) {
+          if (preflightPayload instanceof Error) throw preflightPayload
           data = preflightPayload
           code = preflightHttp
         } else if (path.endsWith("/pools/maintenance/exit")) {
@@ -468,7 +463,8 @@ async function mountTest(
       const { set } = React.useContext(dialogContext)
       return React.createElement("button", { disabled, onClick: () => set(true) }, children)
     },
-    DialogContent: ({ children }: UiProps) => (React.useContext(dialogContext).open ? children : null),
+    DialogContent: ({ children }: UiProps) =>
+      React.useContext(dialogContext).open ? React.createElement("div", { role: "dialog" }, children) : null,
     DialogHeader: passthrough(),
     DialogTitle: passthrough("h2"),
     DialogDescription: passthrough("p"),
@@ -557,7 +553,8 @@ async function mountTest(
   }
 
   const clickButton = async (label: string) => {
-    const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.trim() === label)
+    const scope = container.querySelector('[role="dialog"]') ?? container
+    const button = Array.from(scope.querySelectorAll("button")).find((b) => b.textContent?.trim() === label)
     assert.ok(button, `expected button "${label}"`)
     await React.act(async () => {
       button.click()
@@ -646,9 +643,15 @@ async function mountTest(
   }
 }
 
-const newPool = "https://node{5...8}:9000/data/rustfs{1...8}"
 const locked = baseStatus({ active: true, mode: "expand", configLocked: true, epoch: 2 })
 type UI = Awaited<ReturnType<typeof mountTest>>
+function postPaths(ui: UI) {
+  return ui.calls.filter((c) => c.method === "POST").map((c) => c.path.split("/pools/")[1])
+}
+async function enterMaintenance(ui: UI) {
+  await ui.clickButton("Enter Maintenance Mode")
+  await ui.clickButton("Enter Maintenance Mode")
+}
 async function checkNewPool(ui: UI) {
   await ui.changeTextarea(newPool)
   await ui.clickButton("Check Configuration")
@@ -666,32 +669,86 @@ test("one maintenance read supplies initial geometry and read-only runtime detai
   assert.ok(ui.container.textContent?.includes("/etc/default/rustfs"))
   assert.equal(ui.container.querySelectorAll("input").length, 0)
   await ui.clickButton("Close")
-  await checkNewPool(ui)
-  assert.deepEqual(ui.calls.find((c) => c.path.endsWith("/config/check"))?.body, {
-    mode: "expand",
-    volumes: [...baseStatus().activeVolumes, newPool],
-  })
-  assert.ok(!ui.calls.some((c) => c.path.endsWith("/enter")))
-  await ui.clickButton("Enter maintenance and preflight")
+  assert.equal(ui.container.querySelectorAll("textarea").length, 0)
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  await ui.clickButton("Enter Maintenance Mode")
   assert.equal(
     ui.container.querySelector("input")?.getAttribute("placeholder"),
     "e.g. Expand cluster with pool node{5...8}",
   )
-  await ui.clickButton("Enter Maintenance Mode")
-  assert.deepEqual(
-    ui.calls.filter((c) => c.method === "POST").map((c) => c.path.split("/pools/")[1]),
-    ["config/check", "maintenance/enter", "preflight"],
-  )
-  assert.ok(ui.container.textContent?.includes("Preflight check passed"))
+  await ui.clickButton("Cancel")
+  assert.deepEqual(postPaths(ui), [])
 })
 
-test("read-only viewers cannot edit, validate or apply", async (t) => {
+test("online expansion enters with an empty draft and waits for explicit configuration, preflight and apply", async (t) => {
+  const ui = await mountTest(t)
+  await enterMaintenance(ui)
+  assert.deepEqual(postPaths(ui), ["maintenance/enter"])
+  assert.deepEqual(ui.calls.find((c) => c.path.endsWith("/maintenance/enter"))?.body, { mode: "expand" })
+  assert.equal(ui.container.querySelector("textarea")?.value, "")
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  assert.equal(ui.container.textContent?.includes("pool_join_standby"), false)
+
+  await checkNewPool(ui)
+  assert.deepEqual(postPaths(ui), ["maintenance/enter", "config/check"])
+  const target = { mode: "expand", volumes: [...baseStatus().activeVolumes, newPool] }
+  assert.deepEqual(ui.calls.find((c) => c.path.endsWith("/config/check"))?.body, target)
+  assert.ok(ui.container.textContent?.includes(`RUSTFS_VOLUMES="${target.volumes.join(" ")}"`))
+  assert.equal(ui.buttonsByLabel("Download").length, 1)
+  assert.equal(ui.buttonsByLabel("Copy").length, 1)
+  assert.ok(ui.container.textContent?.includes("pool_join_standby"))
+  assert.equal(ui.buttonsByLabel("Review expansion").length, 0)
+
+  await ui.clickButton("Run Preflight Check")
+  assert.deepEqual(postPaths(ui), ["maintenance/enter", "config/check", "preflight"])
+  assert.deepEqual(ui.calls.find((c) => c.path.endsWith("/preflight"))?.body, target)
+  assert.ok(ui.container.textContent?.includes("Preflight check passed"))
+  await ui.clickButton("Review expansion")
+  await ui.clickButton("Apply expansion")
+  assert.deepEqual(postPaths(ui), ["maintenance/enter", "config/check", "preflight"])
+  await ui.confirmDialog()
+  assert.deepEqual(postPaths(ui), ["maintenance/enter", "config/check", "preflight", "maintenance/exit"])
+  assert.deepEqual(ui.calls.find((c) => c.path.endsWith("/maintenance/exit"))?.body, { ...target, apply: true })
+  assert.ok(ui.container.textContent?.includes("Expansion complete"))
+  assert.ok(ui.container.textContent?.includes("Maintenance mode ended automatically."))
+  assert.equal(ui.buttonsByLabel("Abort Maintenance Mode").length, 0)
+})
+
+test("adding a pool on existing hosts does not ask the operator to start standby nodes", async (t) => {
+  const ui = await mountTest(t, {
+    statusResponse: locked,
+    checkResponse: readyPreflight({}, existingHostPool).configCheck,
+  })
+  await ui.changeTextarea(existingHostPool.cmdLine)
+  await ui.clickButton("Check Configuration")
+  assert.equal(ui.isButtonDisabled("Run Preflight Check"), false)
+  assert.equal(ui.container.textContent?.includes("pool_join_standby"), false)
+})
+
+test("failed maintenance entry leaves configuration and preflight unavailable", async (t) => {
+  const ui = await mountTest(t, {
+    enterCode: 409,
+    enterResponse: { Code: "Conflict", Message: "rebalance is still running" },
+  })
+  await enterMaintenance(ui)
+  assert.deepEqual(postPaths(ui), ["maintenance/enter"])
+  assert.ok(ui.container.textContent?.includes("rebalance is still running"))
+  assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), false)
+  assert.equal(ui.container.querySelectorAll("textarea").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+})
+
+test("read-only viewers cannot enter, edit, validate or apply", async (t) => {
   const ui = await mountTest(t, { deniedActions: ["admin:Decommission"] })
   assert.ok(ui.container.textContent?.includes("Read-Only View"))
+  assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), true)
+  ui.setStatusResponse(locked)
+  await ui.clickButton("Refresh")
   assert.ok(ui.isButtonDisabled("Check Configuration"))
   assert.ok(ui.container.querySelector("textarea")?.disabled)
   assert.equal(ui.isButtonDisabled("Refresh"), false)
-  assert.equal(ui.buttonsByLabel("Enter maintenance and preflight").length, 0)
+  assert.equal(ui.buttonsByLabel("Enter Maintenance Mode").length, 0)
   assert.equal(ui.buttonsByLabel("Apply expansion").length, 0)
   assert.equal(
     ui.calls.some((c) => c.method === "POST"),
@@ -701,6 +758,7 @@ test("read-only viewers cannot edit, validate or apply", async (t) => {
 
 test("POST 403 responses pass suppress403Redirect and show inline error toast without /403/ redirect", async (t) => {
   const ui = await mountTest(t, {
+    statusResponse: locked,
     checkCode: 403,
   })
 
@@ -716,6 +774,8 @@ test("offline planning exposes only a checked configuration and never starts mai
   const ui = await mountTest(t)
   await ui.clickButton("Offline expansion guide")
   assert.ok(ui.container.textContent?.includes("The built-in Console stops with RustFS."))
+  await ui.clickButton("Plan offline expansion")
+  assert.equal(ui.container.querySelectorAll('[role="dialog"]').length, 0)
   assert.equal(ui.buttonsByLabel("Download").length, 0)
   await checkNewPool(ui)
   assert.ok(
@@ -723,10 +783,42 @@ test("offline planning exposes only a checked configuration and never starts mai
   )
   assert.equal(ui.buttonsByLabel("Download").length, 1)
   assert.equal(ui.buttonsByLabel("Copy").length, 1)
+  assert.equal(ui.buttonsByLabel("Enter Maintenance Mode").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  assert.equal(ui.container.textContent?.includes("pool_join_standby"), false)
   await ui.changeTextarea("https://node{9...12}:9000/data{1...4}")
   assert.equal(ui.buttonsByLabel("Download").length, 0)
   assert.equal(ui.buttonsByLabel("Copy").length, 0)
-  assert.ok(!ui.calls.some((c) => c.path.endsWith("/enter")))
+  assert.deepEqual(postPaths(ui), ["config/check"])
+})
+
+test("an offline check cannot authorize preflight after entering online maintenance", async (t) => {
+  const ui = await mountTest(t)
+  await ui.clickButton("Offline expansion guide")
+  await ui.clickButton("Plan offline expansion")
+  await checkNewPool(ui)
+  await ui.clickButton("Back")
+  await enterMaintenance(ui)
+  assert.deepEqual(postPaths(ui), ["config/check", "maintenance/enter"])
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+})
+
+test("a refresh after another expansion discards the draft and its checked target", async (t) => {
+  const ui = await mountTest(t, { statusResponse: locked })
+  await checkNewPool(ui)
+  const target = readyPreflight().configCheck
+  ui.setStatusResponse({
+    ...locked,
+    topologyGeneration: 2,
+    activePoolCount: 2,
+    activeVolumes: target.candidateVolumes,
+    activePools: target.diff.targetPools,
+  })
+  await ui.clickButton("Refresh")
+  assert.equal(ui.container.querySelector("textarea")?.value, "")
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
 })
 
 test("editing or refreshing a checked draft invalidates readiness without losing user input", async (t) => {
@@ -753,7 +845,7 @@ test("decommission maintenance is not an expansion draft and cannot be aborted f
 
 test("a rejected permission recheck blocks the first POST even after rendering enabled controls", async (t) => {
   const ui = await mountTest(t, { freshDeniedActions: ["admin:Decommission"] })
-  await checkNewPool(ui)
+  await enterMaintenance(ui)
   assert.equal(
     ui.calls.some((c) => c.method === "POST"),
     false,
@@ -791,7 +883,7 @@ test("an abort confirmation cannot resume a pending peer commit", async (t) => {
   assert.equal(ui.buttonsByLabel("Abort Maintenance Mode").length, 0)
 })
 
-test("a lost maintenance session during preflight returns to configuration with the draft intact", async (t) => {
+test("a lost maintenance session requires re-entry before rechecking the same draft", async (t) => {
   const ui = await mountTest(t, {
     statusResponse: locked,
     preflightResponse: readyPreflight({
@@ -804,9 +896,70 @@ test("a lost maintenance session during preflight returns to configuration with 
   await checkNewPool(ui)
   ui.setStatusResponse(baseStatus())
   await ui.clickButton("Run Preflight Check")
-  assert.equal(ui.container.querySelector("textarea")?.value, newPool)
   assert.ok(ui.container.textContent?.includes("maintenance ended"))
   assert.equal(ui.buttonsByLabel("Abort Maintenance Mode").length, 0)
+  assert.equal(ui.container.querySelectorAll("textarea").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  await enterMaintenance(ui)
+  assert.equal(ui.container.querySelector("textarea")?.value, newPool)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  assert.deepEqual(postPaths(ui), ["config/check", "preflight", "maintenance/enter"])
+})
+
+test("a network error allows retrying preflight with the same checked target and no second config check", async (t) => {
+  const ui = await mountTest(t, { statusResponse: locked, preflightResponse: new TypeError("network disconnected") })
+  await checkNewPool(ui)
+  await ui.clickButton("Run Preflight Check")
+  assert.ok(ui.container.textContent?.includes("network disconnected"))
+  assert.equal(ui.buttonsByLabel("Review expansion").length, 0)
+  assert.equal(ui.buttonsByLabel("Apply expansion").length, 0)
+  ui.setPreflightResponse(readyPreflight())
+  await ui.clickButton("Run Preflight Check")
+  assert.deepEqual(postPaths(ui), ["config/check", "preflight", "preflight"])
+  const target = { mode: "expand", volumes: [...baseStatus().activeVolumes, newPool] }
+  assert.deepEqual(
+    ui.calls.filter((c) => c.path.endsWith("/preflight")).map((c) => c.body),
+    [target, target],
+  )
+  assert.equal(ui.isButtonDisabled("Review expansion"), false)
+})
+
+test("a file target changed after the config check must be checked again even when preflight passes", async (t) => {
+  const changed = readyPreflight({}, existingHostPool)
+  const ui = await mountTest(t, { statusResponse: locked, preflightResponse: changed })
+  await ui.clickButton("Read config file")
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.ok(ui.container.textContent?.includes("Cluster state changed"))
+  assert.equal(ui.buttonsByLabel("Review expansion").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
+  ui.setCheckResponse(changed.configCheck)
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.equal(ui.isButtonDisabled("Review expansion"), false)
+  assert.deepEqual(postPaths(ui), ["config/check", "preflight", "config/check", "preflight"])
+})
+
+test("a failed preflight cannot replace the checked file target on retry", async (t) => {
+  const changed = readyPreflight({}, existingHostPool)
+  const ui = await mountTest(t, {
+    statusResponse: locked,
+    preflightResponse: {
+      ...changed,
+      ready: false,
+      readyForHotReload: false,
+      configCheck: { ...changed.configCheck, valid: false, errors: ["invalid file"] },
+    },
+  })
+  await ui.clickButton("Read config file")
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.ok(ui.container.textContent?.includes("invalid file"))
+  ui.setPreflightResponse(changed)
+  await ui.clickButton("Run Preflight Check")
+  assert.ok(ui.container.textContent?.includes("Cluster state changed"))
+  assert.equal(ui.buttonsByLabel("Review expansion").length, 0)
 })
 
 test("file mode never sends inline overrides and a different parsed target blocks apply", async (t) => {
@@ -843,11 +996,15 @@ test("successful preflight after repairing a node file allows only the checked i
   assert.ok(ui.container.textContent?.includes("Expansion complete"))
 })
 
-test("an unchanged candidate cannot start an expansion", async (t) => {
-  const ui = await mountTest(t, { checkResponse: { ...readyPreflight().configCheck, transitionKind: "noop" } })
+test("an unchanged candidate cannot proceed to preflight", async (t) => {
+  const ui = await mountTest(t, {
+    statusResponse: locked,
+    checkResponse: { ...readyPreflight().configCheck, transitionKind: "noop" },
+  })
   await checkNewPool(ui)
   assert.ok(ui.container.textContent?.includes("No Topology Change"))
-  assert.equal(ui.buttonsByLabel("Enter maintenance and preflight").length, 0)
+  assert.equal(ui.buttonsByLabel("Run Preflight Check").length, 0)
+  assert.equal(ui.buttonsByLabel("Download").length, 0)
 })
 
 test("an explicit persistence verification failure never reports a successful expansion", async (t) => {
@@ -917,6 +1074,7 @@ test("partial peer failure renders destructive convergence alert + Retry Unackno
   assert.equal(ui.toasts.success.length, 0)
   assert.equal(ui.toasts.warning.length, 1)
   assert.equal(ui.container.textContent?.includes("Expansion complete"), false)
+  assert.equal(ui.container.textContent?.includes("Maintenance mode ended automatically."), false)
   assert.equal(ui.container.textContent?.includes("Pending Topology Commit Requires Peer Convergence"), true)
   assert.equal(ui.container.textContent?.includes("peer commit timed out"), true)
   assert.equal(ui.container.textContent?.includes("Preflight check passed"), false)
@@ -946,6 +1104,7 @@ test("partial peer failure renders destructive convergence alert + Retry Unackno
   assert.deepEqual(ui.calls.filter((c) => c.path.endsWith("/maintenance/exit")).at(-1)?.body, { apply: true })
   assert.equal(ui.toasts.success.includes("All peers converged on generation 2"), true)
   assert.equal(ui.container.textContent?.includes("Expansion complete"), true)
+  assert.equal(ui.container.textContent?.includes("Maintenance mode ended automatically."), true)
 })
 
 test("noop exit renders neutral Maintenance Mode Exited (No Topology Changes) instead of hot-reload success", async (t) => {
@@ -987,8 +1146,10 @@ test("PoolExpandPage supports checking single-pool expansion, renders actual era
     allowedPaths: ["/pool-expand"],
   })
 
+  assert.equal(ui.container.querySelector('a[href="/rebalance"]'), null)
+  await enterMaintenance(ui)
   await checkNewPool(ui)
-  assert.equal(ui.isButtonDisabled("Enter maintenance and preflight"), false)
+  assert.equal(ui.isButtonDisabled("Run Preflight Check"), false)
   assert.equal(ui.container.textContent?.includes("Unsupported"), false)
   assert.equal(ui.container.textContent?.includes("Erasure Stripe Geometry"), true)
   assert.equal(ui.container.textContent?.includes("1 x 16 (EC:12+4)"), true)
@@ -1043,12 +1204,14 @@ test("PoolExpandPage hides zero-state overview on load error and renders /rebala
 test("unknown maintenance state blocks all writes and recovers on refresh", async (t) => {
   const ui = await mountTest(t, { statusCode: 500 })
   assert.ok(ui.container.textContent?.includes("Maintenance Status Unavailable"))
+  assert.equal(ui.buttonsByLabel("Enter Maintenance Mode").length, 0)
   assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
   assert.equal(ui.isButtonDisabled("Refresh"), false)
   ui.setStatusResponse(baseStatus())
   await ui.clickButton("Refresh")
+  await enterMaintenance(ui)
   await checkNewPool(ui)
-  assert.equal(ui.isButtonDisabled("Enter maintenance and preflight"), false)
+  assert.equal(ui.isButtonDisabled("Run Preflight Check"), false)
 })
 
 test("durable pendingCommit only offers synchronization, never checks or abort", async (t) => {

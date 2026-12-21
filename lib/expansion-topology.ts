@@ -39,6 +39,16 @@ export function isFailedDiskProbe(disk: CandidateDiskProbe): boolean {
   return !disk.reachable || Boolean(disk.error) || !["matching_cluster", "unformatted"].includes(disk.formatState)
 }
 
+export function hasJoiningNodes(report: PoolConfigCheckReport, status: PoolMaintenanceStatus) {
+  const diff = report.diff
+  if (!diff) return false
+  const current = diff.currentPools.length ? diff.currentPools : status.activePools
+  // A retained local pool can acquire a host address when it switches to URL notation.
+  const hosts = new Set([...current, ...diff.retainedPools].flatMap((pool) => pool.hosts.map(address)))
+  const target = diff.targetPools.length ? diff.targetPools : diff.addedPools
+  return target.some((pool) => pool.hosts.map(address).some((host) => host && !hosts.has(host)))
+}
+
 function nodeIssues({ status, outcome, preflight }: ExpansionTopologyProps) {
   const issues = new Map<string, NodeIssue>()
   if (status?.pendingCommit || outcome) {

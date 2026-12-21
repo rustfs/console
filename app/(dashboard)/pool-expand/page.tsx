@@ -217,7 +217,9 @@ export default function PoolExpandPage() {
       <PageHeader
         actions={
           <>
-            {!status?.active && !pending && !wizard.outcome && <OfflineGuide />}
+            {!status?.active && !pending && !wizard.outcome && (
+              <OfflineGuide onPlan={wizard.allowed.enter ? wizard.planOffline : undefined} />
+            )}
             {canRebalance && !status?.active && !pending && !wizard.outcome && (
               <Link href="/rebalance" className={buttonVariants({ variant: "outline" })}>
                 {t("Rebalance")}
@@ -231,7 +233,9 @@ export default function PoolExpandPage() {
           </>
         }
       >
-        <h1 className="text-2xl font-bold">{t("Online expansion")}</h1>
+        <h1 className="text-2xl font-bold">
+          {wizard.step === "offline" ? t("Offline expansion") : t("Online expansion")}
+        </h1>
         <Badge variant="outline">{t("Beta")}</Badge>
         {!loading && (
           <span

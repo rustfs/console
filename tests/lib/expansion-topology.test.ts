@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { buildExpansionTopology, type ExpansionTopologyProps } from "../../lib/expansion-topology"
+import { buildExpansionTopology, hasJoiningNodes, type ExpansionTopologyProps } from "../../lib/expansion-topology"
 import {
   normalizePoolConfigCheckReport,
   normalizePoolHotReloadOutcome,
@@ -60,6 +60,21 @@ test("uses authoritative change groups for local-to-distributed promotion and su
     ["retained", "added", "removed"],
   )
   assert.equal(result.after.pools, 2)
+})
+
+test("standby guidance uses the promoted pool address and only appears for a new host or port", () => {
+  const local = pool(0, [])
+  const retained = pool(0, ["NODE1:9000"])
+  function joining(hosts: string[]) {
+    const added = pool(1, hosts)
+    const checked = normalizePoolConfigCheckReport({
+      diff: { currentPools: [local], targetPools: [retained, added], retainedPools: [retained], addedPools: [added] },
+    })
+    return hasJoiningNodes(checked, normalizePoolMaintenanceStatus({ activePools: [local] }))
+  }
+  assert.equal(joining(["node1:9000"]), false)
+  assert.equal(joining(["node1:9000", "node1:9001"]), true)
+  assert.equal(joining(["node2:9000"]), true)
 })
 
 test("large previews prioritize affected nodes and the added pool while details retain every address", () => {

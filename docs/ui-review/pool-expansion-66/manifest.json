@@ -1,0 +1,53 @@
+{
+  "evidence_key": "pool-expansion-66",
+  "route": "/pool-expand/",
+  "locale": "en-US",
+  "theme": "light",
+  "evidence": "Chromium rendered the Console with controlled Admin API responses. Both views show a successful configuration check for the same two-pool target. The baseline reuses the checked views from pool-expansion-60. The new flow has already entered maintenance and is waiting for the operator to start the new nodes and run preflight.",
+  "captures": [
+    {
+      "file": "../pool-expansion/after-checked-desktop-en.png",
+      "version": "before",
+      "state": "checked",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": true,
+      "sha256": "e2f5395f60d87ad8d83c78b2fea7911483ce82536ff3f6dd9555fa33c7c9630e"
+    },
+    {
+      "file": "after-checked-desktop-en.png",
+      "version": "after",
+      "state": "checked",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "fullPage": true,
+      "sha256": "4bbf94002b71da1c8838ea6cb86ae599326a54eefb5900f8c528767e531c3b79"
+    },
+    {
+      "file": "../pool-expansion/after-checked-mobile-en.png",
+      "version": "before",
+      "state": "checked",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "sha256": "46b6e174c8ffd47d48b973a083503f560005c33dec6cf0e45173229052e00623"
+    },
+    {
+      "file": "after-checked-mobile-en.png",
+      "version": "after",
+      "state": "checked",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "sha256": "85555902069161cc9bfb2de23e5b5b88e7432713d4fd7f68220b1927fbfa3390"
+    }
+  ]
+}

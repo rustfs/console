@@ -24,8 +24,8 @@ import type {
 } from "@/lib/pool-operations"
 
 type Phase =
-  | { step: "configure"; report?: PoolConfigCheckReport }
-  | { step: "preflight" | "confirm"; preflight: PoolPreflightReport }
+  | { step: "configure" | "offline"; report?: PoolConfigCheckReport }
+  | { step: "preflight" | "confirm"; report: PoolConfigCheckReport; preflight: PoolPreflightReport }
   | { step: "result"; outcome: PoolHotReloadOutcome }
 type Action = "check" | "enter" | "preflight" | "apply" | "abort" | "retry"
 
@@ -54,7 +54,7 @@ export function usePoolExpansion() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [busy, setBusy] = useState<Action | "refresh" | null>("refresh")
   const [phase, setPhase] = useState<Phase>({ step: "configure" })
-  const [draft, setDraft] = useState<ExpansionDraft | null>(null)
+  const [edited, setEdited] = useState<{ base: PoolMaintenanceStatus; draft: ExpansionDraft } | null>(null)
   const revision = useRef(0)
   const running = useRef(false)
 
@@ -65,7 +65,6 @@ export function usePoolExpansion() {
       if (state.status === "fulfilled") {
         setStatus(state.value)
         setStatusError(null)
-        setDraft((current) => current ?? createExpansionDraft(state.value.activeVolumes))
       } else {
         setStatusError(errorText(state.reason))
       }
@@ -86,9 +85,10 @@ export function usePoolExpansion() {
     setBusy("refresh")
     setActionError(null)
     // Inline preflights belong to a specific draft and are not stored in the server status.
-    setPhase({ step: "configure" })
-    await load(request)
-    if (request === revision.current) setBusy(null)
+    const fresh = await load(request)
+    if (request !== revision.current) return
+    setPhase((current) => ({ step: current.step === "offline" && !fresh?.active ? "offline" : "configure" }))
+    setBusy(null)
   }, [load])
 
   const invalidate = useCallback(() => {
@@ -102,28 +102,28 @@ export function usePoolExpansion() {
 
   const outcome = phase.step === "result" ? phase.outcome : null
   const preflight = "preflight" in phase ? phase.preflight : null
-  const report = phase.step === "configure" ? (phase.report ?? null) : (preflight?.configCheck ?? null)
+  // Failed preflights may describe a different on-disk target. Keep the operator's checked target for retries.
+  const checked = phase.step === "result" ? null : (phase.report ?? null)
+  const report = preflight?.configCheck ?? checked
   const pending = !!status?.pendingCommit || (!!outcome && expansionResult(outcome) === "pending")
+  const step = pending ? "pending" : phase.step === "configure" && !status?.active ? "enter" : phase.step
   const conflicting =
     !!status &&
     ((status.active && status.mode !== "expand") ||
       (!!status.pendingCommit?.mode && status.pendingCommit.mode !== "expand"))
   const disabled = !!busy || !status || !!statusError || !canManage || conflicting
+  const draft =
+    status && (edited && sameTopology(edited.base, status) ? edited.draft : createExpansionDraft(status.activeVolumes))
   const payload = draft && status ? expansionPayload(draft, status.activeVolumes) : null
-  const editable = !pending && !outcome && !disabled
-  const canCheck = editable && !!payload && phase.step === "configure"
-  const canPreflight = editable && !!payload && (phase.step === "preflight" || (canCheck && isExpansion(report)))
-  const canApply =
-    editable && !!payload && !!status?.active && phase.step === "confirm" && readyToApply(phase.preflight)
-  const canAbort = editable && !!status?.active
-  const canRetry = !disabled && !!status?.active && pending
+  const configuring = step === "configure" || step === "offline"
+  const active = !disabled && !pending && !outcome && !!status?.active
   const allowed = {
-    check: canCheck,
-    enter: canPreflight && !status?.active,
-    preflight: canPreflight && !!status?.active,
-    apply: canApply,
-    abort: canAbort,
-    retry: canRetry,
+    enter: !disabled && step === "enter",
+    check: !disabled && configuring && !!payload,
+    preflight: active && !!payload && (step === "preflight" || (step === "configure" && isExpansion(report))),
+    apply: active && !!payload && phase.step === "confirm" && readyToApply(phase.preflight),
+    abort: active,
+    retry: !disabled && !!status?.active && pending,
   }
 
   function confirmed(action: "apply" | "abort") {
@@ -134,39 +134,40 @@ export function usePoolExpansion() {
   }
 
   function edit(next: ExpansionDraft) {
-    if (!editable) return
+    if (!status || disabled || (!configuring && step !== "preflight")) return
     invalidate()
-    setDraft(next)
-    setPhase({ step: "configure" })
+    setEdited({ base: status, draft: next })
+    setPhase({ step: step === "offline" ? "offline" : "configure" })
     setActionError(null)
   }
 
   async function run(action: Action, reason?: string) {
-    if (!allowed[action] || running.current || !status || !draft) return
+    if (!allowed[action] || running.current || !status) return
     const request = ++revision.current
     running.current = true
     setBusy(action)
     setActionError(null)
-    let mutation = false
     try {
       if (!(await checkAction("admin:Decommission"))) throw new Error(t("Access Denied"))
       if (revision.current !== request) return
-      if (action === "check" && payload) {
-        setPhase({ step: "configure" })
-        const checked = await checkPoolConfig(payload)
-        if (request === revision.current) setPhase({ step: "configure", report: checked })
+      if (action === "enter") {
+        const locked = await enterMaintenanceMode({ mode: "expand", reason: reason?.trim() || undefined })
+        if (revision.current !== request) return
+        setStatus(locked)
+        if (!locked.active || locked.mode !== "expand" || locked.pendingCommit || !sameTopology(status, locked)) {
+          throw new Error(t("Cluster state changed. Review the configuration again."))
+        }
         return
       }
-      if ((action === "enter" || action === "preflight") && payload) {
-        if (action === "enter") {
-          mutation = true
-          const locked = await enterMaintenanceMode({ mode: "expand", reason: reason?.trim() || undefined })
-          if (revision.current !== request) return
-          setStatus(locked)
-          if (!locked.active || locked.mode !== "expand" || locked.pendingCommit || !sameTopology(status, locked)) {
-            throw new Error(t("Cluster state changed. Review the configuration again."))
-          }
-        }
+      if (action === "check") {
+        if (!payload || !configuring) return
+        setPhase({ step })
+        const result = await checkPoolConfig(payload)
+        if (request === revision.current) setPhase({ step, report: result })
+        return
+      }
+      if (action === "preflight") {
+        if (!payload || !checked) return
         const result = await preflightPoolReload(payload)
         if (request !== revision.current) return
         if (!result.maintenanceActive) {
@@ -175,7 +176,15 @@ export function usePoolExpansion() {
           await load(request)
           return
         }
-        setPhase({ step: "preflight", preflight: result })
+        if (
+          draft?.mode === "file" &&
+          result.configCheck.valid &&
+          !sameVolumes(result.configCheck.candidateVolumes, checked.candidateVolumes)
+        ) {
+          setPhase({ step: "configure" })
+          throw new Error(t("Cluster state changed. Review the configuration again."))
+        }
+        setPhase({ step: "preflight", report: checked, preflight: result })
         return
       }
 
@@ -189,24 +198,23 @@ export function usePoolExpansion() {
       }
       // File mode has no inline target. Compare parsed volumes, since node-local
       // startup files can legitimately differ in other settings.
-      if (action === "apply" && draft.mode === "file") {
+      if (action === "apply" && draft?.mode === "file") {
         const candidate = await checkPoolConfig({ mode: "expand" })
         if (request !== revision.current) return
         if (
           !isExpansion(candidate) ||
           !candidate.candidateVolumes.length ||
-          !sameVolumes(candidate.candidateVolumes, report?.candidateVolumes ?? [])
+          !sameVolumes(candidate.candidateVolumes, checked?.candidateVolumes ?? [])
         ) {
           throw new Error(t("Cluster state changed. Review the configuration again."))
         }
       }
-      mutation = true
       const result = await exitMaintenanceMode(
         action === "retry" ? { apply: true } : action === "abort" ? { apply: false } : { ...payload, apply: true },
       )
       if (request !== revision.current) return
       setPhase({ step: "result", outcome: result })
-      setDraft(createExpansionDraft(result.activeVolumes))
+      setEdited(null)
       const fresh = await load(request)
       if (request !== revision.current) return
       const kind = expansionResult(result)
@@ -222,8 +230,10 @@ export function usePoolExpansion() {
       const detail = errorText(error)
       setActionError(detail)
       message.error(detail)
-      setPhase({ step: "configure" })
-      if (mutation || ["apply", "retry", "abort"].includes(action)) await load(request)
+      if (action !== "check" && action !== "preflight") {
+        setPhase({ step: "configure" })
+        await load(request)
+      }
     } finally {
       running.current = false
       if (revision.current === request) setBusy(null)
@@ -237,7 +247,7 @@ export function usePoolExpansion() {
     statusError,
     actionError,
     busy,
-    phase,
+    step,
     draft,
     payload,
     outcome,
@@ -248,17 +258,25 @@ export function usePoolExpansion() {
     disabled,
     canManage,
     allowed,
-    exportConfig: allowed.enter && status ? expansionConfig(report, status.activeVolumes) : null,
+    exportConfig: configuring && status && !statusError ? expansionConfig(report, status.activeVolumes) : null,
     refresh,
     edit,
     run,
     confirmed,
+    planOffline: () => {
+      if (!allowed.enter) return
+      setActionError(null)
+      setPhase({ step: "offline" })
+    },
     review: () => {
-      if (phase.step === "preflight" && editable && readyToApply(phase.preflight))
-        setPhase({ ...phase, step: "confirm" })
+      if (phase.step === "preflight" && active && readyToApply(phase.preflight)) setPhase({ ...phase, step: "confirm" })
     },
     back: () => {
-      if (phase.step === "confirm" && editable) setPhase({ ...phase, step: "preflight" })
+      if (phase.step === "confirm" && active) setPhase({ ...phase, step: "preflight" })
+      if (step === "offline" && !busy) {
+        setPhase({ step: "configure" })
+        setActionError(null)
+      }
     },
   }
 }

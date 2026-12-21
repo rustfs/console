@@ -622,6 +622,9 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
 
   // Verify RTL-safe bdi direction isolation in key Express UI surfaces
   for (const file of [
+    "app/(dashboard)/s3-express/page.tsx",
+    "components/s3-express/zonal-objects-panel.tsx",
+    "components/s3-express/bucket-settings-panels.tsx",
     "components/buckets/name-cell.tsx",
     "components/buckets/new-form.tsx",
     "components/buckets/access-points-tab.tsx",
@@ -630,4 +633,39 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
     const src = fs.readFileSync(file, "utf8")
     assert.match(src, /<bdi dir="ltr">/, `${file} should isolate technical LTR identifiers for RTL locales`)
   }
+})
+
+test("normalizeS3ExpressCapabilities parses additive account_id and AWS-separated useBucket avoids ListDirectoryBuckets", () => {
+  const caps = normalizeS3ExpressCapabilities({
+    s3_express: {
+      contract_version: 1,
+      account_id: "987654321098",
+      status: "supported",
+      directory_read_v1: true,
+      directory_write_v1: true,
+      available_zones: ["use1-az1"],
+      zones: [{ zone_id: "use1-az1", pool_indices: [0] }],
+    },
+  })
+  assert.equal(caps.accountId, "987654321098")
+  assert.equal(caps.supported, true)
+  assert.equal(caps.canCreateDirectoryBuckets, true)
+
+  const legacyCaps = normalizeS3ExpressCapabilities({
+    s3_express: {
+      contract_version: 1,
+      status: "supported",
+      directory_read_v1: true,
+      directory_write_v1: true,
+      available_zones: ["use1-az1"],
+    },
+  })
+  assert.equal(legacyCaps.accountId, undefined)
+
+  const useBucketSrc = fs.readFileSync("hooks/use-bucket.ts", "utf8")
+  assert.doesNotMatch(
+    useBucketSrc,
+    /listAllDirectoryBuckets/,
+    "General-purpose useBucket().listBuckets must stay strictly separated from ListDirectoryBuckets",
+  )
 })

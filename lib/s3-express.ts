@@ -143,6 +143,7 @@ export interface S3ExpressZonePool {
 }
 
 export interface S3ExpressCapabilities {
+  accountId?: string
   readEnabled: boolean
   writeEnabled: boolean
   readState: S3ExpressCapabilityState
@@ -785,6 +786,7 @@ export function normalizeS3ExpressCapabilities(
   const writeEnabled = writeState === "supported"
   const hasExpressBlock = Object.keys(expressBlock).length > 0 || capList.length > 0 || Object.keys(capMap).length > 0
 
+  const rawAccountId = asString(expressBlock.account_id ?? expressBlock.accountId ?? root.account_id ?? root.accountId)
   const statusRecord = asRecord(expressBlock.status)
   const explicitReason = asString(expressBlock.reason ?? statusRecord.reason)
   const reason =
@@ -796,6 +798,7 @@ export function normalizeS3ExpressCapabilities(
         : undefined)
 
   return {
+    ...(rawAccountId ? { accountId: rawAccountId } : {}),
     readEnabled,
     writeEnabled,
     readState,

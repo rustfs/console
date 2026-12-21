@@ -43,9 +43,7 @@ import { getBucketNameError } from "@/lib/bucket-name"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 import {
   createDirectoryBucket as createExpressDirectoryBucket,
-  isDirectoryBucketListUnsupportedError,
-  listAllDirectoryBuckets,
-  mergeGeneralAndDirectoryBuckets,
+  parseDirectoryBucketName,
   type MergedBucketRecord,
 } from "@/lib/s3-express"
 import { clearBucketKindCache, primeBucketKindCache } from "@/hooks/use-s3-express"
@@ -97,60 +95,33 @@ export function useBucket() {
       }
 
       const request: Promise<ListMergedBucketsOutput> = (async () => {
-        const [generalResult, directoryResult] = await Promise.allSettled([
-          listAllBuckets((command) => client.send(command)),
-          listAllDirectoryBuckets((command) => client.send(command)),
-        ])
-
-        const generalFailed = generalResult.status === "rejected"
-        const directoryFailed = directoryResult.status === "rejected"
-
-        // If ListDirectoryBuckets is unavailable (older backend or lacking s3express permissions),
-        // degrade cleanly to General Purpose buckets. Conversely, if a directory-only principal lacks
-        // s3:ListAllMyBuckets (403) while ListDirectoryBuckets succeeds, still surface directory buckets.
-        if (generalFailed && directoryFailed) {
-          throw generalResult.reason
-        }
-        if (generalFailed) {
-          const genErr = generalResult.reason as {
-            $metadata?: { httpStatusCode?: number }
-            Code?: string
-            name?: string
-          }
-          const genStatus = genErr?.$metadata?.httpStatusCode
-          const genCode = `${genErr?.Code ?? genErr?.name ?? ""}`.toLowerCase()
-          const isPermissionBoundary = genStatus === 403 || genCode === "accessdenied" || genCode === "forbidden"
-          if (!isPermissionBoundary) {
-            throw generalResult.reason
-          }
-        }
-        if (directoryFailed && !isDirectoryBucketListUnsupportedError(directoryResult.reason)) {
-          const dirErr = directoryResult.reason as {
-            $metadata?: { httpStatusCode?: number }
-            Code?: string
-            name?: string
-          }
-          const dirStatus = dirErr?.$metadata?.httpStatusCode
-          const dirCode = `${dirErr?.Code ?? dirErr?.name ?? ""}`.toLowerCase()
-          const isDirectoryPermissionBoundary =
-            dirStatus === 403 || dirCode === "accessdenied" || dirCode === "forbidden"
-          if (!isDirectoryPermissionBoundary && generalFailed) {
-            throw directoryResult.reason
-          }
-        }
-
-        const generalPage = generalResult.status === "fulfilled" ? generalResult.value : undefined
-        const directoryPage = directoryResult.status === "fulfilled" ? directoryResult.value : undefined
-        const merged = mergeGeneralAndDirectoryBuckets(generalPage?.Buckets ?? [], directoryPage?.Buckets ?? [])
-        primeBucketKindCache(merged)
+        // AWS S3 Console separation: General Purpose Buckets only calls ListBuckets
+        // (never mixing Directory Buckets, which live under dedicated /s3-express).
+        const generalPage = await listAllBuckets((command) => client.send(command))
+        const generalBuckets: MergedBucketRecord[] = (generalPage.Buckets ?? [])
+          .map((bucket): MergedBucketRecord | null => {
+            const name = bucket.Name?.trim()
+            if (!name) return null
+            const parsedLegacy = parseDirectoryBucketName(name)
+            return {
+              Name: name,
+              CreationDate: bucket.CreationDate,
+              BucketRegion: bucket.BucketRegion,
+              bucketKind: "general",
+              ...(parsedLegacy ? { legacyExpressSuffix: true } : {}),
+            }
+          })
+          .filter((item): item is MergedBucketRecord => item !== null)
+          .sort((a, b) => a.Name.localeCompare(b.Name))
+        primeBucketKindCache(generalBuckets)
 
         return {
-          $metadata: generalPage?.$metadata ?? directoryPage?.$metadata ?? {},
-          Owner: generalPage?.Owner,
-          Prefix: generalPage?.Prefix,
+          $metadata: generalPage.$metadata ?? {},
+          Owner: generalPage.Owner,
+          Prefix: generalPage.Prefix,
           ContinuationToken: undefined,
-          Buckets: merged,
-          directoryBucketsLoaded: directoryResult.status === "fulfilled",
+          Buckets: generalBuckets,
+          directoryBucketsLoaded: false,
         }
       })()
       listBucketsPromise = request

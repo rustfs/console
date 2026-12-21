@@ -28,6 +28,7 @@ import {
   DIRECTORY_SESSION_TTL_SECONDS,
   appendDirectoryObject,
   getCachedBucketKind,
+  isValidAccessPointAlias,
   isValidDirectoryBucketName,
   renameDirectoryObject,
 } from "@/lib/s3-express"
@@ -58,7 +59,9 @@ export function useObject(bucket: string) {
   const getSignedUrlFn = useCallback(
     async (key: string, expiresIn = 3600, responseContentDisposition?: string, versionId?: string) => {
       const cachedKind = getCachedBucketKind(bucket)
-      const isDirectory = cachedKind ? cachedKind.bucketKind === "directory" : isValidDirectoryBucketName(bucket)
+      const isDirectory = cachedKind
+        ? cachedKind.bucketKind === "directory"
+        : isValidDirectoryBucketName(bucket) || isValidAccessPointAlias(bucket)
       const effectiveExpiresIn = isDirectory ? Math.min(expiresIn, DIRECTORY_SESSION_TTL_SECONDS) : expiresIn
       const command = new GetObjectCommand({
         Bucket: bucket,

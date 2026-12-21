@@ -46,7 +46,9 @@ export function BucketScopedHeader({
           title
         )
       }
-      href={isDirectoryBucket && canAccessPath("/s3-express") ? "/s3-express" : (getBucketEntryRoute(canAccessPath) ?? href)}
+      href={
+        isDirectoryBucket && canAccessPath("/s3-express") ? "/s3-express" : (getBucketEntryRoute(canAccessPath) ?? href)
+      }
       backLabel={isDirectoryBucket ? t("S3 Express") : t("Buckets")}
       actions={actions}
     >

@@ -193,3 +193,69 @@ test("CORS action aliases match across AWS uppercase and RustFS mixed-case spell
     }
   }
 })
+
+test("S3 Express policies imply console:S3Express without granting general-purpose browser access, and match inventory/metrics aliases", () => {
+  const expressScopedPolicy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3express:CreateSession", "s3express:GetInventoryConfiguration", "s3express:PutMetricsConfiguration"],
+        Resource: ["arn:aws:s3express:us-east-1:123456789012:bucket/console-bucket--use1-az1--x-s3"],
+      },
+    ],
+  }
+
+  // Note: bucket name contains "console", proving isConsoleResource() excludes arn:aws:s3express:
+  assert.equal(hasConsolePermission(expressScopedPolicy, CONSOLE_SCOPES.VIEW_S3_EXPRESS), true)
+  assert.equal(hasConsolePermission(expressScopedPolicy, CONSOLE_SCOPES.VIEW_BROWSER), false)
+  assert.equal(
+    hasConsolePermission(
+      expressScopedPolicy,
+      "s3express:GetBucketInventoryConfiguration",
+      "arn:aws:s3express:us-east-1:123456789012:bucket/console-bucket--use1-az1--x-s3",
+    ),
+    true,
+  )
+  assert.equal(
+    hasConsolePermission(
+      expressScopedPolicy,
+      "s3express:GetInventoryConfiguration",
+      "arn:aws:s3express:us-east-1:123456789012:bucket/console-bucket--use1-az1--x-s3",
+    ),
+    true,
+  )
+  assert.equal(
+    hasConsolePermission(
+      expressScopedPolicy,
+      "s3express:PutBucketMetricsConfiguration",
+      "arn:aws:s3express:us-east-1:123456789012:bucket/console-bucket--use1-az1--x-s3",
+    ),
+    true,
+  )
+  assert.equal(
+    hasConsolePermission(
+      expressScopedPolicy,
+      "s3express:GetBucketInventoryConfiguration",
+      "arn:aws:s3express:us-east-1:123456789012:bucket/other--use1-az1--x-s3",
+    ),
+    false,
+  )
+
+  const deniedExpressPolicy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3express:*"],
+        Resource: ["*"],
+      },
+      {
+        Effect: "Deny",
+        Action: ["s3express:*"],
+        Resource: ["arn:aws:s3express:*"],
+      },
+    ],
+  }
+  assert.equal(hasConsolePermission(deniedExpressPolicy, CONSOLE_SCOPES.VIEW_S3_EXPRESS), false)
+})

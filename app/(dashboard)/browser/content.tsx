@@ -20,6 +20,7 @@ import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useBucketKind } from "@/hooks/use-s3-express"
+import { isValidAccessPointAlias } from "@/lib/s3-express"
 import { Badge } from "@/components/ui/badge"
 import { isMissingBucketError } from "@/lib/bucket-access"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
@@ -41,11 +42,23 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const { canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
   const { headBucket } = useBucket()
   const bucketKindInfo = useBucketKind(bucketName) as
-    | { isDirectoryBucket?: boolean; zoneId?: string }
+    | { isDirectoryBucket?: boolean; zoneId?: string; loading?: boolean }
     | null
     | undefined
   const isDirectoryBucket = Boolean(bucketKindInfo?.isDirectoryBucket)
+  const isAccessPointAlias = Boolean(bucketName && isValidAccessPointAlias(bucketName))
   const directoryZoneId = bucketKindInfo?.zoneId
+
+  React.useEffect(() => {
+    if (!bucketName) return
+    if (!isDirectoryBucket && !isAccessPointAlias) return
+    const nextParams = new URLSearchParams()
+    nextParams.set("bucket", bucketName)
+    if (keyPath) {
+      nextParams.set("prefix", keyPath.endsWith("/") ? keyPath : `${keyPath}/`)
+    }
+    router.replace(`/s3-express?${nextParams.toString()}`)
+  }, [bucketName, isDirectoryBucket, isAccessPointAlias, keyPath, router])
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
   const prefix = keyPath.endsWith("/") ? keyPath : keyPath ? `${keyPath}/` : ""

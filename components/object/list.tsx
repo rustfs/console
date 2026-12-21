@@ -146,6 +146,7 @@ function isAccessDeniedError(error: unknown): boolean {
 interface ObjectListProps {
   bucket: string
   isDirectoryBucket?: boolean
+  buildPath?: (path?: string | string[]) => string
   heading?: React.ReactNode
   navigation?: React.ReactNode
   path: string
@@ -160,6 +161,7 @@ interface ObjectListProps {
 export function ObjectList({
   bucket,
   isDirectoryBucket: isDirectoryBucketProp,
+  buildPath,
   heading,
   navigation,
   path,
@@ -287,7 +289,10 @@ export function ObjectList({
       : []),
   ])
 
-  const bucketPath = React.useCallback((p?: string | string[]) => buildBucketPath(bucket, p), [bucket])
+  const bucketPath = React.useCallback(
+    (p?: string | string[]) => (buildPath ? buildPath(p) : buildBucketPath(bucket, p)),
+    [bucket, buildPath],
+  )
   const requestIdRef = React.useRef(0)
   const activeScopeRef = React.useRef(listScope)
   const previousScopeRef = React.useRef(listScope)

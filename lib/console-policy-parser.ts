@@ -34,6 +34,10 @@ const ACTION_ALIASES: Record<string, string> = {
   "s3:DeleteBucketLifecycle": "s3:PutBucketLifecycle",
   "s3:DeleteBucketTagging": "s3:PutBucketTagging",
   "s3:DeleteBucketReplication": "s3:PutReplicationConfiguration",
+  "s3express:GetInventoryConfiguration": "s3express:GetBucketInventoryConfiguration",
+  "s3express:PutInventoryConfiguration": "s3express:PutBucketInventoryConfiguration",
+  "s3express:GetMetricsConfiguration": "s3express:GetBucketMetricsConfiguration",
+  "s3express:PutMetricsConfiguration": "s3express:PutBucketMetricsConfiguration",
 }
 
 function normalizeAction(action: string): string {
@@ -94,6 +98,37 @@ const IMPLIED_SCOPES: Record<string, string[]> = {
     "s3:PutBucketPolicy",
     "s3:DeleteBucketPolicy",
     "s3:*",
+  ],
+  [CONSOLE_SCOPES.VIEW_S3_EXPRESS]: [
+    "s3express:ListAllMyDirectoryBuckets",
+    "s3express:CreateBucket",
+    "s3express:DeleteBucket",
+    "s3express:CreateSession",
+    "s3express:GetBucketPolicy",
+    "s3express:PutBucketPolicy",
+    "s3express:DeleteBucketPolicy",
+    "s3express:GetEncryptionConfiguration",
+    "s3express:PutEncryptionConfiguration",
+    "s3express:GetLifecycleConfiguration",
+    "s3express:PutLifecycleConfiguration",
+    "s3express:GetBucketInventoryConfiguration",
+    "s3express:PutBucketInventoryConfiguration",
+    "s3express:GetBucketMetricsConfiguration",
+    "s3express:PutBucketMetricsConfiguration",
+    "s3express:CreateAccessPoint",
+    "s3express:GetAccessPoint",
+    "s3express:DeleteAccessPoint",
+    "s3express:ListAccessPointsForDirectoryBuckets",
+    "s3express:GetAccessPointPolicy",
+    "s3express:PutAccessPointPolicy",
+    "s3express:DeleteAccessPointPolicy",
+    "s3express:GetAccessPointScope",
+    "s3express:PutAccessPointScope",
+    "s3express:DeleteAccessPointScope",
+    "s3express:ListTagsForResource",
+    "s3express:TagResource",
+    "s3express:UntagResource",
+    "s3express:*",
   ],
   [CONSOLE_SCOPES.VIEW_VECTORS]: [
     "s3vectors:ListVectorBuckets",
@@ -210,7 +245,7 @@ function matchesImpliedConsoleAction(policyActions: string[] | undefined, action
 }
 
 function isConsoleResource(resource: string): boolean {
-  if (resource.startsWith("arn:aws:s3vectors:")) return false
+  if (resource.startsWith("arn:aws:s3vectors:") || resource.startsWith("arn:aws:s3express:")) return false
   return resource === "console" || resource === "*" || resource.includes("console")
 }
 
@@ -362,7 +397,9 @@ function statementDeniesActionGlobally(statement: ConsoleStatement, action: stri
   if (!statement.Resource || statement.Resource.length === 0) return true
   if (statement.Resource.includes("*")) return true
 
-  return normalizeAction(action).startsWith("s3:") && statement.Resource.includes("arn:aws:s3:::*")
+  const normalized = normalizeAction(action)
+  if (normalized.startsWith("s3express:") && statement.Resource.includes("arn:aws:s3express:*")) return true
+  return normalized.startsWith("s3:") && statement.Resource.includes("arn:aws:s3:::*")
 }
 
 function deniesAllImpliedCapabilities(statements: ConsoleStatement[], scope: string): boolean {

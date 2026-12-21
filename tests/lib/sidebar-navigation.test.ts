@@ -232,7 +232,27 @@ test("every navigation icon in navs and footerNavs resolves via getIconComponent
 
   const icons = collectIcons([...navs, ...footerNavs])
   assert.equal(icons.includes("ri:add-box-line"), true)
+  assert.equal(icons.includes("ri:flashlight-line"), true)
   for (const icon of icons) {
     assert.notEqual(getIconComponent(icon), null, `missing icon mapping for ${icon}`)
   }
+})
+
+test("data management places S3 Express alongside Buckets, S3 Tables, and S3 Vectors with breadcrumbs", () => {
+  const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Data Management")
+  assert.deepEqual(
+    group?.items.map((item) => [item.label, item.to]),
+    [
+      ["Buckets", "/browser"],
+      ["S3 Express", "/s3-express"],
+      ["S3 Tables", "/table-catalog"],
+      ["S3 Vectors", "/vectors"],
+    ],
+  )
+  assert.deepEqual(breadcrumbs("/s3-express", "bucket=ml--use1-az1--x-s3&prefix=runs%2Fepoch-1%2F"), [
+    { label: "S3 Express", href: "/s3-express" },
+    { label: "ml--use1-az1--x-s3", href: "/s3-express?bucket=ml--use1-az1--x-s3" },
+    { label: "runs", href: "/s3-express?bucket=ml--use1-az1--x-s3&prefix=runs%2F" },
+    { label: "epoch-1", href: undefined },
+  ])
 })

@@ -1,7 +1,13 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { InventoryConfiguration, MetricsConfiguration, SessionMode } from "@aws-sdk/client-s3"
+import {
+  DeleteBucketCommand,
+  HeadBucketCommand,
+  type InventoryConfiguration,
+  type MetricsConfiguration,
+  type SessionMode,
+} from "@aws-sdk/client-s3"
 import { useApiOptional } from "@/contexts/api-context"
 import { useAuth } from "@/contexts/auth-context"
 import { useS3Optional } from "@/contexts/s3-context"
@@ -13,11 +19,14 @@ import {
   createExpressSession,
   getCachedBucketKind,
   inspectBucketKind,
+  listAllDirectoryBuckets,
   normalizeS3ExpressCapabilities,
+  parseDirectoryBucketName,
   parseS3ExpressArn,
   primeBucketKindCache,
   type BucketKind,
   type CachedBucketKindInfo,
+  type MergedBucketRecord,
   type S3ExpressCapabilities,
   type S3ExpressSessionSummary,
 } from "@/lib/s3-express"
@@ -197,7 +206,8 @@ export function useBucketKind(bucketName: string) {
       if (requestId !== requestIdRef.current) return
       const resolvedArn =
         detected.bucketKind === "directory"
-          ? detected.bucketArn || buildDirectoryBucketArn(bucketName, detected.bucketRegion || "us-east-1")
+          ? detected.bucketArn ||
+            buildDirectoryBucketArn(bucketName, detected.bucketRegion || "us-east-1", capCacheData?.accountId)
           : undefined
       const resolved = { ...detected, bucketArn: resolvedArn }
       setInfo(resolved)
@@ -323,7 +333,7 @@ export function useS3ExpressActions() {
       return new S3ControlClient({
         endpoint: siteConfig.s3.endpoint,
         region: parsedArn?.region || cached?.bucketRegion || siteConfig.s3.region || "us-east-1",
-        accountId: parsedArn?.accountId,
+        accountId: parsedArn?.accountId || capCacheData?.accountId,
         accessKeyId: credentials.AccessKeyId,
         secretAccessKey: credentials.SecretAccessKey,
         sessionToken: credentials.SessionToken,
@@ -334,6 +344,43 @@ export function useS3ExpressActions() {
 
   return useMemo(
     () => ({
+      listDirectoryBuckets: async (options?: { accountId?: string }): Promise<MergedBucketRecord[]> => {
+        if (!client) throw new Error("S3 client is not ready")
+        const siteConfig = await configManager.loadConfig()
+        const region = siteConfig.s3.region || "us-east-1"
+        const effectiveAccountId = options?.accountId || capCacheData?.accountId
+        const page = await listAllDirectoryBuckets((command) => client.send(command))
+        const records: MergedBucketRecord[] = (page.Buckets ?? [])
+          .map((b): MergedBucketRecord | null => {
+            const name = b.Name?.trim()
+            if (!name) return null
+            const parsed = parseDirectoryBucketName(name)
+            const withArn = b as typeof b & { BucketArn?: string }
+            const bucketRegion = b.BucketRegion || region
+            return {
+              Name: name,
+              CreationDate: b.CreationDate,
+              BucketRegion: bucketRegion,
+              bucketKind: "directory",
+              zoneId: parsed?.zoneId,
+              bucketArn: withArn.BucketArn || buildDirectoryBucketArn(name, bucketRegion, effectiveAccountId),
+              dataRedundancy: "SingleAvailabilityZone",
+            }
+          })
+          .filter((item): item is MergedBucketRecord => item !== null)
+          .sort((a, b) => a.Name.localeCompare(b.Name))
+        primeBucketKindCache(records)
+        return records
+      },
+      deleteDirectoryBucket: async (bucketName: string) => {
+        if (!client) throw new Error("S3 client is not ready")
+        await client.send(new DeleteBucketCommand({ Bucket: bucketName.trim() }))
+        clearBucketKindCache(bucketName.trim())
+      },
+      headDirectoryBucket: async (bucketOrAccessPoint: string) => {
+        if (!client) throw new Error("S3 client is not ready")
+        return client.send(new HeadBucketCommand({ Bucket: bucketOrAccessPoint.trim() }))
+      },
       createDirectoryBucket: async (params: { bucket: string; zoneId: string }) => {
         if (!client) throw new Error("S3 client is not ready")
         const result = await createDirectoryBucket(client, params)
@@ -347,9 +394,12 @@ export function useS3ExpressActions() {
         ])
         return result
       },
-      listAccessPoints: async (directoryBucket: string, nextToken?: string, bucketArn?: string) => {
+      listAccessPoints: async (directoryBucket?: string, nextToken?: string, bucketArn?: string) => {
         const control = await getControlClient({ bucketName: directoryBucket, arn: bucketArn })
-        return control.listAccessPointsForDirectoryBuckets({ directoryBucket, nextToken })
+        return control.listAccessPointsForDirectoryBuckets({
+          ...(directoryBucket ? { directoryBucket } : {}),
+          ...(nextToken ? { nextToken } : {}),
+        })
       },
       createAccessPoint: async (params: {
         name: string

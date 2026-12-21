@@ -56,6 +56,28 @@ export function getNavigationBreadcrumbs({
     return items
   }
 
+  if (route === "/s3-express") {
+    const bucketName = searchParams.get("bucket") ?? ""
+    const items: NavigationBreadcrumb[] = [{ label: t("S3 Express"), href: bucketName ? "/s3-express" : undefined }]
+    if (!bucketName) return items
+    const parts = (searchParams.get("prefix") ?? "").split("/").filter(Boolean)
+    items.push({
+      label: bucketName,
+      href: parts.length ? `/s3-express?bucket=${encodeURIComponent(bucketName)}` : undefined,
+    })
+    parts.forEach((label, index) => {
+      const nextPrefix = `${parts.slice(0, index + 1).join("/")}/`
+      items.push({
+        label,
+        href:
+          index < parts.length - 1
+            ? `/s3-express?bucket=${encodeURIComponent(bucketName)}&prefix=${encodeURIComponent(nextPrefix)}`
+            : undefined,
+      })
+    })
+    return items
+  }
+
   const parent = navs.find((item) => item.children?.some((child) => child.to === route))
   const nav = parent?.children?.find((item) => item.to === route) ?? navs.find((item) => item.to === route)
   const items: NavigationBreadcrumb[] = parent ? [{ label: t(parent.label) }] : []

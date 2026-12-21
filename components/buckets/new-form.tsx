@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -38,6 +39,8 @@ import { cn } from "@/lib/utils"
 interface BucketNewFormProps {
   show: boolean
   onShowChange: (show: boolean) => void
+  defaultBucketKind?: BucketKind
+  onCreated?: (created: { bucketName: string; bucketKind: BucketKind; zoneId?: string }) => void
 }
 
 const CUSTOM_AZ_VALUE = "__custom__"
@@ -52,8 +55,9 @@ const retentionUnitOptions = [
   { labelKey: "Year", value: "year" as const },
 ]
 
-export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
+export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general", onCreated }: BucketNewFormProps) {
   const { t } = useTranslation()
+  const router = useRouter()
   const message = useMessage()
   const bucketHook = useBucket()
   const { createBucket, createDirectoryBucket, putBucketVersioning, putObjectLockConfiguration, putBucketQuota } =
@@ -69,7 +73,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
   const clusterZones = React.useMemo(() => expressCapabilities?.zones ?? [], [expressCapabilities?.zones])
   const availableZones = React.useMemo(() => clusterZones.filter((z) => z.available), [clusterZones])
 
-  const [bucketKind, setBucketKind] = React.useState<BucketKind>("general")
+  const [bucketKind, setBucketKind] = React.useState<BucketKind>(defaultBucketKind)
   const [selectedZone, setSelectedZone] = React.useState("")
   const [customZoneId, setCustomZoneId] = React.useState("")
   const [objectKey, setObjectKey] = React.useState("")
@@ -88,6 +92,12 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
   const isDirectoryMode = bucketKind === "directory"
 
   React.useEffect(() => {
+    if (show) {
+      setBucketKind(defaultBucketKind === "directory" && canCreateDirectoryBuckets ? "directory" : "general")
+    }
+  }, [show, defaultBucketKind, canCreateDirectoryBuckets])
+
+  React.useEffect(() => {
     if (!canCreateDirectoryBuckets && bucketKind === "directory") {
       setBucketKind("general")
     }
@@ -99,13 +109,12 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
       const firstAvailable = availableZones[0]?.zoneId
       if (firstAvailable) {
         setSelectedZone(firstAvailable)
-      } else {
-        setSelectedZone(CUSTOM_AZ_VALUE)
       }
     }
   }, [availableZones, isDirectoryMode, selectedZone])
 
-  const effectiveZoneId = (selectedZone === CUSTOM_AZ_VALUE ? customZoneId : selectedZone).trim()
+  const isCustomZoneMode = !selectedZone || selectedZone === CUSTOM_AZ_VALUE
+  const effectiveZoneId = (isCustomZoneMode ? customZoneId : selectedZone).trim()
   const selectedZoneMeta = clusterZones.find((z) => z.zoneId === effectiveZoneId)
   const isSelectedZoneUnavailable = Boolean(selectedZoneMeta && !selectedZoneMeta.available)
 
@@ -123,7 +132,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
     : getOptionalBucketNameError(objectKey)
 
   const zoneError =
-    isDirectoryMode && selectedZone === CUSTOM_AZ_VALUE && customZoneId.trim() && !isValidZoneId(customZoneId)
+    isDirectoryMode && isCustomZoneMode && customZoneId.trim() && !isValidZoneId(customZoneId)
       ? "Invalid Availability Zone ID"
       : isDirectoryMode && isSelectedZoneUnavailable
         ? "Selected Availability Zone has no available storage pools"
@@ -157,7 +166,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
   )
 
   const resetForm = () => {
-    setBucketKind("general")
+    setBucketKind(defaultBucketKind === "directory" && canCreateDirectoryBuckets ? "directory" : "general")
     setSelectedZone("")
     setCustomZoneId("")
     setObjectKey("")
@@ -196,6 +205,11 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
         })
         message.success(t("Create Success"))
         closeModal()
+        if (onCreated) {
+          onCreated({ bucketName, bucketKind: "directory", zoneId: effectiveZoneId })
+        } else {
+          router.push(`/s3-express?bucket=${encodeURIComponent(bucketName)}`)
+        }
         return
       }
 
@@ -261,6 +275,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
 
       message.success(t("Create Success"))
       closeModal()
+      onCreated?.({ bucketName, bucketKind: "general" })
     } catch (error: unknown) {
       const errorMsg = (error as Error)?.message || t("Create Failed")
       setSubmitError(errorMsg)
@@ -375,9 +390,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
                   >
                     <SelectTrigger id="bucket-availability-zone" className="w-full" aria-label={t("Availability Zone")}>
                       <SelectValue placeholder={t("Select Availability Zone")}>
-                        {selectedZone === CUSTOM_AZ_VALUE
-                          ? t("Custom Availability Zone")
-                          : selectedZone || t("Select Availability Zone")}
+                        {isCustomZoneMode ? t("Custom Availability Zone") : selectedZone}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -400,7 +413,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
                     </SelectContent>
                   </Select>
 
-                  {selectedZone === CUSTOM_AZ_VALUE ? (
+                  {isCustomZoneMode ? (
                     <Input
                       id="bucket-custom-az"
                       name="bucket-custom-az"

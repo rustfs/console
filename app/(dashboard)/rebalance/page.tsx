@@ -270,7 +270,7 @@ export default function RebalancePage() {
           if (!mountedRef.current) return
           const nextStatus = await stopRebalance()
           if (!mountedRef.current) return
-          setStatus(nextStatus)
+          if (nextStatus) setStatus(nextStatus)
           setDisplayState("stopping")
           displayStateRef.current = "stopping"
           message.success(t("Rebalance stop requested"))

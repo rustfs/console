@@ -400,7 +400,7 @@ export default function PoolDecommissionPage() {
       if (!mountedRef.current) return
       const nextStatus = await startDecommission(poolId)
       if (!mountedRef.current) return
-      setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
+      if (nextStatus) setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
       setSelectedPoolId(poolId)
       message.success(t("Pool decommission started"))
       await loadData(false)
@@ -428,7 +428,7 @@ export default function PoolDecommissionPage() {
       if (!mountedRef.current) return
       const nextStatus = await cancelDecommission(poolId)
       if (!mountedRef.current) return
-      setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
+      if (nextStatus) setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
       setSelectedPoolId(poolId)
       message.success(t("Pool decommission cancel requested"))
       await loadData(false)
@@ -456,7 +456,7 @@ export default function PoolDecommissionPage() {
       if (!mountedRef.current) return
       const nextStatus = await clearDecommission(poolId)
       if (!mountedRef.current) return
-      setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
+      if (nextStatus) setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
       message.success(t("Decommission cleared"))
       await loadData(false)
     } catch (clearError) {

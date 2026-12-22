@@ -19,6 +19,7 @@ export const MENU_CONTROLLED_DASHBOARD_ROUTES: readonly string[] = [
   "/lifecycle",
   "/table-catalog",
   "/vectors",
+  "/kv-cache",
   "/access-keys",
   "/policies",
   "/user-groups",

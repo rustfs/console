@@ -99,6 +99,7 @@ const bucketSettingReads = [
 
 const entryCapabilities: Record<string, ConsoleCapability> = {
   "/browser": "bucket.create",
+  "/kv-cache": "kv.discover",
   "/access-keys": "accessKeys.create",
   "/users": "accessKeys.delegate",
   "/sse": "kms.describe",
@@ -140,12 +141,15 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         : null
     return new EffectivePermissionClient(transport, () => setPermissionRevision((revision) => revision + 1))
   }, [api, identityKey])
-  const activePermissionClient = useRef(permissionClient)
+  const activePermissionClient = useRef<EffectivePermissionClient | null>(permissionClient)
   const legacyPolicy = useRef({ client: permissionClient, userPolicy, isAdmin, isOwner })
   useLayoutEffect(() => {
     activePermissionClient.current = permissionClient
     permissionClient.activate()
-    return () => permissionClient.dispose()
+    return () => {
+      activePermissionClient.current = null
+      permissionClient.dispose()
+    }
   }, [permissionClient])
   useLayoutEffect(() => {
     legacyPolicy.current = { client: permissionClient, userPolicy, isAdmin, isOwner }
@@ -189,13 +193,16 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   }, [api, setIsAdmin])
 
   const fetchUserPolicy = useCallback(async () => {
-    if (!api) return
+    // A mutation started by a previous identity can invoke its refresh after an account switch.
+    if (!api || activePermissionClient.current !== permissionClient) return
     const requestEpoch = requestEpochRef.current
     const requestId = userPolicyRequestRef.current + 1
     userPolicyRequestRef.current = requestId
     // Same-identity refreshes may overlap; only the newest request can publish.
     const isCurrentRequest = () =>
-      requestEpoch === requestEpochRef.current && requestId === userPolicyRequestRef.current
+      activePermissionClient.current === permissionClient &&
+      requestEpoch === requestEpochRef.current &&
+      requestId === userPolicyRequestRef.current
 
     setIsLoading(true)
     // /is-admin includes IAM administrators; /account/info reports caller.is_owner.

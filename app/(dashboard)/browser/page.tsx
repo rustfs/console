@@ -16,6 +16,8 @@ import { OpenLocation } from "@/components/buckets/open-location"
 import { BucketNewForm } from "@/components/buckets/new-form"
 import { BucketUsageOverview } from "@/components/buckets/usage-overview"
 import { Spinner } from "@/components/ui/spinner"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import { kvHref } from "@/lib/kv-cache/workspace"
 import { useS3Ready } from "@/contexts/s3-context"
 import { useBucket } from "@/hooks/use-bucket"
 import { useObject } from "@/hooks/use-object"
@@ -62,6 +64,7 @@ function BrowserBucketsPage() {
     fetchUserPolicy,
   } = usePermissions()
   const { listBuckets, deleteBucket, getBucketPolicyStatus } = useBucket()
+  const { names: cacheBuckets } = useKvDirectory()
   const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
@@ -196,6 +199,7 @@ function BrowserBucketsPage() {
   const rowsWithUsage = useMemo(
     () =>
       data.map((row) => {
+        if (cacheBuckets.has(row.Name)) return { ...row, BucketHref: kvHref(row.Name) }
         const usage = displayUsage.get(row.Name)
         const BucketHref = `/browser?bucket=${encodeURIComponent(row.Name)}`
         if (!usage) return { ...row, BucketHref }
@@ -208,7 +212,7 @@ function BrowserBucketsPage() {
           InitialUsage: usage.initial,
         }
       }),
-    [displayUsage, data],
+    [displayUsage, data, cacheBuckets],
   )
   const filteredData = useMemo(
     () =>
@@ -287,24 +291,29 @@ function BrowserBucketsPage() {
     header: () => t("Actions"),
     enableSorting: false,
     meta: { width: 200 },
-    cell: ({ row }) => (
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
-        >
-          <RiSettings5Line className="size-4" aria-hidden />
-          <span>{t("Settings")}</span>
+    cell: ({ row }) =>
+      cacheBuckets.has(row.original.Name) ? (
+        <Button size="sm" variant="outline" onClick={() => router.push(kvHref(row.original.Name))}>
+          {t("KV cache buckets")}
         </Button>
-        {canCapability("bucket.delete", { bucket: row.original.Name }) ? (
-          <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
-            <RiDeleteBin5Line className="size-4" aria-hidden />
-            <span>{t("Delete")}</span>
+      ) : (
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
+          >
+            <RiSettings5Line className="size-4" aria-hidden />
+            <span>{t("Settings")}</span>
           </Button>
-        ) : null}
-      </div>
-    ),
+          {canCapability("bucket.delete", { bucket: row.original.Name }) ? (
+            <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+              <RiDeleteBin5Line className="size-4" aria-hidden />
+              <span>{t("Delete")}</span>
+            </Button>
+          ) : null}
+        </div>
+      ),
   })
 
   const { table } = useDataTable<BucketViewRow>({

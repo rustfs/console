@@ -46,6 +46,7 @@ export const PAGE_PERMISSIONS: Record<string, ConsoleScope[]> = {
 // These workspaces depend on concrete, independent server actions. A navigation
 // scope for browsing objects or viewing diagnostics cannot grant these actions.
 export const PAGE_ANY_ACTION: Record<string, readonly string[]> = {
+  "/kv-cache": ["s3:GetObject", "s3:CreateBucket"],
   "/on-demand-migration": ["admin:GetBucketOnDemandMigration"],
   "/site-replication": [
     "admin:SiteReplicationInfo",

@@ -9,6 +9,7 @@ import {
 } from "./permission-resources"
 
 export type ConsoleCapability =
+  | "kv.discover"
   | "bucket.create"
   | "bucket.delete"
   | "bucket.policy.put"
@@ -73,6 +74,7 @@ interface CapabilityRequirement {
 }
 
 const CAPABILITY_REQUIREMENTS: Record<ConsoleCapability, CapabilityRequirement[]> = {
+  "kv.discover": [{ actions: ["s3:GetObject", "s3:CreateBucket"], mode: "any", resource: "bucket" }],
   "bucket.create": [{ actions: ["s3:CreateBucket"], resource: "bucket" }],
   "bucket.delete": [{ actions: ["s3:DeleteBucket"], resource: "bucket" }],
   "bucket.policy.put": [{ actions: ["s3:PutBucketPolicy"], resource: "bucket" }],

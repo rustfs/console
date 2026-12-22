@@ -30,6 +30,11 @@ export default [
     icon: "ri:bubble-chart-line",
   },
   {
+    label: "KV cache buckets",
+    to: "/kv-cache",
+    icon: "ri:cpu-line",
+  },
+  {
     label: "Identity",
     type: "divider",
   },

@@ -48,7 +48,7 @@ let listBucketsCacheTime = 0
 let listBucketsPromise: Promise<ListBucketsCommandOutput> | null = null
 let listBucketsClient: S3Client | null = null
 
-const invalidateBucketsCache = () => {
+export const invalidateBucketsCache = () => {
   listBucketsCache = null
   listBucketsCacheTime = 0
 }

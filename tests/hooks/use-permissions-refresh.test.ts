@@ -30,6 +30,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/buckets/new-form": ["BucketNewForm"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
   "@/hooks/use-bucket": ["useBucket"],
+  "@/components/kv-cache/directory": ["useKvDirectory"],
   "@/hooks/use-object": ["useObject"],
   "@/lib/feedback/dialog": ["useDialog"],
   "@/lib/feedback/message": ["useMessage"],
@@ -224,6 +225,7 @@ async function mountBrowser(
         Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
     }),
     useBucket: () => ({ listBuckets, getBucketPolicyStatus }),
+    useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
     Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) =>
@@ -818,9 +820,10 @@ test("a newer transient failure retains the last complete value and still reject
 })
 
 for (const change of ["access key", "secret", "session token", "api", "logout"] as const) {
-  test(`${change} discards an old in-flight policy refresh`, async (t) => {
+  test(`${change} discards in-flight policy refreshes and blocks stale refresh callbacks`, async (t) => {
     const mounted = await mountBrowser(t)
     await mounted.resolve(0)
+    const staleRefresh = mounted.permissions.fetchUserPolicy
     const next = makeApi()
     const credentials =
       change === "logout"
@@ -831,6 +834,13 @@ for (const change of ["access key", "secret", "session token", "api", "logout"] 
             SessionToken: change === "session token" ? "changed" : "token",
           }
     await mounted.changeIdentity(credentials, change === "api" ? next.api : undefined)
+    const snapshotCount = mounted.requests.length
+    const ownerCount = mounted.ownerRequests.length
+    await act(async () => {
+      void staleRefresh()
+    })
+    assert.equal(mounted.requests.length, snapshotCount)
+    assert.equal(mounted.ownerRequests.length, ownerCount)
     await mounted.resolve(1)
     assert.equal(mounted.permissions.hasFetchedPolicy, false)
     assert.equal(mounted.permissions.canAccessPath("/browser"), false)

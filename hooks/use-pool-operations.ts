@@ -63,6 +63,9 @@ export function usePoolOperations() {
     }
   }, [api])
 
+  const hasStatusBody = (value: unknown): boolean =>
+    Boolean(value && typeof value === "object" && Object.keys(value as Record<string, unknown>).length > 0)
+
   const startRebalance = useCallback(async () => {
     const response = await api.post("/rebalance/start", {}, { suppress403Redirect: true })
     return normalizeRebalanceStatus(response)
@@ -70,7 +73,7 @@ export function usePoolOperations() {
 
   const stopRebalance = useCallback(async () => {
     const response = await api.post("/rebalance/stop", {}, { suppress403Redirect: true })
-    return normalizeRebalanceStatus(response)
+    return hasStatusBody(response) ? normalizeRebalanceStatus(response) : null
   }, [api])
 
   const getDecommissionStatus = useCallback(
@@ -99,7 +102,7 @@ export function usePoolOperations() {
         {},
         { suppress403Redirect: true },
       )
-      return normalizeDecommissionInfo(response, poolId)
+      return hasStatusBody(response) ? normalizeDecommissionInfo(response, poolId) : null
     },
     [api],
   )
@@ -111,7 +114,7 @@ export function usePoolOperations() {
         {},
         { suppress403Redirect: true },
       )
-      return normalizeDecommissionInfo(response, poolId)
+      return hasStatusBody(response) ? normalizeDecommissionInfo(response, poolId) : null
     },
     [api],
   )
@@ -123,7 +126,7 @@ export function usePoolOperations() {
         {},
         { suppress403Redirect: true },
       )
-      return normalizeDecommissionInfo(response, poolId)
+      return hasStatusBody(response) ? normalizeDecommissionInfo(response, poolId) : null
     },
     [api],
   )

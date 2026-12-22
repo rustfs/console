@@ -11,7 +11,7 @@ import { NativeSelect } from "@/components/ui/native-select"
 import { EmptyState } from "@/components/empty-state"
 import { enabledFields, makeQuery, type Mode, type QueryForm } from "@/lib/vectors/model"
 import type { Query, VectorClient } from "@/lib/vectors/client"
-import { Failure, FormDialog, JsonView, More, useAccess, usePages, useResource } from "./shared"
+import { Failure, FormDialog, JsonView, More, usePages, useResource } from "./shared"
 import { VectorRows, type RowActions } from "./vector-rows"
 
 function QueryResults({ query, mode, source, ...actions }: RowActions & { query: Query; mode: Mode; source?: string }) {
@@ -72,11 +72,11 @@ function useQueryRequest(client: VectorClient, index: RowActions["index"], submi
 export function VectorQuery({ source, keys, ...actions }: RowActions & { source?: string; keys: string[] }) {
   const { t } = useTranslation()
   const { client, index } = actions
-  const can = useAccess()
-  const read = can("GetVectors", index.indexArn)
+  const { read, manualKey } = actions.access
   const fields = enabledFields(index)
   const textEnabled = read && fields.length > 0
-  const [form, setForm] = useState<QueryForm>({
+  const [draft, setDraft] = useState<QueryForm>()
+  const form: QueryForm = draft ?? {
     mode: "vector",
     key: read ? (source ?? keys[0] ?? "") : undefined,
     values: "",
@@ -85,10 +85,10 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
     topK: 5,
     filter: "",
     returnMetadata: read,
-  })
+  }
   const [submitted, setSubmitted] = useState<QueryForm | undefined>(source ? form : undefined)
   const request = useQueryRequest(client, index, submitted)
-  const update = (patch: Partial<QueryForm>) => setForm((prev) => ({ ...prev, ...patch }))
+  const update = (patch: Partial<QueryForm>) => setDraft({ ...form, ...patch })
   const changed = submitted && JSON.stringify(form) !== JSON.stringify(submitted)
   return (
     <div className="grid min-w-0 gap-5 xl:grid-cols-[18rem_minmax(0,1fr)]">
@@ -96,6 +96,7 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
         className="min-w-0 space-y-4 border bg-card p-4 text-sm"
         onSubmit={(e) => {
           e.preventDefault()
+          setDraft(form)
           setSubmitted({ ...form })
         }}
       >
@@ -110,15 +111,17 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
               {t("Hybrid search")}
             </option>
           </NativeSelect>
-          {!textEnabled && read && (
+          {!textEnabled && read && index.dimension !== undefined && (
             <span className="text-xs text-muted-foreground">
-              {t("Add a text field to enable full-text and hybrid search.")}
+              {index.metadataConfiguration?.textSearchConfigurations?.some((f) => f.status === "BUILDING")
+                ? t("Text index is building. Refresh to check its status.")
+                : t("Add a text field to enable full-text and hybrid search.")}
             </span>
           )}
         </label>
         {form.mode !== "text" && (
           <>
-            {read && (
+            {(read || manualKey) && (
               <label className="grid gap-2">
                 {t("Vector source")}
                 <NativeSelect

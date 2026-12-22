@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useMessage } from "@/lib/feedback/message"
 import type { Encryption, IndexOptions, TextField, VectorClient } from "@/lib/vectors/client"
-import { VectorInputError } from "@/lib/vectors/model"
+import { checkName, VectorInputError } from "@/lib/vectors/model"
 import { FormDialog } from "./shared"
 
 export function TextConfig({ value, onChange }: { value: TextField; onChange: (f: TextField) => void }) {
@@ -78,8 +78,7 @@ export function CreateDialog({
           : t("A vector bucket holds indexes and their access policy.")
       }
       onSubmit={async () => {
-        if (!(bucket ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name))
-          throw new VectorInputError("Start and end the name with a letter or number. Check length and punctuation.")
+        checkName(name, bucket ? "index" : "bucket")
         const encryptionConfiguration = encryption
           ? { sseType: encryption, kmsKeyArn: encryption === "aws:kms" ? keyArn.trim() : undefined }
           : undefined

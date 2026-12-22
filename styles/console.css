@@ -218,10 +218,10 @@
 
 .page-heading :where(h1) {
   font-family: var(--font-heading);
-  font-size: 2rem;
+  font-size: 1.5rem;
   font-weight: 650;
   line-height: 1.12;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
 
@@ -303,9 +303,9 @@
 
 .workspace-navigation [data-sidebar="menu-button"] {
   position: relative;
-  min-height: 2rem;
+  min-height: 1.875rem;
   padding-inline: 0.75rem;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   transition:
     background-color var(--duration-fast),
     color var(--duration-fast);
@@ -321,13 +321,13 @@
 }
 
 .workspace-table [data-slot="table-head"] {
-  height: 2.75rem;
+  height: 2.5rem;
   padding-inline: 1rem;
-  background: var(--card);
+  background: var(--muted);
 }
 
 .workspace-table [data-slot="table-cell"] {
-  height: 3.5rem;
+  height: 3rem;
   padding-inline: 1rem;
 }
 
@@ -384,7 +384,7 @@
 
 @media (min-width: 1024px) {
   .page-heading :where(h1) {
-    font-size: 2.25rem;
+    font-size: 1.875rem;
   }
 }
 

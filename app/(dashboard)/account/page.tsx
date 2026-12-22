@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
-import { RiRefreshLine, RiShieldKeyholeLine } from "@remixicon/react"
+import { RiRefreshLine, RiShieldKeyholeLine, RiKeyLine } from "@remixicon/react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { usePermissions } from "@/hooks/use-permissions"
 import { useAccount, type AccountInfo } from "@/hooks/use-account"
 import { resolveAccountDisplayName } from "@/lib/account-display"
 import { buildRoute } from "@/lib/routes"
@@ -17,6 +18,7 @@ import { buildRoute } from "@/lib/routes"
 export default function AccountPage() {
   const { t } = useTranslation()
   const { getAccountInfo } = useAccount()
+  const { canAccessPath } = usePermissions()
 
   const [info, setInfo] = useState<AccountInfo | null>(null)
   const [loading, setLoading] = useState(true)
@@ -68,6 +70,17 @@ export default function AccountPage() {
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
+            {canAccessPath("/access-keys") && (
+              <Button
+                variant="outline"
+                render={
+                  <Link href={buildRoute("/access-keys")}>
+                    <RiKeyLine className="size-4" aria-hidden />
+                    <span>{t("Access Keys")}</span>
+                  </Link>
+                }
+              />
+            )}
             <Button
               render={
                 <Link href={buildRoute("/account/security")}>

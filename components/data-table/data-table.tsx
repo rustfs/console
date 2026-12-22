@@ -28,7 +28,7 @@ interface DataTableProps<TData> {
   stickyHeader?: boolean
   bodyHeight?: string
   virtualizeRows?: boolean
-  expandedRowId?: string
+  expandedRowId?: string | ReadonlySet<string>
   renderExpandedRow?: (row: import("@tanstack/react-table").Row<TData>) => React.ReactNode
 }
 
@@ -219,6 +219,8 @@ export function DataTable<TData>({
               ) : null}
               {visibleRows.map((row, index) => {
                 const virtualRow = virtualRows?.[index]
+                const expanded =
+                  typeof expandedRowId === "string" ? expandedRowId === row.id : expandedRowId?.has(row.id)
                 return (
                   <React.Fragment key={row.id}>
                     <TableRow
@@ -238,7 +240,7 @@ export function DataTable<TData>({
                         </TableCell>
                       ))}
                     </TableRow>
-                    {expandedRowId === row.id && renderExpandedRow ? renderExpandedRow(row) : null}
+                    {expanded && renderExpandedRow ? renderExpandedRow(row) : null}
                   </React.Fragment>
                 )
               })}

@@ -22,12 +22,14 @@ export function BucketScopedHeader({
 }) {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
+  const picker =
+    (href === "/buckets" || href === "/replication" || href === "/on-demand-migration") && canAccessPath(href)
   return (
     <ResourceScopedHeader
       name={bucketName}
       description={title}
-      href={getBucketEntryRoute(canAccessPath) ?? href}
-      backLabel={t("Buckets")}
+      href={picker ? href : (getBucketEntryRoute(canAccessPath) ?? href)}
+      backLabel={picker ? t("Change bucket") : t("Buckets")}
       actions={actions}
     >
       <BucketNavigation bucketName={bucketName} />
@@ -51,7 +53,7 @@ export function ResourceScopedHeader({
   children: ReactNode
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-3">
       <PageHeader
         description={description}
         actions={

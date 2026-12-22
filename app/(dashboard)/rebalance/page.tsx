@@ -1,5 +1,7 @@
 "use client"
 
+import { usePermissions } from "@/hooks/use-permissions"
+
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -64,6 +66,8 @@ function formatCleanupWarnings(pool: PoolSummary) {
 
 export default function RebalancePage() {
   const { t } = useTranslation()
+  const { canAccessPath, checkAction } = usePermissions()
+  const readPools = canAccessPath("/pool-expand")
   const formatBytes = useFormatBytes()
   const dialog = useDialog()
   const message = useMessage()
@@ -76,14 +80,19 @@ export default function RebalancePage() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [maintenanceStatus, setMaintenanceStatus] = useState<PoolMaintenanceStatus | null>(null)
   const [maintenanceError, setMaintenanceError] = useState<string | null>(null)
-  const [overview, setOverview] = useState<PoolsOverview>(() => ({
-    pools: [] as PoolSummary[],
-    totalCapacity: 0,
-    totalUsedCapacity: 0,
-    totalAvailableCapacity: 0,
-    poolCount: 0,
-    supportState: "unsupported" as const,
-  }))
+  const [poolData, setOverview] = useState<PoolsOverview | null>(null)
+  const overview = useMemo<PoolsOverview>(
+    () =>
+      (readPools && poolData) || {
+        pools: [] as PoolSummary[],
+        totalCapacity: 0,
+        totalUsedCapacity: 0,
+        totalAvailableCapacity: 0,
+        poolCount: 0,
+        supportState: "unsupported" as const,
+      },
+    [readPools, poolData],
+  )
   const [status, setStatus] = useState<RebalanceStatus | null>(null)
   const [displayState, setDisplayState] = useState<RebalanceDisplayState>("idle")
   const pollRef = useRef<number | null>(null)
@@ -109,8 +118,8 @@ export default function RebalancePage() {
       setError(null)
       try {
         const [viewResult, maintenanceResult] = await Promise.allSettled([
-          getRebalanceViewModel(),
-          getMaintenanceStatus(),
+          getRebalanceViewModel(readPools),
+          readPools ? getMaintenanceStatus() : Promise.reject(new Error(t("Access Denied"))),
         ])
         if (!mountedRef.current || requestId !== requestVersionRef.current) return false
         if (viewResult.status === "rejected") {
@@ -126,6 +135,7 @@ export default function RebalancePage() {
           setMaintenanceError(null)
           maintenanceConfirmedInactiveRef.current = !maintenanceResult.value.active
         } else {
+          if (!readPools) setMaintenanceStatus(null)
           setMaintenanceError(
             maintenanceResult.reason instanceof Error
               ? maintenanceResult.reason.message
@@ -148,7 +158,7 @@ export default function RebalancePage() {
         }
       }
     },
-    [getMaintenanceStatus, getRebalanceViewModel, t],
+    [getMaintenanceStatus, getRebalanceViewModel, readPools, t],
   )
 
   useEffect(() => {
@@ -195,6 +205,8 @@ export default function RebalancePage() {
   )
   const canStart =
     !interactionLocked &&
+    readPools &&
+    !!poolData &&
     maintenanceConfirmedInactive &&
     overview.supportState === "supported" &&
     overview.pools.filter((pool) => pool.status.trim().toLowerCase() === "active").length > 1 &&
@@ -220,6 +232,8 @@ export default function RebalancePage() {
     setError(null)
     setActionError(null)
     try {
+      if (!(await checkAction("admin:Rebalance"))) throw new Error(t("Access Denied"))
+      if (!mountedRef.current) return
       const nextStatus = await startRebalance()
       if (!mountedRef.current) return
       setStatus(nextStatus)
@@ -252,6 +266,8 @@ export default function RebalancePage() {
         setError(null)
         setActionError(null)
         try {
+          if (!(await checkAction("admin:Rebalance"))) throw new Error(t("Access Denied"))
+          if (!mountedRef.current) return
           const nextStatus = await stopRebalance()
           if (!mountedRef.current) return
           setStatus(nextStatus)
@@ -296,6 +312,7 @@ export default function RebalancePage() {
   }, [dataReady, displayState, error, t])
 
   const pools = useMemo(() => {
+    if (!readPools || !poolData) return status?.pools ?? []
     const statusPools = new Map((status?.pools ?? []).map((pool) => [pool.id, pool]))
     return overview.pools.map((pool) => {
       const statusPool = statusPools.get(pool.id)
@@ -307,8 +324,19 @@ export default function RebalancePage() {
         cleanupWarnings: statusPool.cleanupWarnings,
       }
     })
-  }, [overview.pools, status?.pools])
-  const initialLoading = loading && !overview.pools.length && !error
+  }, [overview.pools, status?.pools, readPools, poolData])
+  const actions = showStop ? (
+    <Button variant="outline" onClick={handleStop} disabled={!canStop}>
+      {submitting ? <Spinner className="me-2 size-4" /> : <RiPauseCircleLine className="me-2 size-4" aria-hidden />}
+      {t("Stop rebalance")}
+    </Button>
+  ) : (
+    <Button onClick={handleStart} disabled={!canStart}>
+      {submitting ? <Spinner className="me-2 size-4" /> : <RiPlayCircleLine className="me-2 size-4" aria-hidden />}
+      {t("Start Rebalance")}
+    </Button>
+  )
+  const initialLoading = loading && !dataReady && !error
 
   return (
     <Page>
@@ -356,37 +384,20 @@ export default function RebalancePage() {
             <Spinner className="size-5" aria-hidden />
             {t("Loading…")}
           </div>
-        ) : overview.pools.length ? (
+        ) : dataReady || overview.pools.length ? (
           <>
-            <PoolsOverviewCard
-              overview={overview}
-              operationLabel={t("Rebalance")}
-              actions={
-                <>
-                  {showStop ? (
-                    <Button variant="outline" onClick={handleStop} disabled={!canStop}>
-                      {submitting ? (
-                        <Spinner className="me-2 size-4" />
-                      ) : (
-                        <RiPauseCircleLine className="me-2 size-4" aria-hidden />
-                      )}
-                      {t("Stop rebalance")}
-                    </Button>
-                  ) : (
-                    <Button onClick={handleStart} disabled={!canStart}>
-                      {submitting ? (
-                        <Spinner className="me-2 size-4" />
-                      ) : (
-                        <RiPlayCircleLine className="me-2 size-4" aria-hidden />
-                      )}
-                      {t("Start Rebalance")}
-                    </Button>
-                  )}
-                </>
-              }
-            />
+            {readPools && poolData ? (
+              <PoolsOverviewCard overview={overview} operationLabel={t("Rebalance")} actions={actions} />
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4">
+                <p className="text-sm text-muted-foreground">
+                  {t("Pool overview unavailable. Starting a rebalance requires a verified pool and maintenance state.")}
+                </p>
+                {actions}
+              </div>
+            )}
 
-            {dataReady && overview.supportState === "unsupported" ? (
+            {dataReady && readPools && poolData && overview.supportState === "unsupported" ? (
               <Alert>
                 <AlertTitle>{t("Single pool rebalance is not supported")}</AlertTitle>
                 <AlertDescription>{t("Rebalance requires more than one pool in the cluster.")}</AlertDescription>
@@ -403,7 +414,7 @@ export default function RebalancePage() {
               </Alert>
             ) : null}
 
-            {dataReady && maintenanceError ? (
+            {dataReady && readPools && maintenanceError ? (
               <Alert variant="destructive">
                 <RiAlertLine className="size-4" aria-hidden />
                 <AlertTitle>{t("Maintenance Status Unavailable")}</AlertTitle>

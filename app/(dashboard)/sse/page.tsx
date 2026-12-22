@@ -52,6 +52,8 @@ import {
   isSafeLocalFilePermissions,
   type ConfigFormState,
 } from "@/lib/sse/config"
+import { KmsConfigurationSummary } from "@/components/sse/configuration-summary"
+import { ResourceLookup } from "@/components/resource-lookup"
 import { RekeyCard } from "@/components/sse/rekey-card"
 import { DANGER_BUTTON_CLASS } from "@/components/danger-button"
 import type {
@@ -156,14 +158,21 @@ function parseOptionalInteger(value: string) {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+function KmsPanel({ visible, ...props }: React.ComponentProps<typeof Card> & { visible: boolean }) {
+  return visible ? <Card {...props} /> : null
+}
+
 export default function SSEPage() {
   const { t } = useTranslation()
   const message = useMessage()
-  const { canAction, checkAction } = usePermissions()
+  const { canAction, checkAction, mayCapability } = usePermissions()
   useActionChecks([{ action: "kms:Configure" }, { action: "kms:ServiceControl" }, { action: "kms:ClearCache" }])
   const canConfigureKms = canAction("kms:Configure")
   const canControlKms = canAction("kms:ServiceControl")
   const canClearKmsCache = canAction("kms:ClearCache")
+  const canListKeys = canAction("kms:ListKeys")
+  const canLookUpKey = mayCapability("kms.describe")
+  const canRekey = canAction("kms:Rekey")
   const {
     getKMSStatus,
     getDetailedStatus,
@@ -251,8 +260,13 @@ export default function SSEPage() {
   }, [])
 
   const statusKind = React.useMemo(() => (statusError ? "Error" : getStatusKind(status)), [status, statusError])
-  const isRunning = statusKind === "Running"
-  const hasConfiguration = !statusError && statusKind !== "NotConfigured"
+  const isRunning = canControlKms && statusKind === "Running"
+  // The list and lifecycle APIs are authorized independently of ServiceControl.
+  const statusUnavailable = !canControlKms || Boolean(statusError)
+  const showKeys = canListKeys && (isRunning || statusUnavailable)
+  const showLookup = !canListKeys && canLookUpKey && (isRunning || statusUnavailable)
+  const showRekey = canRekey && (statusUnavailable || (isRunning && !!capabilities))
+  const hasConfiguration = !statusUnavailable && statusKind !== "NotConfigured"
   const localKmsConfigured = hasConfiguration && status?.backend_type === "Local"
   const hasStoredVaultCredentials = status?.config_summary?.backend_summary?.has_stored_credentials === true
   const hasStoredCustomCa = status?.config_summary?.backend_summary?.has_custom_ca === true
@@ -319,6 +333,7 @@ export default function SSEPage() {
 
   const loadKeys = React.useCallback(
     async (marker = "", notifyOnError = true) => {
+      if (!canListKeys) return false
       const requestId = ++keysRequestRef.current
       setLoadingKeys(true)
       setKeysError(null)
@@ -344,14 +359,14 @@ export default function SSEPage() {
         if (requestId === keysRequestRef.current) setLoadingKeys(false)
       }
     },
-    [getKeyList, message, t],
+    [canListKeys, getKeyList, message, t],
   )
 
   const reconcileMutationState = React.useCallback(
     async (showUncertainResult = false) => {
       try {
-        const latestStatus = await loadStatus(false)
-        if (getStatusKind(latestStatus) === "Running") {
+        const latestStatus = canControlKms ? await loadStatus(false) : null
+        if (canListKeys && (!latestStatus || getStatusKind(latestStatus) === "Running")) {
           const keysSynced = await loadKeys(currentMarker, false)
           if (!keysSynced) {
             message.warning(t("Failed to fetch KMS keys"))
@@ -367,17 +382,27 @@ export default function SSEPage() {
         return false
       }
     },
-    [currentMarker, loadKeys, loadStatus, message, t],
+    [canControlKms, canListKeys, currentMarker, loadKeys, loadStatus, message, t],
   )
 
   React.useEffect(() => {
+    if (!canControlKms) {
+      statusRequestRef.current++
+      setStatus(null)
+      setStatusError(null)
+      setLoadingStatus(false)
+      return
+    }
     loadStatus(true).catch((error) => {
       message.error((error as Error).message || t("Failed to load KMS status"))
     })
-  }, [loadStatus, message, t])
+  }, [canControlKms, loadStatus, message, t])
 
   React.useEffect(() => {
-    if (!isRunning) {
+    if (!showKeys) {
+      keysRequestRef.current++
+      setLoadingKeys(false)
+      setKeysError(null)
       setKeys([])
       setCurrentMarker("")
       setPreviousMarkers([])
@@ -386,7 +411,7 @@ export default function SSEPage() {
     }
     setPreviousMarkers([])
     loadKeys("", false).catch(() => undefined)
-  }, [isRunning, loadKeys])
+  }, [showKeys, loadKeys])
 
   // The capability matrix is only served while KMS is running, and only by
   // newer servers. Absence means "unknown": no positioning badge, no rekey UI.
@@ -829,7 +854,7 @@ export default function SSEPage() {
   }
 
   const handleClearCache = async () => {
-    if (statusError || loadingStatus || !beginMutation("clear-cache")) return
+    if (loadingStatus || !beginMutation("clear-cache")) return
     setClearingCache(true)
     try {
       if (!(await checkAction("kms:ClearCache"))) throw new Error(t("Access Denied"))
@@ -953,7 +978,7 @@ export default function SSEPage() {
       setCreateKeyDescription("")
       setCreateKeySetAsDefault(false)
 
-      if (createKeySetAsDefault && createdKeyId) {
+      if (createKeySetAsDefault && createdKeyId && canSetCreatedKeyAsDefault) {
         const updated = await submitConfiguration(createdKeyId, "defaultKey", buildFormStateFromStatus(status))
         if (!updated) {
           const recoveryMessage = t(
@@ -966,7 +991,7 @@ export default function SSEPage() {
         }
       }
 
-      if (isRunning) {
+      if (showKeys) {
         const keysSynced = await loadKeys(currentMarker, false)
         if (!keysSynced) message.warning(t("Failed to fetch KMS keys"))
       }
@@ -985,17 +1010,26 @@ export default function SSEPage() {
 
   const handleConfirmKeyAction = async () => {
     if (!pendingKeyAction) return
-    if (statusError || loadingStatus || !beginMutation("key-action")) return
+    if (!showKeys || loadingKeys || keysError || loadingStatus || !beginMutation("key-action")) return
 
     setProcessingKeyAction(true)
     try {
       const keyId = pendingKeyAction.key.key_id
       const action = pendingKeyAction.type
+      if (
+        staticKmsReadOnly ||
+        (action === "rotate" && capabilities?.rotate === false) ||
+        ((action === "disable" || action === "enable") && capabilities?.enable_disable === false) ||
+        ((action === "scheduleDelete" || action === "cancelDeletion") && capabilities?.schedule_deletion === false) ||
+        (action === "forceDelete" && capabilities?.physical_delete === false)
+      )
+        return
       if (!(await checkAction(KEY_ACTION_PERMISSIONS[action], { keyId }))) throw new Error(t("Access Denied"))
 
       // Only deletion has to spare the default SSE key; enable, disable and
       // rotate are safe for it.
       if (action === "scheduleDelete" || action === "forceDelete") {
+        if (statusUnavailable) return
         const latestStatus = await loadStatus(false)
         if (
           !latestStatus?.config_summary ||
@@ -1020,6 +1054,14 @@ export default function SSEPage() {
       }
 
       if (action === "forceDelete") {
+        if (!isImmediateKeyDeletionConfirmed(keyId, confirmKeyId)) return
+        const page = await getKeyList({ limit: KEY_LIST_LIMIT, marker: currentMarker || undefined })
+        if (!page.keys?.some((item) => item.key_id === keyId && isKeyPendingDeletion(item.status))) {
+          message.error(t("This key is no longer pending deletion. Refresh the key list."))
+          setPendingKeyAction(null)
+          await loadKeys(currentMarker, false)
+          return
+        }
         const response = await forceDeleteKey(pendingKeyAction.key.key_id, confirmKeyId)
         if (response.success === false) {
           message.error(response.message || t("Failed to force delete key"))
@@ -1105,7 +1147,8 @@ export default function SSEPage() {
     pendingServiceAction === "stop"
       ? t("KMS will be stopped. SSE and key management will be unavailable until you start KMS again.")
       : t("Changing KMS service state may briefly interrupt SSE requests.")
-  const isPendingDefaultKey = pendingKeyAction?.key.key_id === status?.config_summary?.default_key_id
+  const isPendingDefaultKey =
+    !statusUnavailable && pendingKeyAction?.key.key_id === status?.config_summary?.default_key_id
 
   const backendTypeLabels: Record<ConfigFormState["backendType"], string> = {
     unsupported: t("Unsupported KMS backend"),
@@ -1129,14 +1172,17 @@ export default function SSEPage() {
     staticKmsReadOnly
   const mutationInFlight = Boolean(activeMutation || submittingConfig || creatingKey || processingKeyAction)
   const canSetCreatedKeyAsDefault =
-    canConfigureKms && status?.backend_type !== "Static" && !isConfigDirty && !configBaselineConflict
+    canConfigureKms && isRunning && status?.backend_type !== "Static" && !isConfigDirty && !configBaselineConflict
   const resetDisabled =
     mutationLocked || loadingStatus || submittingConfig || (!isConfigDirty && !configBaselineConflict)
 
   // Absent capabilities mean the server did not say, not that the backend cannot
   // do it, so an undefined flag keeps the action available.
+  const keyVersion = (key: KmsKeyInfo) =>
+    capabilities?.versioning === true && status?.backend_type !== "AWS" && key.version != null ? key.version : "—"
+
   const getKeyLifecycleActions = (key: KmsKeyInfo) => {
-    const locked = Boolean(activeMutation) || loadingStatus || Boolean(keysError) || staticKmsReadOnly
+    const locked = Boolean(activeMutation) || loadingStatus || loadingKeys || Boolean(keysError) || staticKmsReadOnly
     const enableDisableSupported = capabilities?.enable_disable !== false
     return {
       enable: {
@@ -1170,10 +1216,10 @@ export default function SSEPage() {
         <div className="grid items-start gap-8 lg:grid-cols-[13rem_minmax(0,1fr)]">
           <SectionNavigation
             items={[
-              { href: "#kms-overview", label: t("KMS Status Overview") },
-              ...(isRunning ? [{ href: "#kms-keys", label: t("KMS Keys Management") }] : []),
-              { href: "#kms-configuration", label: t("KMS Configuration") },
-              ...(isRunning && capabilities ? [{ href: "#kms-rekey", label: t("Rekey Existing Objects") }] : []),
+              ...(canControlKms ? [{ href: "#kms-overview", label: t("KMS Status Overview") }] : []),
+              ...(showKeys || showLookup ? [{ href: "#kms-keys", label: t("KMS Keys Management") }] : []),
+              ...(canConfigureKms ? [{ href: "#kms-configuration", label: t("KMS Configuration") }] : []),
+              ...(showRekey ? [{ href: "#kms-rekey", label: t("Rekey Existing Objects") }] : []),
             ]}
           />
           <div className="min-w-0 space-y-10">
@@ -1193,7 +1239,7 @@ export default function SSEPage() {
                 </Button>
               </Alert>
             ) : null}
-            <Card id="kms-overview" className="configuration-panel scroll-mt-24">
+            <KmsPanel visible={canControlKms} id="kms-overview" className="configuration-panel scroll-mt-24">
               <CardHeader className="space-y-2">
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="text-base font-semibold sm:text-lg">{t("KMS Status Overview")}</h2>
@@ -1317,9 +1363,46 @@ export default function SSEPage() {
                   )}
                 </div>
               </CardContent>
-            </Card>
+            </KmsPanel>
 
-            {isRunning && (
+            {statusUnavailable && canClearKmsCache && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={clearingCache || Boolean(activeMutation)}
+                onClick={handleClearCache}
+              >
+                {t("Clear Cache")}
+              </Button>
+            )}
+            {showLookup && (
+              <Card id="kms-keys" className="configuration-panel scroll-mt-24">
+                <CardContent>
+                  <ResourceLookup
+                    id="kms-key-lookup"
+                    label={t("KMS Key ID")}
+                    onOpen={async (keyId) => {
+                      if (!(await checkAction("kms:DescribeKey", { keyId }))) {
+                        message.error(t("Access Denied"))
+                        return
+                      }
+                      setSelectedKeyId(keyId)
+                    }}
+                  />
+                </CardContent>
+              </Card>
+            )}
+            {!canListKeys && canConfigureKms && (isRunning || !canControlKms) && !staticKmsReadOnly && (
+              <Button
+                type="button"
+                onClick={() => setCreateKeyOpen(true)}
+                disabled={Boolean(activeMutation) || loadingStatus}
+              >
+                <RiAddLine className="size-4" aria-hidden />
+                {t("Create Key")}
+              </Button>
+            )}
+            {showKeys && (
               <Card id="kms-keys" className="configuration-panel scroll-mt-24">
                 <CardHeader className="gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1352,6 +1435,7 @@ export default function SSEPage() {
                           loadingKeys ||
                           loadingStatus ||
                           Boolean(keysError) ||
+                          Boolean(statusError) ||
                           staticKmsReadOnly
                         }
                       >
@@ -1400,7 +1484,8 @@ export default function SSEPage() {
                     <>
                       <div className="space-y-3 md:hidden">
                         {keys.map((key) => {
-                          const isDefaultKey = key.key_id === status?.config_summary?.default_key_id
+                          const isDefaultKey =
+                            !statusUnavailable && key.key_id === status?.config_summary?.default_key_id
                           const isPendingDeletion = isKeyPendingDeletion(key.status)
                           const keyLifecycle = getKeyLifecycleActions(key)
                           return (
@@ -1416,6 +1501,10 @@ export default function SSEPage() {
                                 <p className="text-xs font-medium text-primary">{t("Default SSE Key")}</p>
                               ) : null}
                               <dl className="grid grid-cols-2 gap-3 text-sm">
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">{t("Version")}</dt>
+                                  <dd>{keyVersion(key)}</dd>
+                                </div>
                                 <div>
                                   <dt className="text-xs text-muted-foreground">{t("Algorithm")}</dt>
                                   <dd>{key.algorithm || "-"}</dd>
@@ -1475,6 +1564,7 @@ export default function SSEPage() {
                                     className="min-h-11 flex-1 sm:flex-none"
                                     disabled={
                                       !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                      capabilities?.schedule_deletion === false ||
                                       Boolean(activeMutation) ||
                                       loadingStatus ||
                                       Boolean(keysError)
@@ -1490,6 +1580,8 @@ export default function SSEPage() {
                                     className="min-h-11 flex-1 sm:flex-none"
                                     disabled={
                                       !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                      statusUnavailable ||
+                                      capabilities?.schedule_deletion === false ||
                                       isDefaultKey ||
                                       Boolean(activeMutation) ||
                                       loadingStatus ||
@@ -1508,6 +1600,8 @@ export default function SSEPage() {
                                     className="min-h-11 flex-1 sm:flex-none"
                                     disabled={
                                       !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                      statusUnavailable ||
+                                      capabilities?.physical_delete === false ||
                                       isDefaultKey ||
                                       Boolean(activeMutation) ||
                                       loadingStatus ||
@@ -1532,6 +1626,7 @@ export default function SSEPage() {
                               <TableHead scope="col">{t("Name")}</TableHead>
                               <TableHead scope="col">{t("KMS Key ID")}</TableHead>
                               <TableHead scope="col">{t("Status")}</TableHead>
+                              <TableHead scope="col">{t("Version")}</TableHead>
                               <TableHead scope="col">{t("Algorithm")}</TableHead>
                               <TableHead scope="col">{t("Usage")}</TableHead>
                               <TableHead scope="col">{t("Created")}</TableHead>
@@ -1543,7 +1638,8 @@ export default function SSEPage() {
                           <TableBody>
                             {keys.map((key) => {
                               const isPendingDeletion = isKeyPendingDeletion(key.status)
-                              const isDefaultKey = key.key_id === status?.config_summary?.default_key_id
+                              const isDefaultKey =
+                                !statusUnavailable && key.key_id === status?.config_summary?.default_key_id
                               const keyLifecycle = getKeyLifecycleActions(key)
                               return (
                                 <TableRow key={key.key_id} className="group">
@@ -1554,6 +1650,7 @@ export default function SSEPage() {
                                   <TableCell>
                                     <Badge variant={getStateBadgeVariant(key.status)}>{key.status || "-"}</Badge>
                                   </TableCell>
+                                  <TableCell>{keyVersion(key)}</TableCell>
                                   <TableCell>{key.algorithm || "-"}</TableCell>
                                   <TableCell>{key.usage || "-"}</TableCell>
                                   <TableCell>{formatTimestamp(key.created_at)}</TableCell>
@@ -1607,6 +1704,8 @@ export default function SSEPage() {
                                               onClick={() => setPendingKeyAction({ type: "scheduleDelete", key })}
                                               disabled={
                                                 !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                                statusUnavailable ||
+                                                capabilities?.schedule_deletion === false ||
                                                 isDefaultKey ||
                                                 Boolean(activeMutation) ||
                                                 loadingStatus ||
@@ -1623,6 +1722,7 @@ export default function SSEPage() {
                                                 onClick={() => setPendingKeyAction({ type: "cancelDeletion", key })}
                                                 disabled={
                                                   !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                                  capabilities?.schedule_deletion === false ||
                                                   Boolean(activeMutation) ||
                                                   loadingStatus ||
                                                   Boolean(keysError)
@@ -1635,6 +1735,8 @@ export default function SSEPage() {
                                                 onClick={() => setPendingKeyAction({ type: "forceDelete", key })}
                                                 disabled={
                                                   !canAction("kms:DeleteKey", { keyId: key.key_id }) ||
+                                                  statusUnavailable ||
+                                                  capabilities?.physical_delete === false ||
                                                   isDefaultKey ||
                                                   Boolean(activeMutation) ||
                                                   loadingStatus ||
@@ -1705,7 +1807,12 @@ export default function SSEPage() {
               </Card>
             )}
 
-            <Card id="kms-configuration" className="configuration-panel scroll-mt-24">
+            {canConfigureKms && !canControlKms && <KmsConfigurationSummary />}
+            <KmsPanel
+              visible={canConfigureKms && canControlKms}
+              id="kms-configuration"
+              className="configuration-panel scroll-mt-24"
+            >
               <CardHeader>
                 <h2 className="text-base font-semibold sm:text-lg">{t("KMS Configuration")}</h2>
                 <CardDescription>{t("Configure the KMS backend, cache policy, and default SSE key.")}</CardDescription>
@@ -2344,8 +2451,13 @@ export default function SSEPage() {
                   </div>
                 </form>
               </CardContent>
-            </Card>
+            </KmsPanel>
 
+            {canRekey && statusUnavailable ? (
+              <section id="kms-rekey" className="scroll-mt-24">
+                <RekeyCard />
+              </section>
+            ) : null}
             {isRunning && capabilities ? (
               <section id="kms-rekey" className="scroll-mt-24">
                 <RekeyCard rewrapSupported={capabilities.rewrap === true} />
@@ -2671,7 +2783,11 @@ export default function SSEPage() {
                 }) ||
                 processingKeyAction ||
                 Boolean(activeMutation) ||
-                Boolean(statusError) ||
+                !showKeys ||
+                Boolean(
+                  (pendingKeyAction?.type === "scheduleDelete" || pendingKeyAction?.type === "forceDelete") &&
+                  statusUnavailable,
+                ) ||
                 Boolean(
                   pendingKeyAction?.type === "forceDelete" &&
                   !isImmediateKeyDeletionConfirmed(pendingKeyAction.key.key_id, confirmKeyId),

@@ -264,6 +264,8 @@ async function mount(
     useObject: () => objectApi,
     useBucket: () => versioningApi,
     usePermissions: () => ({
+      canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
+      hasPendingChecks: () => false,
       canCapability,
       mayCapability: (capability: string, target: { bucket?: string; objectKey?: string }) =>
         capability === "objects.bulkDelete" ||

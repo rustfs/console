@@ -10,13 +10,18 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { useTiers, type ManualTransitionJobResponse, type ManualTransitionRunReport } from "@/hooks/use-tiers"
+import { transitionCounts, transitionLimit } from "@/lib/tier-transition"
+import { useTiers, type ManualTransitionJobResponse } from "@/hooks/use-tiers"
 import { useMessage } from "@/lib/feedback/message"
 
 interface TiersTransitionJobProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   tierName: string
+  tiers?: string[]
+  lookupOnly?: boolean
+  initialJobId?: string
+  onReport?: (response: ManualTransitionJobResponse) => void
 }
 
 function getJobId(response: ManualTransitionJobResponse | null) {
@@ -29,16 +34,19 @@ function getJobState(response: ManualTransitionJobResponse | null) {
   return response.state || response.status || ""
 }
 
-function getNumber(report: ManualTransitionRunReport | undefined, key: keyof ManualTransitionRunReport) {
-  const value = report?.[key]
-  return typeof value === "number" && Number.isFinite(value) ? value : 0
-}
-
 function isTerminalState(state: string) {
   return ["completed", "partial", "failed", "cancelled", "unknown"].includes(state.toLowerCase())
 }
 
-export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransitionJobProps) {
+export function TiersTransitionJob({
+  open,
+  onOpenChange,
+  tierName,
+  tiers,
+  lookupOnly = false,
+  initialJobId = "",
+  onReport,
+}: TiersTransitionJobProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
@@ -46,31 +54,53 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
   const canManageTier = canAction("admin:SetTier")
   const { runManualTransition, getManualTransitionJob, cancelManualTransitionJob } = useTiers()
 
+  const [targetTier, setTargetTier] = React.useState(tierName)
   const [bucket, setBucket] = React.useState("")
   const [prefix, setPrefix] = React.useState("")
   const [maxObjects, setMaxObjects] = React.useState("1000")
-  const [dryRun, setDryRun] = React.useState(false)
+  const [dryRun, setDryRun] = React.useState(true)
   const [jobId, setJobId] = React.useState("")
   const [job, setJob] = React.useState<ManualTransitionJobResponse | null>(null)
   const [error, setError] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
 
   const jobState = getJobState(job)
-  const canCancel = Boolean(jobId) && (!jobState || !isTerminalState(jobState))
+  const cancelling = job?.cancel_requested === true && !isTerminalState(jobState)
+  const canCancel = Boolean(jobId.trim()) && !cancelling && !isTerminalState(jobState)
+  const counts = transitionCounts(job?.report)
+  const updateJob = (response: ManualTransitionJobResponse, id = "") => {
+    const returned = getJobId(response)
+    if ((id && returned && returned !== id) || (!id && !returned)) throw new Error(t("Unable to load transition job"))
+    const currentId = returned || id
+    setJob(response)
+    setJobId(currentId)
+    onReport?.({ ...response, job_id: currentId })
+  }
 
   React.useEffect(() => {
     if (!open) return
     setBucket("")
     setPrefix("")
     setMaxObjects("1000")
-    setDryRun(false)
-    setJobId("")
+    setTargetTier(tierName)
+    setDryRun(true)
+    setJobId(initialJobId)
     setJob(null)
     setError("")
     setSubmitting(false)
-  }, [open])
+  }, [open, tierName, initialJobId])
 
   const runJob = async () => {
+    if (lookupOnly || submitting) return
+    const limit = transitionLimit(maxObjects)
+    if (!limit) {
+      setError(t("Enter a scan limit from 1 to 100,000."))
+      return
+    }
+    if (!targetTier.trim()) {
+      setError(t("Target tier is required."))
+      return
+    }
     const sourceBucket = bucket.trim()
     if (!sourceBucket) {
       setError(t("Bucket is required"))
@@ -81,17 +111,14 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
     setError("")
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      const limit = Number.parseInt(maxObjects, 10)
       const response = await runManualTransition({
         bucket: sourceBucket,
-        prefix: prefix.trim() || undefined,
-        tier: tierName || undefined,
+        prefix: prefix || undefined,
+        tier: targetTier.trim(),
         dryRun,
-        maxObjects: Number.isFinite(limit) && limit > 0 ? limit : undefined,
+        maxObjects: limit,
       })
-      const nextJobId = getJobId(response)
-      setJob(response)
-      setJobId(nextJobId)
+      updateJob(response)
       message.success(t("Transition job started"))
     } catch (caught) {
       const errorMessage = (caught as Error).message || t("Transition job failed")
@@ -114,8 +141,7 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
       const response = await getManualTransitionJob(id)
-      setJob(response)
-      setJobId(getJobId(response) || id)
+      updateJob(response, id)
     } catch (caught) {
       const errorMessage = (caught as Error).message || t("Unable to load transition job")
       setError(errorMessage)
@@ -134,9 +160,8 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
       const response = await cancelManualTransitionJob(id)
-      setJob(response)
-      setJobId(getJobId(response) || id)
-      message.success(t("Transition job cancelled"))
+      updateJob(response, id)
+      if (getJobState(response).toLowerCase() === "cancelled") message.success(t("Transition job cancelled"))
     } catch (caught) {
       const errorMessage = (caught as Error).message || t("Unable to cancel transition job")
       setError(errorMessage)
@@ -156,87 +181,108 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
     >
       <DialogContent className="max-h-[min(90dvh,44rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{t("Manual Transition")}</DialogTitle>
+          <DialogTitle>{lookupOnly ? t("Find transition job") : t("Manual Transition")}</DialogTitle>
         </DialogHeader>
 
         <DialogBody className="min-h-0 space-y-5 overflow-y-auto overscroll-contain">
-          <Alert>
-            <AlertTitle>{t("Run lifecycle transition manually")}</AlertTitle>
-            <AlertDescription>
-              {t("Start a durable background job for objects in a source bucket that should transition to this tier.")}
-            </AlertDescription>
-          </Alert>
+          {!lookupOnly && (
+            <>
+              <Alert>
+                <AlertTitle>{t("Run lifecycle transition manually")}</AlertTitle>
+                <AlertDescription>
+                  {t(
+                    "Start a durable background job for objects in a source bucket that should transition to this tier.",
+                  )}
+                </AlertDescription>
+              </Alert>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="manual-transition-tier">{t("Target Tier")}</FieldLabel>
-              <FieldContent>
-                <Input id="manual-transition-tier" name="manual-transition-tier" value={tierName} readOnly />
-              </FieldContent>
-            </Field>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="manual-transition-tier">{t("Target Tier")}</FieldLabel>
+                  <FieldContent>
+                    <Input
+                      id="manual-transition-tier"
+                      name="manual-transition-tier"
+                      value={targetTier}
+                      disabled={submitting}
+                      readOnly={Boolean(tierName)}
+                      list="manual-tier-options"
+                      onChange={(event) => setTargetTier(event.target.value)}
+                    />
+                    <datalist id="manual-tier-options">
+                      {tiers?.map((name) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
+                  </FieldContent>
+                </Field>
 
-            <Field>
-              <FieldLabel htmlFor="manual-transition-bucket">{t("Source Bucket")}</FieldLabel>
-              <FieldContent>
-                <Input
-                  id="manual-transition-bucket"
-                  name="manual-transition-bucket"
-                  value={bucket}
-                  onChange={(event) => setBucket(event.target.value)}
+                <Field>
+                  <FieldLabel htmlFor="manual-transition-bucket">{t("Source Bucket")}</FieldLabel>
+                  <FieldContent>
+                    <Input
+                      id="manual-transition-bucket"
+                      name="manual-transition-bucket"
+                      value={bucket}
+                      onChange={(event) => setBucket(event.target.value)}
+                      disabled={submitting}
+                      placeholder={t("Bucket")}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </FieldContent>
+                </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="manual-transition-prefix">{t("Prefix")}</FieldLabel>
+                  <FieldContent>
+                    <Input
+                      id="manual-transition-prefix"
+                      name="manual-transition-prefix"
+                      value={prefix}
+                      onChange={(event) => setPrefix(event.target.value)}
+                      disabled={submitting}
+                      placeholder={t("Optional")}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </FieldContent>
+                </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="manual-transition-max-objects">{t("Max Objects")}</FieldLabel>
+                  <FieldContent>
+                    <Input
+                      id="manual-transition-max-objects"
+                      name="manual-transition-max-objects"
+                      type="number"
+                      min={1}
+                      max={100000}
+                      value={maxObjects}
+                      onChange={(event) => setMaxObjects(event.target.value)}
+                      disabled={submitting}
+                    />
+                    <FieldDescription>{t("Maximum objects to scan, not a progress total.")}</FieldDescription>
+                  </FieldContent>
+                </Field>
+              </div>
+
+              <label className="flex min-h-11 items-start gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  name="manual-transition-dry-run"
+                  checked={dryRun}
+                  onChange={(event) => setDryRun(event.target.checked)}
                   disabled={submitting}
-                  placeholder={t("Bucket")}
-                  autoComplete="off"
-                  spellCheck={false}
+                  className="mt-1 size-4"
                 />
-              </FieldContent>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="manual-transition-prefix">{t("Prefix")}</FieldLabel>
-              <FieldContent>
-                <Input
-                  id="manual-transition-prefix"
-                  name="manual-transition-prefix"
-                  value={prefix}
-                  onChange={(event) => setPrefix(event.target.value)}
-                  disabled={submitting}
-                  placeholder={t("Optional")}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </FieldContent>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="manual-transition-max-objects">{t("Max Objects")}</FieldLabel>
-              <FieldContent>
-                <Input
-                  id="manual-transition-max-objects"
-                  name="manual-transition-max-objects"
-                  type="number"
-                  min={1}
-                  value={maxObjects}
-                  onChange={(event) => setMaxObjects(event.target.value)}
-                  disabled={submitting}
-                />
-              </FieldContent>
-            </Field>
-          </div>
-
-          <label className="flex min-h-11 items-start gap-3 text-sm">
-            <input
-              type="checkbox"
-              name="manual-transition-dry-run"
-              checked={dryRun}
-              onChange={(event) => setDryRun(event.target.checked)}
-              disabled={submitting}
-              className="mt-1 size-4"
-            />
-            <span>
-              <span className="block font-medium">{t("Dry Run")}</span>
-              <span className="text-muted-foreground">{t("Scan and report without moving objects.")}</span>
-            </span>
-          </label>
+                <span>
+                  <span className="block font-medium">{t("Dry Run")}</span>
+                  <span className="text-muted-foreground">{t("Scan and report without moving objects.")}</span>
+                </span>
+              </label>
+            </>
+          )}
 
           <Field>
             <FieldLabel htmlFor="manual-transition-job-id">{t("Job ID")}</FieldLabel>
@@ -245,7 +291,11 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
                 id="manual-transition-job-id"
                 name="manual-transition-job-id"
                 value={jobId}
-                onChange={(event) => setJobId(event.target.value)}
+                onChange={(event) => {
+                  setJobId(event.target.value)
+                  setJob(null)
+                  setError("")
+                }}
                 disabled={submitting}
                 placeholder={t("Paste an existing job ID to refresh or cancel it.")}
                 autoComplete="off"
@@ -270,29 +320,47 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
                   <Badge variant={isTerminalState(jobState) ? "secondary" : "outline"}>{jobState}</Badge>
                 ) : null}
               </div>
+              <p className="text-sm text-muted-foreground break-all">
+                {[
+                  job.bucket ?? job.report?.bucket,
+                  job.tier ?? job.report?.tier,
+                  (job.dry_run ?? job.report?.dry_run) && t("Dry Run"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              {cancelling && (
+                <p role="status" className="text-sm text-warning">
+                  {t("Cancellation requested. Refresh to confirm the final state.")}
+                </p>
+              )}
+              {(job.report?.truncated_by_limit || job.report?.truncated_by_duration) && (
+                <p className="text-sm text-warning">{t("The scan reached a limit and may be incomplete.")}</p>
+              )}
+              {job.report?.lifecycle_config_found === false && (
+                <p className="text-sm text-warning">{t("No lifecycle configuration found.")}</p>
+              )}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm md:grid-cols-3">
-                <div>
-                  <dt className="text-muted-foreground">{t("Scanned")}</dt>
-                  <dd className="font-medium">{getNumber(job.report, "scanned")}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Transitioned")}</dt>
-                  <dd className="font-medium">{getNumber(job.report, "transitioned")}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Skipped")}</dt>
-                  <dd className="font-medium">{getNumber(job.report, "skipped")}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Failed")}</dt>
-                  <dd className="font-medium">{getNumber(job.report, "failed")}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">{t("Tier Failures")}</dt>
-                  <dd className="font-medium">{getNumber(job.report, "tier_failures")}</dd>
-                </div>
+                {(
+                  [
+                    [t("Scanned"), counts.scanned],
+                    [t("Eligible"), counts.eligible],
+                    [t("Enqueued"), counts.enqueued],
+                    [t("Transitioned"), counts.transitioned],
+                    [t("Skipped"), counts.skipped],
+                    [t("Failed"), counts.failed],
+                    [t("Tier Failures"), counts.tierFailures],
+                  ] as const
+                ).map(([name, value]) => (
+                  <div key={name}>
+                    <dt className="text-muted-foreground">{name}</dt>
+                    <dd className="font-medium tabular-nums">{value ?? "—"}</dd>
+                  </div>
+                ))}
               </dl>
-              {job.error ? <p className="text-sm text-destructive">{job.error}</p> : null}
+              {(job.failure_reason || job.error) && (
+                <p className="text-sm text-destructive">{job.failure_reason || job.error}</p>
+              )}
             </section>
           ) : null}
         </DialogBody>
@@ -319,9 +387,11 @@ export function TiersTransitionJob({ open, onOpenChange, tierName }: TiersTransi
             <RiStopCircleLine className="size-4" aria-hidden />
             {t("Cancel Job")}
           </Button>
-          <Button type="button" onClick={runJob} disabled={!canManageTier || submitting}>
-            {t("Start Job")}
-          </Button>
+          {!lookupOnly && (
+            <Button type="button" onClick={runJob} disabled={!canManageTier || submitting}>
+              {t("Start Job")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

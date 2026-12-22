@@ -40,6 +40,15 @@ export interface ManualTransitionRunReport {
   prefix?: string
   tier?: string
   dry_run?: boolean
+  eligible?: number
+  enqueued?: number
+  dry_run_eligible?: number
+  transition_completed?: number
+  transition_failed?: number
+  tier_failure?: number
+  truncated_by_limit?: boolean
+  truncated_by_duration?: boolean
+  lifecycle_config_found?: boolean
   scanned?: number
   transitioned?: number
   already_transitioned?: number
@@ -51,6 +60,11 @@ export interface ManualTransitionRunReport {
 
 export interface ManualTransitionJobResponse {
   job_id?: string
+  failure_reason?: string | null
+  cancel_requested?: boolean
+  dry_run?: boolean
+  bucket?: string
+  tier?: string
   jobId?: string
   state?: string
   status?: string

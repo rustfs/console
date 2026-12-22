@@ -43,10 +43,10 @@ test("status toolbars keep mobile touch targets without stretching desktop contr
   }
 })
 
-test("top navigation keeps the account avatar inside its trigger with visible inset", () => {
+test("sidebar keeps the account avatar inside its trigger with visible inset", () => {
   const source = fs.readFileSync("components/user/dropdown.tsx", "utf8")
 
-  assert.match(source, /<Button variant="ghost" size=\{isCollapsed \? "icon" : "default"\}/)
+  assert.match(source, /<Button\s+variant="ghost"\s+size=\{isCollapsed \? "icon" : "default"\}/)
   assert.match(
     source,
     /className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted"/,

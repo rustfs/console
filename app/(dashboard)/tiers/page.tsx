@@ -10,13 +10,19 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { SearchInput } from "@/components/search-input"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useTiers, type TierRow, type TierConfig } from "@/hooks/use-tiers"
+import { useTiers, type TierRow, type TierConfig, type ManualTransitionJobResponse } from "@/hooks/use-tiers"
 import { TiersNewForm } from "@/components/tiers/new-form"
 import { TiersChangeKey } from "@/components/tiers/change-key"
 import { TierDeletionDialog } from "@/components/tiers/deletion-dialog"
-import { isTierDeletionBlocked } from "@/lib/tier-deletion"
+import {
+  canRetryTierDeletion,
+  isTierDeletionBlocked,
+  parseTierDeletionCheck,
+  type TierDeletionCheck,
+} from "@/lib/tier-deletion"
 import { findTierStatsEntry, parseTierStatsResponse, type TierStatsSnapshot } from "@/lib/tier-stats"
 import { formatInteger } from "@/lib/functions"
 import { TiersTransitionJob } from "@/components/tiers/transition-job"
@@ -53,14 +59,30 @@ function getConfig(row: TierRow): TierConfig | undefined {
 }
 
 export default function TiersPage() {
+  const { canAction } = usePermissions()
+  useActionChecks([{ action: "admin:ListTier" }, { action: "admin:SetTier" }])
+  const canRead = canAction("admin:ListTier")
+  const canManageAction = canAction("admin:SetTier")
+  return (
+    <TierWorkspace
+      key={JSON.stringify([canRead, canManageAction])}
+      canRead={canRead}
+      canManageAction={canManageAction}
+    />
+  )
+}
+
+function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canManageAction: boolean }) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { listTiers, getTierStats, removeTiers } = useTiers()
-  const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:SetTier" }])
-  const canManageAction = canAction("admin:SetTier")
+  const { listTiers, getTierStats, removeTiers, checkTierDeletion } = useTiers()
+  const { checkAction } = usePermissions()
+  const [search, setSearch] = useState("")
+  const [recent, setRecent] = useState<ManualTransitionJobResponse[]>([])
+  const [lookup, setLookup] = useState<string>()
+  const requestRef = useRef(0)
 
   const [data, setData] = useState<TierRow[]>([])
   const [tierStats, setTierStats] = useState<TierStatsSnapshot | null>(null)
@@ -72,15 +94,19 @@ export default function TiersPage() {
   const [transitionJobOpen, setTransitionJobOpen] = useState(false)
   const [selectedTierName, setSelectedTierName] = useState("")
 
-  const [deletionFailure, setDeletionFailure] = useState<{ name: string; error: string } | null>(null)
+  const [diagnosis, setDiagnosis] = useState<{
+    name: string
+    error: string
+    initial?: TierDeletionCheck | null
+  } | null>(null)
   const deletionTrigger = useRef<HTMLButtonElement | null>(null)
   const deletionTarget = useRef("")
   const deleting = useRef(false)
   const mounted = useRef(false)
 
   useEffect(() => {
-    if (!deletionFailure && deletionTarget.current) deletionTrigger.current?.focus({ preventScroll: true })
-  }, [deletionFailure])
+    if (!diagnosis && deletionTarget.current) deletionTrigger.current?.focus({ preventScroll: true })
+  }, [diagnosis])
 
   useEffect(() => {
     mounted.current = true
@@ -90,14 +116,20 @@ export default function TiersPage() {
   }, [])
 
   const loadTiers = useCallback(async () => {
+    if (!canRead) return
+    const request = ++requestRef.current
     setLoading(true)
     setLoadError(false)
     setStatsError(false)
     try {
-      const [tiersResult, statsResult] = await Promise.allSettled([listTiers(), getTierStats()])
-      if (!mounted.current) return
+      const [tiersResult, statsResult] = await Promise.allSettled([
+        listTiers({ suppress403Redirect: true }),
+        getTierStats(),
+      ])
+      if (!mounted.current || request !== requestRef.current) return
 
-      if (tiersResult.status === "rejected") {
+      if (tiersResult.status === "rejected" || !Array.isArray(tiersResult.value)) {
+        setData([])
         setLoadError(true)
         setTierStats(null)
         return
@@ -119,9 +151,9 @@ export default function TiersPage() {
         setStatsError(true)
       }
     } finally {
-      if (mounted.current) setLoading(false)
+      if (mounted.current && request === requestRef.current) setLoading(false)
     }
-  }, [listTiers, getTierStats])
+  }, [canRead, listTiers, getTierStats])
 
   useEffect(() => {
     loadTiers()
@@ -133,7 +165,15 @@ export default function TiersPage() {
       deleting.current = true
       const name = getConfig(row)?.name || ""
       try {
+        if (!name || !(await checkAction("admin:ListTier"))) throw new Error(t("Access Denied"))
+        const initial = parseTierDeletionCheck(await checkTierDeletion(name), name)
+        if (!mounted.current) return
+        if (!canRetryTierDeletion(initial)) {
+          setDiagnosis({ name, error: "", initial })
+          return
+        }
         if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
+        if (!mounted.current) return
         await removeTiers(name)
         if (!mounted.current) return
         message.success(t("Delete Success"))
@@ -142,12 +182,12 @@ export default function TiersPage() {
         if (!mounted.current) return
         const errorText = (error as Error).message || t("Delete Failed")
         message.error(errorText)
-        if (isTierDeletionBlocked(error)) setDeletionFailure({ name, error: errorText })
+        if (isTierDeletionBlocked(error)) setDiagnosis({ name, error: errorText })
       } finally {
         deleting.current = false
       }
     },
-    [checkAction, removeTiers, message, t, loadTiers],
+    [checkAction, checkTierDeletion, removeTiers, message, t, loadTiers],
   )
 
   const confirmDelete = useCallback(
@@ -265,7 +305,7 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!canManageAction}
+              disabled={!canManageAction || !getConfig(row.original)?.name}
               onClick={() => {
                 const cfg = getConfig(row.original)
                 setSelectedTierName(cfg?.name || "")
@@ -278,10 +318,11 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!canManageAction}
+              disabled={!canManageAction || !getConfig(row.original)?.name}
               onClick={() => {
                 const cfg = getConfig(row.original)
                 setSelectedTierName(cfg?.name || "")
+                setLookup(undefined)
                 setTransitionJobOpen(true)
               }}
             >
@@ -291,7 +332,21 @@ export default function TiersPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!canManageAction}
+              disabled={!getConfig(row.original)?.name}
+              onClick={(event) => {
+                const name = getConfig(row.original)?.name
+                if (!name) return
+                deletionTarget.current = name
+                deletionTrigger.current = event.currentTarget
+                setDiagnosis({ name, error: "" })
+              }}
+            >
+              {t("Tier deletion check")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canManageAction || !getConfig(row.original)?.name}
               ref={(element) => {
                 if (getConfig(row.original)?.name === deletionTarget.current) deletionTrigger.current = element
               }}
@@ -332,26 +387,53 @@ export default function TiersPage() {
     return notices
   }, [loading, loadError, data.length, statsError, tierStats, t])
 
+  const visible = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    if (!term) return data
+    return data.filter((row) => {
+      const cfg = getConfig(row)
+      return [cfg?.name, cfg?.bucket, row.type].some((value) => value?.toLowerCase().includes(term))
+    })
+  }, [data, search])
   const { table } = useDataTable<TierRow>({
-    data,
+    data: visible,
     columns,
     getRowId: (row) => `${row.type}-${getConfig(row)?.name}`,
   })
 
+  const openJob = (jobId?: string) => {
+    setSelectedTierName("")
+    setLookup(jobId)
+    setTransitionJobOpen(true)
+  }
+
   return (
     <Page>
       <PageHeader
-        count={!loading && !loadError ? data.length : undefined}
+        count={canRead && !loading && !loadError ? data.length : undefined}
         actions={
           <>
+            {canManageAction && (
+              <>
+                <Button variant="outline" onClick={() => openJob("")}>
+                  {t("Find transition job")}
+                </Button>
+                <Button variant="outline" onClick={() => openJob()}>
+                  <RiPlayCircleLine aria-hidden />
+                  {t("Manual Transition")}
+                </Button>
+              </>
+            )}
             <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction}>
               <RiAddLine className="size-4" aria-hidden />
               <span>{t("Add Tier")}</span>
             </Button>
-            <Button variant="outline" onClick={loadTiers}>
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{t("Refresh")}</span>
-            </Button>
+            {canRead && (
+              <Button variant="outline" onClick={loadTiers} disabled={loading}>
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{t("Refresh")}</span>
+              </Button>
+            )}
           </>
         }
       >
@@ -371,23 +453,57 @@ export default function TiersPage() {
         </Alert>
       ) : null}
 
-      <DataTable
-        keepPreviousData
-        caption={t("Tiers")}
-        errorTitle={loadError ? t("Failed to get data") : undefined}
-        onRetry={() => void loadTiers()}
-        table={table}
-        isLoading={loading}
-        emptyTitle={t("No Tiers")}
-        emptyDescription={t("Add tiers to configure remote storage destinations.")}
-      />
+      {canRead ? (
+        <DataTable
+          toolbar={
+            <SearchInput
+              className="w-full sm:w-80"
+              value={search}
+              onChange={setSearch}
+              clearable
+              placeholder={t("Search tiers or destination buckets")}
+              aria-label={t("Search tiers or destination buckets")}
+            />
+          }
+          keepPreviousData
+          caption={t("Tiers")}
+          errorTitle={loadError ? t("Failed to get data") : undefined}
+          onRetry={() => void loadTiers()}
+          table={table}
+          isLoading={loading}
+          emptyTitle={search.trim() ? t("No results found") : t("No Tiers")}
+          emptyDescription={
+            search.trim() || !canManageAction ? undefined : t("Add tiers to configure remote storage destinations.")
+          }
+        />
+      ) : (
+        <p className="border p-4 text-sm text-muted-foreground" role="status">
+          {t("You do not have permission to list tiers.")}
+        </p>
+      )}
+      {canManageAction && recent.length > 0 && (
+        <section className="space-y-2 border p-4">
+          <h2 className="text-base font-semibold">{t("Recent transition jobs")}</h2>
+          {recent.map((job) => (
+            <Button
+              key={job.job_id}
+              variant="ghost"
+              className="flex w-full flex-wrap justify-start font-mono"
+              onClick={() => openJob(job.job_id)}
+            >
+              {job.job_id} · {job.status || job.state || t("Unknown")}
+            </Button>
+          ))}
+        </section>
+      )}
 
-      {deletionFailure ? (
+      {diagnosis ? (
         <TierDeletionDialog
-          key={deletionFailure.name}
-          tierName={deletionFailure.name}
-          originalError={deletionFailure.error}
-          onClose={() => setDeletionFailure(null)}
+          key={diagnosis.name}
+          tierName={diagnosis.name}
+          originalError={diagnosis.error}
+          initialCheck={diagnosis.initial}
+          onClose={() => setDiagnosis(null)}
           onDeleted={loadTiers}
         />
       ) : null}
@@ -398,7 +514,20 @@ export default function TiersPage() {
         tierName={selectedTierName}
         onSuccess={loadTiers}
       />
-      <TiersTransitionJob open={transitionJobOpen} onOpenChange={setTransitionJobOpen} tierName={selectedTierName} />
+      {canManageAction && (
+        <TiersTransitionJob
+          open={transitionJobOpen}
+          onOpenChange={setTransitionJobOpen}
+          tierName={selectedTierName}
+          tiers={data.flatMap((row) => {
+            const name = getConfig(row)?.name
+            return name ? [name] : []
+          })}
+          lookupOnly={lookup !== undefined}
+          initialJobId={lookup}
+          onReport={(job) => setRecent((previous) => [job, ...previous.filter((item) => item.job_id !== job.job_id)])}
+        />
+      )}
     </Page>
   )
 }

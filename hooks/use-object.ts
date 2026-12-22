@@ -22,6 +22,7 @@ import {
 } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
+import { transferObject, type ObjectTransferAuthorization } from "@/lib/object-transfer"
 import { encodeObjectCopySource } from "@/lib/object-rename"
 import { decodeS3UrlEncodedObjectList, decodeS3UrlEncodedObjectVersions } from "@/lib/s3-object-encoding"
 
@@ -99,21 +100,14 @@ export function useObject(bucket: string) {
   )
 
   const renameObject = useCallback(
-    async (sourceKey: string, targetKey: string) => {
-      await client.send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: targetKey,
-          CopySource: encodeObjectCopySource(bucket, sourceKey),
-          IfNoneMatch: "*",
-          MetadataDirective: "COPY",
-          TaggingDirective: "COPY",
-        }),
-      )
-
-      return deleteObject(sourceKey)
-    },
-    [client, bucket, deleteObject],
+    (sourceKey: string, targetKey: string, authorize: ObjectTransferAuthorization) =>
+      transferObject(
+        client,
+        { mode: "move", sourceBucket: bucket, sourceKey, targetBucket: bucket, targetKey },
+        undefined,
+        authorize,
+      ),
+    [client, bucket],
   )
 
   const restoreObjectVersion = useCallback(

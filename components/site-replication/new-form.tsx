@@ -32,7 +32,7 @@ import type { SiteReplicationAddSiteInput } from "@/types/site-replication"
 interface SiteReplicationNewFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSuccess?: () => void
+  onSuccess?: (initialSyncError?: string) => void
   isConfigured?: boolean
 }
 
@@ -185,7 +185,7 @@ export function SiteReplicationNewForm({
   }
 
   const handleSave = async () => {
-    if (!validate()) return
+    if (saving || !validate()) return
 
     setSaving(true)
     try {
@@ -199,8 +199,10 @@ export function SiteReplicationNewForm({
         throw new Error(response.errorDetail || response.status || t("Save Failed"))
       }
 
-      message.success(response.status || t("Site replication configuration saved"))
-      onSuccess?.()
+      const syncError = response.initialSyncErrorMessage || response.errorDetail
+      if (syncError) message.warning(t("Configuration saved with synchronization errors."))
+      else message.success(t("Site replication configuration saved"))
+      onSuccess?.(syncError)
       onOpenChange(false)
       resetForm()
     } catch (error) {

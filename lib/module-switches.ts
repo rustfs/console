@@ -32,3 +32,9 @@ export function isModuleSwitchEnvConflictError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
   return message.includes("managed by environment variable")
 }
+
+// A persisted update can still return an error when a runtime or peer did not apply it.
+export function isModuleSwitchConvergenceError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.includes("module switches persisted but runtime convergence failed")
+}

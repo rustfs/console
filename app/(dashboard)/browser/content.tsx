@@ -36,7 +36,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const router = useRouter()
   const searchParams = useSearchParams()
   const message = useMessage()
-  const { canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
+  const { canAction, canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
   const { headBucket } = useBucket()
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
@@ -49,15 +49,17 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const [showPreview, setShowPreview] = React.useState(false)
   const [previewObject, setPreviewObject] = React.useState<Record<string, unknown> | null>(null)
   const [previewBucketName, setPreviewBucketName] = React.useState("")
-  const objectApi = useObject(bucketName)
+  const { getObjectInfo, getSignedUrl } = useObject(bucketName)
   const canUploadObjects = mayCapability("objects.upload", { bucket: bucketName, prefix })
 
+  const canCheckBucket = canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
   React.useEffect(() => {
-    if (!bucketName) return
+    if (!bucketName || !canCheckBucket) return
+    let current = true
     headBucket(bucketName)
       .then(() => {})
       .catch((error: unknown) => {
-        if (!isMissingBucketError(error)) return
+        if (!current || !isMissingBucketError(error)) return
 
         message.error(t("Bucket not found"))
         const params = new URLSearchParams(searchParams.toString())
@@ -65,10 +67,14 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         params.delete("prefix")
         params.delete("preview")
         params.delete("previewKey")
+        params.delete("key")
         const query = params.toString()
         router.push(query ? `/browser?${query}` : "/browser")
       })
-  }, [bucketName, headBucket, message, router, t, searchParams])
+    return () => {
+      current = false
+    }
+  }, [bucketName, canCheckBucket, headBucket, message, router, t, searchParams])
 
   const bucketPath = React.useCallback((path?: string | string[]) => buildBucketPath(bucketName, path), [bucketName])
 
@@ -104,12 +110,12 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         message.error(t("Access Denied"))
         return
       }
-      const info = data ?? (await objectApi.getObjectInfo(key))
+      const info = data ?? (await getObjectInfo(key))
       setPreviewObject(createObjectPreviewInfo(key, info))
       setPreviewBucketName(bucketName)
       setShowPreview(true)
     },
-    [objectApi, bucketName, checkCapability, message, t],
+    [getObjectInfo, bucketName, checkCapability, message, t],
   )
 
   const previewObjectKey = typeof previewObject?.Key === "string" ? previewObject.Key : ""
@@ -136,7 +142,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         return
       }
       const filename = previewObjectKey.split("/").pop() ?? ""
-      const url = await objectApi.getSignedUrl(
+      const url = await getSignedUrl(
         previewObjectKey,
         3600,
         getAttachmentContentDisposition(filename),
@@ -155,9 +161,13 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     const params = new URLSearchParams(searchParams.toString())
     params.delete("preview")
     params.delete("previewKey")
+    // Closing a deep-linked preview must not force a key-only reader into
+    // a prefix listing they cannot access.
+    if (previewKey && !canAction("s3:ListBucket", { bucket: bucketName, prefix: keyPath }))
+      params.set("key", previewKey)
     const query = params.toString()
     router.replace(query ? `/browser?${query}` : "/browser")
-  }, [router, searchParams])
+  }, [router, searchParams, bucketName, keyPath, previewKey, canAction])
 
   React.useEffect(() => {
     if (!preview || !previewKey) return

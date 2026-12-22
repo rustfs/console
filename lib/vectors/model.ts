@@ -28,6 +28,18 @@ export function checkName(name: string, kind: "bucket" | "index") {
   return name
 }
 
+export function vectorCreationTags(key: string, value: string) {
+  if (!key && !value) return undefined
+  if (
+    !key.trim() ||
+    [...key].length > 128 ||
+    [...value].length > 256 ||
+    ![key, value].every((text) => /^[\p{L}\p{Z}\p{N}_.:/=+@-]*$/u.test(text))
+  )
+    throw new VectorInputError("Check the tag key and value.")
+  return { [key.trim()]: value }
+}
+
 export async function deleteVectorBucket(client: VectorClient, vectorBucketName: string) {
   try {
     await client.call("DeleteVectorBucket", { vectorBucketName })
@@ -163,7 +175,7 @@ export async function listVectorPage(
 }
 
 export function enabledFields(index: QueryTarget) {
-  return index.metadataConfiguration?.textSearchConfigurations?.filter((f) => !f.status || f.status === "ACTIVE") ?? []
+  return index.metadataConfiguration?.textSearchConfigurations?.filter((f) => f.status === "ACTIVE") ?? []
 }
 export type QueryForm = {
   mode: Mode

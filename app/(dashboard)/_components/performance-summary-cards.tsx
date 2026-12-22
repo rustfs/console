@@ -1,10 +1,9 @@
 import Link from "next/link"
-import { RiArrowRightUpLine, RiTimeLine } from "@remixicon/react"
+import { RiArrowRightUpLine, RiBox3Line, RiFileCopyLine, RiHardDrive2Line, RiServerLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 import { useFormatBytes } from "@/contexts/storage-unit-context"
-import { cn } from "@/lib/utils"
 import { formatDateTimeWithOffset } from "@/lib/functions"
-import type { SystemInfo } from "@/lib/performance-data"
+import type { SystemInfo, buildRunningStatusView } from "@/lib/performance-data"
 
 export function StatusTime({ value }: { value: string }) {
   const full = formatDateTimeWithOffset(value)
@@ -18,99 +17,97 @@ export function StatusTime({ value }: { value: string }) {
 
 export function PerformanceSummaryCards({
   system,
+  view,
   browserHref,
-  previous,
 }: {
   system: SystemInfo
+  view: ReturnType<typeof buildRunningStatusView>
   browserHref?: string
-  previous?: Date
 }) {
   const { t, i18n } = useTranslation()
   const formatBytes = useFormatBytes()
-  const { inventory } = system
+  const { inventory, backend, servers } = system
+  const { serverSummary, topology } = view
   const number = new Intl.NumberFormat(i18n.resolvedLanguage)
-  const count = (value?: number) => (value === undefined ? t("Unknown") : number.format(value))
+  const count = (value?: number) => (value === undefined ? "—" : number.format(value))
   const buckets = inventory ? inventory.currentBuckets : system.buckets?.count
   const measured = inventory?.measuredBuckets
-  const coverage = measured !== undefined && buckets !== undefined && measured <= buckets
-  const bucketLabel = inventory ? t("Measured buckets") : t("Reported buckets")
-  const bucketValue = inventory ? (
-    <>
-      {coverage ? count(measured) : t("Unknown")}{" "}
-      <span className="text-base font-normal text-muted-foreground">/ {count(buckets)}</span>
-    </>
-  ) : (
-    count(buckets)
-  )
-  const valueStyle =
-    "mt-1 break-words font-heading text-base font-semibold tabular-nums [overflow-wrap:anywhere] @min-[21rem]:text-xl @min-[32rem]:text-2xl"
+  const validCoverage = measured !== undefined && buckets !== undefined && measured <= buckets
+  const complete = validCoverage && measured === buckets && inventory?.converged === true
+  const objects = inventory ? inventory.measuredObjects : system.objects?.count
+  const summary = [
+    { icon: RiServerLine, label: t("Nodes online"), value: serverSummary?.online, total: servers?.length || undefined },
+    { icon: RiHardDrive2Line, label: t("Disks online"), value: backend?.onlineDisks, total: topology.expectedDrives },
+    { icon: RiBox3Line, label: t("Buckets"), value: buckets, href: browserHref },
+    {
+      icon: RiFileCopyLine,
+      label: complete ? t("Total objects") : inventory ? t("Measured objects") : t("Reported objects"),
+      value: objects,
+    },
+  ]
   return (
-    <section
-      aria-labelledby="inventory-title"
-      className="@container flex min-w-0 flex-col justify-between gap-4 border bg-card p-4 sm:p-5"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-1">
-        <h2 id="inventory-title" className="text-base font-semibold">
-          {t("Object inventory")}
-        </h2>
-        {inventory?.snapshotAt && (
-          <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-            <RiTimeLine className="size-3.5" aria-hidden />
-            {t("Snapshot time")} <StatusTime value={inventory.snapshotAt} />
-          </span>
-        )}
-      </header>
-      <dl
-        className={cn(
-          "grid gap-x-3 [&>div]:row-span-2 [&>div]:grid [&>div]:grid-rows-subgrid",
-          inventory ? "grid-cols-3" : "grid-cols-2",
-        )}
-      >
-        <div className="min-w-0">
-          <dt className="text-xs break-words text-muted-foreground">{bucketLabel}</dt>
-          <dd className={valueStyle}>
-            {browserHref ? (
-              <Link
-                className="inline-block hover:text-link focus-visible:outline-2 focus-visible:outline-ring"
-                href={browserHref}
-                aria-label={[
-                  bucketLabel,
-                  inventory ? count(coverage ? measured : undefined) : count(buckets),
-                  inventory && t("Current buckets"),
-                  inventory && count(buckets),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              >
-                {bucketValue}
-                <RiArrowRightUpLine className="ms-1 inline size-4 text-link" aria-hidden />
-              </Link>
-            ) : (
-              bucketValue
-            )}
-          </dd>
-        </div>
-        <div className="min-w-0">
-          <dt className="text-xs break-words text-muted-foreground">
-            {inventory ? t("Measured objects") : t("Reported objects")}
-          </dt>
-          <dd className={valueStyle}>{count(inventory ? inventory.measuredObjects : system.objects?.count)}</dd>
-        </div>
-        {inventory && (
-          <div className="min-w-0">
-            <dt className="text-xs break-words text-muted-foreground">{t("Measured size")}</dt>
-            <dd className={valueStyle}>{formatBytes(inventory.measuredBytes, t("Unknown"))}</dd>
+    <section aria-label={t("Cluster information")} className="border bg-card">
+      <dl className="grid grid-cols-2 gap-px bg-border @2xl:grid-cols-[1fr_1fr_1fr_1.25fr]">
+        {summary.map(({ icon: Icon, label, value, total, href }) => (
+          <div key={label} className="min-w-0 bg-card p-4 @4xl:px-6 @4xl:py-5">
+            <dt className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Icon aria-hidden className="size-4 shrink-0" />
+              {label}
+            </dt>
+            <dd className="mt-2 font-heading text-2xl font-semibold tabular-nums [overflow-wrap:anywhere] @4xl:text-3xl">
+              {href ? (
+                <Link
+                  href={href}
+                  className="inline-block focus-visible:outline-2 focus-visible:outline-ring hover:text-link"
+                  aria-label={label + " " + count(value)}
+                >
+                  {count(value)}
+                  <RiArrowRightUpLine className="ms-1 inline size-4 text-link" aria-hidden />
+                </Link>
+              ) : (
+                count(value)
+              )}
+              {total !== undefined && (
+                <span className="text-base font-normal text-muted-foreground"> / {count(total)}</span>
+              )}
+            </dd>
           </div>
-        )}
+        ))}
       </dl>
-      {inventory?.converged === false && <p className="text-xs text-warning">{t("Usage has not converged")}</p>}
-      {!inventory && (
-        <p className="text-xs text-muted-foreground">{t("Snapshot coverage and time were not reported")}</p>
+      {inventory && (
+        <div className="flex flex-wrap gap-x-6 gap-y-2 border-t px-4 py-2.5 text-xs text-muted-foreground @4xl:px-6">
+          <span>
+            {t("Measured buckets")} {validCoverage ? count(measured) : "—"} / {count(buckets)}
+          </span>
+          <span>
+            {t("Measured size")} {formatBytes(inventory.measuredBytes, "—")}
+          </span>
+          {inventory.snapshotAt && (
+            <span>
+              {t("Snapshot time")} <StatusTime value={inventory.snapshotAt} />
+            </span>
+          )}
+          {!complete && (
+            <span className="text-warning">
+              {inventory.converged === false ? t("Usage has not converged") : t("Statistics pending")}
+            </span>
+          )}
+        </div>
       )}
-      {previous && (
-        <p role="status" className="text-xs text-warning">
-          {t("Stale")} · {t("Last successful update")} <StatusTime value={previous.toISOString()} />
-        </p>
+      {(topology.incomplete || Boolean(backend?.unknownDisks || backend?.offlineDisks)) && (
+        <div role="status" className="flex flex-wrap gap-x-6 gap-y-2 border-t px-4 py-3 text-sm text-warning @4xl:px-6">
+          {Boolean(backend?.offlineDisks) && (
+            <span>
+              {t("Offline disks")} {count(backend?.offlineDisks)}
+            </span>
+          )}
+          {Boolean(backend?.unknownDisks) && (
+            <span>
+              {t("Unconfirmed disks")} {count(backend?.unknownDisks)}
+            </span>
+          )}
+          {topology.incomplete && <span>{t("The reported health rows do not cover the full cluster topology.")}</span>}
+        </div>
       )}
     </section>
   )

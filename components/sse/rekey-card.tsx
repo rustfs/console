@@ -40,7 +40,7 @@ function getRekeyStateBadgeVariant(state: KmsRekeyJobSnapshot["state"]) {
 }
 
 interface RekeyCardProps {
-  rewrapSupported: boolean
+  rewrapSupported?: boolean
 }
 
 export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
@@ -54,7 +54,8 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
   const [snapshot, setSnapshot] = React.useState<KmsRekeyJobSnapshot | null>(null)
   const [neverRan, setNeverRan] = React.useState(false)
   const [statusErrorMessage, setStatusErrorMessage] = React.useState<string | null>(null)
-  const [loadingSnapshot, setLoadingSnapshot] = React.useState(rewrapSupported)
+  const [loadingSnapshot, setLoadingSnapshot] = React.useState(rewrapSupported !== false)
+  const [submittedScope, setSubmittedScope] = React.useState<{ jobId: string; prefix?: string } | null>(null)
   const [startingSweep, setStartingSweep] = React.useState(false)
   const [cancellingSweep, setCancellingSweep] = React.useState(false)
   const [bucketsInput, setBucketsInput] = React.useState("")
@@ -85,27 +86,39 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
   }, [getRekeyStatus, t])
 
   React.useEffect(() => {
-    if (!rewrapSupported) return
+    if (!canRekey || rewrapSupported === false) {
+      requestRef.current += 1
+      setSnapshot(null)
+      setSubmittedScope(null)
+      return
+    }
+    setLoadingSnapshot(true)
     void refreshSnapshot()
-  }, [refreshSnapshot, rewrapSupported])
+    return () => {
+      requestRef.current += 1
+    }
+  }, [canRekey, refreshSnapshot, rewrapSupported])
 
   const isSweepRunning = snapshot?.state === "running"
 
   React.useEffect(() => {
     if (!isSweepRunning) return
+    if (!canRekey || rewrapSupported === false) return
     const intervalId = setInterval(() => {
       void refreshSnapshot()
     }, POLL_INTERVAL_MS)
     return () => clearInterval(intervalId)
-  }, [isSweepRunning, refreshSnapshot])
+  }, [canRekey, isSweepRunning, refreshSnapshot, rewrapSupported])
 
   const handleStartSweep = async () => {
     setConfirmStartOpen(false)
     setStartingSweep(true)
     try {
       if (!(await checkAction("kms:Rekey"))) throw new Error(t("Access Denied"))
-      const result = await startRekey(buildRekeyStartRequest(bucketsInput, prefixInput))
-      requestRef.current++
+      const request = buildRekeyStartRequest(bucketsInput, prefixInput)
+      const result = await startRekey(request)
+      setSubmittedScope({ jobId: result.job_id, prefix: request.prefix })
+      requestRef.current += 1
       setSnapshot(result)
       setNeverRan(false)
       setStatusErrorMessage(null)
@@ -129,7 +142,7 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
     try {
       if (!(await checkAction("kms:Rekey"))) throw new Error(t("Access Denied"))
       const result = await cancelRekey()
-      requestRef.current++
+      requestRef.current += 1
       setSnapshot(result)
       message.success(t("Rekey sweep cancellation requested"))
     } catch (error) {
@@ -157,7 +170,7 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
                 )}
               </CardDescription>
             </div>
-            {rewrapSupported ? (
+            {rewrapSupported !== false ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -171,7 +184,7 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {!rewrapSupported ? (
+          {rewrapSupported === false ? (
             <Alert>
               <AlertTitle>{t("Not available for this backend")}</AlertTitle>
               <AlertDescription>
@@ -180,6 +193,11 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
             </Alert>
           ) : (
             <>
+              {rewrapSupported === undefined && (
+                <p className="text-sm text-muted-foreground">
+                  {t("The server checks backend support when a sweep starts.")}
+                </p>
+              )}
               <FieldGroup className="grid gap-4 lg:grid-cols-2">
                 <Field>
                   <FieldLabel htmlFor="rekeyBuckets">{t("Buckets")}</FieldLabel>
@@ -270,6 +288,18 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
                       </span>
                     ) : null}
                   </div>
+                  <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 text-sm">
+                    <dt className="text-muted-foreground">{t("Latest sweep on this node")}</dt>
+                    <dd className="break-all">{snapshot.job_id}</dd>
+                    <dt className="text-muted-foreground">{t("Buckets")}</dt>
+                    <dd className="break-all">{snapshot.buckets?.join(", ") || t("All buckets")}</dd>
+                    {snapshot.job_id && submittedScope?.jobId === snapshot.job_id && (
+                      <>
+                        <dt className="text-muted-foreground">{t("Submitted prefix")}</dt>
+                        <dd className="break-all">{submittedScope.prefix || t("All prefixes")}</dd>
+                      </>
+                    )}
+                  </dl>
                   <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
                     <div className="border bg-muted/40 p-3">
                       <p className="text-xs text-muted-foreground">{t("Versions scanned")}</p>
@@ -334,6 +364,14 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
                 "This scans the metadata of every selected object version and issues KMS calls to rewrap outdated envelopes. On large buckets this can take a long time.",
               )}
             </AlertDialogDescription>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 text-sm">
+              <dt className="text-muted-foreground">{t("Buckets")}</dt>
+              <dd className="break-all">
+                {buildRekeyStartRequest(bucketsInput, prefixInput).buckets?.join(", ") || t("All buckets")}
+              </dd>
+              <dt className="text-muted-foreground">{t("Object Key Prefix")}</dt>
+              <dd className="break-all">{prefixInput.trim() || t("All prefixes")}</dd>
+            </dl>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>

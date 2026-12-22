@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
+import { ResourceLookup } from "@/components/resource-lookup"
 import { UserGroupNewForm } from "@/components/user-group/new-form"
 import { UserGroupEditForm } from "@/components/user-group/edit-form"
 import { UserGroupSetPoliciesMultiple } from "@/components/user-group/set-policies-multiple"
@@ -38,11 +39,17 @@ export default function UserGroupsPage() {
     { action: "admin:AttachUserOrGroupPolicy" },
   ])
   const canCreateGroup = canAction("admin:AddUserToGroup")
+  const canList = canAction("admin:ListGroups")
+  const canViewGroup = canAction("admin:GetGroup")
   const canEditGroup =
-    canAction("admin:GetGroup") &&
-    (canAction("admin:AddUserToGroup") || canAction("admin:EnableGroup") || canAction("admin:AttachUserOrGroupPolicy"))
+    canViewGroup &&
+    (canCreateGroup ||
+      canAction("admin:RemoveUserFromGroup") ||
+      canAction("admin:EnableGroup") ||
+      canAction("admin:DisableGroup") ||
+      canAction("admin:AttachUserOrGroupPolicy"))
   const canDeleteGroup = canAction("admin:GetGroup") && canAction("admin:RemoveUserFromGroup")
-  const canAssignPolicies = canAction("admin:AttachUserOrGroupPolicy")
+  const canAssignPolicies = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
 
   const [data, setData] = useState<GroupRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -54,6 +61,7 @@ export default function UserGroupsPage() {
   const [policiesDialogOpen, setPoliciesDialogOpen] = useState(false)
 
   const getDataList = React.useCallback(async () => {
+    if (!canList) return
     setLoading(true)
     setLoadError(false)
     try {
@@ -69,7 +77,7 @@ export default function UserGroupsPage() {
     } finally {
       setLoading(false)
     }
-  }, [listGroup, message, t])
+  }, [canList, listGroup, message, t])
 
   useEffect(() => {
     getDataList()
@@ -83,11 +91,11 @@ export default function UserGroupsPage() {
 
   const openEditItem = React.useCallback(
     (row: GroupRow) => {
-      if (!canEditGroup) return
+      if (!canViewGroup) return
       setEditRow(row)
       setEditFormOpen(true)
     },
-    [canEditGroup],
+    [canViewGroup],
   )
 
   const deleteItem = React.useCallback(
@@ -147,10 +155,10 @@ export default function UserGroupsPage() {
               size="sm"
               variant="outline"
               onClick={() => openEditItem(row.original)}
-              disabled={!canEditGroup}
+              disabled={!canViewGroup}
             >
-              <RiEdit2Line className="size-4" aria-hidden />
-              <span>{t("Edit")}</span>
+              {canEditGroup ? <RiEdit2Line className="size-4" aria-hidden /> : null}
+              <span>{canEditGroup ? t("Edit") : t("View")}</span>
             </Button>
             <Button
               type="button"
@@ -166,7 +174,7 @@ export default function UserGroupsPage() {
         ),
       },
     ],
-    [canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete],
+    [canViewGroup, canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete],
   )
 
   const { table, selectedRowIds } = useDataTable<GroupRow>({
@@ -185,7 +193,7 @@ export default function UserGroupsPage() {
   return (
     <Page>
       <PageHeader
-        count={!loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError ? data.length : undefined}
         actions={
           <>
             <Button type="button" onClick={() => setNewFormOpen(true)} disabled={!canCreateGroup}>
@@ -199,43 +207,55 @@ export default function UserGroupsPage() {
       </PageHeader>
 
       <div className="space-y-4">
-        <DataTable
-          toolbar={
-            <>
-              <SearchInput
-                value={searchTerm}
-                onChange={setSearchTerm}
-                placeholder={t("Search User Group")}
-                clearable
-                className="max-w-md"
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!canAssignPolicies || !selectedKeys.length}
-                  onClick={() => setPoliciesDialogOpen(true)}
-                >
-                  <RiGroup2Fill className="size-4" aria-hidden />
-                  {t("Assign Policy")}
-                </Button>
-              </div>
-            </>
-          }
-          keepPreviousData
-          caption={t("User Groups")}
-          errorTitle={loadError ? t("Failed to get data") : undefined}
-          onRetry={() => void getDataList()}
-          table={table}
-          isLoading={loading}
-          emptyTitle={t("No Data")}
-          emptyDescription={t("Create user groups to organize permissions")}
-          tableClass="min-w-full"
-        />
-        <DataTablePagination table={table} />
+        {!canList && canViewGroup && (
+          <ResourceLookup id="group-lookup" label={t("Group Name")} onOpen={(name) => openEditItem({ name })} />
+        )}
+        {canList && (
+          <>
+            <DataTable
+              toolbar={
+                <>
+                  <SearchInput
+                    value={searchTerm}
+                    onChange={setSearchTerm}
+                    placeholder={t("Search User Group")}
+                    clearable
+                    className="max-w-md"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!canAssignPolicies || !selectedKeys.length}
+                      onClick={() => setPoliciesDialogOpen(true)}
+                    >
+                      <RiGroup2Fill className="size-4" aria-hidden />
+                      {t("Assign Policy")}
+                    </Button>
+                  </div>
+                </>
+              }
+              keepPreviousData
+              caption={t("User Groups")}
+              errorTitle={loadError ? t("Failed to get data") : undefined}
+              onRetry={() => void getDataList()}
+              table={table}
+              isLoading={loading}
+              emptyTitle={t("No Data")}
+              emptyDescription={t("Create user groups to organize permissions")}
+              tableClass="min-w-full"
+            />
+            <DataTablePagination table={table} />
+          </>
+        )}
 
         <UserGroupNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
-        <UserGroupEditForm open={editFormOpen} onOpenChange={setEditFormOpen} row={editRow} onSuccess={getDataList} />
+        <UserGroupEditForm
+          open={canViewGroup && editFormOpen}
+          onOpenChange={setEditFormOpen}
+          row={editRow}
+          onSuccess={getDataList}
+        />
         <UserGroupSetPoliciesMultiple
           checkedKeys={selectedKeys}
           open={policiesDialogOpen}

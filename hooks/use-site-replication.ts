@@ -1,6 +1,9 @@
 "use client"
 
 import { useCallback } from "react"
+import { useTranslation } from "react-i18next"
+import { usePermissions } from "@/hooks/use-permissions"
+import { siteActions } from "@/lib/site-replication-operations"
 import { useApi } from "@/contexts/api-context"
 import type {
   SiteReplicationAddResponse,
@@ -404,6 +407,8 @@ function normalizeResyncResponse(value: unknown): SiteReplicationResyncResponse 
     buckets,
     totalBuckets: asNumber(record.totalBuckets),
     completedBuckets: asNumber(record.completedBuckets),
+    canceledBuckets: asNumber(record.canceledBuckets),
+    replicatedBytes: asNumber(record.replicatedBytes),
     failedBuckets: asNumber(record.failedBuckets),
     replicatedObjects: asNumber(record.replicatedObjects),
     failedObjects: asNumber(record.failedObjects),
@@ -425,20 +430,32 @@ function buildQuery(query: Record<string, string | undefined>) {
   return queryString ? `?${queryString}` : ""
 }
 
+const requestOptions = { suppress403Redirect: true, dedupe: false, suppressBodyLogging: true } as const
+
 export function useSiteReplication() {
   const api = useApi()
+  const { t } = useTranslation()
+  const { checkAction } = usePermissions()
+  const requireAction = useCallback(
+    async (operation: keyof typeof siteActions) => {
+      if (!(await checkAction(siteActions[operation]))) throw new Error(t("Permission required"))
+    },
+    [checkAction, t],
+  )
 
   const getSiteReplicationInfo = useCallback(async () => {
-    const response = await api.get("/site-replication/info")
+    const response = await api.get("/site-replication/info", requestOptions)
+    if (typeof asRecord(response).enabled !== "boolean") throw new Error(t("Load Failed"))
     return normalizeInfo(response)
-  }, [api])
+  }, [api, t])
 
   const getSiteReplicationStatus = useCallback(
     async (query?: Record<string, string>) => {
-      const response = await api.get("/site-replication/status", { params: query })
+      const response = await api.get("/site-replication/status", { ...requestOptions, params: query })
+      if (typeof asRecord(response).enabled !== "boolean") throw new Error(t("Load Failed"))
       return normalizeStatus(response)
     },
-    [api],
+    [api, t],
   )
 
   const addSiteReplication = useCallback(
@@ -456,10 +473,11 @@ export function useSiteReplication() {
         replicateILMExpiry: options?.replicateIlmExpiry ? "true" : undefined,
       })
 
-      const response = await api.put(`/site-replication/add${query}`, payload)
+      await requireAction("configure")
+      const response = await api.put(`/site-replication/add${query}`, payload, requestOptions)
       return normalizeAddResponse(response)
     },
-    [api],
+    [api, requireAction],
   )
 
   const editSiteReplication = useCallback(
@@ -472,47 +490,64 @@ export function useSiteReplication() {
         disableILMExpiryReplication: options?.disableIlmExpiryReplication ? "true" : undefined,
       })
 
-      const response = await api.put(`/site-replication/edit${query}`, buildPeerPayload(peer))
+      await requireAction("configure")
+      const response = await api.put(`/site-replication/edit${query}`, buildPeerPayload(peer), requestOptions)
 
       return normalizeEditResponse(response)
     },
-    [api],
+    [api, requireAction],
   )
 
   const setSiteReplicationIlmExpiry = useCallback(
     async (enabled: boolean) => {
+      await requireAction("configure")
       const response = await api.put(
         `/site-replication/edit${buildQuery({
           enableILMExpiryReplication: enabled ? "true" : undefined,
           disableILMExpiryReplication: enabled ? undefined : "true",
         })}`,
         {},
+        requestOptions,
       )
 
       return normalizeEditResponse(response)
     },
-    [api],
+    [api, requireAction],
   )
 
   const removeSiteReplication = useCallback(
     async ({ siteNames, removeAll = false }: SiteReplicationRemoveInput) => {
-      const response = await api.put("/site-replication/remove", {
-        sites: siteNames,
-        all: removeAll,
-      })
+      await requireAction("remove")
+      const response = await api.put(
+        "/site-replication/remove",
+        {
+          sites: siteNames,
+          all: removeAll,
+        },
+        requestOptions,
+      )
 
       return normalizeRemoveResponse(response)
     },
-    [api],
+    [api, requireAction],
   )
 
   const resyncSiteReplication = useCallback(
     async (operation: SiteReplicationResyncOperation, peer: SiteReplicationPeerInfo) => {
-      const response = await api.put(`/site-replication/resync/op${buildQuery({ operation })}`, buildPeerPayload(peer))
+      await requireAction("resync")
+      const response = await api.put(
+        `/site-replication/resync/op${buildQuery({ operation })}`,
+        buildPeerPayload(peer),
+        requestOptions,
+      )
 
-      return normalizeResyncResponse(response)
+      const result = normalizeResyncResponse(response)
+      if (!result.resyncId && !(operation === "status" && result.status === "not-found")) {
+        throw new Error(result.errorDetail || t("Operation Failed"))
+      }
+      return result
     },
-    [api],
+    [api, requireAction, t],
   )
 
   return {

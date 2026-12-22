@@ -1,5 +1,7 @@
 "use client"
 
+import { usePermissions } from "@/hooks/use-permissions"
+
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -171,6 +173,9 @@ function UsageMeter({
 export default function PoolDecommissionPage() {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
+  const { canAction, checkAction } = usePermissions()
+  const canManage = canAction("admin:Decommission")
+  const canReadRebalance = canAction("admin:Rebalance")
   const dialog = useDialog()
   const message = useMessage()
   const {
@@ -233,7 +238,9 @@ export default function PoolDecommissionPage() {
           maintenanceResult,
         } = await loadPoolDecommissionData({
           getPoolsOverview,
-          getRebalanceStatus,
+          getRebalanceStatus: canReadRebalance
+            ? getRebalanceStatus
+            : () => Promise.reject(new Error(t("Access Denied"))),
           getDecommissionStatuses,
           getMaintenanceStatus,
         })
@@ -259,7 +266,13 @@ export default function PoolDecommissionPage() {
           setRebalanceState(deriveRebalanceDisplayState(rebalanceResult.value, nextOverview.supportState))
         } else {
           setRebalanceState("unknown")
-          setRebalanceError(rebalanceResult.reason instanceof Error ? rebalanceResult.reason.message : t("Load Failed"))
+          setRebalanceError(
+            canReadRebalance
+              ? rebalanceResult.reason instanceof Error
+                ? rebalanceResult.reason.message
+                : t("Load Failed")
+              : null,
+          )
         }
         setSelectedPoolId((current) =>
           current && nextOverview.pools.some((pool) => pool.id === current)
@@ -281,7 +294,7 @@ export default function PoolDecommissionPage() {
         }
       }
     },
-    [getDecommissionStatuses, getMaintenanceStatus, getPoolsOverview, getRebalanceStatus, t],
+    [canReadRebalance, getDecommissionStatuses, getMaintenanceStatus, getPoolsOverview, getRebalanceStatus, t],
   )
 
   useEffect(() => {
@@ -327,8 +340,7 @@ export default function PoolDecommissionPage() {
   const maintenanceConfirmedInactive = Boolean(maintenanceStatus && !maintenanceStatus.active && !maintenanceError)
   const activePoolGeometries = maintenanceStatus?.activePools ?? []
   const trackedProgress = trackedTask ? getProgressPercent(trackedTask.status, trackedTask.pool) : 0
-  const interactionLocked =
-    loading || refreshing || submitting || Boolean(error) || Boolean(rebalanceError) || !dataReady
+  const interactionLocked = !canManage || loading || refreshing || submitting || Boolean(error) || !dataReady
 
   useEffect(() => {
     shouldPollRef.current = dataReady && poolRows.some((row) => shouldPoll(row.displayState))
@@ -368,6 +380,7 @@ export default function PoolDecommissionPage() {
     const currentRow = currentRows.find((row) => row.pool.id === poolId)
     if (
       interactionLockedRef.current ||
+      (canReadRebalance && Boolean(rebalanceError)) ||
       !maintenanceConfirmedInactiveRef.current ||
       !currentRow ||
       !canStartDecommission(
@@ -383,6 +396,8 @@ export default function PoolDecommissionPage() {
     setError(null)
     setActionError(null)
     try {
+      if (!(await checkAction("admin:Decommission"))) throw new Error(t("Access Denied"))
+      if (!mountedRef.current) return
       const nextStatus = await startDecommission(poolId)
       if (!mountedRef.current) return
       setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
@@ -409,6 +424,8 @@ export default function PoolDecommissionPage() {
     setError(null)
     setActionError(null)
     try {
+      if (!(await checkAction("admin:Decommission"))) throw new Error(t("Access Denied"))
+      if (!mountedRef.current) return
       const nextStatus = await cancelDecommission(poolId)
       if (!mountedRef.current) return
       setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
@@ -435,6 +452,8 @@ export default function PoolDecommissionPage() {
     setError(null)
     setActionError(null)
     try {
+      if (!(await checkAction("admin:Decommission"))) throw new Error(t("Access Denied"))
+      if (!mountedRef.current) return
       const nextStatus = await clearDecommission(poolId)
       if (!mountedRef.current) return
       setStatuses((current) => ({ ...current, [poolId]: nextStatus }))
@@ -481,6 +500,7 @@ export default function PoolDecommissionPage() {
   }
 
   const renderPoolAction = (row: PoolRow, fullWidth = false) => {
+    if (!canManage) return <span className="text-muted-foreground">{t("Read only")}</span>
     const className = fullWidth ? "min-h-10 w-full" : undefined
     if (row.displayState === "ready") {
       return (
@@ -489,6 +509,7 @@ export default function PoolDecommissionPage() {
           size="sm"
           className={className}
           disabled={
+            (canReadRebalance && Boolean(rebalanceError)) ||
             !canStartDecommission(row, selectionLocked, activePoolCount) ||
             interactionLocked ||
             !maintenanceConfirmedInactive

@@ -16,7 +16,7 @@ export function useModuleSwitches() {
 
   const saveModuleSwitches = useCallback(
     async (payload: ModuleSwitchPayload) => {
-      return (await api.put("/module-switches", payload)) as ModuleSwitchSnapshot
+      return (await api.put("/module-switches", payload, { suppress403Redirect: true })) as ModuleSwitchSnapshot
     },
     [api],
   )

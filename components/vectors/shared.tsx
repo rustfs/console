@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { CopyButton } from "@/components/copy-button"
+import { useResource } from "@/hooks/use-resource"
 import { usePermissions } from "@/hooks/use-permissions"
 import { vectorAccess } from "@/lib/vectors/access"
 import { useDialog } from "@/lib/feedback/dialog"
@@ -28,29 +29,7 @@ export function useAccess() {
   return vectorAccess(isOwner, userPolicy)
 }
 
-type Loader<T> = (signal: AbortSignal) => Promise<T>
-export function useResource<T>(load: Loader<T> | null) {
-  const [revision, setRevision] = useState(0)
-  const request = useMemo(() => ({ load, revision }), [load, revision])
-  const [result, setResult] = useState<{ request: typeof request; data?: T; error?: unknown }>()
-  useEffect(() => {
-    if (!request.load) return
-    const controller = new AbortController()
-    const { signal } = controller
-    request.load(signal).then(
-      (data) => {
-        if (!signal.aborted) setResult({ request, data })
-      },
-      (error) => {
-        if (!signal.aborted) setResult({ request, error })
-      },
-    )
-    return () => controller.abort()
-  }, [request])
-  const current = result?.request === request ? result : undefined
-  const reload = useCallback(() => setRevision((v) => v + 1), [])
-  return { data: current?.data, error: current?.error, loading: !!load && !current, reload }
-}
+export { useResource }
 
 export function usePages<T>(
   load: (token: string | undefined, signal: AbortSignal) => Promise<PageResult<T>>,

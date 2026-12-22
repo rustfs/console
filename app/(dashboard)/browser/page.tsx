@@ -12,9 +12,12 @@ import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
+import { OpenLocation } from "@/components/buckets/open-location"
 import { BucketNewForm } from "@/components/buckets/new-form"
 import { BucketUsageOverview } from "@/components/buckets/usage-overview"
 import { Spinner } from "@/components/ui/spinner"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import { kvHref } from "@/lib/kv-cache/workspace"
 import { useS3Ready } from "@/contexts/s3-context"
 import { useBucket } from "@/hooks/use-bucket"
 import { useObject } from "@/hooks/use-object"
@@ -51,6 +54,9 @@ function BrowserBucketsPage() {
   const dialog = useDialog()
   const {
     canCapability,
+    checkAction,
+    permissionServiceStatus,
+    checkCapability,
     mayCapability,
     userInfo,
     isLoading: accountInfoLoading,
@@ -58,16 +64,21 @@ function BrowserBucketsPage() {
     fetchUserPolicy,
   } = usePermissions()
   const { listBuckets, deleteBucket, getBucketPolicyStatus } = useBucket()
+  const { names: cacheBuckets } = useKvDirectory()
   const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [data, setData] = useState<BucketRow[]>([])
-  const [loadError, setLoadError] = useState<"request" | "endpoint" | null>(null)
+  const [loadError, setLoadError] = useState<"request" | "endpoint" | "denied" | null>(null)
   const [pending, setPending] = useState(true)
   const [policyLoading, setPolicyLoading] = useState(false)
   const fetchIdRef = useRef(0)
 
+  const supportsChecks = permissionServiceStatus !== "unsupported"
+  // Administrators can mount before accountinfo returns. That first snapshot
+  // invalidates outstanding action checks, so do not start discovery early.
+  const readyForDiscovery = !supportsChecks || hasFetchedPolicy
   const canCreateBucket = mayCapability("bucket.create")
   const endpointNotFound = loadError === "endpoint"
 
@@ -79,7 +90,11 @@ function BrowserBucketsPage() {
       }
 
       try {
-        const policyMap = await loadBucketPolicyStatuses(bucketNames, getBucketPolicyStatus)
+        const policyMap = await loadBucketPolicyStatuses(bucketNames, async (bucket) => {
+          if (supportsChecks && !(await checkAction("s3:GetBucketPolicyStatus", { bucket }))) return {}
+          if (fetchId !== fetchIdRef.current) return {}
+          return getBucketPolicyStatus(bucket)
+        })
         if (fetchId !== fetchIdRef.current) return
 
         setData((prev) =>
@@ -96,7 +111,7 @@ function BrowserBucketsPage() {
         }
       }
     },
-    [getBucketPolicyStatus],
+    [getBucketPolicyStatus, supportsChecks, checkAction],
   )
 
   const fetchBuckets = useCallback(
@@ -106,6 +121,16 @@ function BrowserBucketsPage() {
       setPending(true)
       setLoadError(null)
       try {
+        // The server also evaluates limited, per-bucket discovery for this check.
+        // A denied discovery must leave direct access and creation usable.
+        if (supportsChecks && !(await checkAction("s3:ListAllMyBuckets"))) {
+          if (fetchId !== fetchIdRef.current) return
+          setData([])
+          setPolicyLoading(false)
+          setLoadError("denied")
+          return
+        }
+        if (fetchId !== fetchIdRef.current) return
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
 
@@ -127,11 +152,11 @@ function BrowserBucketsPage() {
         setData(buckets)
         setPending(false)
 
-        if (options?.force) {
-          void fetchUserPolicy()
-        }
-
+        // Refresh invalidates in-flight permission checks. Wait for that
+        // boundary before asking about policy visibility for the new rows.
         setPolicyLoading(true)
+        if (options?.force) await fetchUserPolicy()
+        if (fetchId !== fetchIdRef.current) return
         void loadPolicyStatus(
           fetchId,
           buckets.map((bucket) => bucket.Name),
@@ -140,19 +165,25 @@ function BrowserBucketsPage() {
         if (fetchId !== fetchIdRef.current) return
         console.error("Failed to fetch buckets:", error)
         const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-        setLoadError(usesDefaultEndpoint && status === 404 ? "endpoint" : "request")
+        setData([])
+        setPolicyLoading(false)
+        setLoadError(status === 403 ? "denied" : usesDefaultEndpoint && status === 404 ? "endpoint" : "request")
       } finally {
         if (fetchId === fetchIdRef.current) {
           setPending(false)
         }
       }
     },
-    [fetchUserPolicy, listBuckets, loadPolicyStatus, usesDefaultEndpoint],
+    [fetchUserPolicy, listBuckets, loadPolicyStatus, usesDefaultEndpoint, checkAction, supportsChecks],
   )
 
   useEffect(() => {
-    fetchBuckets({ force: true })
-  }, [fetchBuckets])
+    if (!readyForDiscovery) return
+    void fetchBuckets({ force: true })
+    return () => {
+      fetchIdRef.current++
+    }
+  }, [fetchBuckets, readyForDiscovery])
 
   const usageLoading = accountInfoLoading || !hasFetchedPolicy
   const bucketUsage = useMemo(() => getAccountBucketUsage(userInfo), [userInfo])
@@ -168,6 +199,7 @@ function BrowserBucketsPage() {
   const rowsWithUsage = useMemo(
     () =>
       data.map((row) => {
+        if (cacheBuckets.has(row.Name)) return { ...row, BucketHref: kvHref(row.Name) }
         const usage = displayUsage.get(row.Name)
         const BucketHref = `/browser?bucket=${encodeURIComponent(row.Name)}`
         if (!usage) return { ...row, BucketHref }
@@ -180,7 +212,7 @@ function BrowserBucketsPage() {
           InitialUsage: usage.initial,
         }
       }),
-    [displayUsage, data],
+    [displayUsage, data, cacheBuckets],
   )
   const filteredData = useMemo(
     () =>
@@ -259,24 +291,29 @@ function BrowserBucketsPage() {
     header: () => t("Actions"),
     enableSorting: false,
     meta: { width: 200 },
-    cell: ({ row }) => (
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
-        >
-          <RiSettings5Line className="size-4" aria-hidden />
-          <span>{t("Settings")}</span>
+    cell: ({ row }) =>
+      cacheBuckets.has(row.original.Name) ? (
+        <Button size="sm" variant="outline" onClick={() => router.push(kvHref(row.original.Name))}>
+          {t("KV cache buckets")}
         </Button>
-        {canCapability("bucket.delete", { bucket: row.original.Name }) ? (
-          <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
-            <RiDeleteBin5Line className="size-4" aria-hidden />
-            <span>{t("Delete")}</span>
+      ) : (
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
+          >
+            <RiSettings5Line className="size-4" aria-hidden />
+            <span>{t("Settings")}</span>
           </Button>
-        ) : null}
-      </div>
-    ),
+          {canCapability("bucket.delete", { bucket: row.original.Name }) ? (
+            <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+              <RiDeleteBin5Line className="size-4" aria-hidden />
+              <span>{t("Delete")}</span>
+            </Button>
+          ) : null}
+        </div>
+      ),
   })
 
   const { table } = useDataTable<BucketViewRow>({
@@ -303,6 +340,10 @@ function BrowserBucketsPage() {
 
   const deleteItem = async (row: BucketRow) => {
     try {
+      if (!(await checkCapability("bucket.delete", { bucket: row.Name }))) {
+        message.error(t("Access Denied"))
+        return
+      }
       const files = await objectApi.listObject(row.Name, undefined, 1)
       const hasObjects =
         Boolean((files as { Contents?: Array<{ Key?: string }> })?.Contents?.some((item) => Boolean(item?.Key))) ||
@@ -328,6 +369,7 @@ function BrowserBucketsPage() {
       <PageHeader
         actions={
           <>
+            {!endpointNotFound && <OpenLocation />}
             {endpointNotFound ? (
               <Link href="/config" className={buttonVariants({ variant: "outline" })}>
                 {t("Server Configuration")}
@@ -348,14 +390,16 @@ function BrowserBucketsPage() {
         <h1 className="text-2xl font-bold">{t("Buckets")}</h1>
       </PageHeader>
 
-      <BucketUsageOverview
-        names={data.map((bucket) => bucket.Name)}
-        usage={bucketUsage}
-        initialUsage={initialUsage}
-        unavailable={pending || loadError !== null}
-        usageLoading={pending || usageLoading}
-        usageAvailable={Array.isArray(userInfo?.buckets)}
-      />
+      {loadError !== "denied" && (
+        <BucketUsageOverview
+          names={data.map((bucket) => bucket.Name)}
+          usage={bucketUsage}
+          initialUsage={initialUsage}
+          unavailable={pending || loadError !== null}
+          usageLoading={pending || usageLoading}
+          usageAvailable={Array.isArray(userInfo?.buckets)}
+        />
+      )}
 
       <DataTable
         toolbar={
@@ -367,17 +411,23 @@ function BrowserBucketsPage() {
             className="max-w-sm"
           />
         }
-        keepPreviousData
+        keepPreviousData={!loadError}
         table={table}
         isLoading={pending}
         caption={t("Buckets")}
-        errorTitle={loadError ? t("Failed to load bucket list") : undefined}
+        errorTitle={
+          loadError === "denied"
+            ? t("You cannot list buckets. Open a known location by name.")
+            : loadError
+              ? t("Failed to load bucket list")
+              : undefined
+        }
         errorDescription={
           endpointNotFound ? t("Use the remote RustFS API endpoint, including protocol and port if needed.") : undefined
         }
         onRetry={() => void fetchBuckets({ force: true })}
         emptyTitle={searchTerm ? t("No buckets match your search") : t("No Buckets")}
-        emptyDescription={searchTerm ? "" : t("Create a bucket to start storing objects.")}
+        emptyDescription={searchTerm || !canCreateBucket ? "" : t("Create a bucket to start storing objects.")}
       />
 
       <BucketNewForm show={formVisible && !endpointNotFound} onShowChange={handleFormClosed} />
@@ -393,7 +443,15 @@ export default function BrowserPage() {
   const previewKey = searchParams.get("previewKey") ?? ""
 
   if (bucketName) {
-    return <BrowserContent bucketName={bucketName} keyPath={keyPath} preview={preview} previewKey={previewKey} />
+    return (
+      <BrowserContent
+        key={JSON.stringify([bucketName, keyPath])}
+        bucketName={bucketName}
+        keyPath={keyPath}
+        preview={preview}
+        previewKey={previewKey}
+      />
+    )
   }
 
   return <BrowserBucketsPage />

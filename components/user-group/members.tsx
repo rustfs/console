@@ -28,8 +28,10 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:AddUserToGroup" }])
-  const canManageAction = canAction("admin:AddUserToGroup")
+  useActionChecks([{ action: "admin:AddUserToGroup" }, { action: "admin:RemoveUserFromGroup" }])
+  const canAdd = canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
+  const canRemove = canAction("admin:RemoveUserFromGroup")
+  const canManageAction = canAdd || canRemove
   const { updateGroupMembers } = useGroups()
 
   const [editStatus, setEditStatus] = React.useState(false)
@@ -112,7 +114,9 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
 
     setSubmitting(true)
     try {
-      if (!(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
+      if (addedMembers.length && !(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
+      if (removedMembers.length && !(await checkAction("admin:RemoveUserFromGroup")))
+        throw new Error(t("Access Denied"))
       if (addedMembers.length) {
         await updateGroupMembers({
           group: targetName,
@@ -183,6 +187,8 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
           <UserSelector
             value={members}
             onChange={setMembers}
+            knownUsers={canAdd ? undefined : group.members}
+            isDisabled={(name) => (group.members?.includes(name) ? !canRemove : !canAdd)}
             label={t("Select user group members")}
             placeholder={t("Select user group members")}
             disabled={submitting}

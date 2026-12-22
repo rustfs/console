@@ -51,8 +51,8 @@ export function UserDropdown() {
   const { resolvedTheme } = useTheme()
   const { logoutWithOidcRedirect, isAdmin } = useAuth()
   const { userInfo } = usePermissions()
-  const { state } = useSidebar()
-  const isCollapsed = state === "collapsed"
+  const { state, isMobile, setOpenMobile } = useSidebar()
+  const isCollapsed = state === "collapsed" && !isMobile
   const theme = getThemeManifest()
   const accountIdentity = userInfo as {
     account_name?: string
@@ -92,7 +92,12 @@ export function UserDropdown() {
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button variant="ghost" size={isCollapsed ? "icon" : "default"} aria-label={t("User menu")}>
+          <Button
+            variant="ghost"
+            size={isCollapsed ? "icon" : "default"}
+            aria-label={t("User menu")}
+            className={isCollapsed ? "mx-auto" : "h-auto! w-full justify-start gap-3 px-3! py-1.5 text-start"}
+          >
             <span className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted">
               <Image
                 src={avatar}
@@ -100,7 +105,7 @@ export function UserDropdown() {
                 width={24}
                 height={24}
                 referrerPolicy="no-referrer"
-                className="size-6 rounded-full object-cover"
+                className="size-6 max-w-none shrink-0 rounded-full object-cover"
                 onError={() => {
                   const fallback = resolveAvatarPath(baseAvatarPath)
                   setAvatar((current) => (current === fallback ? current : fallback))
@@ -109,16 +114,17 @@ export function UserDropdown() {
             </span>
             {!isCollapsed && (
               <>
-                {/* The name belongs on the trigger too: the menu should confirm
-                    the identity, not be the only place to discover it. */}
-                <span className="hidden min-w-0 max-w-32 truncate text-sm md:inline">{accountName}</span>
+                <span className="grid min-w-0 flex-1 gap-0.5 text-start">
+                  <span className="truncate text-sm font-medium">{accountName || t("Unknown user")}</span>
+                  <span className="truncate text-xs font-normal text-muted-foreground">{roleLabel}</span>
+                </span>
                 <RiMore2Line className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               </>
             )}
           </Button>
         }
       />
-      <DropdownMenuContent className="w-56" align="end" side="top">
+      <DropdownMenuContent className="w-56" align="start" side="top">
         <DropdownMenuGroup>
           {/* Identity first: who am I, and with what authority. A menu that opens
               on an avatar with no name leaves both unanswered. */}
@@ -131,7 +137,7 @@ export function UserDropdown() {
           <DropdownMenuSeparator />
           <DropdownMenuItem
             render={
-              <Link href={buildRoute("/account")} className="flex w-full items-center gap-2">
+              <Link onNavigate={() => setOpenMobile(false)} href="/account" className="flex w-full items-center gap-2">
                 <RiUserSettingsLine className="size-4" aria-hidden />
                 <span>{t("Profile")}</span>
               </Link>
@@ -139,7 +145,11 @@ export function UserDropdown() {
           />
           <DropdownMenuItem
             render={
-              <Link href={buildRoute("/account/security")} className="flex w-full items-center gap-2">
+              <Link
+                onNavigate={() => setOpenMobile(false)}
+                href="/account/security"
+                className="flex w-full items-center gap-2"
+              >
                 <RiShieldKeyholeLine className="size-4" aria-hidden />
                 <span>{t("Security")}</span>
               </Link>

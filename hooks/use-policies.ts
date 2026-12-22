@@ -7,20 +7,26 @@ import { normalizePolicyStatements } from "@/lib/user-policy"
 export function usePolicies() {
   const api = useApi()
 
-  const listPolicies = useCallback(async () => api.get("/list-canned-policies"), [api])
+  const listPolicies = useCallback(async () => api.get("/list-canned-policies", { suppress403Redirect: true }), [api])
 
   const addPolicy = useCallback(
-    async (name: string, data: unknown) => api.put(`/add-canned-policy?name=${encodeURIComponent(name)}`, data),
+    async (name: string, data: unknown) =>
+      api.put(`/add-canned-policy?name=${encodeURIComponent(name)}`, data, {
+        suppress403Redirect: true,
+        suppressBodyLogging: true,
+      }),
     [api],
   )
 
   const getPolicy = useCallback(
-    async (policyName: string) => api.get(`/info-canned-policy?name=${encodeURIComponent(policyName)}`),
+    async (policyName: string) =>
+      api.get(`/info-canned-policy?name=${encodeURIComponent(policyName)}`, { suppress403Redirect: true }),
     [api],
   )
 
   const removePolicy = useCallback(
-    async (policyName: string) => api.delete(`/remove-canned-policy?name=${encodeURIComponent(policyName)}`),
+    async (policyName: string) =>
+      api.delete(`/remove-canned-policy?name=${encodeURIComponent(policyName)}`, { suppress403Redirect: true }),
     [api],
   )
 
@@ -43,14 +49,16 @@ export function usePolicies() {
       if (uniquePolicies?.length) params.policyName = uniquePolicies.join(",")
       if (data.userOrGroup) params.userOrGroup = data.userOrGroup
       if (data.isGroup !== undefined) params.isGroup = String(data.isGroup)
-      return api.put("/set-user-or-group-policy", {}, { params })
+      return api.put("/set-user-or-group-policy", {}, { params, suppress403Redirect: true })
     },
     [api],
   )
 
   const getPolicyByUserName = useCallback(
     async (userName: string) => {
-      const userInfo = (await api.get(`/user-info?accessKey=${encodeURIComponent(userName)}`)) as {
+      const userInfo = (await api.get(`/user-info?accessKey=${encodeURIComponent(userName)}`, {
+        suppress403Redirect: true,
+      })) as {
         policyName?: string
         memberOf?: string[]
       }
@@ -62,7 +70,9 @@ export function usePolicies() {
       if (memberOf.length > 0) {
         await Promise.all(
           memberOf.map(async (groupName) => {
-            const groupInfo = (await api.get(`/group?group=${encodeURIComponent(groupName)}`)) as { policy?: string }
+            const groupInfo = (await api.get(`/group?group=${encodeURIComponent(groupName)}`, {
+              suppress403Redirect: true,
+            })) as { policy?: string }
             const groupPolicyNames = groupInfo.policy?.split(",").filter(Boolean) ?? []
             if (groupPolicyNames.length > 0) {
               groupPoliciesMap[groupName] = groupPolicyNames

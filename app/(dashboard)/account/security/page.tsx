@@ -221,7 +221,12 @@ export default function AccountSecurityPage() {
       ) : null}
 
       <ChangePasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} onChanged={() => void load()} />
-      <MfaSetupDialog open={setupOpen} onOpenChange={setSetupOpen} onCompleted={() => void load()} />
+      <MfaSetupDialog
+        replacing={mfa?.enabled === true}
+        open={setupOpen}
+        onOpenChange={setSetupOpen}
+        onCompleted={() => void load()}
+      />
       <MfaDisableDialog
         open={disableOpen}
         onOpenChange={setDisableOpen}

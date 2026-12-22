@@ -48,7 +48,7 @@ export function SiteReplicationEditForm({
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const { editSiteReplication } = useSiteReplication()
+  const { editSiteReplication, getSiteReplicationInfo } = useSiteReplication()
 
   const [name, setName] = useState("")
   const [endpoint, setEndpoint] = useState("")
@@ -65,7 +65,7 @@ export function SiteReplicationEditForm({
 
     setName(peer.name)
     setEndpoint(peer.endpoint)
-    setSyncState(peer.syncState === "disable" ? "disable" : "enable")
+    setSyncState(peer.syncState)
     setObjectNamingMode(peer.objectNamingMode)
     setTlsMode(getSiteReplicationTlsMode(peer))
     setCaCertPem(peer.caCertPem)
@@ -80,7 +80,7 @@ export function SiteReplicationEditForm({
   }
 
   const handleSave = async () => {
-    if (!peer) return
+    if (!peer || saving) return
 
     if (!endpoint.trim()) {
       setEndpointError(t("Endpoint is required"))
@@ -94,6 +94,10 @@ export function SiteReplicationEditForm({
 
     setSaving(true)
     try {
+      const current = await getSiteReplicationInfo()
+      const latest = current.sites.find((site) => site.deploymentId === peer.deploymentId)
+      if (!latest || JSON.stringify(latest) !== JSON.stringify(peer))
+        throw new Error(t("Configuration changed. Refresh and try again."))
       const tls = buildSiteReplicationTlsPayload(endpoint, tlsMode, caCertPem)
       const response = await editSiteReplication({
         ...peer,
@@ -108,7 +112,8 @@ export function SiteReplicationEditForm({
         throw new Error(response.errorDetail || response.status || t("Save Failed"))
       }
 
-      message.success(response.status || t("Save Success"))
+      if (response.errorDetail) message.warning(response.errorDetail)
+      else message.success(t("Save Success"))
       onSuccess?.(endpoint.trim())
       onOpenChange(false)
     } catch (error) {
@@ -125,6 +130,7 @@ export function SiteReplicationEditForm({
   const syncStateLabels: Partial<Record<SiteReplicationSyncState, string>> = {
     enable: t("Enabled"),
     disable: t("Disabled"),
+    unknown: t("Unknown"),
   }
   const tlsModeLabels: Record<SiteReplicationTlsMode, string> = {
     verify: t("Default certificate verification"),

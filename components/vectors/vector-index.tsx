@@ -226,7 +226,12 @@ function IndexPanel({
           </form>
         )}
         {page.items.length ? (
-          <VectorRows {...actions} items={page.items} deleted={refreshVectors} />
+          <>
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("Loaded {count} vectors", { count: page.items.length })}
+            </p>
+            <VectorRows {...actions} items={page.items} deleted={refreshVectors} />
+          </>
         ) : !page.loading && !page.error ? (
           <EmptyState
             icon={<RiBubbleChartLine />}

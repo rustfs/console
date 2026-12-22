@@ -19,7 +19,7 @@ test("object browser source guards responsive and accessible row actions", async
     /id: "actions",[\s\S]*?<DropdownMenuContent[\s\S]*?<\/DropdownMenuContent>/,
   )?.[0]
 
-  assert.match(layout, /<SidebarInset className="min-w-0 bg-muted\/20">/)
+  assert.match(layout, /<SidebarInset className="min-w-0 bg-background">/)
   assert.doesNotMatch(browserContent + objectList, /min-w-\[40vw\]/)
   // Header actions wrap at narrow widths; the object browser must use that container.
   assert.match(pageHeader, /page-actions flex min-w-0 flex-wrap items-center gap-2/)

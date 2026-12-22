@@ -1554,3 +1554,30 @@ test("in-progress Cancel decommission stays enabled while maintenance status is 
     true,
   )
 })
+
+test("rebalance-only operators can stop an active task without fetching pool or maintenance data", async (t) => {
+  const ui = await mountTest(t, {
+    page: "rebalance",
+    allowedPaths: ["/rebalance"],
+    rebalanceStatusResponse: {
+      id: "reb-active",
+      status: "running",
+      pools: [{ id: "0", status: "Running", progress: { bytes: 12, objects: 1, versions: 1, elapsed: 4, eta: 10 } }],
+    },
+  })
+  assert.equal(ui.isButtonDisabled("Stop rebalance"), false)
+  assert.ok(ui.calls.some((call) => call.path.endsWith("/rebalance/status")))
+  assert.ok(!ui.calls.some((call) => call.path.includes("/pools/")))
+  assert.equal(ui.forbiddenRedirects(), 0)
+})
+
+test("topology readers cannot submit a decommission and do not fetch another operation's status", async (t) => {
+  const ui = await mountTest(t, {
+    page: "decommission",
+    deniedActions: ["admin:Decommission", "admin:Rebalance"],
+    poolsListResponse: multiPoolList,
+  })
+  assert.ok(ui.calls.some((call) => call.path.endsWith("/pools/list")))
+  assert.ok(!ui.calls.some((call) => call.path.endsWith("/rebalance/status")))
+  assert.ok(!ui.container.textContent?.includes("Start Decommission"))
+})

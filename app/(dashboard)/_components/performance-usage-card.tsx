@@ -1,6 +1,5 @@
-import { RiDatabase2Line } from "@remixicon/react"
 import { useFormatBytes } from "@/contexts/storage-unit-context"
-import { capacityUsedPercent, type DataUsageInfo } from "@/lib/performance-data"
+import { capacityUsedPercent, type CapacityObservationStatus, type DataUsageInfo } from "@/lib/performance-data"
 
 export function PerformanceUsageCard({
   capacity,
@@ -13,85 +12,58 @@ export function PerformanceUsageCard({
 }) {
   const totalStatus = capacity.total_capacity_status
   const usageStatus = capacity.used_free_capacity_status
-  const totalCapacity = totalStatus === "unknown" ? undefined : capacity.total_capacity
-  const totalUsedCapacity = usageStatus === "unknown" ? undefined : capacity.total_used_capacity
-  const totalFreeCapacity = usageStatus === "unknown" ? undefined : capacity.total_free_capacity
-  const usedPercent = capacityUsedPercent(capacity)
-  const quality = (status: string | undefined) =>
-    status === "cached" ? t("Stale") : status === "partial" ? t("Partial") : undefined
-  const comparable = usedPercent !== undefined && totalStatus === usageStatus
-  const formatBytes = useFormatBytes()
-  const size = (value?: number) => formatBytes(value, t("Unknown"))
+  const percent = capacityUsedPercent(capacity)
+  const format = useFormatBytes()
+  const quantities = [
+    [t("Used"), capacity.total_used_capacity, usageStatus],
+    [t("Available"), capacity.total_free_capacity, usageStatus],
+    [t("Total Capacity"), capacity.total_capacity, totalStatus],
+  ] as const
+  const label = (status?: CapacityObservationStatus) =>
+    status === "partial" ? t("Incomplete disk coverage") : status === "cached" ? t("Cached data") : null
+  const sameSource = usageStatus === totalStatus
   return (
-    <section
-      aria-labelledby="storage-usage-title"
-      className="flex min-w-0 flex-col justify-between gap-2 border-t px-4 py-4 sm:px-5 xl:border-s xl:border-t-0 xl:py-1 2xl:px-7"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-1 text-sm font-medium">
-        <h2 id="storage-usage-title" className="flex items-center gap-2 text-xs text-muted-foreground sm:text-sm">
-          <RiDatabase2Line aria-hidden className="size-4" />
-          {t("Storage capacity")}
+    <section aria-labelledby="capacity-title" className="space-y-3 border bg-card p-4 sm:px-6 sm:py-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="capacity-title" className="flex flex-wrap items-center gap-2 text-base font-semibold">
+          {t("Storage capacity")} · STANDARD
+          {failed && <span className="text-xs font-normal text-warning">{t("Stale")}</span>}
+          {sameSource && label(totalStatus) && (
+            <span className="text-xs font-normal text-warning">{label(totalStatus)}</span>
+          )}
         </h2>
-        <span className="flex flex-wrap items-center gap-2 text-xs">
-          {failed && (
-            <span className="text-warning">
-              {totalCapacity === undefined && totalUsedCapacity === undefined ? t("Unavailable") : t("Stale")}
-            </span>
-          )}
-          {comparable && !failed && quality(totalStatus) && (
-            <span className="text-warning">{quality(totalStatus)}</span>
-          )}
-          {comparable && (
-            <span className="tabular-nums">
-              {Number(usedPercent.toFixed(1))}% {t("Used")}
-            </span>
-          )}
-        </span>
+        {percent !== undefined && (
+          <span className="text-sm text-muted-foreground">
+            <strong className="font-semibold text-foreground tabular-nums">{Number(percent.toFixed(1))}%</strong>{" "}
+            {t("Used")}
+          </span>
+        )}
       </div>
-      {comparable ? (
-        <>
-          <div
-            role="meter"
-            aria-label={t("Usable Capacity Used")}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={usedPercent}
-            className="grid h-3 grid-cols-[repeat(40,minmax(0,1fr))] gap-0.5"
-          >
-            {Array.from({ length: 40 }, (_, i) => (
-              <span key={i} aria-hidden className="bg-secondary">
-                <span
-                  className="block size-full origin-left bg-brand rtl:origin-right"
-                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, (usedPercent / 100) * 40 - i))})` }}
-                />
-              </span>
-            ))}
+      {percent !== undefined && (
+        <div
+          role="meter"
+          aria-label={t("Usable Capacity Used")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          className="h-2.5 bg-muted"
+        >
+          <div className="h-full bg-brand" style={{ width: percent + "%" }} />
+        </div>
+      )}
+      <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+        {quantities.map(([name, value, source]) => (
+          <div key={name} className="flex flex-wrap items-baseline gap-x-2">
+            <dt className="text-muted-foreground">{name}</dt>
+            <dd className="font-medium tabular-nums">
+              {source === "unknown" || source === "partial" ? "—" : format(value, "—")}
+            </dd>
+            {!sameSource && label(source) && <dd className="text-xs text-warning">{label(source)}</dd>}
           </div>
-          <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-            <p>
-              {t("Used")} <span className="font-medium text-foreground">{size(totalUsedCapacity)}</span> /{" "}
-              <span className="sr-only">{t("Total Capacity")} </span>
-              {size(totalCapacity)}
-            </p>
-            <p>
-              {t("Available")} <span className="font-medium text-foreground">{size(totalFreeCapacity)}</span>
-            </p>
-          </div>
-        </>
-      ) : (
-        <dl className="grid grid-cols-3 gap-2 text-xs [overflow-wrap:anywhere]">
-          {[
-            [t("Used"), size(totalUsedCapacity), quality(usageStatus)],
-            [t("Available"), size(totalFreeCapacity), quality(usageStatus)],
-            [t("Total Capacity"), size(totalCapacity), quality(totalStatus)],
-          ].map(([label, value, source]) => (
-            <div key={label}>
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="font-medium tabular-nums">{value}</dd>
-              {source && <dd className="text-warning">{source}</dd>}
-            </div>
-          ))}
-        </dl>
+        ))}
+      </dl>
+      {(totalStatus === "unknown" || usageStatus === "unknown") && (
+        <p className="text-sm text-muted-foreground">{t("Some capacity measurements are unavailable.")}</p>
       )}
     </section>
   )

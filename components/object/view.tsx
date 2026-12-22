@@ -23,23 +23,39 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const objectApi = useObject(bucketName)
+  const { headObject, getSignedUrl } = useObject(bucketName)
   const { canCapability, checkCapability } = usePermissions()
   const context = { bucket: bucketName, objectKey }
+  const canRead = canCapability("objects.view", context)
   const canDownload = canCapability("objects.download", context)
-  useCapabilityChecks(objectKey ? [{ capability: "objects.download", context }] : [])
-  const [object, setObject] = React.useState<Record<string, unknown> | null>(null)
+  useCapabilityChecks(
+    objectKey
+      ? [
+          { capability: "objects.view", context },
+          { capability: "objects.download", context },
+        ]
+      : [],
+  )
+  const [result, setResult] = React.useState<Record<string, unknown> | null>()
+  const [attempt, setAttempt] = React.useState(0)
+  const object = canRead ? result : undefined
 
   React.useEffect(() => {
-    if (objectKey) {
-      objectApi
-        .getObjectInfo(objectKey)
-        .then((info) => setObject(info as Record<string, unknown>))
-        .catch(() => setObject(null))
-    } else {
-      setObject(null)
+    let current = true
+    if (objectKey && canRead) {
+      void headObject(objectKey).then(
+        (meta) => {
+          if (current) setResult({ ...meta, Key: objectKey })
+        },
+        () => {
+          if (current) setResult(null)
+        },
+      )
     }
-  }, [objectKey, objectApi])
+    return () => {
+      current = false
+    }
+  }, [objectKey, canRead, headObject, attempt])
 
   const download = async () => {
     if (!canDownload || !objectKey) return
@@ -49,7 +65,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         return
       }
       const filename = objectKey.split("/").pop() ?? ""
-      const url = await objectApi.getSignedUrl(objectKey, 3600, getAttachmentContentDisposition(filename))
+      const url = await getSignedUrl(objectKey, 3600, getAttachmentContentDisposition(filename))
       downloadUrl(url, filename)
       message.success(t("Download ready"))
     } catch (err) {
@@ -71,42 +87,62 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         ) : null}
       </div>
 
-      <Item variant="outline" className="flex-col items-stretch gap-4">
-        <ItemHeader className="items-center">
-          <ItemTitle>{t("Info")}</ItemTitle>
-        </ItemHeader>
-        <ItemContent className="space-y-3 text-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
-            <span className="max-w-[60%] truncate" title={String(object?.Key ?? "")}>
-              {String(object?.Key ?? "")}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-            <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
-            <span className="max-w-[60%] truncate">{String(object?.ContentType ?? "-")}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-muted-foreground">ETag</span>
-            <span>{String(object?.ETag ?? "-")}</span>
-          </div>
-          <div className="flex min-w-0 items-center justify-between gap-3">
-            <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
-            <time
-              className="max-w-[60%] min-w-0 text-end"
-              dateTime={lastModified || undefined}
-              title={lastModified || undefined}
-              dir="ltr"
-            >
-              {formatDateTimeWithOffset(lastModified, "-")}
-            </time>
-          </div>
-        </ItemContent>
-      </Item>
+      {!canRead ? (
+        <p role="status">{t("Object details unavailable")}</p>
+      ) : object === undefined ? (
+        <p role="status">{t("Loading…")}</p>
+      ) : object === null ? (
+        <div className="flex items-center gap-3" role="alert">
+          {t("Object details unavailable")}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setResult(undefined)
+              setAttempt((n) => n + 1)
+            }}
+          >
+            {t("Retry")}
+          </Button>
+        </div>
+      ) : (
+        <Item variant="outline" className="flex-col items-stretch gap-4">
+          <ItemHeader className="items-center">
+            <ItemTitle>{t("Info")}</ItemTitle>
+          </ItemHeader>
+          <ItemContent className="space-y-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
+              <span className="max-w-[60%] truncate" title={String(object?.Key ?? "")}>
+                {String(object?.Key ?? "")}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
+              <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
+              <span className="max-w-[60%] truncate">{String(object?.ContentType ?? "-")}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-muted-foreground">ETag</span>
+              <span>{String(object?.ETag ?? "-")}</span>
+            </div>
+            <div className="flex min-w-0 items-center justify-between gap-3">
+              <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
+              <time
+                className="max-w-[60%] min-w-0 text-end"
+                dateTime={lastModified || undefined}
+                title={lastModified || undefined}
+                dir="ltr"
+              >
+                {formatDateTimeWithOffset(lastModified, "-")}
+              </time>
+            </div>
+          </ItemContent>
+        </Item>
+      )}
     </div>
   )
 }

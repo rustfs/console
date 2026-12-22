@@ -14,6 +14,10 @@ export default [
     label: "Buckets",
     to: "/browser",
     icon: "ri:box-3-line",
+    children: [
+      { label: "On-demand migration", to: "/on-demand-migration", icon: "ri:exchange-2-line" },
+      { label: "Bucket Replication", to: "/replication", icon: "ri:file-copy-line" },
+    ],
   },
   {
     label: "S3 Tables",
@@ -24,6 +28,11 @@ export default [
     label: "S3 Vectors",
     to: "/vectors",
     icon: "ri:bubble-chart-line",
+  },
+  {
+    label: "KV cache buckets",
+    to: "/kv-cache",
+    icon: "ri:cpu-line",
   },
   {
     label: "Identity",

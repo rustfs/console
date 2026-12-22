@@ -165,6 +165,8 @@ async function mountBucket(
     useBucket: () => api,
     useSSE: () => ({ getKeyList }),
     usePermissions: () => ({
+      canAction: () => false,
+      permissionServiceStatus: "unsupported",
       canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
       checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
     }),

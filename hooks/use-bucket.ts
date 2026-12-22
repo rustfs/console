@@ -48,7 +48,7 @@ let listBucketsCacheTime = 0
 let listBucketsPromise: Promise<ListBucketsCommandOutput> | null = null
 let listBucketsClient: S3Client | null = null
 
-const invalidateBucketsCache = () => {
+export const invalidateBucketsCache = () => {
   listBucketsCache = null
   listBucketsCacheTime = 0
 }
@@ -362,14 +362,19 @@ export function useBucket() {
 
   const deleteRemoteReplicationTarget = useCallback(
     async (bucket: string, arn: string) => {
-      return api.delete(`/remove-remote-target?bucket=${bucket}&arn=${encodeURIComponent(arn)}`)
+      return api.delete(`/remove-remote-target?bucket=${encodeURIComponent(bucket)}&arn=${encodeURIComponent(arn)}`, {
+        suppress403Redirect: true,
+      })
     },
     [api],
   )
 
   const listRemoteReplicationTargets = useCallback(
     async (bucket: string) => {
-      return api.get(`/list-remote-targets?bucket=${encodeURIComponent(bucket)}`)
+      return api.get(`/list-remote-targets?bucket=${encodeURIComponent(bucket)}`, {
+        suppress403Redirect: true,
+        dedupe: false,
+      })
     },
     [api],
   )
@@ -383,7 +388,10 @@ export function useBucket() {
       for (const op of ops) {
         query += `&${encodeURIComponent(op)}=true`
       }
-      return api.put(`/set-remote-target?bucket=${encodeURIComponent(bucket)}${query}`, data)
+      return api.put(`/set-remote-target?bucket=${encodeURIComponent(bucket)}${query}`, data, {
+        suppress403Redirect: true,
+        suppressBodyLogging: true,
+      })
     },
     [api],
   )
@@ -407,12 +415,19 @@ export function useBucket() {
     [client],
   )
 
-  const getBucketQuota = useCallback(async (bucket: string) => api.get(`/quota/${bucket}`), [api])
-  const putBucketQuota = useCallback(
-    async (bucket: string, quota: unknown) => api.put(`/quota/${bucket}`, quota),
+  const getBucketQuota = useCallback(
+    async (bucket: string) => api.get(`/quota/${encodeURIComponent(bucket)}`, { suppress403Redirect: true }),
     [api],
   )
-  const deleteBucketQuota = useCallback(async (bucket: string) => api.delete(`/quota/${bucket}`), [api])
+  const putBucketQuota = useCallback(
+    async (bucket: string, quota: unknown) =>
+      api.put(`/quota/${encodeURIComponent(bucket)}`, quota, { suppress403Redirect: true }),
+    [api],
+  )
+  const deleteBucketQuota = useCallback(
+    async (bucket: string) => api.delete(`/quota/${encodeURIComponent(bucket)}`, { suppress403Redirect: true }),
+    [api],
+  )
   const getBucketQuotaUsage = useCallback(async (bucket: string) => api.get(`/quota-stats/${bucket}`), [api])
   const checkBucketQuota = useCallback(async (bucket: string) => api.get(`/quota-check/${bucket}`), [api])
 

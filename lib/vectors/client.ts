@@ -50,14 +50,14 @@ type ListOptions = { nextToken?: string; maxResults?: number }
 type Fields<T> = { textSearchConfigurations: T[] }
 type Actions = {
   ListVectorBuckets: [ListOptions & { prefix?: string }, { vectorBuckets: Bucket[]; nextToken?: string }]
-  CreateVectorBucket: [BucketName & { encryptionConfiguration?: Encryption }, { vectorBucketArn: string }]
+  CreateVectorBucket: [BucketName & { encryptionConfiguration?: Encryption; tags?: Tags }, { vectorBucketArn: string }]
   GetVectorBucket: [BucketName, { vectorBucket: BucketInfo }]
   DeleteVectorBucket: [BucketName, void]
   GetVectorBucketPolicy: [BucketName, { policy?: string }]
   PutVectorBucketPolicy: [BucketName & { policy: string }, void]
   DeleteVectorBucketPolicy: [BucketName, void]
   ListIndexes: [BucketName & ListOptions & { prefix?: string }, { indexes: IndexSummary[]; nextToken?: string }]
-  CreateIndex: [Scope & IndexOptions, { indexArn: string }]
+  CreateIndex: [Scope & IndexOptions & { tags?: Tags }, { indexArn: string }]
   GetIndex: [Scope, { index: IndexInfo }]
   DeleteIndex: [Scope, void]
   UpdateMetadataConfiguration: [

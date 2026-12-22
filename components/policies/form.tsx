@@ -9,6 +9,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { Field, FieldContent, FieldError, FieldLabel } from "@/components/ui/field"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import { isBuiltInPolicy } from "@/lib/user-policy"
+import { usePermissions } from "@/hooks/use-permissions"
 import { usePolicies } from "@/hooks/use-policies"
 
 export interface PolicyItem {
@@ -27,12 +29,15 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
   const { t } = useTranslation()
   const message = useMessage()
   const { addPolicy } = usePolicies()
+  const { canAction, checkAction } = usePermissions()
 
   const [name, setName] = React.useState("")
   const [content, setContent] = React.useState("")
   const [errors, setErrors] = React.useState({ name: "", content: "" })
   const [submitting, setSubmitting] = React.useState(false)
   const isEditing = Boolean(policy?.name)
+  const editTitle = isEditing ? t("Edit Policy") : t("New Policy")
+  const readOnly = !canAction("admin:CreatePolicy") || isBuiltInPolicy(policy?.name ?? "")
 
   React.useEffect(() => {
     if (show && policy) {
@@ -61,6 +66,8 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
     const newErrors = { name: "", content: "" }
     if (!name.trim()) {
       newErrors.name = t("Please enter policy name")
+    } else if (isBuiltInPolicy(name.trim())) {
+      newErrors.name = t("Built-in policies cannot be replaced.")
     }
     if (!content.trim()) {
       newErrors.content = t("Please enter policy content")
@@ -80,21 +87,8 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
     return !newErrors.name && !newErrors.content
   }
 
-  const normalizePolicyForSubmit = (policy: Record<string, unknown>) => {
-    const normalized = JSON.parse(JSON.stringify(policy)) as Record<string, unknown>
-    const statements = normalized.Statement as Array<Record<string, unknown>> | undefined
-    if (Array.isArray(statements)) {
-      for (const stmt of statements) {
-        if (Array.isArray(stmt.Resource) && stmt.Resource.length === 0) {
-          stmt.Resource = ["*"]
-        }
-      }
-    }
-    return normalized
-  }
-
   const submitForm = async () => {
-    if (submitting) return
+    if (readOnly || submitting) return
     if (!validate()) {
       message.error(t("Please fill in the correct format"))
       return
@@ -102,7 +96,11 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
 
     setSubmitting(true)
     try {
-      const payload = normalizePolicyForSubmit(JSON.parse(content) as Record<string, unknown>)
+      if (!(await checkAction("admin:CreatePolicy"))) {
+        message.error(t("Access Denied"))
+        return
+      }
+      const payload = JSON.parse(content) as Record<string, unknown>
       await addPolicy(name.trim(), payload)
       message.success(t("Saved"))
       closeModal()
@@ -123,7 +121,7 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
         aria-busy={submitting}
       >
         <DialogHeader>
-          <DialogTitle>{isEditing ? t("Edit Policy") : t("New Policy")}</DialogTitle>
+          <DialogTitle>{readOnly ? t("View Policy") : editTitle}</DialogTitle>
         </DialogHeader>
 
         <form
@@ -168,6 +166,7 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
                   spellCheck={false}
                   required
                   disabled={submitting}
+                  readOnly={readOnly}
                   aria-invalid={Boolean(errors.content)}
                   aria-describedby={errors.content ? "policy-content-error" : undefined}
                 />
@@ -184,18 +183,20 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
               onClick={closeModal}
               disabled={submitting}
             >
-              {t("Cancel")}
+              {readOnly ? t("Close") : t("Cancel")}
             </Button>
-            <Button type="submit" variant="default" className="w-full sm:w-auto" disabled={submitting}>
-              {submitting ? (
-                <span className="flex items-center gap-2">
-                  <Spinner className="size-4" />
-                  {t("Save")}
-                </span>
-              ) : (
-                t("Save")
-              )}
-            </Button>
+            {!readOnly && (
+              <Button type="submit" variant="default" className="w-full sm:w-auto" disabled={submitting}>
+                {submitting ? (
+                  <span className="flex items-center gap-2">
+                    <Spinner className="size-4" />
+                    {t("Save")}
+                  </span>
+                ) : (
+                  t("Save")
+                )}
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

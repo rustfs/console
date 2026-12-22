@@ -1,6 +1,7 @@
 "use client"
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
+import { formatQuotaUsageDisplay } from "@/lib/bucket-quota-display"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
 import Link from "next/link"
@@ -50,7 +51,7 @@ interface Tag {
 
 interface QuotaInfo {
   quota: number | null
-  size: number
+  size: number | null
   quota_type: string
 }
 
@@ -1013,7 +1014,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 <div>
                   <dt className="text-muted-foreground">{t("Usage")}</dt>
                   <dd className="tabular-nums">
-                    {formatBytes(quotaInfo.size)} ({((quotaInfo.size / quotaInfo.quota) * 100).toFixed(1)}%)
+                    {formatQuotaUsageDisplay(quotaInfo.size, quotaInfo.quota, formatBytes)}
                   </dd>
                 </div>
               </dl>

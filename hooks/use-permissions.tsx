@@ -232,10 +232,10 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       },
     )
     try {
-      const info = (await api.get("/accountinfo?view=snapshot", { suppress403Redirect: true })) as Record<
-        string,
-        unknown
-      >
+      const info = (await api.get("/accountinfo?view=snapshot", {
+        suppress403Redirect: true,
+        dedupe: false,
+      })) as Record<string, unknown>
       if (!isCurrentRequest()) return
       const policyStr = info?.policy
       if (policyStr !== undefined && policyStr !== null && typeof policyStr !== "string") {

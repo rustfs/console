@@ -1,27 +1,24 @@
 "use client"
 
-import { useMemo, useState } from "react"
-import { RiArrowRightSLine, RiArrowUpDownLine, RiFilter3Line } from "@remixicon/react"
+import { useEffect, useId, useMemo, useState } from "react"
+import { RiArrowDownSLine, RiHardDrive2Line, RiServerLine, RiArrowUpDownLine, RiFilter3Line } from "@remixicon/react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { DataTable } from "@/components/data-table/data-table"
 import { Button } from "@/components/ui/button"
-import { Progress } from "@/components/ui/progress"
+import { TableCell, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Sheet, SheetTrigger } from "@/components/ui/sheet"
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useTranslation } from "react-i18next"
 import {
   driveHealth,
   formatStatusDuration,
-  resolveServerHealth,
-  type ClusterDiagnostics,
-  type RunningStatusTopology,
+  nodeCapacity,
+  observedDriveCapacity,
   type ServerHealthState,
   type ServerInfo,
 } from "@/lib/performance-data"
 import { cn } from "@/lib/utils"
-import { PerformanceDetailContent } from "./performance-detail-sheet"
 
 type Translate = (key: string) => string
 type Drive = NonNullable<ServerInfo["drives"]>[number]
@@ -29,7 +26,7 @@ type ServerRow = {
   id: string
   identity: string | ServerInfo
   server: ServerInfo
-  health: ReturnType<typeof resolveServerHealth>
+  state: ServerHealthState
 }
 type ServerFilter = "all" | ServerHealthState
 
@@ -55,141 +52,122 @@ function Uptime({ seconds }: { seconds?: number }) {
   return formatStatusDuration(seconds, i18n.resolvedLanguage) ?? t("Unknown")
 }
 
+const signals = {
+  online: "bg-success",
+  degraded: "bg-warning",
+  offline: "bg-destructive",
+  initializing: "bg-link",
+  unknown: "bg-warning",
+}
+
 function State({ state, t }: { state: ServerHealthState; t: Translate }) {
-  const colors = {
-    online: "text-success",
-    degraded: "text-warning",
-    offline: "text-destructive",
-    initializing: "text-link",
-    unknown: "text-muted-foreground",
-  }
   return (
-    <span className={cn("inline-flex items-center gap-1.5 font-medium", colors[state])}>
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+    <span className="inline-flex items-center gap-2">
+      <span aria-hidden className={cn("size-2 shrink-0", signals[state])} />
       {getStateLabel(state, t)}
     </span>
   )
 }
 
 function driveCount(server: ServerInfo, t: Translate) {
-  const drives = server.drives
-  if (!drives?.length) return t("Unknown")
-  const states = drives.map((d) => driveHealth(d.state))
-  if (states.every((state) => state === "unknown")) return t("Unknown")
+  if (!server.drives?.length) return t("Unknown")
+  const states = server.drives.map((drive) => driveHealth(drive.state))
   const online = states.filter((state) => state === "online").length
   return (
-    <span className={states.includes("offline") ? "text-destructive" : undefined}>
-      {online} / {drives.length}
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+      <span className="hidden flex-wrap gap-0.5 @3xl:flex" aria-hidden>
+        {states.map((state, index) => (
+          <span key={index} className={cn("size-2", signals[state])} />
+        ))}
+      </span>
+      <span>
+        {states.every((state) => state === "unknown") ? "—" : online} / {states.length}
+      </span>
     </span>
   )
 }
 
-function networkCount(server: ServerInfo, t: Translate) {
-  const hosts = Object.values(server.network ?? {})
-  if (!hosts.length || hosts.every((state) => state.toLowerCase() === "unknown")) return t("Unknown")
-  return `${hosts.filter((state) => state.toLowerCase() === "online").length} / ${hosts.length}`
+function Capacity({ server, t }: { server: ServerInfo; t: Translate }) {
+  const format = useFormatBytes()
+  const capacity = nodeCapacity(server)
+  if (!capacity) return "—"
+  return (
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+      <span className="hidden h-1.5 max-w-28 min-w-10 flex-1 bg-muted @3xl:block" aria-hidden>
+        <span className="block h-full bg-brand" style={{ width: (100 * capacity.used) / capacity.total + "%" }} />
+      </span>
+      <span>
+        {format(capacity.used)} / {format(capacity.total)}
+      </span>
+      {capacity.cached && <span className="text-xs text-warning">{t("Cached data")}</span>}
+    </span>
+  )
 }
 
-function DriveUsage({ drive, t }: { drive: Drive; t: Translate }) {
+function DriveDetails({ drive, t }: { drive: Drive; t: Translate }) {
   const format = useFormatBytes()
-  const path = drive.drive_path || drive.path || drive.endpoint || t("Unknown")
-  const { totalspace, usedspace, availspace, capacityObservationSource: source } = drive
-  const state = drive.state?.trim().toLowerCase()
-  // Mirror Disk::has_capacity_observation. Synthesized topology slots contain zeroes.
-  const observed =
-    totalspace !== undefined &&
-    totalspace > 0 &&
-    (source === "snapshot" ||
-      source === "live_probe" ||
-      (source === undefined && (state === "ok" || state === "online")))
-  const percent = observed && usedspace !== undefined ? Math.min(100, (usedspace / totalspace) * 100) : undefined
-  const missingIdentity = !drive.uuid && driveHealth(drive.state) === "online"
-
+  const capacity = observedDriveCapacity(drive)
+  const state = driveHealth(drive.state)
   return (
-    <li className="space-y-3 py-4">
-      <div className="flex items-start justify-between gap-3">
-        <h4 className="min-w-0 font-medium">
-          {path}
-          {state && !["ok", "online", "offline", "unknown"].includes(state) ? (
-            <code className="ms-2 text-xs text-muted-foreground">{state}</code>
-          ) : null}
-        </h4>
-        <State state={driveHealth(drive.state)} t={t} />
+    <li className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        <span className="flex min-w-0 items-center gap-2">
+          <RiHardDrive2Line className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <code className="text-xs">{drive.drive_path || drive.path || drive.endpoint || t("Unknown")}</code>
+        </span>
+        <State state={state} t={t} />
       </div>
-      {missingIdentity || drive.healing ? (
-        <p className="flex flex-wrap gap-x-2 text-xs text-warning">
-          {missingIdentity ? <span>{t("Missing drive identity")}</span> : null}
-          {drive.healing ? <span>{t("Healing")}</span> : null}
+      {capacity && (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {t("Used / raw capacity")} {format(capacity.used)} / {format(capacity.total)}
+          {drive.availspace !== undefined && (
+            <>
+              {" "}
+              · {t("Available")} {format(drive.availspace)}
+            </>
+          )}
+          {capacity.cached && <span className="text-warning"> · {t("Cached data")}</span>}
         </p>
-      ) : null}
-      {!observed ? (
-        <p className="text-xs text-muted-foreground">
-          {t("Storage Usage Statistics")} · {t("Unknown")}
-        </p>
-      ) : (
-        <>
-          {source === "snapshot" ? <p className="text-xs text-warning">{t("Stale")}</p> : null}
-          {percent !== undefined ? (
-            <Progress aria-label={`${path} · ${t("Storage Usage Statistics")}`} value={percent} />
-          ) : null}
-          <dl className="grid grid-cols-3 gap-2 text-xs tabular-nums">
-            {[
-              [t("Used"), format(usedspace, t("Unknown"))],
-              [t("Available"), format(availspace, t("Unknown"))],
-              [t("Total"), format(totalspace, t("Unknown"))],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <dt className="text-muted-foreground">{label}</dt>
-                <dd className="mt-1 font-medium">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </>
       )}
+      {state === "online" && !drive.uuid && <p className="text-xs text-warning">{t("Missing drive identity")}</p>}
     </li>
   )
 }
 
-function ServerDetails({ row: { server, health }, t }: { row: ServerRow; t: Translate }) {
+function ServerDetails({ server, t }: { server: ServerInfo; t: Translate }) {
   return (
-    <>
-      <State state={health.state} t={t} />
-      {health.reason ? <p className="mt-2 text-muted-foreground">{health.reason}</p> : null}
-      <dl className="mt-3 divide-y text-sm">
-        {(
-          [
-            [t("Uptime"), <Uptime key="uptime" seconds={server.uptime} />],
-            [t("Version"), server.version || t("Unknown")],
-            [t("Network"), networkCount(server, t)],
-          ] as const
-        ).map(([label, value]) => (
-          <div key={label} className="flex justify-between gap-4 py-3">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="text-end font-medium">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <h3 className="mt-5 font-semibold">
-        {t("Disks")} · {driveCount(server, t)}
-      </h3>
+    <div className="space-y-3 py-2 text-sm">
+      <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
+        <span className="@3xl:hidden">
+          {t("Used / raw capacity")} <Capacity server={server} t={t} />
+        </span>
+        <span>
+          {t("Version")} {server.version || t("Unknown")}
+        </span>
+      </div>
       {server.drives?.length ? (
-        <ul className="divide-y">
+        <ul className="grid gap-x-6 gap-y-4 @xl:grid-cols-2 @5xl:grid-cols-4">
           {server.drives.map((drive, index) => (
-            <DriveUsage key={`${drive.uuid || drive.endpoint || drive.path || "drive"}-${index}`} drive={drive} t={t} />
+            <DriveDetails key={index} drive={drive} t={t} />
           ))}
         </ul>
       ) : (
-        <p className="mt-2 text-muted-foreground">{t("No drive information was reported for this server.")}</p>
+        <p className="text-muted-foreground">{t("No drive information was reported for this server.")}</p>
       )}
-    </>
+    </div>
   )
 }
 
-function serverColumns(t: Translate): ColumnDef<ServerRow>[] {
+function serverColumns(
+  t: Translate,
+  expanded: ReadonlySet<string>,
+  toggle: (key: ServerRow["identity"]) => void,
+  prefix: string,
+): ColumnDef<ServerRow>[] {
   return [
     {
       id: "endpoint",
-      header: t("Endpoint"),
+      header: t("Node"),
       accessorFn: ({ server }) => server.endpoint?.trim() || undefined,
       sortingFn: "alphanumeric",
       sortDescFirst: false,
@@ -197,50 +175,60 @@ function serverColumns(t: Translate): ColumnDef<ServerRow>[] {
       enableMultiSort: false,
       cell: ({
         row: {
-          original: { identity, server, health },
+          id,
+          original: { server, identity, state },
         },
       }) => (
-        <SheetTrigger
+        <button
           type="button"
-          payload={identity}
-          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 pe-6 text-start before:absolute before:inset-0 hover:text-link focus-visible:outline-2 focus-visible:outline-ring @lg:block @lg:pe-0"
+          id={prefix + id}
+          aria-expanded={expanded.has(id)}
+          aria-controls={expanded.has(id) ? prefix + id + "-drives" : undefined}
+          onClick={() => toggle(identity)}
+          className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 pe-6 text-start before:absolute before:inset-0 hover:text-link focus-visible:outline-2 focus-visible:outline-ring @3xl:block @3xl:min-h-0 @3xl:pe-0"
         >
-          <span className="font-medium">{server.endpoint || t("Unknown")}</span>
+          <span className="flex items-center gap-2 font-medium">
+            <RiServerLine aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            {server.endpoint || t("Unknown")}
+          </span>
           <span className="sr-only">{t("View Details")}</span>
-          <span className="text-end @lg:hidden">
-            <State state={health.state} t={t} />
+          <span className="text-end @3xl:hidden">
+            <State state={state} t={t} />
           </span>
-          <span className="text-xs text-muted-foreground @lg:hidden">
-            {t("Disks")} {driveCount(server, t)}
+          <span className="text-xs text-muted-foreground @3xl:hidden">
+            {t("Disks online")} {driveCount(server, t)}
           </span>
-          <span className="text-end text-xs text-muted-foreground @lg:hidden">
+          <span className="text-end text-xs text-muted-foreground @3xl:hidden">
             <span className="sr-only">{t("Uptime")}</span>
             <Uptime seconds={server.uptime} />
           </span>
-          <RiArrowRightSLine
+          <RiArrowDownSLine
             aria-hidden
-            className="absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground rtl:rotate-180"
+            className={cn(
+              "absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground",
+              expanded.has(id) && "rotate-180",
+            )}
           />
-        </SheetTrigger>
+        </button>
       ),
     },
     {
       id: "status",
       header: t("Status"),
-      meta: { width: "18%" },
-      cell: ({ row }) => <State state={row.original.health.state} t={t} />,
+      meta: { width: "14%" },
+      cell: ({ row }) => <State state={row.original.state} t={t} />,
     },
     {
       id: "disks",
-      header: t("Disks"),
-      meta: { width: "13%" },
+      header: t("Disks online"),
+      meta: { width: "17%" },
       cell: ({ row }) => driveCount(row.original.server, t),
     },
     {
-      id: "network",
-      header: t("Network"),
-      meta: { width: "16%" },
-      cell: ({ row }) => networkCount(row.original.server, t),
+      id: "capacity",
+      header: t("Used / raw capacity"),
+      meta: { width: "29%" },
+      cell: ({ row }) => <Capacity server={row.original.server} t={t} />,
     },
     {
       id: "uptime",
@@ -250,7 +238,7 @@ function serverColumns(t: Translate): ColumnDef<ServerRow>[] {
       sortDescFirst: true,
       sortUndefined: "last",
       enableMultiSort: false,
-      meta: { width: "23%" },
+      meta: { width: "18%" },
       cell: ({ row }) => <Uptime seconds={row.original.server.uptime} />,
     },
   ]
@@ -258,20 +246,18 @@ function serverColumns(t: Translate): ColumnDef<ServerRow>[] {
 
 export function PerformanceServerList({
   servers,
-  diagnostics,
-  topology,
+  initialEndpoint,
   stale = false,
   t,
 }: {
   servers?: ServerInfo[]
-  diagnostics?: ClusterDiagnostics
-  topology: RunningStatusTopology
+  initialEndpoint?: string | null
   stale?: boolean
   t: Translate
 }) {
+  const prefix = useId()
   const [filterBy, setFilterBy] = useState<ServerFilter>("all")
-  const rows = useMemo(() => {
-    const occurrences = new Map<string | undefined, number>()
+  const rows = useMemo<ServerRow[]>(() => {
     const endpoints = new Set<string>()
     const duplicates = new Set<string>()
     for (const { endpoint } of servers ?? []) {
@@ -279,26 +265,24 @@ export function PerformanceServerList({
       if (endpoints.has(endpoint)) duplicates.add(endpoint)
       endpoints.add(endpoint)
     }
-    return (servers ?? []).map((server) => {
-      const occurrence = occurrences.get(server.endpoint) ?? 0
-      occurrences.set(server.endpoint, occurrence + 1)
+    return (servers ?? []).map((server, index) => {
       return {
-        id: JSON.stringify([server.endpoint, occurrence]),
+        id: String(index),
         // Row positions are not identities across refreshes.
         identity: server.endpoint && !duplicates.has(server.endpoint) ? server.endpoint : server,
         server,
-        health: resolveServerHealth(server, diagnostics),
+        state: server.state ?? "unknown",
       }
     })
-  }, [diagnostics, servers])
+  }, [servers])
 
   const visibleServers = useMemo(
     () =>
       rows
-        .filter(({ health }) => filterBy === "all" || health.state === filterBy)
+        .filter(({ state }) => filterBy === "all" || state === filterBy)
         .sort(
           (left, right) =>
-            priority.indexOf(left.health.state) - priority.indexOf(right.health.state) ||
+            priority.indexOf(left.state) - priority.indexOf(right.state) ||
             Number(!left.server.endpoint) - Number(!right.server.endpoint) ||
             (left.server.endpoint ?? "").localeCompare(right.server.endpoint ?? "", undefined, {
               numeric: true,
@@ -308,7 +292,32 @@ export function PerformanceServerList({
     [filterBy, rows],
   )
 
-  const columns = useMemo(() => serverColumns(t), [t])
+  const [open, setOpen] = useState<Set<ServerRow["identity"]>>(() => new Set(initialEndpoint ? [initialEndpoint] : []))
+  const expanded = useMemo(
+    () => new Set(rows.filter((row) => open.has(row.identity)).map((row) => row.id)),
+    [open, rows],
+  )
+  const allOpen = visibleServers.every((row) => expanded.has(row.id))
+  const targetId = rows.find((row) => row.identity === initialEndpoint)?.id
+  useEffect(() => {
+    if (targetId !== undefined) document.getElementById(prefix + targetId)?.scrollIntoView({ block: "center" })
+  }, [prefix, targetId])
+  const columns = useMemo(
+    () =>
+      serverColumns(
+        t,
+        expanded,
+        (identity) =>
+          setOpen((previous) => {
+            const next = new Set(previous)
+            if (next.has(identity)) next.delete(identity)
+            else next.add(identity)
+            return next
+          }),
+        prefix,
+      ),
+    [expanded, prefix, t],
+  )
   const { table } = useDataTable({ data: visibleServers, columns, getRowId: (row) => row.id, disablePagination: true })
   const sort = table.getState().sorting[0]
   const sortBy = sort ? `${sort.id}-${sort.desc ? "desc" : "asc"}` : "attention"
@@ -321,25 +330,21 @@ export function PerformanceServerList({
   }
   const filters: ServerFilter[] = [
     "all",
-    ...priority.filter((state) => state === filterBy || rows.some((row) => row.health.state === state)),
+    ...priority.filter((state) => state === filterBy || rows.some((row) => row.state === state)),
   ]
   const filterLabel = (filter: ServerFilter) =>
     filter === "all"
       ? `${t("All")} (${rows.length})`
-      : `${getStateLabel(filter, t)} (${rows.filter((row) => row.health.state === filter).length})`
+      : `${getStateLabel(filter, t)} (${rows.filter((row) => row.state === filter).length})`
 
   return (
     <section className="@container min-w-0 border bg-card" aria-labelledby="server-list-title">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 @lg:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 @3xl:px-5">
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="server-list-title" className="text-base font-semibold">
-            {t("Nodes")}
+            {t("Nodes and disks")}
           </h2>
           {stale ? <span className="text-xs text-warning">{t("Stale")}</span> : null}
-          <span className={topology.incomplete ? "text-xs text-warning" : "sr-only"} role="status">
-            {t("Reported")}: {topology.reportedServers ?? servers?.length ?? t("Unknown")} /{" "}
-            {topology.expectedServers ?? t("Unknown")}
-          </span>
         </div>
         {rows.length ? (
           <div className="flex min-w-0 flex-wrap gap-2">
@@ -376,49 +381,52 @@ export function PerformanceServerList({
                 ))}
               </SelectContent>
             </Select>
+            {visibleServers.length > 0 && (
+              <Button
+                variant="link"
+                className="min-h-11 px-1 text-link sm:min-h-0"
+                aria-expanded={allOpen}
+                onClick={() => setOpen(new Set(allOpen ? [] : visibleServers.map((row) => row.identity)))}
+              >
+                {allOpen ? t("Collapse all") : t("Expand all")}
+              </Button>
+            )}
           </div>
         ) : null}
       </div>
-      <Sheet>
-        {({ payload }) => {
-          const selected = rows.find((row) => row.identity === payload)
-          return (
+      {visibleServers.length ? (
+        <DataTable
+          table={table}
+          caption={t("Nodes and disks")}
+          expandedRowId={expanded}
+          renderExpandedRow={(row) => (
+            <TableRow id={prefix + row.id + "-drives"} aria-labelledby={prefix + row.id} className="bg-muted/40">
+              <TableCell colSpan={row.getVisibleCells().length}>
+                <ServerDetails server={row.original.server} t={t} />
+              </TableCell>
+            </TableRow>
+          )}
+          className="[&_.workspace-table]:border-0"
+          tableClass={cn(
+            "table-fixed [overflow-wrap:anywhere] [&_tbody_tr]:relative [&_td]:h-12! [&_td]:px-2! [&_td]:whitespace-normal [&_td:first-child]:ps-4! @3xl:[&_td:first-child]:ps-5!",
+            "[&_th]:h-9! [&_th]:bg-background! [&_th]:px-2! [&_th]:py-0 [&_th]:font-mono! [&_th]:text-xs! [&_th]:tracking-normal! [&_th]:whitespace-normal [&_th]:normal-case! [&_th:first-child]:ps-5!",
+            "@max-3xl:[&_thead]:hidden @max-3xl:[&_td:not(:first-child)]:hidden @3xl:[&_td:last-child]:pe-8!",
+          )}
+        />
+      ) : (
+        <div className="px-4 py-8 text-center text-sm" role="status">
+          {rows.length ? (
             <>
-              {visibleServers.length ? (
-                <DataTable
-                  table={table}
-                  caption={t("Server List")}
-                  className="[&_.workspace-table]:border-0"
-                  tableClass={cn(
-                    "table-fixed [overflow-wrap:anywhere] [&_tbody_tr]:relative [&_td]:h-12! [&_td]:px-2! [&_td]:whitespace-normal [&_td:first-child]:ps-4! @lg:[&_td:first-child]:ps-5!",
-                    "[&_th]:h-9! [&_th]:bg-muted! [&_th]:px-2! [&_th]:py-0 [&_th]:font-sans! [&_th]:text-xs! [&_th]:tracking-normal! [&_th]:whitespace-normal [&_th]:normal-case! [&_th:first-child]:ps-5!",
-                    "@max-lg:[&_thead]:hidden @max-lg:[&_td:not(:first-child)]:hidden @lg:[&_td:last-child]:pe-8!",
-                  )}
-                />
-              ) : (
-                <div className="px-4 py-8 text-center text-sm" role="status">
-                  {rows.length ? (
-                    <>
-                      <p>{t("No servers match the current filter")}</p>
-                      <Button type="button" variant="link" className="mt-2 min-h-11" onClick={() => setFilterBy("all")}>
-                        {t("Show all servers")}
-                      </Button>
-                    </>
-                  ) : (
-                    <p>{t("No server information was reported.")}</p>
-                  )}
-                </div>
-              )}
-              <PerformanceDetailContent
-                title={selected?.server.endpoint || t("Unknown")}
-                description={stale ? t("Previously loaded values may be stale.") : undefined}
-              >
-                {selected ? <ServerDetails row={selected} t={t} /> : <p>{t("No server information was reported.")}</p>}
-              </PerformanceDetailContent>
+              <p>{t("No servers match the current filter")}</p>
+              <Button type="button" variant="link" className="mt-2 min-h-11" onClick={() => setFilterBy("all")}>
+                {t("Show all servers")}
+              </Button>
             </>
-          )
-        }}
-      </Sheet>
+          ) : (
+            <p>{t("No server information was reported.")}</p>
+          )}
+        </div>
+      )}
     </section>
   )
 }

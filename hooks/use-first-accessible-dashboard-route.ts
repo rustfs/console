@@ -1,23 +1,15 @@
 "use client"
 
-import { useMemo } from "react"
 import { useAuth } from "@/contexts/auth-context"
 import { usePermissions } from "@/hooks/use-permissions"
-import { getFirstAccessibleDashboardRoute } from "@/lib/dashboard-route-meta"
+import { DASHBOARD_ROUTE_FALLBACK, getFirstAccessibleDashboardRoute } from "@/lib/dashboard-route-meta"
 
 export function useFirstAccessibleDashboardRoute() {
   const { isAuthenticated } = useAuth()
-  const { isAdmin, canAccessPath, hasFetchedPolicy, hasResolvedAdmin } = usePermissions()
-
-  const isReady = isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
-
-  const route = useMemo(() => {
-    if (!isReady) return null
-    return getFirstAccessibleDashboardRoute({ isAdmin, canAccessPath })
-  }, [isReady, isAdmin, canAccessPath])
-
-  return {
-    route,
-    isReady,
-  }
+  const { isAdmin, canAccessPath, hasFetchedPolicy, hasResolvedAdmin, hasPendingChecks } = usePermissions()
+  const ready = isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
+  const route = ready ? getFirstAccessibleDashboardRoute({ isAdmin, canAccessPath }) : null
+  // A server-only permission can be the user's sole landing destination.
+  const pending = route === DASHBOARD_ROUTE_FALLBACK && hasPendingChecks()
+  return { route: pending ? null : route, isReady: ready && !pending }
 }

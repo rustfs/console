@@ -35,7 +35,7 @@ export default function AccessKeysPage() {
   const dialog = useDialog()
   const message = useMessage()
   const { listUserServiceAccounts, deleteServiceAccount } = useAccessKeys()
-  const { canCapability } = usePermissions()
+  const { canCapability, mayCapability, checkAction, userInfo } = usePermissions()
 
   const [data, setData] = useState<RowData[]>([])
   const [loading, setLoading] = useState(true)
@@ -50,7 +50,7 @@ export default function AccessKeysPage() {
     url?: string
   } | null>(null)
 
-  const canCreateAccessKey = canCapability("accessKeys.create")
+  const canCreateAccessKey = mayCapability("accessKeys.create")
   const canEditAccessKey = canCapability("accessKeys.edit")
   const canDeleteAccessKey = canCapability("accessKeys.delete")
   const canBulkDeleteAccessKeys = canCapability("accessKeys.bulkDelete")
@@ -78,7 +78,9 @@ export default function AccessKeysPage() {
   const filteredData = React.useMemo(() => {
     if (!searchTerm) return data
     const term = searchTerm.toLowerCase()
-    return data.filter((row) => row.accessKey.toLowerCase().includes(term))
+    return data.filter((row) =>
+      [row.accessKey, row.name, row.description].some((value) => value?.toLowerCase().includes(term)),
+    )
   }, [data, searchTerm])
 
   const columns: ColumnDef<RowData>[] = [
@@ -165,6 +167,7 @@ export default function AccessKeysPage() {
 
   const deleteItem = async (accessKey: string) => {
     try {
+      if (!(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
       await deleteServiceAccount(accessKey)
       message.success(t("Delete Success"))
       await listUserAccounts()
@@ -187,6 +190,10 @@ export default function AccessKeysPage() {
       positiveText: t("Confirm"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
+        if (!(await checkAction("admin:RemoveServiceAccount"))) {
+          message.error(t("Access Denied"))
+          return
+        }
         const results = await Promise.allSettled(selectedKeys.map((key) => deleteServiceAccount(key)))
         const failures = results.filter((result) => result.status === "rejected")
 
@@ -217,6 +224,11 @@ export default function AccessKeysPage() {
   return (
     <Page>
       <PageHeader
+        description={
+          typeof userInfo?.account_name === "string"
+            ? t("Access keys for {name}", { name: userInfo.account_name })
+            : undefined
+        }
         count={!loading && !loadError ? data.length : undefined}
         actions={
           <>

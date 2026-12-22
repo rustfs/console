@@ -51,11 +51,12 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     canAccessPath,
     hasPendingChecks,
     permissionVersion,
-    permissionServiceStatus,
+    hasUnavailableChecks,
     retryPermissions,
   } = usePermissions()
 
   const isReady = apiReady && s3Ready
+  const unavailable = hasUnavailableChecks(accessPath)
 
   useEffect(() => {
     if (isReady && !isAuthenticated && !getIsLoggingOut()) {
@@ -69,7 +70,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     if (
       !canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath }) &&
       !hasPendingChecks(accessPath) &&
-      permissionServiceStatus !== "unavailable"
+      !unavailable
     ) {
       router.replace("/403/")
     }
@@ -82,7 +83,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     canAccessPath,
     hasPendingChecks,
     permissionVersion,
-    permissionServiceStatus,
+    unavailable,
     accessPath,
     getIsLoggingOut,
     router,
@@ -91,7 +92,6 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   // Background refreshes must not unmount the page that requested them.
   const routeAllowed = canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath })
   const routePending = !routeAllowed && hasPendingChecks(accessPath)
-  const unavailable = permissionServiceStatus === "unavailable"
   const ready = isReady && isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
   const preservePage =
     ready &&
@@ -117,7 +117,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     hasFetchedPolicy &&
     !routeAllowed &&
     !preservePage &&
-    permissionServiceStatus === "unavailable"
+    unavailable
   ) {
     return (
       <div

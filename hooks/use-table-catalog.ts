@@ -86,9 +86,9 @@ export interface TableRefs {
   table: string
   currentMetadataLocation: string
   currentSnapshotId?: number
-  protectedRefCount: number
-  userDefinedRefCount: number
-  refs: Record<string, unknown>
+  protectedRefCount?: number
+  userDefinedRefCount?: number
+  refs?: Record<string, unknown>
 }
 
 export interface CreateTablePayload {
@@ -199,9 +199,12 @@ export function normalizeCatalogConfig(value: unknown): CatalogConfig {
 }
 
 export function normalizeTableBucket(value: unknown, fallbackBucket = ""): TableBucketInfo {
+  const name = stringValue(value, "table-bucket", "tableBucket") || fallbackBucket
+  const enabled = asObject(value).enabled
+  if (typeof enabled !== "boolean" || (fallbackBucket && name !== fallbackBucket)) throw new Error()
   return {
-    tableBucket: stringValue(value, "table-bucket", "tableBucket") || fallbackBucket,
-    enabled: booleanValue(value, "enabled"),
+    tableBucket: name,
+    enabled,
     disableSupported: booleanValue(value, "disable-supported", "disableSupported"),
     catalogType: stringValue(value, "catalog-type", "catalogType"),
     warehouse: stringValue(value, "warehouse") || fallbackBucket,
@@ -310,15 +313,20 @@ export function normalizeCommitTableResponse(value: unknown): CommitTableRespons
 }
 
 export function normalizeTableRefs(value: unknown): TableRefs {
+  const refs = asObject(value).refs
+  const count = (...keys: string[]) => {
+    const result = numberValue(value, ...keys)
+    return result !== undefined && Number.isSafeInteger(result) && result >= 0 ? result : undefined
+  }
   return {
     tableBucket: stringValue(value, "table-bucket", "tableBucket"),
     namespace: stringValue(value, "namespace"),
     table: stringValue(value, "table"),
     currentMetadataLocation: stringValue(value, "current-metadata-location", "currentMetadataLocation"),
     currentSnapshotId: numberValue(value, "current-snapshot-id", "currentSnapshotId"),
-    protectedRefCount: numberValue(value, "protected-ref-count", "protectedRefCount") ?? 0,
-    userDefinedRefCount: numberValue(value, "user-defined-ref-count", "userDefinedRefCount") ?? 0,
-    refs: asObject(asObject(value).refs),
+    protectedRefCount: count("protected-ref-count", "protectedRefCount"),
+    userDefinedRefCount: count("user-defined-ref-count", "userDefinedRefCount"),
+    refs: refs && typeof refs === "object" && !Array.isArray(refs) ? asObject(refs) : undefined,
   }
 }
 
@@ -381,7 +389,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   )
 
   const listNamespaces = useCallback(
-    async (bucket: string) => {
+    async (bucket: string, canReadChildren: (parent: string[]) => Promise<boolean>) => {
       const items: NamespaceSummary[] = []
       const visited = new Set<string>()
 
@@ -407,7 +415,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
           if (visited.has(key)) continue
           visited.add(key)
           items.push(child)
-          await visit(child.namespace)
+          if (await canReadChildren(child.namespace)) await visit(child.namespace)
         }
       }
 

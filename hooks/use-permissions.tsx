@@ -22,8 +22,9 @@ import {
   type PermissionServiceStatus,
 } from "@/lib/effective-permissions"
 import { permissionEndpoint } from "@/lib/permission-endpoint"
-import type { PermissionResourceContext } from "@/lib/permission-resources"
-import { CONSOLE_SCOPES, PAGE_PERMISSIONS } from "@/lib/console-permissions"
+import { toBucketArn, type PermissionResourceContext } from "@/lib/permission-resources"
+import { validCacheBucket } from "@/lib/kv-cache/workspace"
+import { CONSOLE_SCOPES, dashboardActions, PAGE_PERMISSIONS } from "@/lib/console-permissions"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import { useAuth } from "@/contexts/auth-context"
 import { useApiOptional } from "@/contexts/api-context"
@@ -45,15 +46,28 @@ interface PermissionsContextValue {
   registerActionChecks: (checks: ActionPermissionCheck[]) => () => void
   hasPendingChecks: (path?: string) => boolean
   permissionServiceStatus: PermissionServiceStatus
+  hasUnavailableChecks: (path: string) => boolean
   retryPermissions: () => void
   permissionVersion: number
+  mayReadDataUsage: () => boolean
   canAccessPath: (path: string) => boolean
   isAdmin: boolean
+  isOwner: boolean
   /** True when user has consoleAdmin (or is admin). Only these users can change password per RustFS backend. */
   canChangePassword: boolean
 }
 
 const PermissionsContext = createContext<PermissionsContextValue | null>(null)
+
+function isVectorRoute(path: string) {
+  return /^\/vectors\/?(?:[?#]|$)/.test(path)
+}
+
+function kvBucketContext(path: string) {
+  if (routeName(path) !== "/kv-cache") return
+  const bucket = new URLSearchParams(path.split("?")[1]?.split("#")[0]).get("bucket")
+  if (bucket && validCacheBucket(bucket)) return { bucket }
+}
 
 function bucketRouteCheck(path: string): ActionPermissionCheck | null {
   const pathname = path.split(/[?#]/, 1)[0]
@@ -68,7 +82,8 @@ function bucketRouteCheck(path: string): ActionPermissionCheck | null {
     return null
   }
   if (!bucket) return null
-  const objectPath = params.get("key") ?? ""
+  const previewKey = params.get("preview") === "true" ? params.get("previewKey") : null
+  const objectPath = previewKey || params.get("key") || ""
   if (route === "browser" && objectPath && !objectPath.endsWith("/"))
     return { action: "s3:GetObject", context: { bucket, objectKey: objectPath } }
   const action =
@@ -84,13 +99,39 @@ function bucketRouteCheck(path: string): ActionPermissionCheck | null {
   return { action, context: { bucket, ...(route === "browser" && { prefix: objectPath }) } }
 }
 
+// Only use these hints to reach a workspace. The resource and the submit
+// action are checked independently once the user supplies the missing context.
+const bucketSettingReads = [
+  "s3:GetBucketPolicy",
+  "s3:GetBucketEncryption",
+  "s3:GetBucketCors",
+  "s3:GetBucketTagging",
+  "s3:GetBucketObjectLockConfiguration",
+  "s3:GetBucketVersioning",
+  "s3:GetBucketQuota",
+]
+
+const entryCapabilities: Record<string, ConsoleCapability> = {
+  "/browser": "bucket.create",
+  "/kv-cache": "kv.discover",
+  "/access-keys": "accessKeys.create",
+  "/users": "accessKeys.delegate",
+  "/sse": "kms.describe",
+}
+
+function routeName(path: string) {
+  return `/${path.split(/[?#]/, 1)[0].split("/")[1]}`
+}
+
 export function PermissionsProvider({ children }: { children: React.ReactNode }) {
   const api = useApiOptional()
   const { isAdmin, isAuthenticated, credentials, setIsAdmin } = useAuth()
 
   const [userPolicy, setUserPolicy] = useState<ConsolePolicy | null>(null)
   const [userInfo, setUserInfo] = useState<Record<string, unknown> | null>(null)
-  const [isOwner, setIsOwner] = useState(false)
+  // undefined while loading, null when the identity request failed.
+  const [isOwner, setIsOwner] = useState<boolean | null>()
+  const [policyUnavailable, setPolicyUnavailable] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [hasResolvedAdmin, setHasResolvedAdmin] = useState(false)
   const [hasFetchedPolicy, setHasFetchedPolicy] = useState(false)
@@ -116,12 +157,15 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         : null
     return new EffectivePermissionClient(transport, () => setPermissionRevision((revision) => revision + 1))
   }, [api, identityKey])
-  const activePermissionClient = useRef(permissionClient)
+  const activePermissionClient = useRef<EffectivePermissionClient | null>(permissionClient)
   const legacyPolicy = useRef({ client: permissionClient, userPolicy, isAdmin, isOwner })
   useLayoutEffect(() => {
     activePermissionClient.current = permissionClient
     permissionClient.activate()
-    return () => permissionClient.dispose()
+    return () => {
+      activePermissionClient.current = null
+      permissionClient.dispose()
+    }
   }, [permissionClient])
   useLayoutEffect(() => {
     legacyPolicy.current = { client: permissionClient, userPolicy, isAdmin, isOwner }
@@ -131,7 +175,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     requestEpochRef.current += 1
     setUserInfo(null)
     setUserPolicy(null)
-    setIsOwner(false)
+    setIsOwner(undefined)
+    setPolicyUnavailable(false)
     setIsLoading(false)
     setHasResolvedAdmin(false)
     setHasFetchedPolicy(false)
@@ -165,13 +210,16 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   }, [api, setIsAdmin])
 
   const fetchUserPolicy = useCallback(async () => {
-    if (!api) return
+    // A mutation started by a previous identity can invoke its refresh after an account switch.
+    if (!api || activePermissionClient.current !== permissionClient) return
     const requestEpoch = requestEpochRef.current
     const requestId = userPolicyRequestRef.current + 1
     userPolicyRequestRef.current = requestId
     // Same-identity refreshes may overlap; only the newest request can publish.
     const isCurrentRequest = () =>
-      requestEpoch === requestEpochRef.current && requestId === userPolicyRequestRef.current
+      activePermissionClient.current === permissionClient &&
+      requestEpoch === requestEpochRef.current &&
+      requestId === userPolicyRequestRef.current
 
     setIsLoading(true)
     // /is-admin includes IAM administrators; /account/info reports caller.is_owner.
@@ -180,7 +228,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         if (isCurrentRequest()) setIsOwner((info as { is_admin?: unknown })?.is_admin === true)
       },
       () => {
-        if (isCurrentRequest()) setIsOwner(false)
+        if (isCurrentRequest()) setIsOwner(null)
       },
     )
     try {
@@ -194,6 +242,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         throw new SyntaxError("Account policy must be a JSON string")
       }
       const nextPolicy = policyStr ? (JSON.parse(policyStr) as ConsolePolicy) : null
+      setPolicyUnavailable(false)
       setUserInfo(info)
       setUserPolicy(nextPolicy)
       permissionClient.invalidate()
@@ -205,6 +254,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         !(e instanceof SyntaxError) &&
         (status === undefined || (typeof status === "number" && status >= 500 && status < 600))
       // Transient failures retain this identity's last successful snapshot.
+      setPolicyUnavailable(temporaryFailure)
       if (!temporaryFailure) {
         setUserInfo(null)
         setUserPolicy(null)
@@ -236,18 +286,46 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   const hasPendingChecks = useCallback(
     (path?: string) => {
-      const check = path ? bucketRouteCheck(path) : null
       if (!path) return permissionClient.hasPending()
-      if (!check) return false
+      if (isVectorRoute(path)) return !hasFetchedPolicy || isOwner === undefined
+      const actions = dashboardActions(path)
+      if (actions?.some((action) => permissionClient.hasPending({ action }))) return true
+      const kv = kvBucketContext(path)
+      if (kv && permissionClient.hasPending({ action: "s3:GetObject", context: kv })) return true
+      const check = bucketRouteCheck(path)
+      if (check?.action === "s3:GetObject")
+        return (
+          permissionClient.hasPending(check) ||
+          permissionClient.hasPending({
+            action: check.action,
+            context: { ...check.context, authType: "REST-QUERY-STRING" },
+          })
+        )
+      if (check?.action === "s3:GetBucketLocation")
+        return bucketSettingReads.some((action) => permissionClient.hasPending({ action, context: check.context }))
+      const hint = entryCapabilities[routeName(path)]
+      if (!check)
+        return (
+          !!hint &&
+          capabilityCheckGroups(hint, {}).some(({ checks }) => checks.some((item) => permissionClient.hasPending(item)))
+        )
       const upload =
         check.action === "s3:ListBucket"
           ? { action: "s3:PutObject", context: { bucket: check.context?.bucket, authType: "REST-HEADER" as const } }
           : null
       return permissionClient.hasPending(check) || Boolean(upload && permissionClient.hasPending(upload))
     },
-    [permissionClient],
+    [permissionClient, hasFetchedPolicy, isOwner],
   )
-  const retryPermissions = useCallback(() => permissionClient.invalidate(), [permissionClient])
+  const accountUnavailable = policyUnavailable || isOwner === null
+  const hasUnavailableChecks = useCallback(
+    (path: string) => permissionClient.status === "unavailable" || (isVectorRoute(path) && accountUnavailable),
+    [permissionClient, accountUnavailable],
+  )
+  const retryPermissions = useCallback(() => {
+    if (accountUnavailable) void fetchUserPolicy()
+    permissionClient.invalidate()
+  }, [accountUnavailable, fetchUserPolicy, permissionClient])
 
   const legacyAction = useCallback(
     (action: string, context: PermissionResourceContext = {}) => {
@@ -296,13 +374,14 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const hasPermission = useCallback(
     (action: string | string[], matchAll: boolean = true) => {
       const actions = Array.isArray(action) ? action : [action]
-      const allowed = (item: string) =>
-        item.startsWith("console:") || item === CONSOLE_SCOPES.CONSOLE_ADMIN
-          ? isAdmin || hasConsoleScopes(userPolicy ?? undefined, [item])
-          : canAction(item)
+      const allowed = (item: string) => {
+        if (!item.startsWith("console:") && item !== CONSOLE_SCOPES.CONSOLE_ADMIN) return canAction(item)
+        const privileged = item === CONSOLE_SCOPES.VIEW_VECTORS ? isOwner : isAdmin
+        return privileged || hasConsoleScopes(userPolicy ?? undefined, [item])
+      }
       return matchAll ? actions.every(allowed) : actions.some(allowed)
     },
-    [isAdmin, userPolicy, canAction],
+    [isAdmin, isOwner, userPolicy, canAction],
   )
 
   const canCapability = useCallback(
@@ -369,34 +448,98 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     [permissionClient],
   )
 
+  const mayReadDataUsage = useCallback(() => {
+    if (!isAuthenticated) return false
+    const action = "s3:ListBucket"
+    const allowed = canAction(action)
+    if (canAction("admin:DataUsageInfo")) return true
+    // The unfiltered endpoint uses an empty bucket and object. RustFS builds "/"
+    // and preserves the trailing slash for S3 wildcard matching against "//".
+    const resource = toBucketArn("") + "//"
+    if (permissionClient.status === "unsupported")
+      return hasConsolePermission(userPolicy ?? undefined, action, resource)
+    if (allowed) return true
+    // A targetless v4 hint can also describe a grant on just one bucket.
+    const result = permissionClient.peek({ action })
+    return (
+      result?.decision === "unknown" &&
+      result.potential === true &&
+      hasConsoleActionPotential(userPolicy, action, resource)
+    )
+  }, [canAction, isAuthenticated, permissionClient, userPolicy])
+
   const canAccessPath = useCallback(
     (path: string) => {
-      if (isAdmin) return true
+      const route = routeName(path)
+      if (isAdmin && route !== "/vectors") return true
 
-      const pathname = path.split(/[?#]/, 1)[0]
-
-      let requiredScopes = PAGE_PERMISSIONS[pathname]
-      if (!requiredScopes) {
-        const match = Object.keys(PAGE_PERMISSIONS).find((key) => pathname.startsWith(key))
-        if (match) {
-          requiredScopes = PAGE_PERMISSIONS[match]
-        }
+      const hint = entryCapabilities[route]
+      const actions = dashboardActions(path)
+      if (actions) {
+        // Register all alternatives in a single batch, including for direct links.
+        const allowed = actions.map((action) =>
+          route === "/status" && action === "s3:ListBucket" ? mayReadDataUsage() : canAction(action),
+        )
+        const kv = kvBucketContext(path)
+        if (kv && mayCapability("objects.view", kv)) return true
+        return allowed.includes(true) || !!(hint && mayCapability(hint))
       }
 
+      const requiredScopes = PAGE_PERMISSIONS[route]
       if (!requiredScopes) return true
+      if (isVectorRoute(path)) {
+        if (hasPermission(requiredScopes)) return true
+        // A bucket policy alone can authorize a named query, but not catalog access.
+        if (!isAuthenticated || accountUnavailable || hasPendingChecks(path)) return false
+        const params = new URLSearchParams(path.split("?")[1]?.split("#")[0])
+        return !!params.get("bucket") && !!params.get("index") && params.get("tab") === "query"
+      }
 
-      if (hasPermission(requiredScopes)) return true
-      if (permissionClient.status === "unsupported") return false
-      // Bucket-policy-only callers may have no matching identity-policy scope.
-      // Query the bucket from the route rather than treating a global wildcard as a resource.
       const check = bucketRouteCheck(path)
-      if (!check) return false
+      if (check && route === "/buckets") {
+        const allowed = bucketSettingReads.map((action) => canAction(action, check.context))
+        return allowed.includes(true) || (permissionClient.status === "unsupported" && hasPermission(requiredScopes))
+      }
+      if (check && route !== "/browser") {
+        return (
+          canAction(check.action, check.context) ||
+          (permissionClient.status === "unsupported" && hasPermission(requiredScopes))
+        )
+      }
+      if (!check && hint && mayCapability(hint)) return true
+      if (
+        !check &&
+        route === "/buckets" &&
+        bucketSettingReads.some((action) => hasConsoleActionPotential(userPolicy, action))
+      )
+        return true
+      if (!check && route === "/replication")
+        return hasConsoleActionPotential(userPolicy, "s3:GetReplicationConfiguration")
+      if (check?.action === "s3:GetObject" && permissionClient.status !== "unsupported") {
+        const header = canAction(check.action, check.context)
+        const signed = canAction(check.action, { ...check.context, authType: "REST-QUERY-STRING" })
+        return header || signed
+      }
+
+      if (!check || permissionClient.status === "unsupported") return hasPermission(requiredScopes)
+      // A workspace grant is not a list or upload grant on every named bucket.
       const readable = canAction(check.action, check.context)
       const writable =
         check.action === "s3:ListBucket" && mayCapability("objects.upload", { bucket: check.context?.bucket })
       return readable || writable
     },
-    [isAdmin, hasPermission, permissionClient, canAction, mayCapability],
+    [
+      isAdmin,
+      hasPermission,
+      permissionClient,
+      canAction,
+      mayCapability,
+      mayReadDataUsage,
+      userPolicy,
+      isAuthenticated,
+      accountUnavailable,
+      hasPendingChecks,
+    ],
   )
 
   useEffect(() => {
@@ -437,11 +580,14 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       loadAction,
       registerActionChecks,
       hasPendingChecks,
+      hasUnavailableChecks,
       permissionServiceStatus: permissionClient.status,
       retryPermissions,
       permissionVersion: permissionRevision,
+      mayReadDataUsage,
       canAccessPath,
       isAdmin,
+      isOwner: isOwner === true,
       canChangePassword,
     }),
     [
@@ -460,11 +606,14 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       loadAction,
       registerActionChecks,
       hasPendingChecks,
+      hasUnavailableChecks,
       retryPermissions,
       permissionRevision,
       permissionClient.status,
+      mayReadDataUsage,
       canAccessPath,
       isAdmin,
+      isOwner,
       canChangePassword,
     ],
   )

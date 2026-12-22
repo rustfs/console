@@ -1,0 +1,115 @@
+"use client"
+
+import type { ColumnDef } from "@tanstack/react-table"
+import { Badge } from "@/components/ui/badge"
+import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
+import type { TargetSummary } from "@/lib/event-target-api"
+
+export function useTargetAccess() {
+  const { canAction } = usePermissions()
+  useActionChecks([
+    { action: "admin:GetBucketTarget" },
+    { action: "admin:SetBucketTarget" },
+    { action: "admin:ServerInfo" },
+  ])
+  return {
+    canRead: canAction("admin:GetBucketTarget"),
+    canManageAction: canAction("admin:SetBucketTarget"),
+    canReadModules: canAction("admin:ServerInfo"),
+  }
+}
+
+export type TargetAccess = ReturnType<typeof useTargetAccess>
+
+export function targetSummaryColumns(
+  t: (key: string) => string,
+  enabled: boolean | undefined,
+): ColumnDef<TargetSummary>[] {
+  const state = (value?: string) => {
+    switch (value) {
+      case "online":
+        return t("Online")
+      case "offline":
+        return t("Offline")
+      case "enable":
+        return t("Enabled")
+      case "disable":
+      case "disabled":
+        return t("Disabled")
+      case "error":
+        return t("Error")
+      default:
+        return t("Unknown")
+    }
+  }
+  const reasons: Record<string, string> = {
+    authentication_failed: t("Authentication failed"),
+    configuration_invalid: t("Invalid configuration"),
+    connection_refused: t("Connection refused"),
+    disabled: t("Disabled"),
+    dns_failure: t("DNS lookup failed"),
+    health_check_failed: t("Health check failed"),
+    initialization_failed: t("Initialization failed"),
+    not_loaded_in_runtime: t("Not loaded in the runtime"),
+    reachable: t("Reachable"),
+    request_failed: t("Request failed"),
+    timed_out: t("Timed out"),
+    tls_failure: t("TLS connection failed"),
+    unreachable: t("Unreachable"),
+  }
+  const sources: Record<string, string> = {
+    config: t("Configuration"),
+    env: t("Environment"),
+    mixed: t("Mixed"),
+    runtime: t("Runtime"),
+  }
+  return [
+    {
+      accessorKey: "source",
+      header: () => t("Source"),
+      cell: ({ row }) => {
+        const source = row.original.source
+        return (
+          <Badge variant={source === "config" ? "secondary" : "outline"}>
+            {source && Object.hasOwn(sources, source) ? sources[source] : t("Unknown")}
+          </Badge>
+        )
+      },
+    },
+    {
+      accessorKey: "status",
+      header: () => t("Status"),
+      cell: ({ row }) => (
+        <Badge variant={enabled !== false && row.original.status === "online" ? "secondary" : "outline"}>
+          {enabled === false ? t("Module disabled") : state(row.original.status)}
+        </Badge>
+      ),
+    },
+    {
+      accessorKey: "health_state",
+      header: () => t("Health"),
+      cell: ({ row }) => {
+        const { health_state: health, health_reason: reason } = row.original
+        if (enabled === false) return "—"
+        return (
+          <div className="space-y-1">
+            <span
+              className={
+                health === "online"
+                  ? "text-success"
+                  : health === "offline" || health === "error"
+                    ? "text-warning"
+                    : undefined
+              }
+            >
+              {state(health)}
+            </span>
+            {reason && Object.hasOwn(reasons, reason) && (
+              <p className="text-xs text-muted-foreground">{reasons[reason]}</p>
+            )}
+          </div>
+        )
+      },
+    },
+  ]
+}

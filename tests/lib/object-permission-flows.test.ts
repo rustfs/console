@@ -135,6 +135,8 @@ async function mount(
   }
   const permissions = {
     canCapability: permits,
+    canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
+    hasPendingChecks: () => false,
     mayCapability: options.potential ?? permits,
     checkCapability: async (capability: string, context: Context = {}) => {
       checks.push({ capability, context })

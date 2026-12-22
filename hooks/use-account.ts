@@ -85,7 +85,7 @@ export function useAccount() {
       return (await api.post(
         "/account/password",
         { current_secret_key: currentSecretKey, new_secret_key: newSecretKey },
-        { suppress403Redirect: true },
+        { suppress403Redirect: true, suppressBodyLogging: true },
       )) as ChangePasswordResult
     },
     [api],
@@ -93,18 +93,28 @@ export function useAccount() {
 
   const getMfaStatus = useCallback(async (): Promise<MfaStatus | null> => {
     if (!api) return null
-    return (await api.get("/account/mfa", { suppress403Redirect: true })) as MfaStatus
+    return (await api.get("/account/mfa", { suppress403Redirect: true, suppressBodyLogging: true })) as MfaStatus
   }, [api])
 
-  const enrollMfa = useCallback(async (): Promise<MfaEnrollment | null> => {
-    if (!api) return null
-    return (await api.post("/account/mfa/enroll", {}, { suppress403Redirect: true })) as MfaEnrollment
-  }, [api])
+  const enrollMfa = useCallback(
+    async (proof?: { code: string; current_secret_key: string }): Promise<MfaEnrollment | null> => {
+      if (!api) return null
+      return (await api.post("/account/mfa/enroll", proof ?? {}, {
+        suppress403Redirect: true,
+        suppressBodyLogging: true,
+      })) as MfaEnrollment
+    },
+    [api],
+  )
 
   const activateMfa = useCallback(
     async (code: string): Promise<RecoveryCodes | null> => {
       if (!api) return null
-      return (await api.post("/account/mfa/activate", { code }, { suppress403Redirect: true })) as RecoveryCodes
+      return (await api.post(
+        "/account/mfa/activate",
+        { code },
+        { suppress403Redirect: true, suppressBodyLogging: true },
+      )) as RecoveryCodes
     },
     [api],
   )
@@ -118,7 +128,7 @@ export function useAccount() {
       await api.post(
         "/account/mfa/disable",
         { code, current_secret_key: currentSecretKey },
-        { suppress403Redirect: true },
+        { suppress403Redirect: true, suppressBodyLogging: true },
       )
     },
     [api],
@@ -127,14 +137,18 @@ export function useAccount() {
   const regenerateRecoveryCodes = useCallback(
     async (code: string): Promise<RecoveryCodes | null> => {
       if (!api) return null
-      return (await api.post("/account/mfa/recovery-codes", { code }, { suppress403Redirect: true })) as RecoveryCodes
+      return (await api.post(
+        "/account/mfa/recovery-codes",
+        { code },
+        { suppress403Redirect: true, suppressBodyLogging: true },
+      )) as RecoveryCodes
     },
     [api],
   )
 
   const getMfaChallenge = useCallback(async (): Promise<MfaChallenge | null> => {
     if (!api) return null
-    return (await api.get("/mfa/challenge", { suppress403Redirect: true })) as MfaChallenge
+    return (await api.get("/mfa/challenge", { suppress403Redirect: true, suppressBodyLogging: true })) as MfaChallenge
   }, [api])
 
   return {

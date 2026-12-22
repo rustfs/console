@@ -27,7 +27,7 @@ export default function BucketSettingsPage() {
 
   return (
     <Page>
-      <BucketScopedHeader title={t("Bucket Settings")} bucketName={bucketName} href="/browser" />
+      <BucketScopedHeader title={t("Bucket Settings")} bucketName={bucketName} href="/buckets" />
 
       <BucketInfo key={bucketName} bucketName={bucketName} />
     </Page>

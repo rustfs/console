@@ -21,12 +21,12 @@ import {
   getModuleSwitchEnvKey,
   isEnvManagedSource,
   isModuleSwitchEnvConflictError,
+  isModuleSwitchConvergenceError,
   type ModuleSwitchName,
   type ModuleSwitchPayload,
   type ModuleSwitchSnapshot,
   type ModuleSwitchSource,
 } from "@/lib/module-switches"
-import { CONSOLE_SCOPES } from "@/lib/console-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import type { StorageUnitSystem } from "@/lib/storage-units"
 import {
@@ -55,8 +55,10 @@ export default function SettingsPage() {
     refresh: refreshStorageUnits,
     save: saveStorageUnits,
   } = useStorageUnitSystem()
-  const { isAdmin, hasPermission } = usePermissions()
-  const canUpdateModuleSwitches = isAdmin || hasPermission(["admin:ConfigUpdate", CONSOLE_SCOPES.CONSOLE_ADMIN], false)
+  const { canAction, checkAction } = usePermissions()
+  const canReadModuleSwitches = canAction("admin:ServerInfo")
+  const canUpdateModuleSwitches = canReadModuleSwitches && canAction("admin:ConfigUpdate")
+  const [convergenceWarning, setConvergenceWarning] = useState(false)
 
   const [snapshot, setSnapshot] = useState<ModuleSwitchSnapshot | null>(null)
   const [formValues, setFormValues] = useState<ModuleSwitchPayload>({
@@ -103,6 +105,12 @@ export default function SettingsPage() {
   }, [getVersionCheck])
 
   const loadSwitches = useCallback(async () => {
+    if (!canReadModuleSwitches) {
+      setSnapshot(null)
+      setLoading(false)
+      setLoadError(null)
+      return
+    }
     setLoading(true)
     setLoadError(null)
     try {
@@ -114,7 +122,7 @@ export default function SettingsPage() {
     } finally {
       setLoading(false)
     }
-  }, [applySnapshot, getModuleSwitches, message, t])
+  }, [applySnapshot, canReadModuleSwitches, getModuleSwitches, message, t])
 
   const handleSync = useCallback(async () => {
     await Promise.all([loadSwitches(), loadVersionInfo(), refreshStorageUnits()])
@@ -151,12 +159,21 @@ export default function SettingsPage() {
 
   const saveSwitches = async () => {
     try {
+      if (!(await checkAction("admin:ConfigUpdate"))) {
+        message.error(t("Access Denied"))
+        return
+      }
       applySnapshot(await saveModuleSwitches(formValues))
+      setConvergenceWarning(false)
       message.success(t("Module switches saved"))
     } catch (error) {
       const description = (error as Error).message || t("Save Failed")
-      if (isModuleSwitchEnvConflictError(error)) {
+      if (isModuleSwitchConvergenceError(error)) {
+        setConvergenceWarning(true)
+        await loadSwitches()
+      } else if (isModuleSwitchEnvConflictError(error)) {
         message.error(t("Module switch is managed by environment variables"), { description })
+        await loadSwitches()
       } else {
         message.error(description)
       }
@@ -260,6 +277,16 @@ export default function SettingsPage() {
           </Alert>
         ) : null}
 
+        {canReadModuleSwitches && convergenceWarning && (
+          <Alert role="alert">
+            <AlertTitle>{t("Module switches saved")}</AlertTitle>
+            <AlertDescription>
+              {t(
+                "Some nodes could not apply the saved settings. Check the module status on those nodes before retrying.",
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
         {loadError ? (
           <Alert variant="destructive" role="alert">
             <AlertTitle>{t("Failed to load module switches")}</AlertTitle>
@@ -274,37 +301,38 @@ export default function SettingsPage() {
         ) : null}
 
         <div className="divide-y border-t">
-          {switchItems.map((item) => {
-            const isEnvManaged = isEnvManagedSource(item.source)
-            return (
-              <Field key={item.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-6">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <FieldLabel htmlFor={`${item.name}-module-switch`} className="text-sm font-medium">
-                      {item.label}
-                    </FieldLabel>
-                    <Badge variant={item.checked ? "default" : "secondary"}>
-                      {item.checked ? t("Enabled") : t("Disabled")}
-                    </Badge>
-                    <Badge variant={isEnvManaged ? "destructive" : "outline"}>{getSourceLabel(item.source, t)}</Badge>
+          {canReadModuleSwitches &&
+            switchItems.map((item) => {
+              const isEnvManaged = isEnvManagedSource(item.source)
+              return (
+                <Field key={item.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-6">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <FieldLabel htmlFor={`${item.name}-module-switch`} className="text-sm font-medium">
+                        {item.label}
+                      </FieldLabel>
+                      <Badge variant={item.checked ? "default" : "secondary"}>
+                        {item.checked ? t("Enabled") : t("Disabled")}
+                      </Badge>
+                      <Badge variant={isEnvManaged ? "destructive" : "outline"}>{getSourceLabel(item.source, t)}</Badge>
+                    </div>
+                    {isEnvManaged ? (
+                      <FieldDescription>
+                        {t("Controlled by {envKey}", { envKey: getModuleSwitchEnvKey(item.name) })}
+                      </FieldDescription>
+                    ) : null}
                   </div>
-                  {isEnvManaged ? (
-                    <FieldDescription>
-                      {t("Controlled by {envKey}", { envKey: getModuleSwitchEnvKey(item.name) })}
-                    </FieldDescription>
-                  ) : null}
-                </div>
-                <FieldContent className="justify-self-end">
-                  <Switch
-                    id={`${item.name}-module-switch`}
-                    checked={item.checked}
-                    onCheckedChange={(checked) => updateSwitch(item.name, checked)}
-                    disabled={!canUpdateModuleSwitches || isEnvManaged || Boolean(loadError) || loading || isSaving}
-                  />
-                </FieldContent>
-              </Field>
-            )
-          })}
+                  <FieldContent className="justify-self-end">
+                    <Switch
+                      id={`${item.name}-module-switch`}
+                      checked={item.checked}
+                      onCheckedChange={(checked) => updateSwitch(item.name, checked)}
+                      disabled={!canUpdateModuleSwitches || isEnvManaged || Boolean(loadError) || loading || isSaving}
+                    />
+                  </FieldContent>
+                </Field>
+              )
+            })}
           <StorageUnitsSetting
             selected={selectedStorageUnits}
             status={storageUnitsStatus}

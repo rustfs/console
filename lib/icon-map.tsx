@@ -4,6 +4,7 @@ import {
   RiAddBoxLine,
   RiHomeLine,
   RiBox3Line,
+  RiCpuLine,
   RiDoorLockLine,
   RiShieldCheckLine,
   RiFileUserLine,
@@ -32,6 +33,7 @@ import type { ComponentType } from "react"
 const iconMap: Record<string, ComponentType<{ className?: string }>> = {
   "ri:add-box-line": RiAddBoxLine,
   "ri:home-line": RiHomeLine,
+  "ri:cpu-line": RiCpuLine,
   "ri:box-3-line": RiBox3Line,
   "ri:door-lock-line": RiDoorLockLine,
   "ri:shield-check-line": RiShieldCheckLine,

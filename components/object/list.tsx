@@ -1,5 +1,7 @@
 "use client"
 
+import { ObjectTransferError } from "@/lib/object-transfer"
+
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
@@ -168,7 +170,7 @@ export function ObjectList({
   const api = useApi()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning } = useBucket()
-  const { canCapability, mayCapability, checkCapability } = usePermissions()
+  const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
   const addDeleteKeys = useAddDeleteKeys()
   const addDeleteFolder = useAddDeleteFolder()
   const tasks = useTasks()
@@ -227,7 +229,10 @@ export function ObjectList({
     [],
   )
 
-  const prefix = decodeURIComponent(path)
+  const prefix = path
+  const canReadVersioning = canAction("s3:GetBucketVersioning", { bucket })
+  const canList = canAction("s3:ListBucket", { bucket, prefix })
+  const checkingList = !canList && hasPendingChecks(buildBucketPath(bucket, prefix))
   const resolvedPageSize = resolveObjectListPageSize(storedPageSize)
   const onlyDeleted = deletedView === "only"
   // "Only deleted" is a client-side narrowing over the same include-deleted
@@ -321,6 +326,14 @@ export function ObjectList({
       const requestId = requestIdRef.current + 1
       requestIdRef.current = requestId
       const requestScope = activeScopeRef.current
+      if (!canList) {
+        loadingRef.current = false
+        setNextToken(undefined)
+        setData([])
+        setListError(checkingList ? null : "accessDenied")
+        setLoading(checkingList)
+        return
+      }
       loadingRef.current = true
       setLoading(true)
       if (!shouldAppend) setListError(null)
@@ -407,7 +420,7 @@ export function ObjectList({
         }, 200)
       }
     },
-    [bucket, prefix, resolvedPageSize, includeDeleted, listObject, message, t],
+    [bucket, prefix, resolvedPageSize, includeDeleted, listObject, message, t, canList, checkingList],
   )
 
   const resetAndFetchObjects = React.useCallback(() => {
@@ -459,6 +472,7 @@ export function ObjectList({
 
     const loadBucketVersioningStatus = async () => {
       setVersioningEnabledBucket(null)
+      if (!canReadVersioning) return
 
       try {
         const { Status } = await getBucketVersioning(bucket)
@@ -475,7 +489,7 @@ export function ObjectList({
     return () => {
       cancelled = true
     }
-  }, [bucket, getBucketVersioning])
+  }, [bucket, getBucketVersioning, canReadVersioning])
 
   const displayKey = React.useCallback(
     (key: string) => {
@@ -898,7 +912,12 @@ export function ObjectList({
         return
       }
       if (actionScopeRef.current !== renameDialogScope) return
-      await renameObject(renameSourceKey, targetKey)
+      await renameObject(renameSourceKey, targetKey, async (checks) => {
+        if (actionScopeRef.current !== renameDialogScope) return false
+        const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
+        return actionScopeRef.current === renameDialogScope && allowed.every(Boolean)
+      })
+      if (actionScopeRef.current !== renameDialogScope) return
       message.success(t("Object renamed"))
       table.resetRowSelection()
       setRenameDialogOpen(false)
@@ -906,7 +925,14 @@ export function ObjectList({
       setRenameName("")
       resetAndFetchObjects()
     } catch (err) {
-      message.error((err as Error)?.message ?? t("Rename Failed"))
+      if (actionScopeRef.current !== renameDialogScope) return
+      if (err instanceof ObjectTransferError && err.copied) {
+        table.resetRowSelection()
+        setRenameDialogOpen(false)
+        setRenameSourceKey("")
+        resetAndFetchObjects()
+      }
+      message.error(err instanceof ObjectTransferError ? t(err.message) : t("Rename Failed"))
     } finally {
       loadingMsg.destroy()
       setRenameSubmitting(false)
@@ -1168,7 +1194,7 @@ export function ObjectList({
         isLoading={displayState === "loading" || displayState === "filtered-loading"}
         errorTitle={
           listError === "accessDenied"
-            ? t("Access Denied")
+            ? t("You cannot list this prefix.")
             : listError === "loadFailed"
               ? t("Failed to load objects")
               : undefined

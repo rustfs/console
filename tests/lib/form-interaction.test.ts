@@ -3,13 +3,12 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import { Window } from "happy-dom"
+import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
-import * as vectorModel from "../../lib/vectors/model"
 
 const key = Symbol.for("console-login-interaction")
 type Props = { children?: React.ReactNode; [name: string]: unknown }
@@ -26,8 +25,8 @@ async function load(file: string) {
       if (specifier === "react" || specifier === "react/jsx-runtime") {
         return `import ${bindings} from "${import.meta.resolve(specifier)}";`
       }
-      if (specifier === "@/lib/mfa")
-        return `import ${bindings} from "${new URL("../../lib/mfa.ts", import.meta.url).href}";`
+      if (specifier === "@/hooks/use-resource" || specifier === "@/lib/mfa" || specifier.startsWith("@/lib/vectors/"))
+        return `import ${bindings} from "${new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href}";`
       const names = bindings.startsWith("{")
         ? bindings
             .replace(/[{}\s]/g, "")
@@ -105,6 +104,7 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
   const { container } = await mount(
     t,
     React.createElement(WriteDialog, {
+      canRead,
       index: { ...vectorScope, dimension: 2, indexArn: "index" },
       row: edit ? draft : undefined,
       client: { call },
@@ -112,8 +112,6 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
       close: () => {},
     }),
     {
-      ...vectorModel,
-      useAccess: () => () => canRead,
       useMessage: () => ({ success: () => {} }),
       FormDialog: (props: typeof form & Props) => {
         form = props
@@ -246,6 +244,106 @@ test("a failed vector lookup leaves the draft editable without sending a write",
   assert.equal(dialog.batch(), batch)
   assert.deepEqual(call.mock.calls[0].arguments, ["GetVectors", { ...vectorScope, keys: [draft.key] }])
   assert.equal(call.mock.callCount(), 1)
+})
+
+const { VectorIndex } = await load("../../components/vectors/vector-index.tsx")
+const { IndexSettings } = await load("../../components/vectors/settings.tsx")
+const { VectorQuery } = await load("../../components/vectors/query.tsx")
+const vectorShared = await load("../../components/vectors/shared.tsx")
+const indexArn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
+
+function indexMocks(...actions: string[]) {
+  const userPolicy = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: actions.map((action) => "s3vectors:" + action), Resource: [indexArn] }],
+  }
+  return {
+    ...vectorShared,
+    IndexSettings,
+    VectorQuery,
+    usePermissions: () => ({ isOwner: false, userPolicy, canAccessPath: () => true }),
+    useRouter: () => ({}),
+    useDelete: () => () => {},
+  }
+}
+
+async function mountIndexSettings(t: TestContext, status: number) {
+  const call = t.mock.fn(async (action: string) => {
+    throw Object.assign(new Error(action + " failed"), { status })
+  })
+  const getTags = t.mock.fn(async (arn: string) => {
+    assert.equal(arn, indexArn)
+    return { tags: { team: "search-team" } }
+  })
+  const client = { region: "us-east-1", call, getTags }
+  const { container } = await mount(
+    t,
+    React.createElement(VectorIndex, { client, bucket: "docs", name: "titles", tab: "settings" }),
+    indexMocks("GetIndex", "ListTagsForResource"),
+  )
+  assert.equal(call.mock.calls[0].arguments[0], "GetIndex")
+  return { container, getTags }
+}
+
+test("index settings load tags without details when GetIndex returns 403", async (t) => {
+  const { container, getTags } = await mountIndexSettings(t, 403)
+  assert.equal(getTags.mock.callCount(), 1)
+  assert.match(container.textContent, /search-team/)
+  assert.doesNotMatch(container.textContent, /Full-text search/)
+  assert.equal(container.querySelector('[role="alert"]'), null)
+})
+
+test("index settings show a retryable error when GetIndex returns 503", async (t) => {
+  const { container, getTags } = await mountIndexSettings(t, 503)
+  assert.equal(getTags.mock.callCount(), 0)
+  assert.match(container.querySelector('[role="alert"]')!.textContent, /S3 Vectors is unavailable.*Retry/)
+})
+
+test("looking up another vector preserves the submitted default query key", async (t) => {
+  const reads: string[] = []
+  const client = {
+    region: "us-east-1",
+    async call(action: string, input: { keys: string[] }) {
+      if (action === "ListVectors") return { vectors: [draft] }
+      if (action === "QueryVectors") return { vectors: [] }
+      assert.equal(action, "GetVectors")
+      const [key] = input.keys
+      reads.push(key)
+      return { vectors: [{ key, data: draft.data }] }
+    },
+  }
+  let changeTab: (tab: string) => void
+  let search: (key: string) => void
+  function Index() {
+    const [tab, setTab] = React.useState("query")
+    changeTab = setTab
+    return React.createElement(VectorIndex, { client, bucket: "docs", name: "titles", tab })
+  }
+  const { container, browser } = await mount(t, React.createElement(Index), {
+    ...indexMocks("ListVectors", "GetVectors", "QueryVectors"),
+    Input: (props: React.ComponentProps<"input">) => React.createElement("input", props),
+    SearchInput: ({ onChange }: { onChange: typeof search }) => {
+      search = onChange
+      return React.createElement("input", { type: "search" })
+    },
+  })
+  const submit = (selector: string) =>
+    React.act(async () => {
+      container
+        .querySelector(selector)!
+        .closest("form")!
+        .dispatchEvent(new browser.Event("submit", { bubbles: true }))
+    })
+  const keyInput = 'input[list="vector-keys"]'
+  await submit(keyInput)
+  await React.act(() => changeTab("data"))
+  await React.act(() => search("doc-2"))
+  await submit('input[type="search"]')
+  await React.act(() => changeTab("query"))
+  assert.equal(container.querySelector<TestInputElement>(keyInput)!.value, draft.key)
+  assert.doesNotMatch(container.textContent, /Inputs changed/)
+  await submit(keyInput)
+  assert.deepEqual(reads, [draft.key, "doc-2", draft.key])
 })
 
 const formDefaults: LoginFormProps = {

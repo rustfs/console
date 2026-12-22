@@ -22,12 +22,14 @@ export function BucketScopedHeader({
 }) {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
+  const picker =
+    (href === "/buckets" || href === "/replication" || href === "/on-demand-migration") && canAccessPath(href)
   return (
     <ResourceScopedHeader
       name={bucketName}
       description={title}
-      href={getBucketEntryRoute(canAccessPath) ?? href}
-      backLabel={t("Buckets")}
+      href={picker ? href : (getBucketEntryRoute(canAccessPath) ?? href)}
+      backLabel={picker ? t("Change bucket") : t("Buckets")}
       actions={actions}
     >
       <BucketNavigation bucketName={bucketName} />
@@ -45,24 +47,26 @@ export function ResourceScopedHeader({
 }: {
   name: string
   description: ReactNode
-  href: string
+  href?: string
   backLabel: string
   actions?: ReactNode
   children: ReactNode
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-3">
       <PageHeader
         description={description}
         actions={
           <>
-            <Link
-              href={href}
-              className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-9"
-            >
-              <RiArrowLeftLine className="size-4 rtl:rotate-180" aria-hidden />
-              {backLabel}
-            </Link>
+            {href && (
+              <Link
+                href={href}
+                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-9"
+              >
+                <RiArrowLeftLine className="size-4 rtl:rotate-180" aria-hidden />
+                {backLabel}
+              </Link>
+            )}
             {actions}
           </>
         }

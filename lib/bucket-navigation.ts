@@ -1,18 +1,19 @@
 const BUCKET_NAVIGATION_ITEMS = [
   { route: "/browser", label: "Objects" },
   { route: "/buckets", label: "Bucket Settings" },
-  { route: "/replication", label: "Bucket Replication" },
   { route: "/events", label: "Events" },
   { route: "/lifecycle", label: "Lifecycle" },
+  { route: "/replication", label: "Bucket Replication" },
+  { route: "/on-demand-migration", label: "On-demand migration" },
 ] as const
 
-export const BUCKET_WORKSPACE_ROUTES: readonly string[] = [
-  ...BUCKET_NAVIGATION_ITEMS.map((item) => item.route),
-  "/on-demand-migration",
-]
+export const BUCKET_WORKSPACE_ROUTES: readonly string[] = BUCKET_NAVIGATION_ITEMS.map((item) => item.route)
 
 export function getBucketEntryRoute(canAccessPath: (path: string) => boolean): string | null {
-  return ["/browser", "/replication", "/events", "/lifecycle"].find(canAccessPath) ?? null
+  return (
+    ["/browser", "/buckets", "/events", "/lifecycle", "/on-demand-migration", "/replication"].find(canAccessPath) ??
+    null
+  )
 }
 
 export function getBucketNavigationItems(bucketName: string, canAccessPath: (path: string) => boolean) {
@@ -26,8 +27,5 @@ export function getBucketNavigationItems(bucketName: string, canAccessPath: (pat
 }
 
 export function isBucketNavigationItemActive(route: string, pathname: string): boolean {
-  if (route === "/buckets" && (pathname === "/on-demand-migration" || pathname === "/on-demand-migration/")) {
-    return true
-  }
   return pathname === route || pathname.startsWith(`${route}/`)
 }

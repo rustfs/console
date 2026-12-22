@@ -7,6 +7,13 @@ import {
   buildListUserServiceAccountsRequest,
 } from "@/lib/user-service-account-api"
 
+export interface UserMfaStatus {
+  access_key: string
+  enabled: boolean
+  activated_at?: string
+  recovery_codes_remaining: number
+}
+
 export function useUsers() {
   const api = useApiOptional()
 
@@ -16,14 +23,17 @@ export function useUsers() {
 
   const listUsers = useCallback(async () => {
     if (!api) return null
-    return api.get("/list-users")
+    return api.get("/list-users", { suppress403Redirect: true })
   }, [api])
 
   const createUser = useCallback(
     async (data: Record<string, unknown>, options?: UserRequestOptions) => {
-      if (!api) return null
+      if (!api) throw new Error("API unavailable")
       const { accessKey, ...rest } = data
-      return api.put(`/add-user?accessKey=${encodeURIComponent(accessKey as string)}`, rest, options)
+      return api.put(`/add-user?accessKey=${encodeURIComponent(accessKey as string)}`, rest, {
+        ...options,
+        suppressBodyLogging: true,
+      })
     },
     [api],
   )
@@ -31,7 +41,28 @@ export function useUsers() {
   const getUser = useCallback(
     async (name: string) => {
       if (!api) return null
-      return api.get(`/user-info?accessKey=${encodeURIComponent(name)}`)
+      return api.get(`/user-info?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
+    },
+    [api],
+  )
+
+  const getUserMfa = useCallback(
+    async (name: string) => {
+      if (!api) throw new Error("API unavailable")
+      const response = (await api.get(`/user/mfa?accessKey=${encodeURIComponent(name)}`, {
+        suppress403Redirect: true,
+      })) as UserMfaStatus
+      if (response?.access_key !== name || typeof response.enabled !== "boolean")
+        throw new Error("Unexpected MFA status")
+      return response
+    },
+    [api],
+  )
+
+  const resetUserMfa = useCallback(
+    async (name: string) => {
+      if (!api) throw new Error("API unavailable")
+      return api.delete(`/user/mfa?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
     },
     [api],
   )
@@ -47,7 +78,9 @@ export function useUsers() {
   const changeUserStatus = useCallback(
     async (name: string, data: { status: string }) => {
       if (!api) return null
-      return api.put(`/set-user-status?accessKey=${encodeURIComponent(name)}&status=${data.status}`, data)
+      return api.put(`/set-user-status?accessKey=${encodeURIComponent(name)}&status=${data.status}`, data, {
+        suppress403Redirect: true,
+      })
     },
     [api],
   )
@@ -55,7 +88,7 @@ export function useUsers() {
   const deleteUser = useCallback(
     async (name: string) => {
       if (!api) return null
-      return api.delete(`/remove-user?accessKey=${encodeURIComponent(name)}`, {})
+      return api.delete(`/remove-user?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
     },
     [api],
   )
@@ -93,7 +126,7 @@ export function useUsers() {
     async (name: string) => {
       if (!api) return null
       const request = buildListUserServiceAccountsRequest(name)
-      return api.get(request.url, { params: request.params })
+      return api.get(request.url, { params: request.params, suppress403Redirect: true })
     },
     [api],
   )
@@ -102,7 +135,7 @@ export function useUsers() {
     async (name: string, data: Record<string, unknown>) => {
       if (!api) return null
       const request = buildCreateUserServiceAccountRequest(name, data)
-      return api.put(request.url, request.body)
+      return api.put(request.url, request.body, { suppress403Redirect: true, suppressBodyLogging: true })
     },
     [api],
   )
@@ -124,6 +157,8 @@ export function useUsers() {
     listUsers,
     createUser,
     getUser,
+    getUserMfa,
+    resetUserMfa,
     deleteUser,
     changeUserStatus,
     updateUser,

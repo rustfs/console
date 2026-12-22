@@ -1,13 +1,14 @@
 "use client"
 
-import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
+import { usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiDeleteBin5Line, RiArrowRightSLine, RiArrowDownSLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import { useTargetAccess, targetSummaryColumns, type TargetAccess } from "@/components/events-target/target-summary"
+import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
@@ -29,13 +30,6 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { Spinner } from "@/components/ui/spinner"
 
-interface RowData {
-  account_id: string
-  service: string
-  status: string
-  source?: string
-}
-
 interface SubscriptionData {
   bucket: string
   id?: string
@@ -49,12 +43,15 @@ function isConfigSource(source: string | undefined) {
 }
 
 export default function EventsTargetPage() {
+  const access = useTargetAccess()
+  return <Targets key={JSON.stringify(access)} {...access} />
+}
+
+function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:SetBucketTarget" }])
-  const canManageAction = canAction("admin:SetBucketTarget")
+  const { checkAction } = usePermissions()
   const { getEventsTargetList, deleteEventTarget, getEventTargetSubscriptions } = useEventTarget()
   const { getModuleSwitches } = useModuleSwitches()
 
@@ -72,22 +69,29 @@ export default function EventsTargetPage() {
   const requestVersionRef = React.useRef(0)
 
   const { data, loadFailed, notifyEnabled, notifyFailed } = loadState
-  const canManageDestinations = canManageEventDestinations({
-    notifyEnabled,
-    loading,
-    loadFailed,
-    notifyFailed,
-  })
+  const canManageDestinations = !canRead
+    ? !loading && notifyEnabled !== false
+    : canManageEventDestinations({
+        notifyEnabled,
+        loading,
+        loadFailed,
+        notifyFailed,
+      })
 
   const loadData = useCallback(async () => {
     if (loadingRef.current) return
     loadingRef.current = true
     const requestVersion = ++requestVersionRef.current
     setLoading(true)
+    setExpandedRowId(undefined)
+    setSubscriptions({})
+    setSubscriptionLoading({})
+    setSubscriptionErrors({})
     try {
-      const response = await getEventsTargetList()
+      const response = canRead ? await getEventsTargetList() : { notification_endpoints: [] }
+      if (canRead && !Array.isArray(response.notification_endpoints)) throw new Error()
       const nextNotifyEnabled = await resolveEventDestinationsNotifyState(response, () =>
-        getModuleSwitches({ suppress403Redirect: true }),
+        canReadModules ? getModuleSwitches({ suppress403Redirect: true }) : Promise.resolve(undefined),
       )
 
       if (requestVersion !== requestVersionRef.current) return
@@ -99,16 +103,21 @@ export default function EventsTargetPage() {
           notifyEnabled: nextNotifyEnabled,
         }),
       )
-    } catch {
+    } catch (error) {
       if (requestVersion !== requestVersionRef.current) return
-      setLoadState((current) => applyEventDestinationsLoadResult(current, { ok: false }))
+      const status = (error as { status?: number } | null)?.status
+      setLoadState((current) =>
+        applyEventDestinationsLoadResult(status === 401 || status === 403 ? { ...current, data: [] } : current, {
+          ok: false,
+        }),
+      )
     } finally {
       if (requestVersion === requestVersionRef.current) {
         loadingRef.current = false
         setLoading(false)
       }
     }
-  }, [getEventsTargetList, getModuleSwitches])
+  }, [canRead, canReadModules, getEventsTargetList, getModuleSwitches])
 
   useEffect(() => {
     loadData()
@@ -118,16 +127,7 @@ export default function EventsTargetPage() {
     }
   }, [loadData])
 
-  const filteredData = useMemo(() => {
-    if (!searchTerm) return data
-    const term = searchTerm.toLowerCase()
-    return data.filter(
-      (row) =>
-        row.account_id?.toLowerCase().includes(term) ||
-        row.service?.toLowerCase().includes(term) ||
-        row.source?.toLowerCase().includes(term),
-    )
-  }, [data, searchTerm])
+  const filteredData = useMemo(() => filterTargets(data, searchTerm), [data, searchTerm])
 
   const deleteItem = useCallback(
     async (row: RowData) => {
@@ -142,7 +142,6 @@ export default function EventsTargetPage() {
         message.success(t("Delete Success"))
         loadData()
       } catch (error) {
-        console.error(error)
         const msg = (error as Error)?.message || t("Delete Failed")
         message.error(msg)
       }
@@ -168,6 +167,8 @@ export default function EventsTargetPage() {
 
   const toggleSubscriptions = useCallback(
     async (row: RowData) => {
+      if (!canRead || loading || loadFailed) return
+      const request = requestVersionRef.current
       const rowId = `${row.service}-${row.account_id}`
       if (expandedRowId === rowId) {
         setExpandedRowId(undefined)
@@ -178,15 +179,28 @@ export default function EventsTargetPage() {
       setSubscriptionLoading((current) => ({ ...current, [rowId]: true }))
       setSubscriptionErrors((current) => ({ ...current, [rowId]: false }))
       try {
+        if (!(await checkAction("admin:GetBucketTarget"))) throw new Error()
+        if (request !== requestVersionRef.current) return
         const result = await getEventTargetSubscriptions(row.service, row.account_id)
+        if (request !== requestVersionRef.current) return
+        if (!Array.isArray(result)) throw new Error()
         setSubscriptions((current) => ({ ...current, [rowId]: result }))
       } catch {
-        setSubscriptionErrors((current) => ({ ...current, [rowId]: true }))
+        if (request === requestVersionRef.current) setSubscriptionErrors((current) => ({ ...current, [rowId]: true }))
       } finally {
-        setSubscriptionLoading((current) => ({ ...current, [rowId]: false }))
+        if (request === requestVersionRef.current) setSubscriptionLoading((current) => ({ ...current, [rowId]: false }))
       }
     },
-    [expandedRowId, getEventTargetSubscriptions, subscriptionLoading, subscriptions],
+    [
+      checkAction,
+      canRead,
+      loading,
+      loadFailed,
+      expandedRowId,
+      getEventTargetSubscriptions,
+      subscriptionLoading,
+      subscriptions,
+    ],
   )
 
   const columns: ColumnDef<RowData>[] = useMemo(
@@ -219,26 +233,7 @@ export default function EventsTargetPage() {
         header: () => t("Type"),
         cell: ({ row }) => <span>{row.original.service}</span>,
       },
-      {
-        accessorKey: "status",
-        header: () => t("Status"),
-        cell: ({ row }) => (
-          <Badge variant={row.original.status === "enable" ? "secondary" : "outline"}>
-            {row.original.status === "enable" ? t("Enabled") : row.original.status || "-"}
-          </Badge>
-        ),
-      },
-      {
-        accessorKey: "source",
-        header: () => t("Source"),
-        cell: ({ row }) => {
-          const source = row.original.source
-
-          if (!source) return <span>-</span>
-
-          return <Badge variant={isConfigSource(source) ? "secondary" : "outline"}>{source}</Badge>
-        },
-      },
+      ...targetSummaryColumns(t, notifyEnabled),
       {
         id: "actions",
         header: () => t("Actions"),
@@ -263,7 +258,7 @@ export default function EventsTargetPage() {
           ),
       },
     ],
-    [canManageAction, canManageDestinations, confirmDelete, expandedRowId, t, toggleSubscriptions],
+    [notifyEnabled, canManageAction, canManageDestinations, confirmDelete, expandedRowId, t, toggleSubscriptions],
   )
 
   const { table } = useDataTable<RowData>({
@@ -323,17 +318,19 @@ export default function EventsTargetPage() {
   return (
     <Page>
       <PageHeader
-        count={!loading && !loadFailed ? data.length : undefined}
+        count={canRead && !loading && !loadFailed ? data.length : undefined}
         actions={
           <>
             <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction || !canManageDestinations}>
               <RiAddLine className="size-4" aria-hidden />
               <span>{t("Add Event Destination")}</span>
             </Button>
-            <Button variant="outline" onClick={loadData} disabled={loading}>
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{loading ? t("Refreshing…") : t("Refresh")}</span>
-            </Button>
+            {(canRead || canReadModules) && (
+              <Button variant="outline" onClick={loadData} disabled={loading}>
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{loading ? t("Refreshing…") : t("Refresh")}</span>
+              </Button>
+            )}
           </>
         }
       >
@@ -347,7 +344,7 @@ export default function EventsTargetPage() {
         </Alert>
       ) : null}
 
-      {notifyFailed ? (
+      {canRead && notifyFailed ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Notify status unavailable")}</AlertTitle>
           <AlertDescription>
@@ -365,21 +362,30 @@ export default function EventsTargetPage() {
         </Alert>
       ) : null}
 
-      {data.length > 0 || !loadFailed ? (
+      {!canRead ? (
+        <p role="status" className="border p-4 text-sm text-muted-foreground">
+          {t("You do not have permission to list targets.")}
+        </p>
+      ) : data.length > 0 || !loadFailed ? (
         <DataTable
           toolbar={
             <SearchInput
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder={t("Search")}
+              placeholder={t("Search by target name or type")}
+              aria-label={t("Search by target name or type")}
               clearable
               className="w-full sm:w-80"
             />
           }
           table={table}
           isLoading={loading && data.length === 0}
-          emptyTitle={t("No Destinations")}
-          emptyDescription={t("Create an event destination to forward notifications.")}
+          emptyTitle={searchTerm.trim() ? t("No results found") : t("No Destinations")}
+          emptyDescription={
+            searchTerm.trim() || !canManageAction
+              ? undefined
+              : t("Create an event destination to forward notifications.")
+          }
           caption={t("Event Destinations")}
           expandedRowId={expandedRowId}
           renderExpandedRow={renderExpandedRow}

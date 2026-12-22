@@ -33,12 +33,13 @@ import {
 } from "@/components/ui/sidebar"
 import { RiArrowRightSLine, RiExternalLinkLine } from "@remixicon/react"
 import { getIconComponent } from "@/lib/icon-map"
-import navs, { footerNavs } from "@/config/navs"
+import navs from "@/config/navs"
 import type { NavItem } from "@/types/app-config"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useFirstAccessibleDashboardRoute } from "@/hooks/use-first-accessible-dashboard-route"
 import { canAccessDashboardRoute } from "@/lib/dashboard-route-meta"
 import { getVisibleNavigation, groupNavigation, isExternalNav, isNavigationItemActive } from "@/lib/sidebar-navigation"
+import { UserDropdown } from "@/components/user/dropdown"
 import { SidebarVersion } from "@/components/sidebars/version"
 import { useDirection } from "@/components/ui/direction"
 import { getThemeManifest } from "@/lib/theme/manifest"
@@ -70,12 +71,12 @@ function NavBadge({ label }: { label?: string }) {
   )
 }
 
-function NavigationLink({ item, sub = false }: { item: NavItem; sub?: boolean }) {
+function NavigationLink({ item, sub = false, current }: { item: NavItem; sub?: boolean; current?: boolean }) {
   const { t } = useTranslation()
   const pathname = usePathname()
   const { setOpenMobile } = useSidebar()
   const external = isExternalNav(item)
-  const active = isNavigationItemActive(item, pathname)
+  const active = current ?? isNavigationItemActive(item, pathname)
   const content = (
     <>
       <NavIcon name={item.icon} />
@@ -118,6 +119,11 @@ function NavigationGroup({ item }: { item: NavItem }) {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const active = isNavigationItemActive(item, pathname)
   const label = t(item.label)
+  const hasCurrentChild = item.children?.some((child) => isNavigationItemActive(child, pathname))
+  const destinations =
+    item.to && !item.children?.some((child) => child.to === item.to)
+      ? [{ ...item, children: undefined, key: undefined }, ...(item.children ?? [])]
+      : item.children
 
   if (state === "collapsed" && !isMobile) {
     return (
@@ -134,7 +140,7 @@ function NavigationGroup({ item }: { item: NavItem }) {
           <DropdownMenuContent side="inline-end" align="start" className="min-w-48">
             <DropdownMenuGroup>
               <DropdownMenuLabel>{label}</DropdownMenuLabel>
-              {item.children?.map((child) => (
+              {destinations?.map((child) => (
                 <DropdownMenuItem
                   key={child.to}
                   render={
@@ -161,23 +167,35 @@ function NavigationGroup({ item }: { item: NavItem }) {
   return (
     <Collapsible
       key={`${item.label}-${active}`}
-      defaultOpen={active}
+      defaultOpen={active || item.key === "buckets"}
       className="group/collapsible"
       render={<SidebarMenuItem />}
     >
-      <CollapsibleTrigger
-        render={
-          <SidebarMenuButton isActive={active} tooltip={label} className="gap-3">
-            <NavIcon name={item.icon} />
-            <span className="flex-1 truncate">{label}</span>
-            <RiArrowRightSLine
-              className="size-4 shrink-0 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90 rtl:rotate-180"
-              aria-hidden
-            />
-          </SidebarMenuButton>
-        }
-      />
-      <CollapsibleContent>
+      {item.to ? (
+        <div className="flex min-w-0 items-center">
+          <NavigationLink item={item} current={active && !hasCurrentChild} />
+          <CollapsibleTrigger
+            className="grid size-11 shrink-0 place-items-center text-muted-foreground hover:bg-accent focus-visible:outline-ring md:size-8"
+            aria-label={label}
+          >
+            <RiArrowRightSLine className="size-4 rtl:rotate-180 [[data-panel-open]_&]:rotate-90" aria-hidden />
+          </CollapsibleTrigger>
+        </div>
+      ) : (
+        <CollapsibleTrigger
+          render={
+            <SidebarMenuButton isActive={active} tooltip={label} className="gap-3">
+              <NavIcon name={item.icon} />
+              <span className="flex-1 truncate">{label}</span>
+              <RiArrowRightSLine
+                className="size-4 shrink-0 transition-transform duration-200 [[data-panel-open]_&]:rotate-90 rtl:rotate-180"
+                aria-hidden
+              />
+            </SidebarMenuButton>
+          }
+        />
+      )}
+      <CollapsibleContent className="transition-none!">
         <SidebarMenuSub className="border-l-0 border-s rtl:-translate-x-px">
           {item.children?.map((child) => (
             <SidebarMenuSubItem key={child.to}>
@@ -201,7 +219,6 @@ export function AppSidebar() {
 
   const canAccess = (path: string) => canAccessDashboardRoute(path, { isAdmin, canAccessPath })
   const groups = groupNavigation(getVisibleNavigation(navs, canAccess))
-  const footer = getVisibleNavigation(footerNavs, canAccess)
 
   return (
     <Sidebar
@@ -218,15 +235,16 @@ export function AppSidebar() {
               <span>{APP_NAME.charAt(0).toUpperCase()}</span>
             </div>
           ) : (
-            <div className="flex min-w-0 items-baseline gap-2 px-3 py-4">
-              <ThemeLogo width={112} height={22} className="shrink-0" alt={APP_NAME} priority />
+            <div className="flex min-w-0 items-center gap-3 px-3 py-3">
+              <ThemeLogo width={108} height={22} className="shrink-0" alt={APP_NAME} priority />
+              <SidebarVersion />
             </div>
           )}
         </Link>
       </SidebarHeader>
       <SidebarContent>
         <ScrollArea className="flex-1 pe-1">
-          <nav className="flex flex-col gap-3 pb-4" aria-label={t("Main navigation")}>
+          <nav className="flex flex-col gap-2 pb-4" aria-label={t("Main navigation")}>
             {groups.map((group) => (
               <SidebarGroup key={group.label} className="gap-1 py-0">
                 {group.label && !isCollapsed ? (
@@ -252,15 +270,8 @@ export function AppSidebar() {
           </nav>
         </ScrollArea>
       </SidebarContent>
-      <SidebarFooter className="mt-auto px-2 pb-2">
-        <SidebarMenu>
-          {footer.map((item) => (
-            <SidebarMenuItem key={item.to}>
-              <NavigationLink item={item} />
-            </SidebarMenuItem>
-          ))}
-        </SidebarMenu>
-        <SidebarVersion appName={APP_NAME} />
+      <SidebarFooter className="mt-auto mx-2 border-t px-0 py-2">
+        <UserDropdown />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

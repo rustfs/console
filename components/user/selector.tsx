@@ -19,6 +19,8 @@ interface UserSelectorProps {
   placeholder?: string
   disabled?: boolean
   autoLoad?: boolean
+  isDisabled?: (name: string) => boolean
+  knownUsers?: string[]
 }
 
 export function UserSelector({
@@ -28,6 +30,8 @@ export function UserSelector({
   placeholder,
   disabled = false,
   autoLoad = true,
+  isDisabled,
+  knownUsers,
 }: UserSelectorProps) {
   const { t } = useTranslation()
   const { listUsers } = useUsers()
@@ -44,6 +48,12 @@ export function UserSelector({
 
   React.useEffect(() => {
     if (!autoLoad || !open) return
+    if (knownUsers) {
+      setUsers(knownUsers.map((name) => ({ label: name, value: name })))
+      setLoadError("")
+      setLoading(false)
+      return
+    }
     let cancelled = false
 
     setUsers([])
@@ -69,7 +79,7 @@ export function UserSelector({
     return () => {
       cancelled = true
     }
-  }, [autoLoad, open, listUsers, loadVersion, t])
+  }, [autoLoad, open, listUsers, loadVersion, knownUsers, t])
 
   const displayLabel = label ?? t("Users")
   const displayPlaceholder = placeholder ?? t("Select user group members")
@@ -150,6 +160,7 @@ export function UserSelector({
                           key={option.value}
                           value={option.label}
                           selected={selected}
+                          disabled={isDisabled?.(option.value)}
                           onSelect={() => toggleUser(option.value)}
                         >
                           <RiCheckLine className={cn("me-2 size-4", selected ? "opacity-100" : "opacity-0")} />

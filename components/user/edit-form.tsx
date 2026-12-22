@@ -14,6 +14,7 @@ import { usePolicies } from "@/hooks/use-policies"
 import { useGroups } from "@/hooks/use-groups"
 import { useMessage } from "@/lib/feedback/message"
 import { isSecretKeyValid } from "@/lib/secret-key"
+import { userKeyCreationCapability } from "@/lib/user-service-account-api"
 import { getAvailableUserEditTabs } from "@/lib/user-edit-tabs"
 import { UserEditSecretKey } from "./edit/secret-key"
 import { UserEditGroups } from "./edit/groups"
@@ -47,12 +48,17 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
   const { t } = useTranslation()
   const message = useMessage()
   const { getUser, changeUserStatus, createUser } = useUsers()
-  const { canAction, checkAction } = usePermissions()
+  const { canAction, checkAction, mayCapability, userInfo } = usePermissions()
   useActionChecks([
     { action: "admin:GetUser" },
     { action: "admin:CreateUser" },
     { action: "admin:EnableUser" },
     { action: "admin:AddUserToGroup" },
+    { action: "admin:RemoveUserFromGroup" },
+    { action: "admin:ListGroups" },
+    { action: "admin:ListUserPolicies" },
+    { action: "admin:ListServiceAccounts" },
+    { action: "admin:CreateServiceAccountForUser" },
     { action: "admin:AttachUserOrGroupPolicy" },
     { action: "admin:CreateServiceAccount" },
     { action: "admin:UpdateServiceAccount" },
@@ -63,12 +69,17 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
   const canChangeSecret = canAction("admin:CreateUser")
   const canChangeStatus = canAction("admin:EnableUser")
   const canEditAccount = canAction("admin:GetUser") && (canChangeSecret || canChangeStatus)
-  const canAssignGroups = canAction("admin:AddUserToGroup")
-  const canEditPolicies = canAction("admin:AttachUserOrGroupPolicy")
+  const canListGroups = canAction("admin:ListGroups")
+  const canAddGroup = canListGroups && canAction("admin:AddUserToGroup")
+  const canRemoveGroup = canAction("admin:RemoveUserFromGroup")
+  const canAssignGroups = canAction("admin:GetUser") && (canAddGroup || canRemoveGroup)
+  const canEditPolicies =
+    canAction("admin:GetUser") && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const canManageAccessKeys =
-    canAction("admin:CreateServiceAccount") ||
-    canAction("admin:UpdateServiceAccount") ||
-    canAction("admin:RemoveServiceAccount")
+    !!row &&
+    (row.accessKey === userInfo?.account_name ||
+      canAction("admin:ListServiceAccounts") ||
+      mayCapability(userKeyCreationCapability(row.accessKey, userInfo?.account_name)))
 
   const [user, setUser] = React.useState<{
     accessKey: string
@@ -81,6 +92,9 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
     policy: [],
     status: "enabled",
   })
+  const [originalPolicies, setOriginalPolicies] = React.useState<string[]>([])
+  const [groupUnavailable, setGroupUnavailable] = React.useState(false)
+  const [policyUnavailable, setPolicyUnavailable] = React.useState(false)
   const [originalMemberOf, setOriginalMemberOf] = React.useState<string[]>([])
   const [secretKey, setSecretKey] = React.useState("")
   const [errors, setErrors] = React.useState({ secretKey: "" })
@@ -136,24 +150,30 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
     const needsUserDetail = canEditAccount || canAssignGroups || canEditPolicies
     Promise.all([
       needsUserDetail ? getUser(targetAccessKey) : Promise.resolve(null),
-      canAssignGroups ? listGroup() : Promise.resolve([]),
-      canEditPolicies ? listPolicies() : Promise.resolve({}),
+      canAssignGroups && canListGroups ? listGroup().catch(() => null) : Promise.resolve([]),
+      canEditPolicies ? listPolicies().catch(() => null) : Promise.resolve({}),
     ])
       .then(([latest, groups, policies]) => {
         if (cancelled) return
+        if (needsUserDetail && !latest) throw new Error(t("Failed to get data"))
         const latestInfo = (latest ?? {}) as UserDetail
-        const latestMemberOf = latestInfo.memberOf ?? initialMemberOf
+        const latestMemberOf = latestInfo.memberOf ?? []
+        const directPolicies = latestInfo.policyName?.split(",").filter(Boolean) ?? []
+        setOriginalPolicies(directPolicies)
+        setGroupUnavailable(!Array.isArray(groups))
+        setPolicyUnavailable(!policies)
         const latestStatus = latestInfo.status ?? initialStatus
 
         setUser({
           accessKey: targetAccessKey,
           memberOf: latestMemberOf,
-          policy: latestInfo.policyName?.split(",").filter(Boolean) ?? initialPolicy,
+          policy: directPolicies,
           status: latestStatus,
         })
         setOriginalMemberOf(latestMemberOf)
         setOriginalStatus(latestStatus)
-        setGroupsList((groups as string[] | undefined)?.map((group) => ({ label: group, value: group })) ?? [])
+        const names = canListGroups && Array.isArray(groups) ? (groups as string[]) : latestMemberOf
+        setGroupsList(names.map((group) => ({ label: group, value: group })))
         setPoliciesList(
           Object.keys((policies as Record<string, unknown> | undefined) ?? {}).map((policy) => ({
             label: policy,
@@ -177,6 +197,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
     }
   }, [
     availableTabs,
+    canListGroups,
     canAssignGroups,
     canEditAccount,
     canEditPolicies,
@@ -216,14 +237,15 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
       if (secretKey && !(await checkAction("admin:CreateUser"))) throw new Error(t("Access Denied"))
       if (user.status !== originalStatus && !(await checkAction("admin:EnableUser")))
         throw new Error(t("Access Denied"))
-      if (canEditPolicies && !(await checkAction("admin:AttachUserOrGroupPolicy"))) throw new Error(t("Access Denied"))
-      if (
-        canAssignGroups &&
-        (originalMemberOf.some((group) => !user.memberOf.includes(group)) ||
-          user.memberOf.some((group) => !originalMemberOf.includes(group))) &&
-        !(await checkAction("admin:AddUserToGroup"))
-      )
-        throw new Error(t("Access Denied"))
+      const policiesChanged =
+        canEditPolicies &&
+        (user.policy.length !== originalPolicies.length ||
+          user.policy.some((policy) => !originalPolicies.includes(policy)))
+      const removedGroups = canAssignGroups ? originalMemberOf.filter((group) => !user.memberOf.includes(group)) : []
+      const addedGroups = canAssignGroups ? user.memberOf.filter((group) => !originalMemberOf.includes(group)) : []
+      if (policiesChanged && !(await checkAction("admin:AttachUserOrGroupPolicy"))) throw new Error(t("Access Denied"))
+      if (addedGroups.length && !(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
+      if (removedGroups.length && !(await checkAction("admin:RemoveUserFromGroup"))) throw new Error(t("Access Denied"))
       if (canChangeSecret && secretKey) {
         await createUser(
           {
@@ -233,52 +255,50 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
           },
           { suppress403Redirect: true },
         )
+        setSecretKey("")
+        setOriginalStatus(user.status)
       } else if (canChangeStatus && user.status !== originalStatus) {
         await changeUserStatus(user.accessKey, { status: user.status })
+        setOriginalStatus(user.status)
       }
 
-      if (canEditPolicies) {
+      if (policiesChanged) {
         await setUserOrGroupPolicy({
           policyName: user.policy,
           userOrGroup: user.accessKey,
           isGroup: false,
         })
+        setOriginalPolicies(user.policy)
       }
 
-      const removedGroups = canAssignGroups ? originalMemberOf.filter((group) => !user.memberOf.includes(group)) : []
-      const addedGroups = canAssignGroups ? user.memberOf.filter((group) => !originalMemberOf.includes(group)) : []
-
-      if (removedGroups.length) {
-        await Promise.all(
-          removedGroups.map((group) =>
-            updateGroupMembers({
-              group,
-              members: [user.accessKey],
-              isRemove: true,
-              groupStatus: "enabled",
-            }),
-          ),
+      const updates = [
+        ...addedGroups.map((group) => ({ group, isRemove: false })),
+        ...removedGroups.map((group) => ({ group, isRemove: true })),
+      ]
+      if (updates.length) {
+        const results = await Promise.allSettled(
+          updates.map((update) => updateGroupMembers({ ...update, members: [user.accessKey], groupStatus: "enabled" })),
         )
-      }
-
-      if (addedGroups.length) {
-        await Promise.all(
-          addedGroups.map((group) =>
-            updateGroupMembers({
-              group,
-              members: [user.accessKey],
-              isRemove: false,
-              groupStatus: "enabled",
-            }),
-          ),
-        )
+        const completed = new Set(originalMemberOf)
+        const failed: string[] = []
+        results.forEach((result, index) => {
+          const { group, isRemove } = updates[index]
+          if (result.status === "rejected") failed.push(group)
+          else if (isRemove) completed.delete(group)
+          else completed.add(group)
+        })
+        setOriginalMemberOf([...completed])
+        if (failed.length) {
+          message.error(t("Group updates failed for {groups}", { groups: failed.join(", ") }))
+          onSuccess()
+          return
+        }
       }
 
       message.success(t("Edit Success"))
       onOpenChange(false)
       onSuccess()
     } catch (error) {
-      console.error(error)
       message.error((error as Error)?.message || t("Edit Failed"))
     } finally {
       setSubmitting(false)
@@ -354,10 +374,16 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
 
               {canAssignGroups ? (
                 <TabsContent value="groups" className="mt-0">
+                  {groupUnavailable && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {t("Failed to get data")}
+                    </p>
+                  )}
                   <UserEditGroups
                     value={user.memberOf}
                     options={groupsList}
-                    disabled={loading || submitting}
+                    disabled={loading || submitting || groupUnavailable}
+                    isDisabled={(name) => (originalMemberOf.includes(name) ? !canRemoveGroup : !canAddGroup)}
                     onChange={(memberOf) => setUser((prev) => ({ ...prev, memberOf }))}
                   />
                 </TabsContent>
@@ -365,10 +391,15 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess }: UserEditFor
 
               {canEditPolicies ? (
                 <TabsContent value="policy" className="mt-0">
+                  {policyUnavailable && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {t("Failed to get data")}
+                    </p>
+                  )}
                   <UserEditPolicies
                     value={user.policy}
                     options={policiesList}
-                    disabled={loading || submitting}
+                    disabled={loading || submitting || policyUnavailable}
                     onChange={(policy) => setUser((prev) => ({ ...prev, policy }))}
                   />
                 </TabsContent>

@@ -90,7 +90,10 @@ const imports: Record<string, string> = {
     isLoading: false,
     hasFetchedPolicy: true,
     fetchUserPolicy: async () => {},
+    checkAction: async () => true,
+    permissionServiceStatus: "ready",
   });`),
+  "@/components/buckets/open-location": moduleUrl(`export const OpenLocation = () => null;`),
   "@/components/ui/spinner": moduleUrl(`import React from "${import.meta.resolve("react")}";
     export const Spinner = () => React.createElement("span", null, "loading");`),
   "@/lib/functions": new URL("../../lib/functions.ts", import.meta.url).href,

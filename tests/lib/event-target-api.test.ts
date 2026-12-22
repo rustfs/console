@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { buildEventTargetSubscriptionsPath } from "../../lib/event-target-api"
+import { buildEventTargetSubscriptionsPath, filterTargets } from "../../lib/event-target-api"
 
 const loadApiClient = () => import(new URL("../../lib/api-client.ts", import.meta.url).href)
 
@@ -61,4 +61,29 @@ test("destination subscription request failures remain available to the page ret
   await assert.rejects(api.get(path), { status: 500, message: "Temporary failure" })
   assert.deepEqual(await api.get(path), [])
   assert.equal(attempts, 2)
+})
+
+test("target search matches names and services without request addresses", () => {
+  const first = {
+    account_id: "reporting",
+    service: "webhook",
+    status: "online",
+    source: "config",
+    health_state: "online",
+    health_reason: "reachable",
+  }
+  const second = {
+    account_id: "notifications",
+    service: "kafka",
+    status: "offline",
+    source: "env",
+    health_state: "disabled",
+    health_reason: "disabled",
+  }
+  const rows = [first, second]
+  assert.deepEqual(filterTargets(rows, " HOOK "), [first])
+  assert.deepEqual(filterTargets(rows, "NOTIFICATIONS"), [second])
+  assert.deepEqual(filterTargets(rows, "env"), [second])
+  assert.deepEqual(filterTargets(rows, "missing"), [])
+  assert.equal(filterTargets(rows, "   "), rows)
 })

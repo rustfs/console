@@ -298,3 +298,149 @@ test("malformed observed_usage is rejected while valid zero estimate and legacy 
   })
   assert.equal(getAccountBucketDisplayUsage(emptyObserved).get("unknown"), null)
 })
+
+const completedSweep = {
+  stage: "completed",
+  updated_at: 1800000060000,
+  objects: 1320000,
+  size: 1384120320000,
+  sources_observed: 2,
+  sources_total: 2,
+  partial: false,
+  converged: true,
+}
+
+test("uncertified continuously written bucket with converged full-source completed sweep surfaces estimated observed usage without leaking into measured totals", () => {
+  for (const extra of [
+    {},
+    { usage_value_state: "observed" },
+    {
+      observed_usage: { objects: 1320000, size: 1384120320000, completed_at: 1800000060000 },
+    },
+  ]) {
+    const response = {
+      buckets: [
+        { name: "continuous", initial_scan: false, ...extra, scan_progress: completedSweep },
+        { name: "certified", initial_scan: false, objects: 80000, size: 83886080000, usage_value_state: "certified" },
+        { name: "initial-scanning", initial_scan: true, scan_progress: progress },
+      ],
+    }
+
+    assert.equal(getAccountBucketUsage(response).get("continuous"), null)
+    assert.deepEqual(getAccountBucketUsage(response).get("certified"), {
+      objectsCount: 80000,
+      sizeBytes: 83886080000,
+    })
+
+    assert.equal(getAccountBucketInitialUsage(response).has("continuous"), false)
+    assert.deepEqual(getAccountBucketObservedUsage(response).get("continuous"), {
+      objectsCount: 1320000,
+      sizeBytes: 1384120320000,
+      completedAt: 1800000060000,
+      estimated: true,
+    })
+    assert.deepEqual(getAccountBucketDisplayUsage(response).get("continuous"), {
+      objectsCount: 1320000,
+      sizeBytes: 1384120320000,
+      completedAt: 1800000060000,
+      estimated: true,
+    })
+
+    // Measured overview sums strictly exclude uncertified estimates.
+    assert.deepEqual(summarizeBucketUsage(["continuous", "certified", "initial-scanning"], getAccountBucketUsage(response)), {
+      measuredBuckets: 1,
+      objectsCount: 80000,
+      sizeBytes: 83886080000,
+    })
+  }
+
+  // Subsequent cycle shrinkage (DeleteObjects / ILM expiration) updates estimated display downward cleanly.
+  const shrunk = {
+    buckets: [
+      {
+        name: "continuous",
+        initial_scan: false,
+        observed_usage: { objects: 400000, size: 400000000, completed_at: 1800000120000 },
+        scan_progress: { ...completedSweep, objects: 400000, size: 400000000, updated_at: 1800000120000 },
+      },
+    ],
+  }
+  assert.deepEqual(getAccountBucketDisplayUsage(shrunk).get("continuous"), {
+    objectsCount: 400000,
+    sizeBytes: 400000000,
+    completedAt: 1800000120000,
+    estimated: true,
+  })
+})
+
+test("completed scan_progress fallback rejects partial, unconverged, incomplete-source, non-false initial_scan, malformed observed_usage, and malformed top-level statistics", () => {
+  for (const rejectedProgress of [
+    { ...completedSweep, partial: true },
+    { ...completedSweep, converged: false },
+    { ...completedSweep, sources_observed: 1, sources_total: 2 },
+  ]) {
+    const response = {
+      buckets: [{ name: "uncertified", initial_scan: false, scan_progress: rejectedProgress }],
+    }
+    assert.equal(getAccountBucketScanStatus(response).get("uncertified")?.progress, undefined)
+    assert.equal(getAccountBucketObservedUsage(response).has("uncertified"), false)
+    assert.equal(getAccountBucketDisplayUsage(response).get("uncertified"), null)
+  }
+
+  // Malformed observed_usage must never silently fall back to scan_progress.
+  const malformedObservedWithCompletedProgress = {
+    buckets: [
+      {
+        name: "uncertified",
+        initial_scan: false,
+        observed_usage: { objects: -1, size: 10, completed_at: 1800000060000 },
+        scan_progress: completedSweep,
+      },
+    ],
+  }
+  assert.equal(getAccountBucketObservedUsage(malformedObservedWithCompletedProgress).has("uncertified"), false)
+  assert.equal(getAccountBucketDisplayUsage(malformedObservedWithCompletedProgress).get("uncertified"), null)
+
+  for (const initialScan of [true, undefined, null]) {
+    const response = {
+      buckets: [{ name: "uncertified", initial_scan: initialScan, scan_progress: completedSweep }],
+    }
+    assert.equal(getAccountBucketObservedUsage(response).has("uncertified"), false)
+    if (initialScan === true) {
+      assert.deepEqual(getAccountBucketDisplayUsage(response).get("uncertified"), {
+        objectsCount: 1320000,
+        sizeBytes: 1384120320000,
+        initial: true,
+      })
+    } else {
+      assert.equal(getAccountBucketDisplayUsage(response).get("uncertified"), null)
+    }
+  }
+
+  for (const malformedBucket of [
+    { name: "bad-string", objects: "90", size: 900, initial_scan: false, scan_progress: completedSweep },
+    { name: "bad-missing-size", objects: 90, initial_scan: false, scan_progress: completedSweep },
+    { name: "bad-negative", objects: -1, size: 900, initial_scan: false, scan_progress: completedSweep },
+    { name: "bad-null", objects: null, size: null, initial_scan: false, scan_progress: completedSweep },
+  ]) {
+    const response = { buckets: [malformedBucket] }
+    assert.equal(getAccountBucketUsage(response).has(malformedBucket.name), false)
+    assert.equal(getAccountBucketObservedUsage(response).has(malformedBucket.name), false)
+    assert.equal(getAccountBucketDisplayUsage(response).has(malformedBucket.name), false)
+  }
+
+  const malformedObservedState = {
+    buckets: [
+      {
+        name: "bad-observed",
+        objects: "90",
+        size: 900,
+        usage_value_state: "observed",
+        initial_scan: false,
+        scan_progress: completedSweep,
+      },
+    ],
+  }
+  assert.equal(getAccountBucketObservedUsage(malformedObservedState).has("bad-observed"), false)
+  assert.equal(getAccountBucketDisplayUsage(malformedObservedState).get("bad-observed"), null)
+})

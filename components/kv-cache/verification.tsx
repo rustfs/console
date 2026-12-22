@@ -13,6 +13,7 @@ import {
 } from "@/components/dialog"
 import { Button } from "@/components/ui/button"
 import type { KvClient } from "@/lib/kv-cache/client"
+import { validEntryKey } from "@/lib/kv-cache/entries"
 import { assertKvBinding } from "@/lib/kv-cache/workspace"
 
 type Verification = { state: "reading" | "readable" | "missing" | "failed"; time: number }
@@ -35,10 +36,7 @@ export function useVerification(client: KvClient, bucket: string) {
     [],
   )
   const canRead = (key: string) =>
-    !!key &&
-    new TextEncoder().encode(key).length <= 1024 &&
-    !key.split("/").some((segment) => segment === "." || segment === "..") &&
-    canAction("s3:GetObject", { bucket, objectKey: key, authType: "REST-HEADER" })
+    validEntryKey(key) && canAction("s3:GetObject", { bucket, objectKey: key, authType: "REST-HEADER" })
   const forget = (keys: string[]) => {
     const request = active.current
     if (request && keys.includes(request.key)) request.controller.abort()
@@ -49,7 +47,7 @@ export function useVerification(client: KvClient, bucket: string) {
     })
   }
   const read = async (key: string) => {
-    if (active.current) return
+    if (active.current || !validEntryKey(key)) return
     setTarget(null)
     const controller = new AbortController()
     active.current = { key, controller }

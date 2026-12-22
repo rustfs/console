@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   RiArrowLeftSLine,
@@ -27,7 +27,7 @@ import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import { formatDateTime } from "@/lib/functions"
 import type { KvClient, KvEntry } from "@/lib/kv-cache/client"
-import { selectEntryKeys } from "@/lib/kv-cache/entries"
+import { entryActionChecks, selectEntryKeys, validEntryKey, validEntryPrefix } from "@/lib/kv-cache/entries"
 import { EntryDelete, EntryDetails, EntryReadStatus } from "./entry-dialogs"
 import type { VerificationControls } from "./verification"
 
@@ -54,13 +54,9 @@ function EntryTable({ bucket, items, onDiagnose, canDiagnose, verify, onDetails,
   const formatBytes = useFormatBytes()
   const [selected, setSelected] = useState<string[]>([])
   const keys = items.map((entry) => entry.key)
-  useActionChecks(
-    keys.flatMap((objectKey) => [
-      { action: "s3:GetObject", context: { bucket, objectKey } },
-      { action: "s3:DeleteObject", context: { bucket, objectKey } },
-    ]),
-  )
-  const canDelete = (objectKey: string) => canAction("s3:DeleteObject", { bucket, objectKey })
+  useActionChecks(entryActionChecks(bucket, keys))
+  const canDelete = (objectKey: string) =>
+    validEntryKey(objectKey) && canAction("s3:DeleteObject", { bucket, objectKey })
   const select = (keys: string[], checked: boolean) => setSelected((current) => selectEntryKeys(current, keys, checked))
   const actions = (key: string) => (
     <div className="flex justify-end @max-3xl:justify-start">
@@ -227,6 +223,8 @@ export function Entries({
   const { t } = useTranslation()
   const { canAction, hasPendingChecks, checkAction } = usePermissions()
   const [input, setInput] = useState("")
+  const prefixError = useId()
+  const invalid = !validEntryPrefix(input)
   const [prefix, setPrefix] = useState("")
   const [tokens, setTokens] = useState<string[]>([])
   const [limit, setLimit] = useState(10)
@@ -258,7 +256,7 @@ export function Entries({
           className="flex min-w-0 flex-1 basis-64 items-center gap-1 sm:max-w-sm"
           onSubmit={(event) => {
             event.preventDefault()
-            filter(input)
+            if (!invalid) filter(input)
           }}
         >
           <Input
@@ -271,10 +269,19 @@ export function Entries({
             className="max-sm:h-11"
             placeholder={t("kvCache.entries.prefix")}
             aria-label={t("kvCache.entries.prefix")}
+            aria-invalid={invalid}
+            aria-describedby={invalid ? prefixError : undefined}
             value={input}
             onChange={(e) => setInput(e.target.value)}
           />
-          <Button type="submit" variant="outline" size="icon" aria-label={t("Search")} title={t("Search")}>
+          <Button
+            type="submit"
+            variant="outline"
+            size="icon"
+            aria-label={t("Search")}
+            title={t("Search")}
+            disabled={invalid}
+          >
             <RiSearchLine aria-hidden />
           </Button>
           {prefix && (
@@ -295,6 +302,11 @@ export function Entries({
           {t("kvCache.entries.find")}
         </Button>
       </div>
+      {invalid && (
+        <p id={prefixError} role="alert" className="text-xs text-destructive">
+          {t("kvCache.entries.invalidKey")}
+        </p>
+      )}
       {input !== prefix && <p className="text-xs text-muted-foreground">{t("kvCache.entries.unapplied")}</p>}
       {lastKey && verify.canRead(lastKey) && !items.some((item) => item.key === lastKey) && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-muted p-3">

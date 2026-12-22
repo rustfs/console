@@ -11,6 +11,7 @@ import forge from "node-forge"
 import type { ApiClient } from "../api-client"
 import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
+import { validEntryKey, validEntryPrefix } from "./entries"
 import { kvErrorCode, validCacheBucket } from "./workspace"
 
 export type KvPlacement = {
@@ -30,8 +31,7 @@ function bucketName(bucket: string) {
 }
 
 function objectTarget(bucket: string, key: string) {
-  // A browser normalizes dot segments before sending the request. Never target a different key.
-  if (!key || key.split("/").some((part) => part === "." || part === "..")) throw new Error("Invalid cache key path")
+  if (!validEntryKey(key)) throw new Error("Invalid cache key path")
   return { Bucket: bucketName(bucket), Key: key }
 }
 
@@ -157,6 +157,7 @@ export function createKvClient(client: S3Client, api: ApiClient) {
     },
 
     async list(bucket: string, { prefix, token, limit }: ListOptions = {}, signal?: AbortSignal) {
+      if (prefix !== undefined && !validEntryPrefix(prefix)) throw new Error("Invalid cache key prefix")
       const output = decodeS3UrlEncodedObjectList(
         await client.send(
           new ListObjectsV2Command({

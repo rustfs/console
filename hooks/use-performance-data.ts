@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
+import { PAGE_ANY_ACTION } from "@/lib/console-permissions"
 import { useSystem } from "@/hooks/use-system"
 import {
   hasUsageSnapshot,
@@ -14,7 +15,7 @@ import {
 } from "@/lib/performance-data"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 
-const checks = ["admin:ServerInfo", "admin:DataUsageInfo", "s3:ListBucket", "admin:StorageInfo"].map((action) => ({
+const checks = PAGE_ANY_ACTION["/status"].map((action) => ({
   action,
 }))
 
@@ -44,10 +45,10 @@ type Snapshot = {
 
 export function usePerformanceData() {
   const { getSystemInfo, getDataUsageInfo, getStorageInfo } = useSystem()
-  const { canAction } = usePermissions()
+  const { canAction, mayReadDataUsage } = usePermissions()
   useActionChecks(checks)
   const system = canAction("admin:ServerInfo")
-  const usage = canAction("admin:DataUsageInfo") || canAction("s3:ListBucket")
+  const usage = mayReadDataUsage()
   const storage = canAction("admin:StorageInfo")
   // Each API client is scoped to a session. Permission changes also discard old data synchronously.
   const scope = useMemo(

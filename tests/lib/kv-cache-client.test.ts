@@ -248,6 +248,21 @@ test("KV exact operations refuse dot segments before the browser can normalize t
   assert.equal(sdk.length, 0)
 })
 
+test("KV engine queries retain keys that cannot be used for S3 operations or prefix filtering", async (t) => {
+  const keys = ["x\0y", "x/../y", "界".repeat(342)]
+  const result = { hits: 0, present: [false, false, false] }
+  const { kv, requests, sdk } = harness(t, { body: JSON.stringify(result) })
+  for (const key of keys) {
+    await assert.rejects(kv.list(bucket, { prefix: key }), /Invalid cache key prefix/)
+    await assert.rejects(kv.head(bucket, key), /Invalid cache key path/)
+    await assert.rejects(kv.verify(bucket, key), /Invalid cache key path/)
+    await assert.rejects(kv.deleteEntry(bucket, key), /Invalid cache key path/)
+  }
+  assert.equal(sdk.length, 0)
+  assert.deepEqual(await kv.query(bucket, keys), result)
+  assert.deepEqual(await requests[0].json(), { keys })
+})
+
 test("verification streams to completion, distinguishes empty values and fails on partial reads", async (t) => {
   const readable = Readable.from([Buffer.from("part"), Buffer.from("two")])
   const { kv, sdk } = harness(

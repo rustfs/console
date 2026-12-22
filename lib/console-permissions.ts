@@ -1,3 +1,17 @@
+export interface ConsoleStatement {
+  Effect: "Allow" | "Deny"
+  Action?: string[]
+  NotAction?: string[]
+  Resource?: string[]
+  NotResource?: string[]
+  Condition?: Record<string, unknown>
+}
+
+export interface ConsolePolicy {
+  Version: string
+  Statement: ConsoleStatement[]
+}
+
 export type ConsoleScope = string
 
 export const CONSOLE_SCOPES = {

@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useMessage } from "@/lib/feedback/message"
 import type { Encryption, IndexOptions, TextField, VectorClient } from "@/lib/vectors/client"
-import { bucketArn, checkVectorName, vectorCreationTags, VectorInputError } from "@/lib/vectors/model"
+import { bucketArn, checkName, indexArn, vectorCreationTags, VectorInputError } from "@/lib/vectors/model"
 import { FormDialog, useAccess } from "./shared"
 
 export function TextConfig({ value, onChange }: { value: TextField; onChange: (f: TextField) => void }) {
@@ -55,7 +55,7 @@ export function CreateDialog({
 }) {
   const { t, i18n } = useTranslation()
   const message = useMessage()
-  const can = useAccess()
+  const { can } = useAccess()
   const [name, setName] = useState("")
   const [tagKey, setTagKey] = useState("")
   const [tagValue, setTagValue] = useState("")
@@ -81,8 +81,8 @@ export function CreateDialog({
           : t("A vector bucket holds indexes and their access policy.")
       }
       onSubmit={async () => {
-        checkVectorName(name, Boolean(bucket))
-        const arn = bucket ? bucketArn(client.region, bucket) + "/index/" + name : bucketArn(client.region, name)
+        checkName(name, bucket ? "index" : "bucket")
+        const arn = bucket ? indexArn(bucketArn(client.region, bucket), name) : bucketArn(client.region, name)
         const tags = vectorCreationTags(tagKey, tagValue)
         if (!can(bucket ? "CreateIndex" : "CreateVectorBucket", arn) || (tags && !can("TagResource", arn)))
           throw new VectorInputError("Access Denied")

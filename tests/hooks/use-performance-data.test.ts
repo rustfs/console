@@ -12,7 +12,10 @@ const mocks = dataUrl(`
   const state = () => globalThis[Symbol.for("console-status")]
   export const useApi = () => state().api
   export const useActionChecks = () => {}
-  export const usePermissions = () => ({ canAction: action => state().allowed.has(action) })
+  export const usePermissions = () => ({
+    canAction: action => state().allowed.has(action),
+    mayReadDataUsage: () => state().allowed.has("admin:DataUsageInfo") || state().usageHint,
+  })
 `)
 
 function hookUrl(name: string): string {
@@ -57,7 +60,7 @@ async function mountStatus(t: TestContext, grants: string[]) {
       return replies[path]()
     },
   }
-  const state = { api, allowed: new Set(grants) }
+  const state = { api, allowed: new Set(grants), usageHint: false }
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: state })
   let current: ReturnType<typeof usePerformanceData>
   function Harness() {
@@ -87,7 +90,8 @@ test("status only requests sources allowed for the current session and discards 
   )
   assert.deepEqual(calls[0].options.params, { include: "inventory" })
   assert.equal(read().system?.value?.objects?.count, 100)
-  state.allowed = new Set(["s3:ListBucket", "admin:StorageInfo"])
+  state.allowed = new Set(["admin:StorageInfo"])
+  state.usageHint = true
   await render()
   assert.deepEqual(
     calls.map((call) => call.path),
@@ -97,6 +101,7 @@ test("status only requests sources allowed for the current session and discards 
   assert.equal(read().system, undefined)
   assert.equal(read().usage?.value?.total_capacity, 10)
   assert.equal(read().storage?.value?.backend?.StandardSCParity, 2)
+  state.usageHint = false
   state.allowed.clear()
   await render()
   assert.equal(calls.length, 3)
@@ -136,4 +141,18 @@ test("one refresh at a time and no late results across client changes", async (t
     await pending
   })
   assert.equal(read().system?.value?.objects?.count, 0)
+})
+
+test("status requests usage alongside server inventory when only global ListBucket discovery is available", async (t) => {
+  const { read, calls, state, render } = await mountStatus(t, ["admin:ServerInfo"])
+  state.usageHint = true
+  await render()
+  assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
+  assert.equal(read().usage?.value?.total_capacity, 10)
+  assert.equal(read().system?.value?.objects?.count, 100)
+  assert.equal(read().storage, undefined)
+  state.usageHint = false
+  await render()
+  assert.equal(read().usage, undefined)
+  assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
 })

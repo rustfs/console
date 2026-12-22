@@ -14,6 +14,7 @@ import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { formatDateTime } from "@/lib/functions"
 import type { KvClient, KvPlacement, KvEntry } from "@/lib/kv-cache/client"
 import type { DiagnosisResult } from "@/lib/kv-cache/diagnosis"
+import { validEntryKey } from "@/lib/kv-cache/entries"
 import type { KvTab } from "@/lib/kv-cache/workspace"
 import { HitStrip } from "./diagnosis"
 
@@ -120,7 +121,10 @@ function Sample({ bucket, items, onInspect }: { bucket: string; items: KvEntry[]
             type="button"
             title={row.original.key}
             className="block max-w-full truncate font-mono text-xs text-link hover:underline disabled:text-muted-foreground"
-            disabled={!canAction("s3:GetObject", { bucket, objectKey: row.original.key, authType: "REST-HEADER" })}
+            disabled={
+              !validEntryKey(row.original.key) ||
+              !canAction("s3:GetObject", { bucket, objectKey: row.original.key, authType: "REST-HEADER" })
+            }
             onClick={() => onInspect(row.original.key)}
           >
             {row.original.key}

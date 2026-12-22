@@ -22,7 +22,7 @@ import { useResource } from "@/hooks/use-resource"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isKvMissing, type KvClient } from "@/lib/kv-cache/client"
-import { removeEntries, type DeleteFailure } from "@/lib/kv-cache/entries"
+import { removeEntries, validEntryKey, type DeleteFailure } from "@/lib/kv-cache/entries"
 import { assertKvBinding } from "@/lib/kv-cache/workspace"
 import type { VerificationControls } from "./verification"
 
@@ -65,7 +65,7 @@ export function EntryDetails({
   const { t } = useTranslation()
   const { canAction, hasPendingChecks, checkAction } = usePermissions()
   const formatBytes = useFormatBytes()
-  const [key, setKey] = useState(initialKey)
+  const [key, setKey] = useState(initialKey !== null && validEntryKey(initialKey) ? initialKey : null)
   const [input, setInput] = useState(initialKey ?? prefix)
   const field = useId()
   const canRead = key !== null && verify.canRead(key)
@@ -73,7 +73,7 @@ export function EntryDetails({
   const { data, error, loading, reload } = useResource(canRead ? load : null)
   const missing = isKvMissing(error)
   const checking = !canRead && hasPendingChecks()
-  const invalid = !input || new TextEncoder().encode(input).length > 1024
+  const invalid = !validEntryKey(input)
   const form = (
     <form
       id={field}
@@ -95,7 +95,7 @@ export function EntryDetails({
         autoCapitalize="none"
         spellCheck={false}
         aria-invalid={!!input && invalid}
-        aria-describedby={field + "-hint"}
+        aria-describedby={field + (input && invalid ? "-error" : "-hint")}
         className="font-mono max-sm:h-11"
         onChange={(e) => setInput(e.target.value)}
       />
@@ -103,7 +103,7 @@ export function EntryDetails({
         {t("kvCache.entries.exactHint")}
       </p>
       {input && invalid && (
-        <p role="alert" className="text-destructive">
+        <p id={field + "-error"} role="alert" className="text-destructive">
           {t("kvCache.entries.invalidKey")}
         </p>
       )}

@@ -1,6 +1,56 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { removeEntries, selectEntryKeys } from "../../lib/kv-cache/entries"
+import {
+  entryActionChecks,
+  removeEntries,
+  selectEntryKeys,
+  validEntryKey,
+  validEntryPrefix,
+} from "../../lib/kv-cache/entries"
+
+test("empty prefixes are allowed and entry targets are bounded in UTF-8 bytes without changing literal keys", () => {
+  assert.equal(validEntryPrefix(""), true)
+  assert.equal(validEntryKey(""), false)
+  const boundary = "界".repeat(341) + "x"
+  for (const key of [boundary, "😀".repeat(256), " a //.../.cache/%2E%2E/ "]) {
+    assert.equal(validEntryKey(key), true)
+    assert.equal(validEntryPrefix(key), true)
+  }
+  for (const key of [boundary + "x", "\0", "a\0b", ".", "..", "./a", "a/../b", "a/.", "a/..", "\uD800"]) {
+    assert.equal(validEntryKey(key), false)
+    assert.equal(validEntryPrefix(key), false)
+  }
+})
+
+test("one unaddressable key blocks a mixed delete before any permission check or removal", async () => {
+  const calls: string[] = []
+  await assert.rejects(
+    removeEntries(
+      ["safe", "bad\0key"],
+      {
+        confirmBinding: async () => calls.push("binding"),
+        canDelete: async (key) => {
+          calls.push(key)
+          return true
+        },
+        remove: async (key) => calls.push(key),
+      },
+      new AbortController().signal,
+    ),
+    /Invalid cache key/,
+  )
+  assert.deepEqual(calls, [])
+})
+
+test("KV permission batches omit unaddressable keys without dropping them from diagnosis selections", () => {
+  const keys = ["a\0b", "a/../b", "safe", "界".repeat(342)]
+  const context = { bucket: "cache", objectKey: "safe" }
+  assert.deepEqual(entryActionChecks("cache", keys), [
+    { action: "s3:GetObject", context },
+    { action: "s3:DeleteObject", context },
+  ])
+  assert.deepEqual(selectEntryKeys([], keys, true), keys)
+})
 
 test("selection preserves click order, whitespace and literal keys when adding the rest of a page", () => {
   const page = ["10", "2", " a ", "__proto__"]

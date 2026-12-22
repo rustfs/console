@@ -906,6 +906,122 @@ for (const [action, route] of [
   })
 }
 
+for (const [scope, result, expected] of [
+  ["*", { decision: "unknown", potential: true }, true],
+  ["*/*", { decision: "unknown", potential: true }, true],
+  ["alice-data", { decision: "unknown", potential: true }, false],
+  ["*", { decision: "denied" }, false],
+  ["*", { decision: "unknown", potential: false }, false],
+  ["*", { decision: "unknown" }, false],
+] as const) {
+  test(`status checks ListBucket on ${scope} with ${JSON.stringify(result)}`, async (t) => {
+    const mounted = await mountBrowser(t, {
+      effective: ({ action, bucket }) =>
+        action === "s3:ListBucket" && bucket === undefined ? result : { decision: "denied" },
+    })
+    await mounted.navigate("/status")
+    await mounted.resolve(0, {
+      policy: JSON.stringify({
+        Statement: [{ Effect: "Allow", Action: ["s3:ListBucket"], Resource: [`arn:aws:s3:::${scope}`] }],
+      }),
+    })
+    assert.equal(mounted.permissions.hasPendingChecks("/status"), false)
+    assert.equal(mounted.permissions.canAccessPath("/status"), expected)
+    assert.equal(mounted.permissions.canAction("s3:ListBucket"), false)
+    assert.equal(
+      mounted.router.replace.mock.calls.some((call) => call.arguments[0] === "/403/"),
+      !expected,
+    )
+  })
+}
+
+for (const legacy of [true, false]) {
+  test(`explicit global usage denial wins over a ListBucket hint (legacy: ${legacy})`, async (t) => {
+    const mounted = await mountBrowser(t, {
+      effective: legacy
+        ? undefined
+        : ({ action }) =>
+            action === "s3:ListBucket" ? { decision: "unknown", potential: true } : { decision: "denied" },
+    })
+    await mounted.navigate("/status")
+    await mounted.resolve(0, {
+      policy: JSON.stringify({
+        Statement: [
+          { Effect: "Allow", Action: ["s3:ListBucket"], Resource: ["*"] },
+          { Effect: "Deny", Action: ["s3:ListBucket"], Resource: ["arn:aws:s3:::*/*"] },
+        ],
+      }),
+    })
+    assert.equal(mounted.permissions.mayReadDataUsage(), false)
+    assert.equal(mounted.permissions.canAccessPath("/status"), false)
+  })
+}
+
+test("ServerInfo alone opens status without granting usage or storage actions", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: ({ action }) => ({ decision: action === "admin:ServerInfo" ? "allowed" : "denied" }),
+  })
+  await mounted.navigate("/status")
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(mounted.permissions.canAccessPath("/status"), true)
+  assert.equal(mounted.permissions.canAction("admin:DataUsageInfo"), false)
+  assert.equal(mounted.permissions.canAction("admin:StorageInfo"), false)
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("a KV deep link waits for its bucket policy hint and still checks the exact object", async (t) => {
+  const path = "/kv-cache?bucket=alice-cache"
+  const hint = Promise.withResolvers<PermissionResult>()
+  const mounted = await mountBrowser(t, {
+    effective: ({ action, bucket, object }) =>
+      action === "s3:GetObject" && bucket === "alice-cache" && object === undefined
+        ? hint.promise
+        : { decision: "denied" },
+  })
+  await mounted.resolve(0, { policy: "" })
+  // The initial Browser route is denied. Only the named KV route is discoverable.
+  mounted.router.replace.mock.resetCalls()
+  await mounted.navigate(path)
+  assert.equal(mounted.permissions.hasPendingChecks("/kv-cache"), false)
+  assert.equal(mounted.permissions.hasPendingChecks(path), true)
+  assert.equal(mounted.permissions.canAccessPath(path), false)
+  assert.ok(mounted.container.querySelector('[role="status"]'))
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+
+  await act(async () => hint.resolve({ decision: "unknown", potential: true }))
+  assert.equal(mounted.permissions.hasPendingChecks(path), false)
+  assert.equal(mounted.permissions.canAccessPath(path), true)
+  assert.equal(mounted.permissions.canAccessPath("/kv-cache"), false)
+  assert.equal(mounted.container.textContent, "Other page")
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  await act(async () => {
+    assert.equal(
+      await mounted.permissions.checkCapability("objects.view", { bucket: "alice-cache", objectKey: "private" }),
+      false,
+    )
+  })
+  assert.ok(
+    mounted.permissionRequests.some(
+      ({ action, bucket, object }) => action === "s3:GetObject" && bucket === "alice-cache" && object === "private",
+    ),
+  )
+
+  for (const other of ["/kv-cache?bucket=bob-cache", "/kv-cache?bucket=bad%2Fname"]) {
+    mounted.router.replace.mock.resetCalls()
+    await mounted.navigate(other)
+    assert.equal(mounted.permissions.hasPendingChecks(other), false)
+    assert.equal(mounted.permissions.canAccessPath(other), false)
+    assert.equal(mounted.router.replace.mock.calls.at(-1)?.arguments[0], "/403/")
+  }
+  assert.ok(
+    mounted.permissionRequests.some(({ action, bucket }) => action === "s3:GetObject" && bucket === "bob-cache"),
+  )
+  assert.equal(
+    mounted.permissionRequests.some(({ bucket }) => bucket === "bad/name"),
+    false,
+  )
+})
+
 test("a preview checks the exact selected key even when its parent prefix cannot be listed", async (t) => {
   const mounted = await mountBrowser(t, {
     search: "bucket=alice-data&key=docs%2F&preview=true&previewKey=docs%2Fa%252Fb",

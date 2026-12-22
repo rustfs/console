@@ -11,6 +11,25 @@
 
 const getApiPrefix = (): string => (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
 
+export function addApiPrefixToPath(path: string): string {
+  const apiPrefix = getApiPrefix()
+  if (!apiPrefix || path === apiPrefix || path.startsWith(`${apiPrefix}/`)) return path
+  return apiPrefix + (path === "/" ? "/" : path)
+}
+
+// Presigned URLs are signed for the unprefixed path. Add the wire prefix after signing, matching
+// the request middleware, so reverse proxies can route them to the same origin as the console API.
+export function prefixPresignedUrl(url: string): string {
+  if (!getApiPrefix()) return url
+  try {
+    const parsed = new URL(url)
+    parsed.pathname = addApiPrefixToPath(parsed.pathname)
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
 // AWS SDK middleware types are generic over per-client Input/Output unions, so
 // a structurally-typed wrapper that's compatible with both S3Client and STSClient
 // requires `any` here. Narrowing inside the middleware body keeps it safe.
@@ -33,8 +52,8 @@ export function addApiPrefixMiddleware(client: MiddlewareClient): void {
   client.middlewareStack.addRelativeTo(
     (next: (args: FinalizeArgs) => Promise<unknown>) => async (args: FinalizeArgs) => {
       const request = args?.request
-      if (request && typeof request.path === "string" && !request.path.startsWith(apiPrefix)) {
-        request.path = apiPrefix + (request.path === "/" ? "/" : request.path)
+      if (request && typeof request.path === "string") {
+        request.path = addApiPrefixToPath(request.path)
       }
       return next(args)
     },

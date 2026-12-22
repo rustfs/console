@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { addApiPrefixMiddleware } from "../../lib/api-prefix-middleware"
+import { addApiPrefixMiddleware, addApiPrefixToPath, prefixPresignedUrl } from "../../lib/api-prefix-middleware"
 
 // Minimal mock of the AWS SDK middlewareStack contract: capture each
 // addRelativeTo() call so the test can inspect the registered middleware
@@ -89,5 +89,33 @@ test("addApiPrefixMiddleware: idempotent (does not double-apply the prefix)", as
     const args = { request: { path: "/rustfs/api/foo" } }
     await handler(args)
     assert.equal(args.request.path, "/rustfs/api/foo")
+  })
+})
+
+test("addApiPrefixToPath: only treats a slash-delimited prefix as already applied", () => {
+  withEnv("/rustfs/api", () => {
+    assert.equal(addApiPrefixToPath("/rustfs/aping/foo"), "/rustfs/api/rustfs/aping/foo")
+    assert.equal(addApiPrefixToPath("/rustfs/api/foo"), "/rustfs/api/foo")
+  })
+  withEnv("", () => {
+    assert.equal(addApiPrefixToPath("/foo"), "/foo")
+  })
+})
+
+test("prefixPresignedUrl: adds the prefix to the path without changing the signature query", () => {
+  const signed =
+    "https://app.example.com/rustfs/bucket/a%20b%2Fc?X-Amz-Credential=AK%2F20261222%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=abc"
+  withEnv("/rustfs/api", () => {
+    assert.equal(
+      prefixPresignedUrl(signed),
+      "https://app.example.com/rustfs/api/rustfs/bucket/a%20b%2Fc?X-Amz-Credential=AK%2F20261222%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=abc",
+    )
+    assert.equal(
+      prefixPresignedUrl("https://app.example.com/rustfs/api/rustfs/bucket/key?x=1"),
+      "https://app.example.com/rustfs/api/rustfs/bucket/key?x=1",
+    )
+  })
+  withEnv("", () => {
+    assert.equal(prefixPresignedUrl(signed), signed)
   })
 })

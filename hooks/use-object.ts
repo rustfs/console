@@ -21,6 +21,7 @@ import {
   PutObjectTaggingCommand,
 } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
+import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
 import { useS3 } from "@/contexts/s3-context"
 import { transferObject, type ObjectTransferAuthorization } from "@/lib/object-transfer"
 import { encodeObjectCopySource } from "@/lib/object-rename"
@@ -57,7 +58,7 @@ export function useObject(bucket: string) {
         ResponseContentDisposition: responseContentDisposition,
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
       })
-      return getSignedUrl(client, command, { expiresIn })
+      return prefixPresignedUrl(await getSignedUrl(client, command, { expiresIn }))
     },
     [client, bucket],
   )

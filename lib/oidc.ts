@@ -5,12 +5,18 @@ export interface OidcLogoutSession {
   logoutToken: string
 }
 
+function oidcAdminBase(serverHost: string): string {
+  const base = serverHost.replace(/\/$/, "")
+  const apiPrefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
+  return `${base}${apiPrefix}/rustfs/admin/v3/oidc`
+}
+
 /**
  * Fetch configured OIDC providers from the server.
  */
 export async function fetchOidcProviders(serverHost: string): Promise<OidcProvider[]> {
   try {
-    const url = `${serverHost}/rustfs/admin/v3/oidc/providers`
+    const url = `${oidcAdminBase(serverHost)}/providers`
     const response = await fetch(url, { method: "GET" })
     if (!response.ok) return []
     return await response.json()
@@ -23,7 +29,7 @@ export async function fetchOidcProviders(serverHost: string): Promise<OidcProvid
  * Build the backend OIDC authorization endpoint URL.
  */
 export function buildOidcLoginUrl(serverHost: string, providerId: string, redirectAfter?: string): string {
-  let url = `${serverHost}/rustfs/admin/v3/oidc/authorize/${encodeURIComponent(providerId)}`
+  let url = `${oidcAdminBase(serverHost)}/authorize/${encodeURIComponent(providerId)}`
   if (redirectAfter) {
     url += `?redirect_after=${encodeURIComponent(redirectAfter)}`
   }
@@ -43,8 +49,7 @@ export function initiateOidcLogin(serverHost: string, providerId: string, redire
  * RP-initiated logout with the IdP or fall back to the console login page.
  */
 export function buildOidcLogoutUrl(serverHost: string, logoutToken: string): string {
-  const base = serverHost.replace(/\/$/, "")
-  return `${base}/rustfs/admin/v3/oidc/logout?logout_token=${encodeURIComponent(logoutToken)}`
+  return `${oidcAdminBase(serverHost)}/logout?logout_token=${encodeURIComponent(logoutToken)}`
 }
 
 /**

@@ -37,6 +37,8 @@ async function render(
     usageAvailable?: boolean
     usageLoading?: boolean
     unmeasured?: string[]
+    initialUsage?: ReadonlyMap<string, { objectsCount: number; sizeBytes: number }>
+    observedUsage?: ReadonlyMap<string, { objectsCount: number; sizeBytes: number; completedAt: number }>
   } = {},
 ) {
   const browser = new Window()
@@ -51,6 +53,8 @@ async function render(
         unavailable: options.unavailable ?? false,
         usageAvailable: options.usageAvailable ?? true,
         usageLoading: options.usageLoading ?? false,
+        initialUsage: options.initialUsage,
+        observedUsage: options.observedUsage,
       }),
     )
     check(browser.document)
@@ -245,6 +249,30 @@ test("a known empty namespace keeps measured zero values instead of a pending st
       assert.equal(document.querySelector('[role="status"]')?.textContent, "Measured buckets · 0 / 0")
     },
     { names: [] },
+  )
+})
+
+test("buckets with only observed estimates stay pending in overview and never leak into measured totals or initial scan totals", async () => {
+  await render(
+    [],
+    (document) => {
+      assert.deepEqual(
+        [...document.querySelectorAll("dd")].map((item) => item.textContent),
+        ["2"],
+      )
+      assert.equal(document.querySelector('[role="status"]')?.textContent, "Statistics pending")
+      assert.equal(document.querySelector("ul"), null)
+      assert.equal(document.body.textContent.includes("Initial statistics"), false)
+      assert.equal(document.body.textContent.includes("1,000"), false)
+    },
+    {
+      names: ["hot-a", "hot-b"],
+      unmeasured: ["hot-a", "hot-b"],
+      observedUsage: new Map([
+        ["hot-a", { objectsCount: 1000, sizeBytes: 10000, completedAt: 1800000000000 }],
+        ["hot-b", { objectsCount: 500, sizeBytes: 5000, completedAt: 1800000000000 }],
+      ]),
+    },
   )
 })
 

@@ -225,6 +225,8 @@ export interface SiteReplicationResyncResponse {
   buckets: SiteReplicationResyncBucketStatus[]
   totalBuckets: number
   completedBuckets: number
+  canceledBuckets: number
+  replicatedBytes: number
   failedBuckets: number
   replicatedObjects: number
   failedObjects: number

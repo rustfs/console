@@ -172,6 +172,8 @@ async function mountBucket(
     useBucketKind: () => ({ bucketKind: "general", isDirectoryBucket: false }),
     useS3ExpressSession: () => ({ session: null, loading: false, error: null, inspectSession: async () => null }),
     usePermissions: () => ({
+      canAction: () => false,
+      permissionServiceStatus: "unsupported",
       canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
       checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
     }),

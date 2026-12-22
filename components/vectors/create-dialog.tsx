@@ -7,8 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useMessage } from "@/lib/feedback/message"
 import type { Encryption, IndexOptions, TextField, VectorClient } from "@/lib/vectors/client"
-import { checkName, VectorInputError } from "@/lib/vectors/model"
-import { FormDialog } from "./shared"
+import { bucketArn, checkName, indexArn, vectorCreationTags, VectorInputError } from "@/lib/vectors/model"
+import { FormDialog, useAccess } from "./shared"
 
 export function TextConfig({ value, onChange }: { value: TextField; onChange: (f: TextField) => void }) {
   const { t, i18n } = useTranslation()
@@ -55,7 +55,10 @@ export function CreateDialog({
 }) {
   const { t, i18n } = useTranslation()
   const message = useMessage()
+  const { can } = useAccess()
   const [name, setName] = useState("")
+  const [tagKey, setTagKey] = useState("")
+  const [tagValue, setTagValue] = useState("")
   const [dimension, setDimension] = useState("1536")
   const [metric, setMetric] = useState<IndexOptions["distanceMetric"]>("cosine")
   const [enableText, setEnableText] = useState(false)
@@ -79,6 +82,10 @@ export function CreateDialog({
       }
       onSubmit={async () => {
         checkName(name, bucket ? "index" : "bucket")
+        const arn = bucket ? indexArn(bucketArn(client.region, bucket), name) : bucketArn(client.region, name)
+        const tags = vectorCreationTags(tagKey, tagValue)
+        if (!can(bucket ? "CreateIndex" : "CreateVectorBucket", arn) || (tags && !can("TagResource", arn)))
+          throw new VectorInputError("Access Denied")
         const encryptionConfiguration = encryption
           ? { sseType: encryption, kmsKeyArn: encryption === "aws:kms" ? keyArn.trim() : undefined }
           : undefined
@@ -92,6 +99,7 @@ export function CreateDialog({
           await client.call("CreateIndex", {
             vectorBucketName: bucket,
             indexName: name,
+            tags,
             dataType: "float32",
             dimension: Number(dimension),
             distanceMetric: metric,
@@ -104,7 +112,7 @@ export function CreateDialog({
                   }
                 : undefined,
           })
-        } else await client.call("CreateVectorBucket", { vectorBucketName: name, encryptionConfiguration })
+        } else await client.call("CreateVectorBucket", { vectorBucketName: name, encryptionConfiguration, tags })
         message.success(bucket ? t("Index created") : t("Vector bucket created"))
         created(name)
       }}
@@ -184,6 +192,21 @@ export function CreateDialog({
           {t("KMS key ARN")}
           <Input required value={keyArn} onChange={(e) => setKeyArn(e.target.value)} />
         </label>
+      )}
+      {can("TagResource") && (
+        <details className="space-y-3">
+          <summary className="cursor-pointer text-sm font-medium">{t("Add a tag at creation")}</summary>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-2 text-sm">
+              {t("Tag Key")}
+              <Input maxLength={128} value={tagKey} onChange={(event) => setTagKey(event.target.value)} />
+            </label>
+            <label className="grid gap-2 text-sm">
+              {t("Tag Value")}
+              <Input maxLength={256} value={tagValue} onChange={(event) => setTagValue(event.target.value)} />
+            </label>
+          </div>
+        </details>
       )}
     </FormDialog>
   )

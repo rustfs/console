@@ -25,7 +25,7 @@ async function load(file: string) {
       if (specifier === "react" || specifier === "react/jsx-runtime") {
         return `import ${bindings} from "${import.meta.resolve(specifier)}";`
       }
-      if (specifier === "@/lib/mfa" || specifier.startsWith("@/lib/vectors/"))
+      if (specifier === "@/hooks/use-resource" || specifier === "@/lib/mfa" || specifier.startsWith("@/lib/vectors/"))
         return `import ${bindings} from "${new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href}";`
       const names = bindings.startsWith("{")
         ? bindings

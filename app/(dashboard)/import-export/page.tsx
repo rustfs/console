@@ -23,7 +23,49 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { useImportExport } from "@/hooks/use-import-export"
+import type { ImportReport } from "@/lib/iam-import"
 import { useMessage } from "@/lib/feedback/message"
+
+function ImportResults({ report }: { report: ImportReport }) {
+  const { t } = useTranslation()
+  const sections = [
+    [t("Failed"), report.failed],
+    [t("Skipped"), report.skipped],
+    [t("Added"), report.added],
+    [t("Removed"), report.removed],
+  ] as const
+  return (
+    <section className="space-y-2 border-t pt-4" aria-live="polite">
+      <h2 className="text-sm font-semibold">
+        {report.failed.length || report.skipped.length
+          ? t("Review the incomplete IAM import")
+          : t("IAM import results")}
+      </h2>
+      {sections.map(([label, groups]) => {
+        const count = groups.reduce((n, group) => n + group.names.length, 0)
+        return count === 0 ? (
+          <p key={label} className="text-sm text-muted-foreground">
+            {label} (0)
+          </p>
+        ) : (
+          <details key={label} open={groups === report.failed}>
+            <summary className="cursor-pointer text-sm font-medium">
+              {label} ({count})
+            </summary>
+            <dl className="mt-2 grid max-h-56 gap-2 overflow-y-auto bg-muted/40 p-3 text-sm">
+              {groups.map(({ kind, names }) => (
+                <div key={kind}>
+                  <dt className="text-muted-foreground">{t(kind)}</dt>
+                  <dd className="break-all">{names.join(", ")}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )
+      })}
+    </section>
+  )
+}
 
 export default function ImportExportPage() {
   const { t } = useTranslation()
@@ -39,6 +81,7 @@ export default function ImportExportPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [uploadError, setUploadError] = useState<"type" | "size" | null>(null)
   const [pendingOperation, setPendingOperation] = useState<"export" | "import" | null>(null)
+  const [report, setReport] = useState<ImportReport | null>()
   const operationLock = useRef(false)
   const isBusy = isLoading || pendingOperation !== null
   const isExporting = pendingOperation === "export"
@@ -100,6 +143,7 @@ export default function ImportExportPage() {
       clearSelectedFile()
       return
     }
+    setReport(undefined)
     if (validateFile(file)) {
       setSelectedFile(file)
     } else {
@@ -117,8 +161,6 @@ export default function ImportExportPage() {
         return
       }
       await exportIamConfig()
-    } catch (error) {
-      console.error("Export failed:", error)
     } finally {
       operationLock.current = false
       setPendingOperation(null)
@@ -135,8 +177,9 @@ export default function ImportExportPage() {
         message.error(t("Access Denied"))
         return
       }
-      await importIamConfig(file)
-      message.success(t("Import Success"))
+      const result = await importIamConfig(file)
+      setReport(result ?? null)
+      if (result && !result.failed.length && !result.skipped.length) message.success(t("Import Success"))
       resetSelectedFile()
     } catch {
       // Error already handled in hook
@@ -156,7 +199,7 @@ export default function ImportExportPage() {
         <TabsPrimitive.Root
           orientation="vertical"
           data-slot="tabs"
-          value={activeTab}
+          value={canImport && !canExport ? "import" : canExport && !canImport ? "export" : activeTab}
           onValueChange={(v) => {
             if (!operationLock.current && !isLoading) setActiveTab(v as "export" | "import")
           }}
@@ -167,7 +210,7 @@ export default function ImportExportPage() {
               <TabsTrigger
                 key={tab.key}
                 value={tab.key}
-                disabled={isBusy}
+                disabled={isBusy || (tab.key === "export" ? !canExport : !canImport)}
                 className="min-h-11 justify-start border-s-2 border-transparent px-4 capitalize data-active:border-brand data-active:bg-selection"
               >
                 {tab.label}
@@ -197,7 +240,7 @@ export default function ImportExportPage() {
                   <RiInformationLine className="size-4" aria-hidden />
                   <AlertTitle>{t("Notice")}</AlertTitle>
                   <AlertDescription>
-                    {t("The exported file contains sensitive information. Please keep it secure.")}
+                    {t("This ZIP contains user and service account secrets. Store it securely and restrict access.")}
                   </AlertDescription>
                 </Alert>
               </CardContent>
@@ -227,6 +270,9 @@ export default function ImportExportPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="space-y-3">
+                  <p className="text-sm text-muted-foreground">
+                    {t("Import can replace existing identities and policies. Review the archive before continuing.")}
+                  </p>
                   <UploadZone
                     accept=".zip"
                     disabled={!canImport || isBusy}
@@ -244,7 +290,13 @@ export default function ImportExportPage() {
                     </p>
                   )}
 
-                  {selectedFile && (
+                  {canImport && report === null && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {t("Import results could not be confirmed. Check the current IAM configuration before retrying.")}
+                    </p>
+                  )}
+                  {canImport && report && <ImportResults report={report} />}
+                  {canImport && selectedFile && (
                     <div className="flex items-start justify-between gap-3 bg-muted/30 p-4">
                       <div className="min-w-0 flex-1">
                         <p className="break-all text-sm font-medium text-foreground">{selectedFile.name}</p>

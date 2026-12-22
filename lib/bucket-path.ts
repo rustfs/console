@@ -16,3 +16,11 @@ export function buildBucketPath(bucketName: string, path?: string | string[]): s
 
   return `/browser?${params.toString()}`
 }
+
+// Object keys are opaque. URLSearchParams encodes them once, including literal
+// percent signs, leading spaces and consecutive slashes.
+export function buildLocationPath(bucket: string, key: string) {
+  const params = new URLSearchParams({ bucket })
+  if (key) params.set("key", key)
+  return `/browser?${params}`
+}

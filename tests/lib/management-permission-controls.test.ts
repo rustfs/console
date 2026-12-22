@@ -82,6 +82,7 @@ async function mount(
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
+    kmsStatusError?: Error
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
     kmsKeyList?: Record<string, unknown>
@@ -96,12 +97,14 @@ async function mount(
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
   const requests: { method: string; args: unknown[] }[] = []
   const checks: Check[] = []
+  const reads: string[] = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
   let selectUploadFile: ((file: File | null) => void) | undefined
   const errors: string[] = []
   const translate = (value: string) => value
   const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
   const permissions = {
+    mayCapability: () => false,
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
       checks.push({ action, context })
@@ -117,7 +120,10 @@ async function mount(
     exportIamConfig: async (...args: unknown[]) => {
       requests.push({ method: "exportIamConfig", args })
     },
-    getRekeyStatus: async () => ({ state: options.rekeyState ?? "idle", scanned: 0, updated: 0 }),
+    getRekeyStatus: async () => {
+      reads.push("rekey")
+      return { state: options.rekeyState ?? "idle", scanned: 0, updated: 0 }
+    },
     startRekey: async (...args: unknown[]) => {
       requests.push({ method: "startRekey", args })
       return { state: "completed" }
@@ -138,23 +144,31 @@ async function mount(
       requests.push({ method: "createView", args })
       return {}
     },
-    getKMSStatus: async () =>
-      options.kmsStatus ?? {
-        status: "Running",
-        backend_type: "Local",
-        healthy: true,
-        config_summary: {
+    getKMSStatus: async () => {
+      reads.push("status")
+      if (options.kmsStatusError) throw options.kmsStatusError
+      return (
+        options.kmsStatus ?? {
+          status: "Running",
           backend_type: "Local",
-          default_key_id: "default-key",
-          backend_summary: { key_dir: "/fixture/keys", file_permissions: 384 },
-        },
-      },
+          healthy: true,
+          config_summary: {
+            backend_type: "Local",
+            default_key_id: "default-key",
+            backend_summary: { key_dir: "/fixture/keys", file_permissions: 384 },
+          },
+        }
+      )
+    },
     getDetailedStatus: async () =>
       options.kmsDetailedStatus ?? {
         backend_type: "Local",
         capabilities: { schedule_deletion: true, physical_delete: true },
       },
-    getKeyList: async () => options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] },
+    getKeyList: async () => {
+      reads.push("keys")
+      return options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] }
+    },
     enableKey: async (...args: unknown[]) => {
       requests.push({ method: "enableKey", args })
       return { success: true }
@@ -275,6 +289,7 @@ async function mount(
   })
   return {
     requests,
+    reads,
     container,
     checks,
     errors,
@@ -377,6 +392,49 @@ test("user activation permission enables status but leaves credential editing re
   assert.ok(status)
   assert.equal(secret.disabled, true)
   assert.equal(status.disabled, false)
+})
+
+test("key access does not require service control and omits unauthorized status requests", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      allowed: (action) => ["kms:ListKeys", "kms:EnableKey"].includes(action),
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+    },
+  )
+  assert.deepEqual(ui.reads, ["keys"])
+  assert.doesNotMatch(ui.container.textContent ?? "", /KMS Status Overview|KMS Configuration/)
+  await ui.click("Enable")
+  await ui.click("Enable Key")
+  assert.deepEqual(ui.requests, [{ method: "enableKey", args: ["key-1"] }])
+})
+
+test("service status failure preserves the list but keeps default-key deletion locked", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsStatusError: new Error("Access Denied") })
+  assert.match(ui.container.textContent ?? "", /key-1/)
+  assert.equal(ui.button("Schedule Deletion").disabled, true)
+})
+
+test("service control alone never requests the key list", async (t) => {
+  const ui = await mount(t, SsePage, {}, { allowed: (action) => action === "kms:ServiceControl" })
+  assert.deepEqual(ui.reads, ["status"])
+  assert.doesNotMatch(ui.container.textContent ?? "", /key-1/)
+})
+
+test("physical deletion is blocked for a backend without that capability", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "PendingDeletion" }] },
+      kmsDetailedStatus: { capabilities: { schedule_deletion: true, physical_delete: false } },
+    },
+  )
+  assert.equal(ui.button("Delete Immediately").disabled, true)
+  assert.equal(ui.button("Cancel Deletion").disabled, false)
 })
 
 test("KMS key deletion is disabled when the selected key has an explicit denial", async (t) => {
@@ -565,6 +623,7 @@ test("view creation uses the same parent namespace authorization as table creati
 test("a denied rekey action disables the sweep entry", async (t) => {
   const ui = await mount(t, RekeyCard, { rewrapSupported: true }, { allowed: (action) => action !== "kms:Rekey" })
   assert.equal(ui.button("Start Rekey Sweep").disabled, true)
+  assert.deepEqual(ui.reads, [])
 })
 
 test("rekey confirmation rechecks permission before starting the sweep", async (t) => {

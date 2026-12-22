@@ -1,5 +1,7 @@
 "use client"
 
+import { OpenLocation } from "@/components/buckets/open-location"
+
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
@@ -44,7 +46,19 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const { listBuckets, getBucketPolicyStatus } = useBucket()
-  const { userInfo, isLoading: accountInfoLoading, hasFetchedPolicy, fetchUserPolicy } = usePermissions()
+  const {
+    userInfo,
+    isLoading: accountInfoLoading,
+    hasFetchedPolicy,
+    fetchUserPolicy,
+    checkAction,
+    permissionServiceStatus,
+  } = usePermissions()
+  const supportsChecks = permissionServiceStatus !== "unsupported"
+  // Administrators can mount before accountinfo returns. That first snapshot
+  // invalidates outstanding action checks, so do not start discovery early.
+  const readyForDiscovery = !supportsChecks || hasFetchedPolicy
+  const [denied, setDenied] = React.useState(false)
 
   const [searchTerm, setSearchTerm] = React.useState("")
   const [data, setData] = React.useState<BucketListRow[]>([])
@@ -61,7 +75,11 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       }
 
       try {
-        const policyMap = await loadBucketPolicyStatuses(bucketNames, getBucketPolicyStatus)
+        const policyMap = await loadBucketPolicyStatuses(bucketNames, async (bucket) => {
+          if (supportsChecks && !(await checkAction("s3:GetBucketPolicyStatus", { bucket }))) return {}
+          if (fetchId !== fetchIdRef.current) return {}
+          return getBucketPolicyStatus(bucket)
+        })
         if (fetchId !== fetchIdRef.current) return
 
         setData((prev) =>
@@ -76,7 +94,7 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         }
       }
     },
-    [getBucketPolicyStatus],
+    [getBucketPolicyStatus, supportsChecks, checkAction],
   )
 
   const fetchBuckets = React.useCallback(
@@ -85,7 +103,16 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       fetchIdRef.current = fetchId
       setPending(true)
       setLoadError(false)
+      setDenied(false)
       try {
+        if (supportsChecks && !(await checkAction("s3:ListAllMyBuckets"))) {
+          if (fetchId !== fetchIdRef.current) return
+          setData([])
+          setPolicyLoading(false)
+          setDenied(true)
+          return
+        }
+        if (fetchId !== fetchIdRef.current) return
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
 
@@ -111,18 +138,21 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         const generalBucketNames = buckets
           .filter((bucket) => bucket.bucketKind !== "directory")
           .map((bucket) => bucket.Name)
-        if (options?.force) {
-          void fetchUserPolicy()
-        }
-
+        // Refresh invalidates in-flight permission checks. Wait for that
+        // boundary before asking about policy visibility for the new rows.
         if (generalBucketNames.length > 0) {
           setPolicyLoading(true)
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
           void loadPolicyStatus(fetchId, generalBucketNames)
         } else {
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
           setPolicyLoading(false)
         }
       } catch {
         if (fetchId !== fetchIdRef.current) return
+        setData([])
         setLoadError(true)
       } finally {
         if (fetchId === fetchIdRef.current) {
@@ -130,12 +160,16 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         }
       }
     },
-    [fetchUserPolicy, listBuckets, loadPolicyStatus],
+    [fetchUserPolicy, listBuckets, loadPolicyStatus, checkAction, supportsChecks],
   )
 
   React.useEffect(() => {
-    fetchBuckets()
-  }, [fetchBuckets])
+    if (!readyForDiscovery) return
+    void fetchBuckets()
+    return () => {
+      fetchIdRef.current++
+    }
+  }, [fetchBuckets, readyForDiscovery])
 
   const usageLoading = accountInfoLoading || !hasFetchedPolicy
   const bucketUsage = React.useMemo(() => getAccountBucketDisplayUsage(userInfo), [userInfo])
@@ -244,6 +278,7 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         count={!pending && !loadError ? data.length : undefined}
         actions={
           <>
+            <OpenLocation getBucketHref={getBucketHref} />
             <Button variant="outline" onClick={() => fetchBuckets({ force: true })}>
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
@@ -264,11 +299,17 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
             className="max-w-sm"
           />
         }
-        keepPreviousData
+        keepPreviousData={!loadError && !denied}
         table={table}
         isLoading={pending}
         caption={t("Buckets")}
-        errorTitle={loadError ? t("Failed to load bucket list") : undefined}
+        errorTitle={
+          denied
+            ? t("You cannot list buckets. Open a known location by name.")
+            : loadError
+              ? t("Failed to load bucket list")
+              : undefined
+        }
         onRetry={() => void fetchBuckets({ force: true })}
         emptyTitle={searchTerm ? t("No buckets match your search") : t("No Buckets")}
         emptyDescription={searchTerm ? "" : emptyDescription}

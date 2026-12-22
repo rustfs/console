@@ -1,5 +1,7 @@
 "use client"
 
+import { ObjectTransferError } from "@/lib/object-transfer"
+
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
@@ -178,7 +180,7 @@ export function ObjectList({
   const api = useApi()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning } = useBucket()
-  const { canCapability, mayCapability, checkCapability } = usePermissions()
+  const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
   const bucketKindInfo = useBucketKind(bucket) as { isDirectoryBucket?: boolean } | null | undefined
   const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
   const addDeleteKeys = useAddDeleteKeys()
@@ -244,7 +246,10 @@ export function ObjectList({
     [],
   )
 
-  const prefix = decodeURIComponent(path)
+  const prefix = path
+  const canReadVersioning = canAction("s3:GetBucketVersioning", { bucket })
+  const canList = canAction("s3:ListBucket", { bucket, prefix })
+  const checkingList = !canList && hasPendingChecks(buildBucketPath(bucket, prefix))
   const resolvedPageSize = resolveObjectListPageSize(storedPageSize)
   const onlyDeleted = !isDirectoryBucket && deletedView === "only"
   // "Only deleted" is a client-side narrowing over the same include-deleted
@@ -341,6 +346,14 @@ export function ObjectList({
       const requestId = requestIdRef.current + 1
       requestIdRef.current = requestId
       const requestScope = activeScopeRef.current
+      if (!canList) {
+        loadingRef.current = false
+        setNextToken(undefined)
+        setData([])
+        setListError(checkingList ? null : "accessDenied")
+        setLoading(checkingList)
+        return
+      }
       loadingRef.current = true
       setLoading(true)
       if (!shouldAppend) setListError(null)
@@ -427,7 +440,7 @@ export function ObjectList({
         }, 200)
       }
     },
-    [bucket, prefix, resolvedPageSize, includeDeleted, listObject, message, t],
+    [bucket, prefix, resolvedPageSize, includeDeleted, listObject, message, t, canList, checkingList],
   )
 
   const resetAndFetchObjects = React.useCallback(() => {
@@ -483,6 +496,7 @@ export function ObjectList({
 
     const loadBucketVersioningStatus = async () => {
       setVersioningEnabledBucket(null)
+      if (!canReadVersioning) return
 
       try {
         const { Status } = await getBucketVersioning(bucket)
@@ -499,7 +513,7 @@ export function ObjectList({
     return () => {
       cancelled = true
     }
-  }, [bucket, getBucketVersioning, isDirectoryBucket])
+  }, [bucket, getBucketVersioning, canReadVersioning, isDirectoryBucket])
 
   const displayKey = React.useCallback(
     (key: string) => {
@@ -975,8 +989,13 @@ export function ObjectList({
           clientToken: renameClientToken.trim() || undefined,
         })
       } else {
-        await renameObject(renameSourceKey, targetKey)
+        await renameObject(renameSourceKey, targetKey, async (checks) => {
+          if (actionScopeRef.current !== renameDialogScope) return false
+          const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
+          return actionScopeRef.current === renameDialogScope && allowed.every(Boolean)
+        })
       }
+      if (actionScopeRef.current !== renameDialogScope) return
       message.success(t("Object renamed"))
       table.resetRowSelection()
       setRenameDialogOpen(false)
@@ -986,16 +1005,26 @@ export function ObjectList({
       setRenameError("")
       resetAndFetchObjects()
     } catch (err) {
+      if (actionScopeRef.current !== renameDialogScope) return
+      if (err instanceof ObjectTransferError && err.copied) {
+        table.resetRowSelection()
+        setRenameDialogOpen(false)
+        setRenameSourceKey("")
+        resetAndFetchObjects()
+      }
       // Preserve user input on error so they can adjust target name or overwrite guard without retyping.
       const kind = isDirectoryBucket ? classifyExpressObjectError(err) : "unknown"
-      const rawErrMsg = (err as Error)?.message
-      let errMsg = rawErrMsg ? t(rawErrMsg) : t("Rename Failed")
-      if (kind === "preconditionFailed") {
-        errMsg = t("Target object already exists (412 PreconditionFailed). Choose another name or allow overwrite.")
-      } else if (kind === "idempotentMismatch") {
-        errMsg = t("Client token was previously used with different rename parameters.")
-      } else if (kind === "accessDenied") {
-        errMsg = t("Access Denied. A ReadWrite S3 Express session is required to rename objects.")
+      let errMsg = err instanceof ObjectTransferError ? t(err.message) : t("Rename Failed")
+      if (isDirectoryBucket) {
+        const rawErrMsg = (err as Error)?.message
+        errMsg = rawErrMsg ? t(rawErrMsg) : t("Rename Failed")
+        if (kind === "preconditionFailed") {
+          errMsg = t("Target object already exists (412 PreconditionFailed). Choose another name or allow overwrite.")
+        } else if (kind === "idempotentMismatch") {
+          errMsg = t("Client token was previously used with different rename parameters.")
+        } else if (kind === "accessDenied") {
+          errMsg = t("Access Denied. A ReadWrite S3 Express session is required to rename objects.")
+        }
       }
       setRenameError(errMsg)
       message.error(errMsg)
@@ -1263,7 +1292,7 @@ export function ObjectList({
         isLoading={displayState === "loading" || displayState === "filtered-loading"}
         errorTitle={
           listError === "accessDenied"
-            ? t("Access Denied")
+            ? t("You cannot list this prefix.")
             : listError === "loadFailed"
               ? t("Failed to load objects")
               : undefined

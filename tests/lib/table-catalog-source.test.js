@@ -122,3 +122,19 @@ test("table bucket disablement requires server support and management permission
   assert.match(hookSource, /api\.delete\(requestUrl\(tableBucketCatalogPath\(bucket, catalogPrefixRef\.current\)/)
   assert.match(pageSource, /confirmTableBucketDisable\(/)
 })
+
+test("direct table buckets bypass enumeration and use the selected resource throughout", () => {
+  assert.match(pageSource, /useSearchParams\(\)\.get\("bucket"\)/)
+  assert.match(pageSource, /canAction\("s3:ListAllMyBuckets"\)/)
+  assert.match(pageSource, /direct \|\| !canList\s*\? Promise\.resolve\(namedBucket \? \[namedBucket\] : \[\]\)/)
+  assert.match(pageSource, /checkAction\("admin:GetTableBucket", tableCatalogPermissionContext\(bucket\)\)/)
+  assert.match(pageSource, /canAction\("admin:SetTableNamespace", bucketContext\)/)
+  assert.match(pageSource, /canAction\("admin:CreateTable", selectedContext\)/)
+  assert.match(pageSource, /canAction\("admin:GetTable", selectedContext\)/)
+  assert.match(pageSource, /canAction\("admin:GetTableMetadata", selectedContext\)/)
+  assert.match(
+    pageSource,
+    /checkAction\("admin:GetTableNamespace", tableCatalogPermissionContext\(selectedBucket, parent\)\)/,
+  )
+  assert.match(hookSource, /if \(await canReadChildren\(child.namespace\)\) await visit\(child.namespace\)/)
+})

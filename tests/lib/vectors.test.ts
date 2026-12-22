@@ -17,11 +17,13 @@ import {
   checkedRecords,
   checkedVector,
   deleteVectorBucket,
+  enabledFields,
   existingKeys,
   listVectorPage,
   makeQuery,
   parseObject,
   score,
+  vectorCreationTags,
   vectorHref,
   VectorInputError,
   type QueryForm,
@@ -248,6 +250,44 @@ test("tag requests distinguish literal plus signs from spaces", async (t) => {
   await client.untag(index.indexArn, ["a b", "a+b"])
 })
 
+test("full-text search exposes only fields explicitly marked active", async () => {
+  const partial = {
+    ...index,
+    metadataConfiguration: {
+      textSearchConfigurations: [
+        { metadataKey: "title", status: "ACTIVE" },
+        { metadataKey: "body", status: "BUILDING" },
+        { metadataKey: "missing" },
+        { metadataKey: "future", status: "OTHER" },
+      ],
+    },
+  }
+  assert.deepEqual(
+    enabledFields(partial).map((field) => field.metadataKey),
+    ["title"],
+  )
+  for (const field of ["body", "missing", "future"]) {
+    for (const mode of ["text", "hybrid"] as const)
+      await assert.rejects(makeQuery(client, partial, { ...form, mode, field, text: "RustFS" }), VectorInputError)
+  }
+  assert.deepEqual((await makeQuery(client, partial, form)).queryVector?.float32, [1, 0, 0, 0])
+})
+
+test("optional creation tags reject malformed input before submitting", () => {
+  assert.equal(vectorCreationTags("", ""), undefined)
+  assert.deepEqual(vectorCreationTags(" region ", "华东"), { region: "华东" })
+  assert.deepEqual(vectorCreationTags("team", ""), { team: "" })
+  for (const [key, value] of [
+    ["", "value"],
+    ["  ", "value"],
+    ["team", "<invalid>"],
+    ["x".repeat(129), "a"],
+    ["x", "y".repeat(257)],
+  ]) {
+    assert.throws(() => vectorCreationTags(key, value), VectorInputError)
+  }
+})
+
 test("admin and S3 wildcards do not grant Vector access", () => {
   for (const action of ["admin:*", "*", "s3:*"]) {
     assert.equal(
@@ -309,11 +349,16 @@ test("index links and tabs reflect independent data, query and settings grants",
 })
 
 test("opening by name validates the trimmed bucket and optional index with the creation rules", () => {
-  assert.equal(checkName("my-bucket", "bucket"), "my-bucket")
-  assert.equal(checkName("docs.v1", "index"), "docs.v1")
-  for (const name of ["", "   ", "docs.v1", "ab", "-abc", "a".repeat(64)])
+  for (const name of ["my-bucket", "analytics-lake"]) assert.equal(checkName(name, "bucket"), name)
+  for (const name of ["docs.v1", "docs.zh"]) {
+    assert.equal(checkName(name, "index"), name)
     assert.throws(() => checkName(name, "bucket"), VectorInputError)
-  assert.throws(() => checkName("docs/2026", "index"), VectorInputError)
+  }
+  const invalid = ["", "   ", "ab", "-abc", "a".repeat(64), "data/index", "docs/2026", "docs with spaces", "bucket*"]
+  for (const name of invalid) {
+    assert.throws(() => checkName(name, "index"), VectorInputError)
+    assert.throws(() => checkName(name, "bucket"), VectorInputError)
+  }
 })
 
 test("bucket and index creation check the resource type, region and name pattern", () => {

@@ -22,6 +22,7 @@ import {
 } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { useS3 } from "@/contexts/s3-context"
+import { transferObject, type ObjectTransferAuthorization } from "@/lib/object-transfer"
 import { encodeObjectCopySource } from "@/lib/object-rename"
 import { decodeS3UrlEncodedObjectList, decodeS3UrlEncodedObjectVersions } from "@/lib/s3-object-encoding"
 import {
@@ -115,38 +116,35 @@ export function useObject(bucket: string) {
     async (
       sourceKey: string,
       targetKey: string,
-      options?: {
-        isDirectoryBucket?: boolean
-        overwriteGuard?: boolean
-        ifMatch?: string
-        clientToken?: string
-      },
+      authorizeOrOptions?:
+        | ObjectTransferAuthorization
+        | {
+            isDirectoryBucket?: boolean
+            overwriteGuard?: boolean
+            ifMatch?: string
+            clientToken?: string
+          },
     ) => {
-      if (options?.isDirectoryBucket) {
+      if (authorizeOrOptions && typeof authorizeOrOptions === "object" && authorizeOrOptions.isDirectoryBucket) {
         return renameDirectoryObject(client, {
           bucket,
           sourceKey,
           targetKey,
-          ifNoneMatch: options.overwriteGuard === false ? undefined : "*",
-          ifMatch: options.ifMatch,
-          clientToken: options.clientToken,
+          ifNoneMatch: authorizeOrOptions.overwriteGuard === false ? undefined : "*",
+          ifMatch: authorizeOrOptions.ifMatch,
+          clientToken: authorizeOrOptions.clientToken,
         })
       }
 
-      await client.send(
-        new CopyObjectCommand({
-          Bucket: bucket,
-          Key: targetKey,
-          CopySource: encodeObjectCopySource(bucket, sourceKey),
-          IfNoneMatch: "*",
-          MetadataDirective: "COPY",
-          TaggingDirective: "COPY",
-        }),
+      const authorize = typeof authorizeOrOptions === "function" ? authorizeOrOptions : undefined
+      return transferObject(
+        client,
+        { mode: "move", sourceBucket: bucket, sourceKey, targetBucket: bucket, targetKey },
+        undefined,
+        authorize,
       )
-
-      return deleteObject(sourceKey)
     },
-    [client, bucket, deleteObject],
+    [client, bucket],
   )
 
   const appendObject = useCallback(

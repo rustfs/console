@@ -542,7 +542,7 @@ test("bucket kind cache, presign clamping, UI guards, and directory bucket exclu
   assert.match(transferSrc, /const \{ listBuckets \} = useBucket\(\)/)
 
   const infoSrc = fs.readFileSync("components/buckets/info.tsx", "utf8")
-  assert.match(infoSrc, /isDirectoryBucket \? Promise\.resolve\(null\) : getBucketQuota\(bucketName\)/)
+  assert.match(infoSrc, /isDirectoryBucket \? Promise\.resolve\(null\) : read\("s3:GetBucketQuota", getBucketQuota\)/)
   assert.match(infoSrc, /\{t\("KMS Key ID"\)\}/)
 
   const listSrc = fs.readFileSync("components/buckets/list.tsx", "utf8")

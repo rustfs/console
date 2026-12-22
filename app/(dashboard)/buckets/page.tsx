@@ -43,7 +43,7 @@ export default function BucketSettingsPage() {
       <BucketScopedHeader
         title={t("Bucket Settings")}
         bucketName={bucketName}
-        href="/browser"
+        href="/buckets"
         isDirectoryBucket={isDirectoryBucket}
         zoneId={zoneId}
       />

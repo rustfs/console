@@ -267,15 +267,15 @@ export function TableDetailDialog({
                     <div className="grid grid-cols-2 divide-x border-y sm:grid-cols-3">
                       <div className="space-y-1 p-3">
                         <p className="text-xs text-muted-foreground">{t("References")}</p>
-                        <p className="font-mono text-sm">{Object.keys(refs.refs).length}</p>
+                        <p className="font-mono text-sm">{refs.refs ? Object.keys(refs.refs).length : "—"}</p>
                       </div>
                       <div className="space-y-1 p-3">
                         <p className="text-xs text-muted-foreground">{t("Protected")}</p>
-                        <p className="font-mono text-sm">{refs.protectedRefCount}</p>
+                        <p className="font-mono text-sm">{refs.protectedRefCount ?? "—"}</p>
                       </div>
                       <div className="col-span-2 space-y-1 border-t p-3 sm:col-span-1 sm:border-t-0">
                         <p className="text-xs text-muted-foreground">{t("User-defined")}</p>
-                        <p className="font-mono text-sm">{refs.userDefinedRefCount}</p>
+                        <p className="font-mono text-sm">{refs.userDefinedRefCount ?? "—"}</p>
                       </div>
                     </div>
                   </section>

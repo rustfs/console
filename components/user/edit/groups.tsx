@@ -20,10 +20,11 @@ interface UserEditGroupsProps {
   value: string[]
   options: OptionItem[]
   disabled?: boolean
+  isDisabled?: (name: string) => boolean
   onChange: (value: string[]) => void
 }
 
-export function UserEditGroups({ value, options, disabled = false, onChange }: UserEditGroupsProps) {
+export function UserEditGroups({ value, options, disabled = false, isDisabled, onChange }: UserEditGroupsProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const triggerId = useId()
@@ -79,6 +80,7 @@ export function UserEditGroups({ value, options, disabled = false, onChange }: U
                       key={option.value}
                       value={option.label}
                       selected={value.includes(option.value)}
+                      disabled={isDisabled?.(option.value)}
                       onSelect={() => toggleGroup(option.value)}
                     >
                       <RiCheckLine

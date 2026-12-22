@@ -63,6 +63,7 @@ export function OnDemandMigrationSettingsRow({ bucketName }: { bucketName: strin
   }, [loadStatus])
 
   if (hidden) return null
+  if (permissionsReady && !canView) return null
 
   if (!permissionsReady || loading) {
     return (

@@ -32,7 +32,10 @@ test("migration dialogs keep actions visible while their bodies scroll", () => {
 })
 
 test("status and backfill views avoid invented progress values", () => {
-  assert.match(managementSource, /typeof ratio === "number" && Number\.isFinite\(ratio\)/)
+  assert.doesNotMatch(managementSource, /served_by_source_ratio/)
+  assert.match(managementSource, /counters \? formatBytes\(counters\.pulled_bytes_total\) : "—"/)
+  assert.match(managementSource, /migrationSourceChangeAllowed\(latest\.backfill\?\.state\)/)
+  assert.match(backfillSource, /setDryRun\(true\)/)
   assert.match(managementSource, /: "—"/)
   assert.match(backfillSource, /no completion percentage is shown/)
   assert.doesNotMatch(managementSource, /<Progress/)

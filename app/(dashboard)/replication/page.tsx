@@ -5,9 +5,8 @@ import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Page } from "@/components/page"
 import { BucketScopedHeader } from "@/components/buckets/scoped-header"
-import { BucketList } from "@/components/buckets/list"
+import { BucketModulePicker } from "@/components/buckets/module-picker"
 import { BucketReplicationTab } from "@/components/buckets/replication-tab"
-import { buildModuleBucketPath } from "@/lib/module-bucket-route"
 import { useBucketKind } from "@/hooks/use-s3-express"
 
 export default function ReplicationPage() {
@@ -19,11 +18,7 @@ export default function ReplicationPage() {
   if (!bucketName) {
     return (
       <Page>
-        <BucketList
-          title={<h1 className="text-2xl font-bold">{t("Bucket Replication")}</h1>}
-          emptyDescription={t("Create a bucket to start storing objects.")}
-          getBucketHref={(name) => buildModuleBucketPath("/replication", name)}
-        />
+        <BucketModulePicker route="/replication" title={t("Bucket Replication")} />
       </Page>
     )
   }

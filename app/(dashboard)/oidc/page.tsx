@@ -11,7 +11,6 @@ import { ProviderList } from "@/components/oidc/provider-list"
 import { OidcForm } from "@/components/oidc/form"
 import { useOidcConfig } from "@/hooks/use-oidc-config"
 import { usePermissions } from "@/hooks/use-permissions"
-import { CONSOLE_SCOPES } from "@/lib/console-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type {
@@ -168,8 +167,13 @@ export default function OidcPage() {
   const message = useMessage()
   const dialog = useDialog()
   const { getOidcConfig, saveOidcConfig, deleteOidcConfig, validateOidcConfig } = useOidcConfig()
-  const { isAdmin, hasPermission } = usePermissions()
-  const canUpdateOidcProviders = isAdmin || hasPermission(["admin:ConfigUpdate", CONSOLE_SCOPES.CONSOLE_ADMIN], false)
+  const { canAction, checkAction } = usePermissions()
+  const canRead = canAction("admin:ServerInfo")
+  const canUpdateOidcProviders = canAction("admin:ConfigUpdate") && canAction("admin:ManageOpenIDConfig")
+  const checkWrite = useCallback(
+    async () => (await checkAction("admin:ConfigUpdate")) && (await checkAction("admin:ManageOpenIDConfig")),
+    [checkAction],
+  )
 
   const [providers, setProviders] = useState<OidcConfigProvider[]>([])
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null)
@@ -238,8 +242,8 @@ export default function OidcPage() {
   )
 
   useEffect(() => {
-    void loadProviders()
-  }, [loadProviders])
+    if (canRead) void loadProviders()
+  }, [canRead, loadProviders])
 
   useEffect(() => {
     if (!isDirty) return
@@ -335,6 +339,7 @@ export default function OidcPage() {
       }
 
       setSaving(true)
+      if (!(await checkWrite())) throw new Error(t("Access Denied"))
       const providerId = trimOrEmpty(formValues.provider_id)
       const response = await saveOidcConfig(providerId, buildSavePayload(formValues))
 
@@ -348,7 +353,17 @@ export default function OidcPage() {
     } finally {
       setSaving(false)
     }
-  }, [canUpdateOidcProviders, formValues, isCreateMode, isProviderReadOnly, loadProviders, message, saveOidcConfig, t])
+  }, [
+    canUpdateOidcProviders,
+    formValues,
+    isCreateMode,
+    isProviderReadOnly,
+    loadProviders,
+    message,
+    saveOidcConfig,
+    checkWrite,
+    t,
+  ])
 
   const handleValidate = useCallback(async () => {
     if (!isCreateMode) return
@@ -401,6 +416,7 @@ export default function OidcPage() {
 
     setSaving(true)
     try {
+      if (!(await checkWrite())) throw new Error(t("Access Denied"))
       const response = await deleteOidcConfig(selectedProvider.provider_id)
       message.success(response?.message || t("OIDC provider deleted"), {
         description: t("Changes will take effect after RustFS restarts"),
@@ -412,7 +428,16 @@ export default function OidcPage() {
     } finally {
       setSaving(false)
     }
-  }, [canUpdateOidcProviders, deleteOidcConfig, isProviderReadOnly, loadProviders, message, selectedProvider, t])
+  }, [
+    canUpdateOidcProviders,
+    checkWrite,
+    deleteOidcConfig,
+    isProviderReadOnly,
+    loadProviders,
+    message,
+    selectedProvider,
+    t,
+  ])
 
   const handleDelete = useCallback(() => {
     if (!selectedProvider) return
@@ -430,6 +455,13 @@ export default function OidcPage() {
       onPositiveClick: performDelete,
     })
   }, [canUpdateOidcProviders, dialog, isProviderReadOnly, message, performDelete, selectedProvider, t])
+
+  if (!canRead)
+    return (
+      <Page>
+        <p role="status">{t("Access Denied")}</p>
+      </Page>
+    )
 
   return (
     <Page>

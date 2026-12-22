@@ -32,8 +32,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:EnableGroup" }])
-  const canChangeStatus = canAction("admin:EnableGroup")
+  useActionChecks([{ action: "admin:EnableGroup" }, { action: "admin:DisableGroup" }])
   const { getGroup, updateGroupStatus } = useGroups()
 
   const [group, setGroup] = React.useState<GroupInfo>({
@@ -41,6 +40,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     members: [],
     status: "enabled",
   })
+  const canChangeStatus = canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
   const [activeTab, setActiveTab] = React.useState("users")
   const [statusBoolean, setStatusBoolean] = React.useState(true)
   const [loadedName, setLoadedName] = React.useState("")
@@ -95,7 +95,8 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     setStatusUpdating(true)
 
     try {
-      if (!(await checkAction("admin:EnableGroup"))) throw new Error(t("Access Denied"))
+      if (!(await checkAction(checked ? "admin:EnableGroup" : "admin:DisableGroup")))
+        throw new Error(t("Access Denied"))
       await updateGroupStatus(targetName, { ...group, status: nextStatus })
       if (activeNameRef.current !== targetName) return
       setGroup((current) => ({ ...current, status: nextStatus }))

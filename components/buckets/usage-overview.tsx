@@ -74,19 +74,19 @@ export function BucketUsageOverview({
 
   return (
     <section
-      className="bucket-overview grid gap-6 border-b pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end"
+      className="bucket-overview grid items-center gap-5 border bg-card p-4 sm:p-5 xl:grid-cols-2 xl:gap-8"
       aria-label={t("Storage Usage Statistics")}
     >
       <div className="min-w-0">
-        <div className="grid grid-cols-2 items-end gap-5 sm:grid-cols-[minmax(0,2.6fr)_minmax(0,1fr)]">
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
           {hasValues ? (
-            <dl className="col-span-2 grid grid-cols-2 items-end gap-5 sm:col-span-1 sm:grid-cols-[1.6fr_1fr]">
+            <dl className="contents">
               {summary.sizeBytes !== undefined && (
                 <div className="min-w-0">
                   <dt className="text-xs text-muted-foreground">
                     {t(showingInitial ? "Scanned size" : "Measured size")}
                   </dt>
-                  <dd className="mt-2 break-words font-heading text-4xl font-semibold tracking-tight tabular-nums lg:text-5xl">
+                  <dd className="mt-2 font-heading text-2xl font-semibold tracking-tight tabular-nums whitespace-nowrap">
                     {formatBytes(summary.sizeBytes)}
                   </dd>
                 </div>
@@ -96,21 +96,23 @@ export function BucketUsageOverview({
                   <dt className="text-xs text-muted-foreground">
                     {t(showingInitial ? "Scanned objects" : "Measured objects")}
                   </dt>
-                  <dd className="mt-2 font-heading text-2xl font-medium tabular-nums">
+                  <dd className="mt-2 font-heading text-2xl font-semibold tracking-tight tabular-nums">
                     {formatInteger(summary.objectsCount)}
                   </dd>
                 </div>
               )}
             </dl>
           ) : (
-            <p className="col-span-2 text-lg font-medium sm:col-span-1" role="status">
+            <p className="text-base font-medium" role="status">
               {statisticsState}
             </p>
           )}
           {!unavailable && (
             <dl>
               <dt className="text-xs text-muted-foreground">{t("Visible buckets")}</dt>
-              <dd className="mt-2 font-heading text-2xl font-medium tabular-nums">{formatInteger(names.length)}</dd>
+              <dd className="mt-2 font-heading text-2xl font-semibold tracking-tight tabular-nums">
+                {formatInteger(names.length)}
+              </dd>
             </dl>
           )}
         </div>
@@ -121,9 +123,9 @@ export function BucketUsageOverview({
         )}
       </div>
       {segments.length ? (
-        <div className="min-w-0 space-y-3">
+        <div className="min-w-0 space-y-3 border-t pt-4 xl:border-s xl:border-t-0 xl:ps-6 xl:pt-0">
           <h2 className="text-xs text-muted-foreground">{t("Bucket size distribution")}</h2>
-          <div className="flex h-3 gap-0.5 overflow-hidden" aria-hidden="true">
+          <div className="flex h-2 gap-0.5 overflow-hidden" aria-hidden="true">
             {segments.map(({ name, size, color }) => (
               <span key={name} className={color} style={{ flex: size }} />
             ))}

@@ -1,3 +1,5 @@
+import { pageLinks, bucketDestination, matchQuickLinks } from "../../lib/quick-navigation"
+import { buildLocationPath } from "../../lib/bucket-path"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -238,7 +240,7 @@ test("every navigation icon in navs and footerNavs resolves via getIconComponent
   }
 })
 
-test("data management places S3 Express alongside Buckets, S3 Tables, and S3 Vectors with breadcrumbs", () => {
+test("data management places S3 Express alongside Buckets, S3 Tables, S3 Vectors, and KV cache buckets with breadcrumbs", () => {
   const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Data Management")
   assert.deepEqual(
     group?.items.map((item) => [item.label, item.to]),
@@ -247,6 +249,7 @@ test("data management places S3 Express alongside Buckets, S3 Tables, and S3 Vec
       ["S3 Express", "/s3-express"],
       ["S3 Tables", "/table-catalog"],
       ["S3 Vectors", "/vectors"],
+      ["KV cache buckets", "/kv-cache"],
     ],
   )
   assert.deepEqual(breadcrumbs("/s3-express", "bucket=ml--use1-az1--x-s3&prefix=runs%2Fepoch-1%2F"), [
@@ -255,4 +258,48 @@ test("data management places S3 Express alongside Buckets, S3 Tables, and S3 Vec
     { label: "runs", href: "/s3-express?bucket=ml--use1-az1--x-s3&prefix=runs%2F" },
     { label: "epoch-1", href: undefined },
   ])
+})
+
+test("the bucket submenu highlights only accessible migration and replication routes", () => {
+  for (const paths of [
+    ["/replication"],
+    ["/on-demand-migration"],
+    ["/browser", "/on-demand-migration", "/replication"],
+  ]) {
+    const menu = groupNavigation(getVisibleNavigation(navs, allow(...paths)))[0].items[0]
+    assert.equal(menu.key, "buckets")
+    assert.equal(menu.to, paths[0])
+    assert.deepEqual(
+      menu.children?.map((child) => child.to),
+      paths.filter((path) => path !== "/browser"),
+    )
+    assert.deepEqual(
+      pageLinks(navs, allow(...paths)).map((item) => item.href),
+      paths,
+    )
+  }
+})
+
+test("quick navigation translates labels, follows scoped access and never offers an empty group", () => {
+  const allowed = allow("/browser", "/events", "/replication")
+  const pages = pageLinks(navs, allowed)
+  assert.equal(
+    matchQuickLinks(pages, "复制", (key) => (key === "Bucket Replication" ? "桶复制" : key))[0]?.href,
+    "/replication",
+  )
+  assert.deepEqual(
+    matchQuickLinks(pages, "migration", (key) => key),
+    [],
+  )
+  assert.equal(bucketDestination("demo", allow("/replication?bucket=demo"), "/events"), "/replication?bucket=demo")
+  assert.equal(bucketDestination("hidden", allow("/replication?bucket=demo")), undefined)
+  assert.deepEqual(pageLinks(navs, allow()), [])
+})
+
+test("known object paths survive a single URL decode without normalizing literal separators", () => {
+  for (const key of ["", "allowed/", "a//b+%2F%/图片 ?.png", " folder /0"]) {
+    const url = new URL(buildLocationPath("demo", key), "https://console.test")
+    assert.equal(url.searchParams.get("bucket"), "demo")
+    assert.equal(url.searchParams.get("key") ?? "", key)
+  }
 })

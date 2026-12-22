@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -25,14 +25,21 @@ import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
 import { useRuntimeCapabilities } from "@/hooks/use-runtime-capabilities"
 import { useMessage } from "@/lib/feedback/message"
 import { getBytes, randomUUID } from "@/lib/functions"
-import { isMissingBucketConfiguration, normalizeReplicationRulesForRolelessConfig } from "@/lib/bucket-configuration"
+import {
+  getReplicationDestinationBucket,
+  isMissingBucketConfiguration,
+  normalizeReplicationRulesForRolelessConfig,
+} from "@/lib/bucket-configuration"
 import { buildBucketReplicationTlsPayload, type BucketReplicationTlsMode } from "@/lib/bucket-replication-tls"
+import { replicationFilter, replicationTargetChoices, type TargetChoice } from "@/lib/bucket-replication-rules"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
 
 interface ReplicationNewFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   bucketName: string | null
+  choices: TargetChoice[]
+  allowNewTarget: boolean
   onSuccess?: () => void
 }
 
@@ -42,27 +49,52 @@ interface Tag {
 }
 
 interface ReplicationRulePayload extends Record<string, unknown> {
+  ID?: string
   Destination?: { Bucket?: string; StorageClass?: string }
 }
 
-export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }: ReplicationNewFormProps) {
+export function ReplicationNewForm({
+  open,
+  onOpenChange,
+  bucketName,
+  choices,
+  allowNewTarget,
+  onSuccess,
+}: ReplicationNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction, checkCapability } = usePermissions()
   useActionChecks([
-    { action: "admin:GetBucketTarget" },
-    { action: "admin:SetBucketTarget" },
+    { action: "admin:GetBucketTarget", context: { bucket: bucketName ?? undefined } },
+    { action: "admin:SetBucketTarget", context: { bucket: bucketName ?? undefined } },
     { action: "s3:GetReplicationConfiguration", context: { bucket: bucketName ?? undefined } },
     { action: "s3:PutReplicationConfiguration", context: { bucket: bucketName ?? undefined } },
   ])
+  const [selectedArn, setSelectedArn] = useState("")
+  const [savedArn, setSavedArn] = useState("")
+  const [ruleId] = useState(() => randomUUID())
+  const editingTarget = allowNewTarget && !savedArn && !selectedArn
+  const canCreateTarget =
+    allowNewTarget &&
+    canAction("admin:GetBucketTarget", { bucket: bucketName ?? undefined }) &&
+    canAction("admin:SetBucketTarget", { bucket: bucketName ?? undefined })
+  const choiceLabel = (option: TargetChoice) =>
+    [getReplicationDestinationBucket(option.arn, option.targetbucket), option.endpoint || option.ruleId]
+      .filter(Boolean)
+      .join(" · ")
+  const selectedChoice = choices.find((option) => option.arn === selectedArn)
   const canManageReplication =
-    canAction("admin:GetBucketTarget") &&
-    canAction("admin:SetBucketTarget") &&
+    (Boolean(savedArn || selectedChoice) || (canCreateTarget && !selectedArn)) &&
     canAction("s3:GetReplicationConfiguration", { bucket: bucketName ?? undefined }) &&
     canAction("s3:PutReplicationConfiguration", { bucket: bucketName ?? undefined })
   const { setRemoteReplicationTarget, listRemoteReplicationTargets, putBucketReplication, getBucketReplication } =
     useBucket()
-  const { capabilities, isLoading: capabilitiesLoading, error: capabilitiesError } = useRuntimeCapabilities()
+  const {
+    capabilities,
+    discoveryDenied,
+    isLoading: capabilitiesLoading,
+    error: capabilitiesError,
+  } = useRuntimeCapabilities()
 
   const [level, setLevel] = useState("1")
   const [endpoint, setEndpoint] = useState("")
@@ -74,10 +106,8 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
   const [bucket, setBucket] = useState("")
   const [region, setRegion] = useState("us-east-1")
   const [modeType, setModeType] = useState("async")
-  const [timecheck, setTimecheck] = useState("60")
   const [unit, setUnit] = useState("Gi")
   const [bandwidth, setBandwidth] = useState(100)
-  const [storageType, setStorageType] = useState("STANDARD")
   const [prefix, setPrefix] = useState("")
   const [tags, setTags] = useState<Tag[]>([{ key: "", value: "" }])
   const [existingObject, setExistingObject] = useState(true)
@@ -90,7 +120,6 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
     bucket?: string
     accessKey?: string
     secretKey?: string
-    timecheck?: string
     caCertPem?: string
   }>({})
 
@@ -112,28 +141,20 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
   )
 
   const canEditBucketField = useCallback(
-    (fieldName: string) => getRuntimeCapabilityFieldState(capabilities, "bucketReplication", fieldName) === "supported",
-    [capabilities],
+    (fieldName: string) =>
+      discoveryDenied || getRuntimeCapabilityFieldState(capabilities, "bucketReplication", fieldName) === "supported",
+    [capabilities, discoveryDenied],
   )
 
   const canEditTargetField = useCallback(
-    (fieldName: string) => getRuntimeCapabilityFieldState(capabilities, "remoteTargets", fieldName) === "supported",
-    [capabilities],
+    (fieldName: string) =>
+      discoveryDenied || getRuntimeCapabilityFieldState(capabilities, "remoteTargets", fieldName) === "supported",
+    [capabilities, discoveryDenied],
   )
 
   const canEditCurrentTagFilter =
-    tags.length > 1 ? canEditBucketField("Rule.Filter.And") : canEditBucketField("Rule.Filter.Tag")
+    tags.length > 1 || prefix ? canEditBucketField("Rule.Filter.And") : canEditBucketField("Rule.Filter.Tag")
   const canAddTag = canEditBucketField("Rule.Filter.And")
-
-  const storageClassOptions = useMemo(() => {
-    const supported = capabilities?.storageClasses.supportedWriteClasses ?? []
-    const current = storageType.trim() || "STANDARD"
-    const values = [...supported]
-    if (!values.includes(current)) {
-      values.push(current)
-    }
-    return values
-  }, [capabilities, storageType])
 
   const bucketHistoricalFields = useMemo(
     () =>
@@ -144,13 +165,17 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
   )
 
   const remoteTargetUnsupportedFields = useMemo(
-    () => (capabilities?.replication.remoteTargets.fields ?? []).filter((field) => field.state === "unsupported"),
-    [capabilities],
+    () =>
+      editingTarget
+        ? (capabilities?.replication.remoteTargets.fields ?? []).filter(
+            (field) => field.state === "unsupported" && field.name !== "healthCheckDuration",
+          )
+        : [],
+    [capabilities, editingTarget],
   )
 
   const replicationFeaturesSupported =
-    capabilities?.replication.bucketReplication.status.state === "supported" &&
-    capabilities.replication.remoteTargets.status.state === "supported"
+    discoveryDenied || capabilities?.replication.bucketReplication.status.state === "supported"
   const requiredBucketFieldsSupported = [
     "Role",
     "Rule.ID",
@@ -178,40 +203,11 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
     !canManageReplication ||
     submitting ||
     capabilitiesLoading ||
-    !capabilities ||
     !replicationFeaturesSupported ||
     !requiredBucketFieldsSupported ||
-    !requiredTargetFieldsSupported
-
-  const resetForm = useCallback(() => {
-    setLevel("1")
-    setEndpoint("")
-    setTls(false)
-    setTlsMode("verify")
-    setCaCertPem("")
-    setAccessKey("")
-    setSecretKey("")
-    setBucket("")
-    setRegion("us-east-1")
-    setModeType("async")
-    setTimecheck("60")
-    setUnit("Gi")
-    setBandwidth(100)
-    setStorageType("STANDARD")
-    setPrefix("")
-    setTags([{ key: "", value: "" }])
-    setExistingObject(true)
-    setExpiredDeleteMark(true)
-    setReplicateDelete(true)
-    setSaveError("")
-    setFieldErrors({})
-  }, [])
-
-  useEffect(() => {
-    if (open) {
-      resetForm()
-    }
-  }, [open, resetForm])
+    (editingTarget &&
+      (!requiredTargetFieldsSupported ||
+        (!discoveryDenied && capabilities?.replication.remoteTargets.status.state !== "supported")))
 
   const addTag = () => {
     setTags((prev) => [...prev, { key: "", value: "" }])
@@ -236,9 +232,6 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
     }
     if (!accessKey) errors.accessKey = t("Please enter Access Key")
     if (!secretKey) errors.secretKey = t("Please enter Secret Key")
-    if (modeType === "async" && Number(timecheck) < 1) {
-      errors.timecheck = t("Please enter valid health check interval")
-    }
     if (tls && tlsMode === "custom-ca" && !caCertPem.trim()) {
       errors.caCertPem = t("Custom CA certificate is required")
     }
@@ -251,92 +244,94 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
           ? "replication-access-key"
           : errors.secretKey
             ? "replication-secret-key"
-            : errors.timecheck
-              ? "replication-health-check-interval"
-              : errors.caCertPem
-                ? "replication-ca-certificate"
-                : null
+            : errors.caCertPem
+              ? "replication-ca-certificate"
+              : null
     if (firstErrorId) document.getElementById(firstErrorId)?.focus()
     return !firstErrorId
   }
 
   const handleSave = async () => {
     if (submitting || controlsLocked || !canManageReplication) return
-    if (!validate()) return
+    if (editingTarget && !validate()) return
     if (!bucketName) {
       message.error(t("Bucket name is required"))
       return
     }
+    const filter = replicationFilter(prefix, tags)
+    if (
+      tags.some((tag) => !tag.key && tag.value) ||
+      (filter?.And && !canEditBucketField("Rule.Filter.And")) ||
+      (filter?.Tag && !canEditBucketField("Rule.Filter.Tag")) ||
+      (filter?.Prefix && !canEditBucketField("Rule.Filter.Prefix"))
+    ) {
+      setSaveError(t("Check the tag names and supported filters before saving."))
+      return
+    }
     setSubmitting(true)
     setSaveError("")
-    let remoteTargetSaved = false
+    let remoteTargetSaved = Boolean(savedArn)
     try {
       if (
-        !(await checkCapability("bucket.replication.edit", { bucket: bucketName })) ||
-        !(await checkAction("admin:SetBucketTarget"))
-      )
+        !(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })) ||
+        !(await checkCapability("bucket.replication.edit", { bucket: bucketName }))
+      ) {
         throw new Error(t("Permission required"))
-      const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
-      const currentTargets = (await listRemoteReplicationTargets(bucketName)) as Record<string, unknown>[]
-      const currentTarget = currentTargets.find((target) => {
-        const targetBucket = typeof target.targetbucket === "string" ? target.targetbucket : ""
-        const targetEndpoint = typeof target.endpoint === "string" ? target.endpoint : ""
-        return targetBucket === bucket || targetEndpoint === endpoint
-      })
-      const config: Record<string, unknown> = {
-        sourcebucket: bucketName,
-        endpoint,
-        credentials: {
-          accessKey,
-          secretKey,
-        },
-        targetbucket: bucket,
-        secure: tls,
-        skipTlsVerify: tlsConfig.skipTlsVerify,
-        caCertPem: tlsConfig.caCertPem,
-        region,
-        path: "auto",
-        api: "s3v4",
-        type: "replication",
-        replicationSync: modeType === "sync",
-        ...(canEditTargetField("healthCheckDuration") ? { healthCheckDuration: Number(timecheck) || 60 } : {}),
-        ...(canEditTargetField("disableProxy") ? { disableProxy: false } : {}),
-        ...(canEditTargetField("resetBeforeDate") ? { resetBeforeDate: "0001-01-01T00:00:00Z" } : {}),
-        ...(canEditTargetField("totalDowntime") ? { totalDowntime: 0 } : {}),
-        ...(canEditTargetField("lastOnline") ? { lastOnline: "0001-01-01T00:00:00Z" } : {}),
-        ...(canEditTargetField("isOnline") ? { isOnline: false } : {}),
-        ...(canEditTargetField("latency") ? { latency: { curr: 0, avg: 0, max: 0 } } : {}),
-        ...(canEditTargetField("edge") ? { edge: false } : {}),
-        ...(canEditTargetField("edgeSyncBeforeExpiry") ? { edgeSyncBeforeExpiry: false } : {}),
-        ...(typeof currentTarget?.arn === "string" && currentTarget.arn && canEditTargetField("arn")
-          ? { arn: currentTarget.arn }
-          : {}),
       }
-
-      if (modeType === "async") {
-        config.bandwidth = Number(getBytes(String(bandwidth), unit, true)) || 0
-      }
-      let oldConfig: {
-        ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
-      } | null = null
-      try {
-        oldConfig = (await getBucketReplication(bucketName)) as {
-          ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
-        }
-      } catch (error) {
-        if (!isMissingBucketConfiguration(error, "replication")) {
-          throw error
-        }
-      }
-
-      const targetResponse = (await setRemoteReplicationTarget(bucketName, config)) as string
+      let targetResponse = savedArn || selectedArn
       if (!targetResponse) {
-        throw new Error(t("Save failed"))
+        if (!canCreateTarget) throw new Error(t("Permission required"))
+        const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
+        if (!(await checkAction("admin:GetBucketTarget", { bucket: bucketName })))
+          throw new Error(t("Permission required"))
+        const currentTargets = (await listRemoteReplicationTargets(bucketName)) as Record<string, unknown>[]
+        const currentTarget = currentTargets.find(
+          (target) => target.targetbucket === bucket && target.endpoint === endpoint && Boolean(target.secure) === tls,
+        )
+        if (currentTarget && currentTarget.arn)
+          throw new Error(t("This destination already exists. Reuse its target to add a rule."))
+        const config: Record<string, unknown> = {
+          sourcebucket: bucketName,
+          endpoint,
+          credentials: {
+            accessKey,
+            secretKey,
+          },
+          targetbucket: bucket,
+          secure: tls,
+          skipTlsVerify: tlsConfig.skipTlsVerify,
+          caCertPem: tlsConfig.caCertPem,
+          region,
+          path: "auto",
+          api: "s3v4",
+          type: "replication",
+          replicationSync: modeType === "sync",
+        }
+
+        if (modeType === "async") {
+          config.bandwidth = Number(getBytes(String(bandwidth), unit, true)) || 0
+        }
+        try {
+          await getBucketReplication(bucketName)
+        } catch (error) {
+          if (!isMissingBucketConfiguration(error, "replication")) {
+            throw error
+          }
+        }
+
+        if (!(await checkAction("admin:SetBucketTarget", { bucket: bucketName })))
+          throw new Error(t("Permission required"))
+        targetResponse = (await setRemoteReplicationTarget(bucketName, config)) as string
+        if (typeof targetResponse !== "string" || !targetResponse) {
+          throw new Error(t("Save failed"))
+        }
+        setSavedArn(targetResponse)
+        setSecretKey("")
+        remoteTargetSaved = true
       }
-      remoteTargetSaved = true
 
       const newRule: ReplicationRulePayload = {
-        ...(canEditBucketField("Rule.ID") ? { ID: randomUUID() } : {}),
+        ...(canEditBucketField("Rule.ID") ? { ID: ruleId } : {}),
         ...(canEditBucketField("Rule.Status") ? { Status: "Enabled" } : {}),
         ...(canEditBucketField("Rule.Priority") ? { Priority: parseInt(level) || 1 } : {}),
         ...(canEditBucketField("Rule.ExistingObjectReplication.Status")
@@ -349,35 +344,16 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
           ? { DeleteReplication: { Status: replicateDelete ? "Enabled" : "Disabled" } }
           : {}),
         ...(canEditBucketField("Rule.Destination.Bucket")
-          ? { Destination: { Bucket: targetResponse, StorageClass: storageType || "STANDARD" } }
+          ? { Destination: { Bucket: targetResponse, StorageClass: "STANDARD" } }
           : {}),
       }
 
-      const validTags = tags.filter((tag) => tag.key && tag.value)
-      const filter: Record<string, unknown> = {}
-
-      if (prefix && canEditBucketField("Rule.Filter.Prefix")) {
-        filter.Prefix = prefix
-      }
-
-      if (validTags.length === 1) {
-        const [singleTag] = validTags
-        if (singleTag && canEditBucketField("Rule.Filter.Tag")) {
-          filter.Tag = { Key: singleTag.key, Value: singleTag.value }
-        }
-      } else if (validTags.length > 1 && canEditBucketField("Rule.Filter.And")) {
-        filter.And = {
-          ...(prefix && canEditBucketField("Rule.Filter.Prefix") ? { Prefix: prefix } : {}),
-          Tags: validTags.map((tag) => ({ Key: tag.key, Value: tag.value })),
-        }
-        delete filter.Prefix
-      }
-
-      if (Object.keys(filter).length > 0) {
-        newRule.Filter = filter
-      }
-
-      let latestConfig = oldConfig
+      if (filter) newRule.Filter = filter
+      if (!(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })))
+        throw new Error(t("Permission required"))
+      let latestConfig: {
+        ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
+      } | null = null
       try {
         latestConfig = (await getBucketReplication(bucketName)) as {
           ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
@@ -394,23 +370,34 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
         latestConfig?.ReplicationConfiguration?.Rules ?? [],
         latestConfig?.ReplicationConfiguration?.Role,
       )
+      if (existingRules.some((rule) => rule.ID === ruleId)) {
+        throw new Error(t("Configuration changed. Refresh and try again."))
+      }
+      if (selectedArn && !replicationTargetChoices(existingRules, []).some((option) => option.arn === selectedArn)) {
+        if (!(await checkAction("admin:GetBucketTarget", { bucket: bucketName })))
+          throw new Error(t("Permission required"))
+        const targets = (await listRemoteReplicationTargets(bucketName)) as TargetChoice[]
+        if (!replicationTargetChoices(existingRules, targets).some((option) => option.arn === selectedArn)) {
+          throw new Error(t("Configuration changed. Refresh and try again."))
+        }
+      }
       const nextRules = [...existingRules, newRule]
       const payload = {
         Role: "",
         Rules: nextRules,
       }
 
+      if (!(await checkCapability("bucket.replication.edit", { bucket: bucketName })))
+        throw new Error(t("Permission required"))
       await putBucketReplication(bucketName, payload)
       remoteTargetSaved = false
       message.success(t("Create Success"))
       onSuccess?.()
       onOpenChange(false)
-      resetForm()
     } catch (error) {
-      console.error(error)
       let errorMessage = (error as Error).message || t("Save failed")
       if (remoteTargetSaved) {
-        errorMessage = `${errorMessage}. ${t("The remote target may have been saved. Review the replication configuration before retrying.")}`
+        errorMessage = `${errorMessage}. ${t("The target was saved. Retry the rule without creating another target.")}`
       }
       setSaveError(errorMessage)
       message.error(errorMessage)
@@ -421,8 +408,8 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
 
   const handleCancel = () => {
     if (submitting) return
+    if (savedArn) onSuccess?.()
     onOpenChange(false)
-    resetForm()
   }
 
   const tlsModeLabels: Record<BucketReplicationTlsMode, string> = {
@@ -468,145 +455,152 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
                 {capabilitiesError}
               </p>
             ) : null}
-            <DialogSection title={t("Destination Bucket")}>
-              <div className="grid gap-5 md:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="replication-endpoint">{t("Endpoint")}</FieldLabel>
-                  <FieldContent>
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-10 items-center whitespace-nowrap border border-input bg-muted px-3 text-sm text-muted-foreground">
-                        {tls ? "https://" : "http://"}
-                      </div>
-                      <Input
-                        id="replication-endpoint"
-                        name="replication-endpoint"
-                        className="flex-1"
-                        value={endpoint}
-                        onChange={(e) => {
-                          setEndpoint(e.target.value)
-                          setFieldErrors((current) => ({ ...current, endpoint: undefined }))
-                        }}
-                        aria-invalid={Boolean(fieldErrors.endpoint)}
-                        aria-describedby={fieldErrors.endpoint ? "replication-endpoint-error" : undefined}
-                        autoComplete="off"
-                        placeholder={t("Please enter endpoint")}
-                        spellCheck={false}
-                        disabled={controlsLocked || !canEditTargetField("endpoint")}
-                      />
-                    </div>
-                  </FieldContent>
-                  <FieldError id="replication-endpoint-error">{fieldErrors.endpoint}</FieldError>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="replication-bucket">{t("Bucket")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="replication-bucket"
-                      name="replication-bucket"
-                      value={bucket}
-                      onChange={(e) => {
-                        setBucket(e.target.value)
-                        setFieldErrors((current) => ({ ...current, bucket: undefined }))
-                      }}
-                      aria-invalid={Boolean(fieldErrors.bucket)}
-                      aria-describedby={fieldErrors.bucket ? "replication-bucket-error" : undefined}
-                      autoComplete="off"
-                      placeholder={t("Please enter bucket")}
-                      spellCheck={false}
-                      disabled={controlsLocked || !canEditTargetField("targetbucket")}
-                    />
-                  </FieldContent>
-                  <FieldError id="replication-bucket-error">{fieldErrors.bucket}</FieldError>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="replication-region">{t("Region")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="replication-region"
-                      name="replication-region"
-                      value={region}
-                      onChange={(e) => setRegion(e.target.value)}
-                      autoComplete="off"
-                      placeholder={t("Please enter region")}
-                      spellCheck={false}
-                      disabled={controlsLocked || !canEditTargetField("region")}
-                    />
-                  </FieldContent>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="replication-storage-class">{t("Storage Class")}</FieldLabel>
-                  <FieldContent>
-                    <Select
-                      value={storageType}
-                      onValueChange={(value) => setStorageType(value ?? "")}
-                      disabled={controlsLocked}
-                    >
-                      <SelectTrigger id="replication-storage-class" className="w-full" aria-label={t("Storage Class")}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {storageClassOptions.map((option) => (
-                          <SelectItem
-                            key={option}
-                            value={option}
-                            disabled={!(capabilities?.storageClasses.supportedWriteClasses ?? []).includes(option)}
-                          >
-                            {option}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FieldContent>
-                </Field>
-              </div>
-            </DialogSection>
-            <DialogSection title={t("Credentials")}>
-              <div className="grid gap-5 md:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="replication-access-key">{t("Access Key")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="replication-access-key"
-                      name="replication-access-key"
-                      value={accessKey}
-                      onChange={(e) => {
-                        setAccessKey(e.target.value)
-                        setFieldErrors((current) => ({ ...current, accessKey: undefined }))
-                      }}
-                      aria-invalid={Boolean(fieldErrors.accessKey)}
-                      aria-describedby={fieldErrors.accessKey ? "replication-access-key-error" : undefined}
-                      placeholder={t("Please enter Access Key")}
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={controlsLocked || !canEditTargetField("credentials.accessKey")}
-                    />
-                  </FieldContent>
-                  <FieldError id="replication-access-key-error">{fieldErrors.accessKey}</FieldError>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="replication-secret-key">{t("Secret Key")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="replication-secret-key"
-                      name="replication-secret-key"
-                      type="password"
-                      value={secretKey}
-                      onChange={(e) => {
-                        setSecretKey(e.target.value)
-                        setFieldErrors((current) => ({ ...current, secretKey: undefined }))
-                      }}
-                      aria-invalid={Boolean(fieldErrors.secretKey)}
-                      aria-describedby={fieldErrors.secretKey ? "replication-secret-key-error" : undefined}
-                      placeholder={t("Please enter Secret Key")}
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={controlsLocked || !canEditTargetField("credentials.secretKey")}
-                    />
-                  </FieldContent>
-                  <FieldError id="replication-secret-key-error">{fieldErrors.secretKey}</FieldError>
-                </Field>
-              </div>
-            </DialogSection>
+            {savedArn ? (
+              <p className="break-all text-sm">
+                {t("Destination Bucket")} · {getReplicationDestinationBucket(savedArn, bucket)}
+              </p>
+            ) : choices.length ? (
+              <Field>
+                <FieldLabel htmlFor="replication-choose-target">{t("Replication target")}</FieldLabel>
+                <Select
+                  value={selectedArn || (canCreateTarget ? "create" : null)}
+                  onValueChange={(value) => setSelectedArn(value && value !== "create" ? value : "")}
+                  disabled={submitting}
+                >
+                  <SelectTrigger id="replication-choose-target" className="w-full">
+                    <SelectValue placeholder={t("Reuse a target")}>
+                      {selectedChoice ? choiceLabel(selectedChoice) : canCreateTarget ? t("Create a new target") : null}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {canCreateTarget ? <SelectItem value="create">{t("Create a new target")}</SelectItem> : null}
+                    {choices.map((option) => (
+                      <SelectItem key={option.arn} value={option.arn}>
+                        {choiceLabel(option)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            ) : null}
+            {editingTarget && canCreateTarget ? (
+              <>
+                <DialogSection title={t("Destination Bucket")}>
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="replication-endpoint">{t("Endpoint")}</FieldLabel>
+                      <FieldContent>
+                        <div className="flex items-center gap-2">
+                          <div className="flex h-10 items-center whitespace-nowrap border border-input bg-muted px-3 text-sm text-muted-foreground">
+                            {tls ? "https://" : "http://"}
+                          </div>
+                          <Input
+                            id="replication-endpoint"
+                            name="replication-endpoint"
+                            className="flex-1"
+                            value={endpoint}
+                            onChange={(e) => {
+                              setEndpoint(e.target.value)
+                              setFieldErrors((current) => ({ ...current, endpoint: undefined }))
+                            }}
+                            aria-invalid={Boolean(fieldErrors.endpoint)}
+                            aria-describedby={fieldErrors.endpoint ? "replication-endpoint-error" : undefined}
+                            autoComplete="off"
+                            placeholder={t("Please enter endpoint")}
+                            spellCheck={false}
+                            disabled={controlsLocked || !canEditTargetField("endpoint")}
+                          />
+                        </div>
+                      </FieldContent>
+                      <FieldError id="replication-endpoint-error">{fieldErrors.endpoint}</FieldError>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="replication-bucket">{t("Bucket")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="replication-bucket"
+                          name="replication-bucket"
+                          value={bucket}
+                          onChange={(e) => {
+                            setBucket(e.target.value)
+                            setFieldErrors((current) => ({ ...current, bucket: undefined }))
+                          }}
+                          aria-invalid={Boolean(fieldErrors.bucket)}
+                          aria-describedby={fieldErrors.bucket ? "replication-bucket-error" : undefined}
+                          autoComplete="off"
+                          placeholder={t("Please enter bucket")}
+                          spellCheck={false}
+                          disabled={controlsLocked || !canEditTargetField("targetbucket")}
+                        />
+                      </FieldContent>
+                      <FieldError id="replication-bucket-error">{fieldErrors.bucket}</FieldError>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="replication-region">{t("Region")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="replication-region"
+                          name="replication-region"
+                          value={region}
+                          onChange={(e) => setRegion(e.target.value)}
+                          autoComplete="off"
+                          placeholder={t("Please enter region")}
+                          spellCheck={false}
+                          disabled={controlsLocked || !canEditTargetField("region")}
+                        />
+                      </FieldContent>
+                    </Field>
+                  </div>
+                </DialogSection>
+                <DialogSection title={t("Credentials")}>
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="replication-access-key">{t("Access Key")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="replication-access-key"
+                          name="replication-access-key"
+                          value={accessKey}
+                          onChange={(e) => {
+                            setAccessKey(e.target.value)
+                            setFieldErrors((current) => ({ ...current, accessKey: undefined }))
+                          }}
+                          aria-invalid={Boolean(fieldErrors.accessKey)}
+                          aria-describedby={fieldErrors.accessKey ? "replication-access-key-error" : undefined}
+                          placeholder={t("Please enter Access Key")}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={controlsLocked || !canEditTargetField("credentials.accessKey")}
+                        />
+                      </FieldContent>
+                      <FieldError id="replication-access-key-error">{fieldErrors.accessKey}</FieldError>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="replication-secret-key">{t("Secret Key")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="replication-secret-key"
+                          name="replication-secret-key"
+                          type="password"
+                          value={secretKey}
+                          onChange={(e) => {
+                            setSecretKey(e.target.value)
+                            setFieldErrors((current) => ({ ...current, secretKey: undefined }))
+                          }}
+                          aria-invalid={Boolean(fieldErrors.secretKey)}
+                          aria-describedby={fieldErrors.secretKey ? "replication-secret-key-error" : undefined}
+                          placeholder={t("Please enter Secret Key")}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={controlsLocked || !canEditTargetField("credentials.secretKey")}
+                        />
+                      </FieldContent>
+                      <FieldError id="replication-secret-key-error">{fieldErrors.secretKey}</FieldError>
+                    </Field>
+                  </div>
+                </DialogSection>
+              </>
+            ) : null}
             <DialogSection title={t("Configuration")}>
               <div className="grid gap-5 md:grid-cols-2">
                 <Field>
@@ -625,27 +619,29 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
                     />
                   </FieldContent>
                 </Field>
-                <Field>
-                  <FieldLabel>{t("Mode")}</FieldLabel>
-                  <FieldContent>
-                    <Select
-                      value={modeType}
-                      onValueChange={(value) => setModeType(value ?? "")}
-                      disabled={controlsLocked || !canEditTargetField("replicationSync")}
-                    >
-                      <SelectTrigger className="w-full" aria-label={t("Mode")}>
-                        <SelectValue>{modeOptions.find((opt) => opt.value === modeType)?.label ?? null}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {modeOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FieldContent>
-                </Field>
+                {editingTarget ? (
+                  <Field>
+                    <FieldLabel>{t("Mode")}</FieldLabel>
+                    <FieldContent>
+                      <Select
+                        value={modeType}
+                        onValueChange={(value) => setModeType(value ?? "")}
+                        disabled={controlsLocked || !canEditTargetField("replicationSync")}
+                      >
+                        <SelectTrigger className="w-full" aria-label={t("Mode")}>
+                          <SelectValue>{modeOptions.find((opt) => opt.value === modeType)?.label ?? null}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {modeOptions.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </FieldContent>
+                  </Field>
+                ) : null}
               </div>
               <Field>
                 <FieldLabel htmlFor="replication-prefix">{t("Prefix")}</FieldLabel>
@@ -723,100 +719,102 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
               </div>
             </DialogSection>
 
-            <DialogSection title={t("Security")}>
-              <div className="flex items-center justify-between">
-                <div>
-                  <label htmlFor="replication-use-tls" className="text-sm font-medium">
-                    {t("Use TLS")}
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    {t("Enable secure transport when connecting to endpoint.")}
-                  </p>
-                </div>
-                <Switch
-                  id="replication-use-tls"
-                  name="replication-use-tls"
-                  checked={tls}
-                  disabled={controlsLocked || !canEditTargetField("secure")}
-                  onCheckedChange={(checked) => {
-                    setTls(checked)
-                    if (!checked) {
-                      setTlsMode("verify")
-                      setCaCertPem("")
-                      setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
-                    }
-                  }}
-                />
-              </div>
-              {tls ? (
-                <div className="space-y-3 border-s-2 border-border ps-4">
-                  <Field>
-                    <FieldLabel htmlFor="replication-tls-verification">{t("TLS Verification")}</FieldLabel>
-                    <FieldContent>
-                      <Select
-                        value={tlsMode}
-                        onValueChange={(value) => {
-                          if (value) setTlsMode(value as BucketReplicationTlsMode)
-                          setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
-                        }}
-                        disabled={controlsLocked || !canEditTargetField("skipTlsVerify")}
-                      >
-                        <SelectTrigger id="replication-tls-verification" className="w-full">
-                          <SelectValue>{tlsModeLabels[tlsMode]}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="verify">{t("Default certificate verification")}</SelectItem>
-                          <SelectItem value="custom-ca">{t("Custom CA certificate")}</SelectItem>
-                          <SelectItem value="skip">{t("Skip TLS verification")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </FieldContent>
-                  </Field>
-
-                  {tlsMode === "custom-ca" ? (
-                    <Field>
-                      <FieldLabel htmlFor="replication-ca-certificate">{t("Custom CA certificate")}</FieldLabel>
-                      <FieldContent>
-                        <Textarea
-                          id="replication-ca-certificate"
-                          name="replication-ca-certificate"
-                          value={caCertPem}
-                          onChange={(event) => {
-                            setCaCertPem(event.target.value)
-                            if (event.target.value.trim()) {
-                              setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
-                            }
-                          }}
-                          aria-invalid={Boolean(fieldErrors.caCertPem)}
-                          aria-describedby={
-                            fieldErrors.caCertPem
-                              ? "replication-ca-certificate-error"
-                              : "replication-ca-certificate-description"
-                          }
-                          className="min-h-32 font-mono"
-                          placeholder="-----BEGIN CERTIFICATE-----"
-                          disabled={controlsLocked || !canEditTargetField("caCertPem")}
-                          spellCheck={false}
-                        />
-                      </FieldContent>
-                      <p id="replication-ca-certificate-description" className="text-xs text-muted-foreground">
-                        {t("Paste the CA certificate in PEM format.")}
-                      </p>
-                      <FieldError id="replication-ca-certificate-error">{fieldErrors.caCertPem}</FieldError>
-                    </Field>
-                  ) : null}
-
-                  {tlsMode === "skip" ? (
-                    <p
-                      role="alert"
-                      className="border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
-                    >
-                      {t("Certificate verification is disabled. Only use this for trusted networks.")}
+            {editingTarget ? (
+              <DialogSection title={t("Security")}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <label htmlFor="replication-use-tls" className="text-sm font-medium">
+                      {t("Use TLS")}
+                    </label>
+                    <p className="text-xs text-muted-foreground">
+                      {t("Enable secure transport when connecting to endpoint.")}
                     </p>
-                  ) : null}
+                  </div>
+                  <Switch
+                    id="replication-use-tls"
+                    name="replication-use-tls"
+                    checked={tls}
+                    disabled={controlsLocked || !canEditTargetField("secure")}
+                    onCheckedChange={(checked) => {
+                      setTls(checked)
+                      if (!checked) {
+                        setTlsMode("verify")
+                        setCaCertPem("")
+                        setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
+                      }
+                    }}
+                  />
                 </div>
-              ) : null}
-            </DialogSection>
+                {tls ? (
+                  <div className="space-y-3 border-s-2 border-border ps-4">
+                    <Field>
+                      <FieldLabel htmlFor="replication-tls-verification">{t("TLS Verification")}</FieldLabel>
+                      <FieldContent>
+                        <Select
+                          value={tlsMode}
+                          onValueChange={(value) => {
+                            if (value) setTlsMode(value as BucketReplicationTlsMode)
+                            setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
+                          }}
+                          disabled={controlsLocked || !canEditTargetField("skipTlsVerify")}
+                        >
+                          <SelectTrigger id="replication-tls-verification" className="w-full">
+                            <SelectValue>{tlsModeLabels[tlsMode]}</SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="verify">{t("Default certificate verification")}</SelectItem>
+                            <SelectItem value="custom-ca">{t("Custom CA certificate")}</SelectItem>
+                            <SelectItem value="skip">{t("Skip TLS verification")}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FieldContent>
+                    </Field>
+
+                    {tlsMode === "custom-ca" ? (
+                      <Field>
+                        <FieldLabel htmlFor="replication-ca-certificate">{t("Custom CA certificate")}</FieldLabel>
+                        <FieldContent>
+                          <Textarea
+                            id="replication-ca-certificate"
+                            name="replication-ca-certificate"
+                            value={caCertPem}
+                            onChange={(event) => {
+                              setCaCertPem(event.target.value)
+                              if (event.target.value.trim()) {
+                                setFieldErrors((current) => ({ ...current, caCertPem: undefined }))
+                              }
+                            }}
+                            aria-invalid={Boolean(fieldErrors.caCertPem)}
+                            aria-describedby={
+                              fieldErrors.caCertPem
+                                ? "replication-ca-certificate-error"
+                                : "replication-ca-certificate-description"
+                            }
+                            className="min-h-32 font-mono"
+                            placeholder="-----BEGIN CERTIFICATE-----"
+                            disabled={controlsLocked || !canEditTargetField("caCertPem")}
+                            spellCheck={false}
+                          />
+                        </FieldContent>
+                        <p id="replication-ca-certificate-description" className="text-xs text-muted-foreground">
+                          {t("Paste the CA certificate in PEM format.")}
+                        </p>
+                        <FieldError id="replication-ca-certificate-error">{fieldErrors.caCertPem}</FieldError>
+                      </Field>
+                    ) : null}
+
+                    {tlsMode === "skip" ? (
+                      <p
+                        role="alert"
+                        className="border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+                      >
+                        {t("Certificate verification is disabled. Only use this for trusted networks.")}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </DialogSection>
+            ) : null}
             <DialogSection title={t("Replication")}>
               <div className="flex items-center justify-between">
                 <div>
@@ -865,33 +863,8 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
                   disabled={controlsLocked || !canEditBucketField("Rule.DeleteReplication.Status")}
                 />
               </div>
-              {modeType === "async" && (
+              {editingTarget && modeType === "async" && (
                 <div className="space-y-3">
-                  <Field>
-                    <FieldLabel htmlFor="replication-health-check-interval">
-                      {t("Health Check Interval (seconds)")}
-                    </FieldLabel>
-                    <FieldContent>
-                      <Input
-                        id="replication-health-check-interval"
-                        name="replication-health-check-interval"
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        autoComplete="off"
-                        value={timecheck}
-                        onChange={(e) => {
-                          setTimecheck(e.target.value)
-                          setFieldErrors((current) => ({ ...current, timecheck: undefined }))
-                        }}
-                        aria-invalid={Boolean(fieldErrors.timecheck)}
-                        aria-describedby={fieldErrors.timecheck ? "replication-health-check-interval-error" : undefined}
-                        className="w-32"
-                        disabled={controlsLocked || !canEditTargetField("healthCheckDuration")}
-                      />
-                    </FieldContent>
-                    <FieldError id="replication-health-check-interval-error">{fieldErrors.timecheck}</FieldError>
-                  </Field>
                   <Field>
                     <FieldLabel htmlFor="replication-bandwidth-limit">{t("Bandwidth Limit")}</FieldLabel>
                     <FieldContent>
@@ -970,7 +943,7 @@ export function ReplicationNewForm({ open, onOpenChange, bucketName, onSuccess }
               {t("Cancel")}
             </Button>
             <Button type="submit" className="w-full sm:w-auto" disabled={controlsLocked || !canManageReplication}>
-              {submitting ? t("Saving…") : capabilitiesLoading ? t("Loading") : t("Save")}
+              {submitting ? t("Saving…") : capabilitiesLoading ? t("Loading") : savedArn ? t("Retry rule") : t("Save")}
             </Button>
           </DialogFooter>
         </form>

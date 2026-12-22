@@ -26,6 +26,8 @@ export function BucketScopedHeader({
 }) {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
+  const picker =
+    (href === "/buckets" || href === "/replication" || href === "/on-demand-migration") && canAccessPath(href)
   return (
     <ResourceScopedHeader
       name={bucketName}
@@ -47,9 +49,13 @@ export function BucketScopedHeader({
         )
       }
       href={
-        isDirectoryBucket && canAccessPath("/s3-express") ? "/s3-express" : (getBucketEntryRoute(canAccessPath) ?? href)
+        isDirectoryBucket && canAccessPath("/s3-express")
+          ? "/s3-express"
+          : picker
+            ? href
+            : (getBucketEntryRoute(canAccessPath) ?? href)
       }
-      backLabel={isDirectoryBucket ? t("S3 Express") : t("Buckets")}
+      backLabel={isDirectoryBucket ? t("S3 Express") : picker ? t("Change bucket") : t("Buckets")}
       actions={actions}
     >
       <BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />
@@ -73,7 +79,7 @@ export function ResourceScopedHeader({
   children: ReactNode
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-3">
       <PageHeader
         description={description}
         actions={

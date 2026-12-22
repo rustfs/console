@@ -16,7 +16,7 @@ const allowEvents = (path: string) => path.split("?")[0] === "/events"
 
 test("the default bucket entry opens objects and falls back to an allowed rule page", () => {
   assert.equal(getBucketEntryRoute(allowAll), "/browser")
-  for (const route of ["/replication", "/events", "/lifecycle"]) {
+  for (const route of ["/on-demand-migration", "/replication", "/events", "/lifecycle"]) {
     assert.equal(
       getBucketEntryRoute((path) => path === route),
       route,
@@ -40,7 +40,7 @@ test("bucket navigation preserves the selected bucket in every destination", () 
   const items = getBucketNavigationItems(name, allowAll)
   assert.deepEqual(
     items.map((item) => item.route),
-    ["/browser", "/buckets", "/replication", "/events", "/lifecycle"],
+    ["/browser", "/buckets", "/events", "/lifecycle", "/replication", "/on-demand-migration"],
   )
   for (const item of items) {
     const url = new URL(item.href, "https://console.example.test")
@@ -63,10 +63,11 @@ test("an unselected bucket or an account with no allowed destination has no loca
   )
 })
 
-test("current navigation recognizes trailing slashes and the migration settings subtask", () => {
+test("current navigation recognizes trailing slashes and gives migration a separate destination", () => {
   assert.equal(isBucketNavigationItemActive("/events", "/events/"), true)
   assert.equal(isBucketNavigationItemActive("/events", "/events-target"), false)
-  assert.equal(isBucketNavigationItemActive("/buckets", "/on-demand-migration/"), true)
+  assert.equal(isBucketNavigationItemActive("/buckets", "/on-demand-migration/"), false)
+  assert.equal(isBucketNavigationItemActive("/on-demand-migration", "/on-demand-migration/"), true)
   assert.equal(isBucketNavigationItemActive("/browser", "/buckets"), false)
 })
 
@@ -157,9 +158,10 @@ test("bucket navigation exposes real links and identifies exactly one current de
       [
         ["Objects", "/browser?bucket=photos"],
         ["Bucket Settings", "/buckets?bucket=photos"],
-        ["Bucket Replication", "/replication?bucket=photos"],
         ["Events", "/events?bucket=photos"],
         ["Lifecycle", "/lifecycle?bucket=photos"],
+        ["Bucket Replication", "/replication?bucket=photos"],
+        ["On-demand migration", "/on-demand-migration?bucket=photos"],
       ],
     )
     assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1)

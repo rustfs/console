@@ -90,7 +90,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     getBucketVersioning,
     getBucketQuota,
   } = bucketApi
-  const { canCapability, checkCapability, fetchUserPolicy } = usePermissions()
+  const { canCapability, checkCapability, fetchUserPolicy, canAction, checkAction, permissionServiceStatus } =
+    usePermissions()
   const { getKeyList } = useSSE()
   const kindInfo = useBucketKind(bucketName) as
     | { isDirectoryBucket?: boolean; zoneId?: string; bucketArn?: string }
@@ -119,7 +120,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const canDeleteBucketPolicy = canCapability("bucket.policy.delete", bucketContext)
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
   const canEditEncryption = canCapability("bucket.encryption.edit", bucketContext)
-  const canEditCors = canCapability("bucket.cors.edit", bucketContext)
+  const canPutCors = canCapability("bucket.cors.edit", bucketContext)
+  const canDeleteCors = canAction("s3:DeleteBucketCors", bucketContext)
+  const canEditCors = canPutCors || canDeleteCors
+  const supportsChecks = permissionServiceStatus !== "unsupported"
   const canEditTags = canCapability("bucket.tag.edit", bucketContext)
   const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
   const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
@@ -201,16 +205,23 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const fetchData = React.useCallback(async () => {
     if (!bucketName) return
     const requestVersion = ++requestVersionRef.current
+    const read = async <T,>(action: string, fetchSetting: (bucket: string) => Promise<T>) => {
+      if (supportsChecks && !(await checkAction(action, { bucket: bucketName }))) throw new Error("Access denied")
+      if (requestVersion !== requestVersionRef.current) return
+      return fetchSetting(bucketName)
+    }
     setLoading(true)
     try {
       const results = await Promise.allSettled([
-        getBucketPolicy(bucketName),
-        getBucketEncryption(bucketName),
-        isDirectoryBucket ? Promise.resolve(null) : getBucketCors(bucketName),
-        isDirectoryBucket ? Promise.resolve(null) : getBucketTagging(bucketName),
-        isDirectoryBucket ? Promise.resolve(null) : getObjectLockConfiguration(bucketName),
-        isDirectoryBucket ? Promise.resolve(null) : getBucketVersioning(bucketName),
-        isDirectoryBucket ? Promise.resolve(null) : getBucketQuota(bucketName),
+        read("s3:GetBucketPolicy", getBucketPolicy),
+        read("s3:GetBucketEncryption", getBucketEncryption),
+        isDirectoryBucket ? Promise.resolve(null) : read("s3:GetBucketCors", getBucketCors),
+        isDirectoryBucket ? Promise.resolve(null) : read("s3:GetBucketTagging", getBucketTagging),
+        isDirectoryBucket
+          ? Promise.resolve(null)
+          : read("s3:GetBucketObjectLockConfiguration", getObjectLockConfiguration),
+        isDirectoryBucket ? Promise.resolve(null) : read("s3:GetBucketVersioning", getBucketVersioning),
+        isDirectoryBucket ? Promise.resolve(null) : read("s3:GetBucketQuota", getBucketQuota),
       ])
       if (requestVersion !== requestVersionRef.current) return
 
@@ -313,6 +324,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
   }, [
     bucketName,
+    supportsChecks,
+    checkAction,
     getBucketCors,
     getBucketEncryption,
     getBucketPolicy,
@@ -512,7 +525,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("cors")) return
 
     try {
-      if (!(await checkCapability("bucket.cors.edit", { bucket: bucketName })))
+      if (!(await checkAction(corsFormEnabled ? "s3:PutBucketCors" : "s3:DeleteBucketCors", { bucket: bucketName })))
         throw new Error(t("Permission required"))
       if (!corsFormEnabled) {
         if (corsConfig?.CORSRules?.length) {
@@ -1562,7 +1575,12 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             </Button>
             <Button
               onClick={submitCors}
-              disabled={mutation !== null || (corsFormEnabled && Boolean(corsValidation.error))}
+              disabled={
+                mutation !== null ||
+                (corsFormEnabled
+                  ? !canPutCors || Boolean(corsValidation.error)
+                  : !canDeleteCors || !corsConfig?.CORSRules?.length)
+              }
             >
               {mutation === "cors" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {t("Save CORS")}

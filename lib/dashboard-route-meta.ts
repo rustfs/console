@@ -12,12 +12,15 @@ export const DASHBOARD_ROUTE_FALLBACK = "/403/"
  */
 export const MENU_CONTROLLED_DASHBOARD_ROUTES: readonly string[] = [
   "/browser",
+  "/buckets",
+  "/on-demand-migration",
   "/replication",
   "/events",
   "/lifecycle",
   "/s3-express",
   "/table-catalog",
   "/vectors",
+  "/kv-cache",
   "/access-keys",
   "/policies",
   "/user-groups",

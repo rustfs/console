@@ -396,3 +396,8 @@ export function isOnDemandMigrationRouteMissing(error: unknown): boolean {
     candidate.code !== "NoSuchBucket"
   )
 }
+
+// A paused or unrecognized task does not prove that changing the source is safe.
+export function migrationSourceChangeAllowed(state?: string | null): boolean {
+  return state == null || ["completed", "completed_with_failures", "cancelled", "failed"].includes(state)
+}

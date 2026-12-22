@@ -8,6 +8,7 @@ import {
   normalizeTableCatalogPrefix,
   resolveTableCatalogPrefix,
   tableBucketCatalogPath,
+  tableBucketName,
   tableCatalogBasePath,
   tableCatalogPath,
   viewCatalogPath,
@@ -75,4 +76,24 @@ test("catalog identifiers follow the server's lowercase boundary rules", () => {
   assert.equal(isCatalogIdentifierValid("events-"), false)
   assert.equal(isCatalogIdentifierValid("-events"), false)
   assert.equal(isCatalogIdentifierValid("Events"), false)
+})
+
+test("direct links accept a single concrete table bucket, never paths or wildcards", () => {
+  assert.equal(tableBucketName(" analytics-lake "), "analytics-lake")
+  assert.equal(tableBucketName("warehouse.eu"), "warehouse.eu")
+  for (const invalid of [
+    "",
+    "  ",
+    "*",
+    ".",
+    "..",
+    "foo/bar",
+    "foo%2Fbar",
+    "foo?x=1",
+    "s3://warehouse",
+    "../config",
+    "warehouse#x",
+  ]) {
+    assert.equal(tableBucketName(invalid), "")
+  }
 })

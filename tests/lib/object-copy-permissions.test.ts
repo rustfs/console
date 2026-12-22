@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { CopyObjectCommand, type S3Client } from "@aws-sdk/client-s3"
+import { CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3"
 import ts from "typescript"
 import { capabilityCheckGroups } from "../../lib/permission-capabilities"
 import { encodeObjectCopySource } from "../../lib/object-rename"
@@ -31,7 +31,9 @@ for (const mode of ["rename", "restore"] as const) {
     Reflect.set(globalThis, clientKey, {
       send: async (command: unknown) => {
         commands.push(command)
-        return {}
+        if (command instanceof HeadObjectCommand) return { ETag: "source", ContentLength: 23 }
+        if (command instanceof CopyObjectCommand) return { CopyObjectResult: { ETag: "copy" } }
+        return { $metadata: { httpStatusCode: 204 } }
       },
     } as unknown as S3Client)
     t.after(() => Reflect.deleteProperty(globalThis, clientKey))
@@ -40,8 +42,12 @@ for (const mode of ["rename", "restore"] as const) {
     const targetObjectKey = "/target.txt"
     const versionId = "00000000-0000-0000-0000-000000000000"
     const api = useObject(bucket)
-    if (mode === "rename") await api.renameObject(objectKey, targetObjectKey)
-    else await api.restoreObjectVersion(objectKey, versionId)
+    if (mode === "rename") {
+      await api.renameObject(objectKey, targetObjectKey, async () => true)
+      const removal = commands.find((command) => command instanceof DeleteObjectCommand)
+      assert.ok(removal instanceof DeleteObjectCommand)
+      assert.equal(removal.input.IfMatch, "source")
+    } else await api.restoreObjectVersion(objectKey, versionId)
     const copy = commands.find((command) => command instanceof CopyObjectCommand)
     assert.ok(copy instanceof CopyObjectCommand)
     const check = capabilityCheckGroups(mode === "rename" ? "objects.rename" : "objects.version.restore", {

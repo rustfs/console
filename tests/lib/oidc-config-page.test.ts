@@ -26,10 +26,9 @@ const testSource = source.replace(/import (.*?) from "([^"]+)";/gs, (statement, 
   const exports = bindings
     .replace(/[{}\s]/g, "")
     .split(",")
-    .map((name: string) =>
-      name === "CONSOLE_SCOPES"
-        ? 'export const CONSOLE_SCOPES = { CONSOLE_ADMIN: "console:admin" };'
-        : `export const ${name} = (...args) => globalThis[Symbol.for("oidc-config-page")]["${name}"](...args);`,
+    .map(
+      (name: string) =>
+        `export const ${name} = (...args) => globalThis[Symbol.for("oidc-config-page")]["${name}"](...args);`,
     )
     .join("\n")
   return statement.replace(specifier, `data:text/javascript,${encodeURIComponent(exports)}`)
@@ -65,6 +64,8 @@ async function mount(
   overrides: Partial<OidcConfigProvider> = {},
   saveError?: Error,
   initialReadError?: Error,
+  denyRead = "",
+  denyWrite = "",
 ) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
@@ -105,7 +106,10 @@ async function mount(
     useTranslation: () => ({ t: tKey }),
     useMessage: () => message,
     useDialog: () => ({}),
-    usePermissions: () => ({ isAdmin: true }),
+    usePermissions: () => ({
+      canAction: (action: string) => action !== denyRead,
+      checkAction: async (action: string) => action !== denyWrite,
+    }),
     useOidcConfig: () => api,
     Page: passthrough,
     Spinner: () => null,
@@ -263,3 +267,25 @@ test("a failed reload preserves the selected provider and edited fields", async 
   assert.equal(ui.getForm().isReadOnly, true)
   assert.match(ui.text(), /Retry/)
 })
+
+test("OIDC configuration is not loaded without ServerInfo", async (t) => {
+  const ui = await mount(t, {}, undefined, undefined, "admin:ServerInfo")
+  assert.equal(ui.getReads(), 0)
+  assert.equal(ui.hasForm(), false)
+})
+
+for (const action of ["admin:ConfigUpdate", "admin:ManageOpenIDConfig"]) {
+  test(`OIDC configuration is read-only without ${action}`, async (t) => {
+    const ui = await mount(t, {}, undefined, undefined, action)
+    assert.equal(ui.getForm().isReadOnly, true)
+  })
+
+  test(`OIDC save rechecks ${action} and preserves edits when it is revoked`, async (t) => {
+    const ui = await mount(t, {}, undefined, undefined, "", action)
+    await ui.change("display_name", "Pending change")
+    await ui.save()
+    assert.equal(ui.saves.length, 0)
+    assert.equal(ui.getForm().values.display_name, "Pending change")
+    assert.deepEqual(ui.errors, ["Access Denied"])
+  })
+}

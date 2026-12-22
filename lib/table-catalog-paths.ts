@@ -1,3 +1,5 @@
+import { isBucketNameValid } from "./bucket-name"
+
 export const TABLE_CATALOG_PREFIX = "/iceberg/v1"
 export const TABLE_CATALOG_NAMESPACE_SEPARATOR = "\u001f"
 
@@ -76,6 +78,12 @@ export function isCatalogIdentifierValid(value: string) {
 export function tableCatalogBasePath(prefix = TABLE_CATALOG_PREFIX) {
   const normalized = normalizeTableCatalogPrefix(prefix)
   return normalized.endsWith("/v1") ? normalized.slice(0, -3) || "/" : normalized
+}
+
+/** A direct link identifies one existing bucket, never a path or a wildcard. */
+export function tableBucketName(value: string) {
+  const name = value.trim()
+  return isBucketNameValid(name) && !name.includes("..") ? name : ""
 }
 
 export function tableBucketCatalogPath(bucket: string, catalogPrefix = TABLE_CATALOG_PREFIX) {

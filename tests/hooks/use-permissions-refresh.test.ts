@@ -34,9 +34,11 @@ const mockExports: Record<string, string[]> = {
   "@/components/page-header": ["PageHeader"],
   "@/components/data-table/data-table": ["DataTable"],
   "@/hooks/use-data-table": ["useDataTable"],
+  "@/components/buckets/open-location": ["OpenLocation"],
   "@/components/buckets/new-form": ["BucketNewForm"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
   "@/hooks/use-bucket": ["useBucket"],
+  "@/components/kv-cache/directory": ["useKvDirectory"],
   "@/hooks/use-object": ["useObject"],
   "@/lib/feedback/dialog": ["useDialog"],
   "@/lib/feedback/message": ["useMessage"],
@@ -231,6 +233,7 @@ async function mountBrowser(
         Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
     }),
     useBucket: () => ({ listBuckets, getBucketPolicyStatus }),
+    useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
     Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) =>
@@ -825,9 +828,10 @@ test("a newer transient failure retains the last complete value and still reject
 })
 
 for (const change of ["access key", "secret", "session token", "api", "logout"] as const) {
-  test(`${change} discards an old in-flight policy refresh`, async (t) => {
+  test(`${change} discards in-flight policy refreshes and blocks stale refresh callbacks`, async (t) => {
     const mounted = await mountBrowser(t)
     await mounted.resolve(0)
+    const staleRefresh = mounted.permissions.fetchUserPolicy
     const next = makeApi()
     const credentials =
       change === "logout"
@@ -838,6 +842,13 @@ for (const change of ["access key", "secret", "session token", "api", "logout"] 
             SessionToken: change === "session token" ? "changed" : "token",
           }
     await mounted.changeIdentity(credentials, change === "api" ? next.api : undefined)
+    const snapshotCount = mounted.requests.length
+    const ownerCount = mounted.ownerRequests.length
+    await act(async () => {
+      void staleRefresh()
+    })
+    assert.equal(mounted.requests.length, snapshotCount)
+    assert.equal(mounted.ownerRequests.length, ownerCount)
     await mounted.resolve(1)
     assert.equal(mounted.permissions.hasFetchedPolicy, false)
     assert.equal(mounted.permissions.canAccessPath("/browser"), false)
@@ -878,4 +889,215 @@ test("API and S3 readiness continue to block guarded content", async (t) => {
   await mounted.readiness(true, true)
   await mounted.resolve(1)
   assert.equal(mounted.mounts, 1)
+})
+
+for (const [action, route] of [
+  ["admin:GetBucketOnDemandMigration", "/on-demand-migration"],
+  ["admin:DataUsageInfo", "/status"],
+  ["admin:Rebalance", "/rebalance"],
+  ["admin:Decommission", "/pool-expand"],
+  ["s3:CreateBucket", "/browser"],
+  ["admin:ListTier", "/tiers"],
+] as const) {
+  test(`a sole ${action} grant reaches ${route} without granting other management actions`, async (t) => {
+    const mounted = await mountBrowser(t, {
+      effective: (check) => ({ decision: check.action === action ? "allowed" : "denied" }),
+    })
+    await mounted.resolve(0, { policy: "" })
+    assert.equal(mounted.firstRoute.route, route)
+    assert.equal(mounted.permissions.canAccessPath(route), true)
+    assert.equal(
+      mounted.permissions.canAccessPath("/on-demand-migration?bucket=private"),
+      action === "admin:GetBucketOnDemandMigration",
+    )
+    assert.equal(mounted.permissions.canAccessPath("/rebalance"), action === "admin:Rebalance")
+  })
+}
+
+for (const [scope, result, expected] of [
+  ["*", { decision: "unknown", potential: true }, true],
+  ["*/*", { decision: "unknown", potential: true }, true],
+  ["alice-data", { decision: "unknown", potential: true }, false],
+  ["*", { decision: "denied" }, false],
+  ["*", { decision: "unknown", potential: false }, false],
+  ["*", { decision: "unknown" }, false],
+] as const) {
+  test(`status checks ListBucket on ${scope} with ${JSON.stringify(result)}`, async (t) => {
+    const mounted = await mountBrowser(t, {
+      effective: ({ action, bucket }) =>
+        action === "s3:ListBucket" && bucket === undefined ? result : { decision: "denied" },
+    })
+    await mounted.navigate("/status")
+    await mounted.resolve(0, {
+      policy: JSON.stringify({
+        Statement: [{ Effect: "Allow", Action: ["s3:ListBucket"], Resource: [`arn:aws:s3:::${scope}`] }],
+      }),
+    })
+    assert.equal(mounted.permissions.hasPendingChecks("/status"), false)
+    assert.equal(mounted.permissions.canAccessPath("/status"), expected)
+    assert.equal(mounted.permissions.canAction("s3:ListBucket"), false)
+    assert.equal(
+      mounted.router.replace.mock.calls.some((call) => call.arguments[0] === "/403/"),
+      !expected,
+    )
+  })
+}
+
+for (const legacy of [true, false]) {
+  test(`explicit global usage denial wins over a ListBucket hint (legacy: ${legacy})`, async (t) => {
+    const mounted = await mountBrowser(t, {
+      effective: legacy
+        ? undefined
+        : ({ action }) =>
+            action === "s3:ListBucket" ? { decision: "unknown", potential: true } : { decision: "denied" },
+    })
+    await mounted.navigate("/status")
+    await mounted.resolve(0, {
+      policy: JSON.stringify({
+        Statement: [
+          { Effect: "Allow", Action: ["s3:ListBucket"], Resource: ["*"] },
+          { Effect: "Deny", Action: ["s3:ListBucket"], Resource: ["arn:aws:s3:::*/*"] },
+        ],
+      }),
+    })
+    assert.equal(mounted.permissions.mayReadDataUsage(), false)
+    assert.equal(mounted.permissions.canAccessPath("/status"), false)
+  })
+}
+
+test("ServerInfo alone opens status without granting usage or storage actions", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: ({ action }) => ({ decision: action === "admin:ServerInfo" ? "allowed" : "denied" }),
+  })
+  await mounted.navigate("/status")
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(mounted.permissions.canAccessPath("/status"), true)
+  assert.equal(mounted.permissions.canAction("admin:DataUsageInfo"), false)
+  assert.equal(mounted.permissions.canAction("admin:StorageInfo"), false)
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("a KV deep link waits for its bucket policy hint and still checks the exact object", async (t) => {
+  const path = "/kv-cache?bucket=alice-cache"
+  const hint = Promise.withResolvers<PermissionResult>()
+  const mounted = await mountBrowser(t, {
+    effective: ({ action, bucket, object }) =>
+      action === "s3:GetObject" && bucket === "alice-cache" && object === undefined
+        ? hint.promise
+        : { decision: "denied" },
+  })
+  await mounted.resolve(0, { policy: "" })
+  // The initial Browser route is denied. Only the named KV route is discoverable.
+  mounted.router.replace.mock.resetCalls()
+  await mounted.navigate(path)
+  assert.equal(mounted.permissions.hasPendingChecks("/kv-cache"), false)
+  assert.equal(mounted.permissions.hasPendingChecks(path), true)
+  assert.equal(mounted.permissions.canAccessPath(path), false)
+  assert.ok(mounted.container.querySelector('[role="status"]'))
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+
+  await act(async () => hint.resolve({ decision: "unknown", potential: true }))
+  assert.equal(mounted.permissions.hasPendingChecks(path), false)
+  assert.equal(mounted.permissions.canAccessPath(path), true)
+  assert.equal(mounted.permissions.canAccessPath("/kv-cache"), false)
+  assert.equal(mounted.container.textContent, "Other page")
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  await act(async () => {
+    assert.equal(
+      await mounted.permissions.checkCapability("objects.view", { bucket: "alice-cache", objectKey: "private" }),
+      false,
+    )
+  })
+  assert.ok(
+    mounted.permissionRequests.some(
+      ({ action, bucket, object }) => action === "s3:GetObject" && bucket === "alice-cache" && object === "private",
+    ),
+  )
+
+  for (const other of ["/kv-cache?bucket=bob-cache", "/kv-cache?bucket=bad%2Fname"]) {
+    mounted.router.replace.mock.resetCalls()
+    await mounted.navigate(other)
+    assert.equal(mounted.permissions.hasPendingChecks(other), false)
+    assert.equal(mounted.permissions.canAccessPath(other), false)
+    assert.equal(mounted.router.replace.mock.calls.at(-1)?.arguments[0], "/403/")
+  }
+  assert.ok(
+    mounted.permissionRequests.some(({ action, bucket }) => action === "s3:GetObject" && bucket === "bob-cache"),
+  )
+  assert.equal(
+    mounted.permissionRequests.some(({ bucket }) => bucket === "bad/name"),
+    false,
+  )
+})
+
+test("a preview checks the exact selected key even when its parent prefix cannot be listed", async (t) => {
+  const mounted = await mountBrowser(t, {
+    search: "bucket=alice-data&key=docs%2F&preview=true&previewKey=docs%2Fa%252Fb",
+    effective: ({ action, object, bucket }) => ({
+      decision: action === "s3:GetObject" && object === "docs/a%2Fb" && bucket === "alice-data" ? "allowed" : "denied",
+    }),
+  })
+  await mounted.resolve(0, { policy: "" })
+  assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("migration writes and metrics alone do not allow reading management data", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: ({ action }) => ({
+      decision: ["admin:SetBucketOnDemandMigration", "admin:GetMetrics"].includes(action) ? "allowed" : "denied",
+    }),
+  })
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(mounted.firstRoute.route, "/403/")
+  assert.equal(mounted.permissions.canAccessPath("/status"), false)
+  assert.equal(mounted.permissions.canAccessPath("/on-demand-migration"), false)
+})
+
+test("signed-only access reaches a known object without acquiring a header read or list grant", async (t) => {
+  const mounted = await mountBrowser(t, {
+    search: "bucket=alice-data&key=report.csv",
+    effective: ({ action, object, authType }) => ({
+      decision:
+        action === "s3:GetObject" && object === "report.csv" && authType === "REST-QUERY-STRING" ? "allowed" : "denied",
+    }),
+  })
+  await mounted.resolve(0, { policy: "" })
+  const context = { bucket: "alice-data", objectKey: "report.csv" }
+  assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
+  assert.equal(mounted.permissions.canCapability("objects.view", context), false)
+  assert.equal(mounted.permissions.canCapability("objects.preview", context), false)
+  assert.equal(mounted.permissions.canCapability("objects.download", context), true)
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("global bucket discovery does not grant object listing inside a replication-only bucket", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: ({ action, bucket }) => ({
+      decision:
+        action === "s3:ListAllMyBuckets" || (action === "s3:GetReplicationConfiguration" && bucket === "backup")
+          ? "allowed"
+          : "denied",
+    }),
+  })
+  await mounted.resolve(0, {
+    policy: JSON.stringify({ Statement: [{ Effect: "Allow", Action: ["s3:ListAllMyBuckets"], Resource: ["*"] }] }),
+  })
+  await mounted.navigate("/replication?bucket=backup")
+  assert.equal(mounted.permissions.canAccessPath("/replication?bucket=backup"), true)
+  await mounted.navigate("/browser?bucket=backup")
+  assert.equal(mounted.permissions.canAccessPath("/browser?bucket=backup"), false)
+  assert.equal(mounted.permissions.canAccessPath("/browser"), true)
+})
+
+test("administrator discovery waits for initial policy invalidation and policy reads follow refresh", async (t) => {
+  const mounted = await mountBrowser(t, { isAdmin: true, effective: () => ({ decision: "allowed" }) })
+  assert.ok(mounted.container.querySelector("main"))
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  await mounted.resolve(0)
+  assert.equal(mounted.listBuckets.mock.callCount(), 1)
+  assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 0)
+  await mounted.resolve(1)
+  assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 1)
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
 })

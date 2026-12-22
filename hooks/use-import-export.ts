@@ -4,6 +4,7 @@ import { useState, useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { useApi } from "@/contexts/api-context"
 import { useMessage } from "@/lib/feedback/message"
+import { readImportReport } from "@/lib/iam-import"
 import { exportFile } from "@/lib/export-file"
 
 export function useImportExport() {
@@ -20,6 +21,7 @@ export function useImportExport() {
         "/export-iam",
         {
           method: "GET",
+          suppress403Redirect: true,
           headers: { Accept: "application/zip" },
         },
         false,
@@ -43,9 +45,8 @@ export function useImportExport() {
 
       exportFile(exportResponse, fileName)
       message.success(t("IAM configuration exported successfully"))
-    } catch (error) {
-      console.error("IAM export error:", error)
-      message.error((error as Error).message || t("Failed to export IAM configuration"))
+    } catch {
+      message.error(t("Failed to export IAM configuration"))
     } finally {
       setIsLoading(false)
     }
@@ -56,14 +57,15 @@ export function useImportExport() {
       try {
         setIsLoading(true)
 
-        await api.put("/import-iam", file, {
+        const response = await api.put("/import-iam", file, {
+          suppressBodyLogging: true,
+          suppress403Redirect: true,
           headers: { "Content-Type": "application/zip" },
         })
 
-        message.success(t("IAM configuration imported successfully"))
+        return readImportReport(response)
       } catch (error) {
-        console.error("IAM import error:", error)
-        message.error((error as Error).message || t("Failed to import IAM configuration"))
+        message.error(t("Failed to import IAM configuration"))
         throw error
       } finally {
         setIsLoading(false)

@@ -18,6 +18,7 @@ import { UserNotice, type CredentialsData } from "@/components/user/notice"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useUsers } from "@/hooks/use-users"
 import { useAccessKeys } from "@/hooks/use-access-keys"
+import { userKeyCreationCapability } from "@/lib/user-service-account-api"
 import { usePermissions } from "@/hooks/use-permissions"
 import { usePolicies } from "@/hooks/use-policies"
 import { useDialog } from "@/lib/feedback/dialog"
@@ -76,6 +77,7 @@ function formatPolicy(value: unknown) {
 function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNotice }: AccessKeyDialogProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const { checkCapability, userInfo } = usePermissions()
   const { createAUserServiceAccount } = useUsers()
   const { getPolicyByUserName } = usePolicies()
 
@@ -211,13 +213,17 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
         expiration: expiry ? expiry : "9999-01-01T00:00:00.000Z",
       }
 
+      // Only the mutation can evaluate svc:TargetUser and expiration conditions.
+      if (!(await checkCapability(userKeyCreationCapability(userName, userInfo?.account_name)))) {
+        message.error(t("Access Denied"))
+        return
+      }
       const result = (await createAUserServiceAccount(userName, payload)) as CredentialsData
       message.success(t("Added successfully"))
       onNotice?.(result)
       closeModal()
       onSuccess()
-    } catch (error) {
-      console.error(error)
+    } catch {
       message.error(t("Add failed"))
     } finally {
       setSubmitting(false)
@@ -439,6 +445,7 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
 function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess }: EditDialogProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const { checkAction } = usePermissions()
   const { getServiceAccount, updateServiceAccount } = useAccessKeys()
   const { getPolicyByUserName } = usePolicies()
 
@@ -544,6 +551,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
 
     setSubmitting(true)
     try {
+      if (!(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
       await updateServiceAccount(accessKey, {
         newPolicy: customPolicy,
         newStatus: status,
@@ -747,11 +755,12 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability } = usePermissions()
+  const { canCapability, mayCapability, canAction, userInfo, checkAction } = usePermissions()
   const { listAllUserServiceAccounts } = useUsers()
   const { deleteServiceAccount } = useAccessKeys()
 
-  const canCreateAccessKey = canCapability("accessKeys.create")
+  const canList = userName === userInfo?.account_name || canAction("admin:ListServiceAccounts")
+  const canCreateAccessKey = mayCapability(userKeyCreationCapability(userName, userInfo?.account_name))
   const canEditAccessKey = canCapability("accessKeys.edit")
   const canDeleteAccessKey = canCapability("accessKeys.delete")
 
@@ -771,7 +780,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const loadAccounts = React.useCallback(async () => {
     const targetUser = userName
     const requestId = ++requestVersionRef.current
-    if (!targetUser) {
+    if (!targetUser || !canList) {
       setData([])
       setLoadError("")
       setLoadedUserName("")
@@ -793,7 +802,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
     } finally {
       if (requestId === requestVersionRef.current && activeUserRef.current === targetUser) setLoading(false)
     }
-  }, [listAllUserServiceAccounts, t, userName])
+  }, [canList, listAllUserServiceAccounts, t, userName])
 
   React.useEffect(() => {
     activeUserRef.current = userName
@@ -832,6 +841,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         onPositiveClick: async () => {
           if (activeUserRef.current !== targetUser) return
           try {
+            if (!(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
             await deleteServiceAccount(row.accessKey)
             message.success(t("Delete Success"))
             await loadAccounts()
@@ -842,7 +852,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         },
       })
     },
-    [deleteServiceAccount, dialog, loadAccounts, message, t, userName],
+    [checkAction, deleteServiceAccount, dialog, loadAccounts, message, t, userName],
   )
 
   const columns = React.useMemo<ColumnDef<AccessKeyRow>[]>(
@@ -931,13 +941,15 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   return (
     <div className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <SearchInput
-          value={searchTerm}
-          onChange={setSearchTerm}
-          placeholder={t("Search Access Key")}
-          clearable
-          className="w-full sm:max-w-xs"
-        />
+        {canList && (
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder={t("Search Access Key")}
+            clearable
+            className="w-full sm:max-w-xs"
+          />
+        )}
         {canCreateAccessKey ? (
           <Button type="button" variant="outline" onClick={() => setNewDialogOpen(true)}>
             <RiAddLine className="size-4" aria-hidden />
@@ -946,7 +958,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         ) : null}
       </div>
 
-      {loadError ? (
+      {!canList ? null : loadError ? (
         <div
           className="flex flex-col items-center justify-center gap-3 border border-dashed p-6 text-center"
           role="alert"
@@ -960,6 +972,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
       ) : (
         <DataTable
           table={table}
+          caption={t("Access Keys")}
           isLoading={loading || loadedUserName !== userName}
           emptyTitle={t("No Access Keys")}
           emptyDescription={t("Create a new access key to get started.")}

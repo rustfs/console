@@ -300,7 +300,7 @@ function IndexDetails({ client, index, reload }: { client: VectorClient; index: 
             <div key={f.metadataKey} className="flex flex-wrap items-center gap-4 border p-3 text-sm">
               <code className="flex-1 break-all">{f.metadataKey}</code>
               <span>{f.language}</span>
-              <span>{f.status}</span>
+              <span>{f.status || t("Unknown")}</span>
               {edit && (
                 <Button
                   size="sm"

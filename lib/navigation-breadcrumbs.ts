@@ -35,7 +35,10 @@ export function getNavigationBreadcrumbs({
     const bucketName = searchParams.get("bucket") ?? ""
     const entry = getBucketEntryRoute(canAccessPath)
     const items: NavigationBreadcrumb[] = [{ label: t("Buckets"), href: bucketName ? (entry ?? undefined) : undefined }]
-    if (!bucketName) return items
+    if (!bucketName) {
+      if (route !== "/browser") items.push({ label: t(bucketLabels[route]) })
+      return items
+    }
 
     if (route === "/browser") {
       const parts = (searchParams.get("key") ?? "").split("/").filter(Boolean)
@@ -49,7 +52,7 @@ export function getNavigationBreadcrumbs({
     } else {
       items.push({
         label: bucketName,
-        href: canAccessPath("/browser") ? buildBucketPath(bucketName) : undefined,
+        href: canAccessPath(buildBucketPath(bucketName)) ? buildBucketPath(bucketName) : undefined,
       })
       items.push({ label: t(bucketLabels[route]) })
     }

@@ -43,6 +43,15 @@ export interface DecommissionViewModel {
   displayState: DecommissionDisplayState
 }
 
+export function hasStatusBody(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value as Record<string, unknown>).length > 0,
+  )
+}
+
 export function usePoolOperations() {
   const api = useApi()
 
@@ -62,9 +71,6 @@ export function usePoolOperations() {
       throw error
     }
   }, [api])
-
-  const hasStatusBody = (value: unknown): boolean =>
-    Boolean(value && typeof value === "object" && Object.keys(value as Record<string, unknown>).length > 0)
 
   const startRebalance = useCallback(async () => {
     const response = await api.post("/rebalance/start", {}, { suppress403Redirect: true })

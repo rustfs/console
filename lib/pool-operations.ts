@@ -383,6 +383,17 @@ export function normalizePoolsOverview(value: unknown): PoolsOverview {
   return computeOverview(pools)
 }
 
+const INTERNAL_REBALANCE_NOTE_PREFIXES = [
+  "deferred transient rebalance entry failure:",
+  "deferred rebalance source cleanup conflict:",
+  "rebalance stop propagation incomplete:",
+]
+
+function isInternalRebalancePoolNote(message: string): boolean {
+  const normalized = message.trim().toLowerCase()
+  return INTERNAL_REBALANCE_NOTE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+}
+
 export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
   const record = asRecord(value)
   const poolsSource = asArray(record.pools).length
@@ -390,18 +401,21 @@ export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
     : asArray(record.Pools).length
       ? asArray(record.Pools)
       : []
-  const poolErrors: string[] = []
+  const failedPoolErrors: string[] = []
   const pools = poolsSource.map((pool, index) => {
     const normalized = normalizePool(pool, index)
     const poolRecord = asRecord(pool)
     const poolStopping = asBoolean(poolRecord.stopping ?? poolRecord.Stopping)
     const poolError = asString(poolRecord.lastError || poolRecord.LastError).trim()
-    if (poolError) poolErrors.push(poolError)
+    const actionableError = Boolean(poolError) && !isInternalRebalancePoolNote(poolError)
+    const rawPoolStatus = normalized.rebalanceStatus || pickStatus(poolRecord)
+    const rebalanceStatus = poolStopping ? "stopping" : rawPoolStatus || (actionableError ? "failed" : "")
+    if (actionableError && ["failed", "error"].includes(normalizeState(rebalanceStatus))) {
+      failedPoolErrors.push(poolError)
+    }
     return {
       ...normalized,
-      rebalanceStatus: poolStopping
-        ? "stopping"
-        : normalized.rebalanceStatus || pickStatus(poolRecord) || (poolError ? "failed" : ""),
+      rebalanceStatus,
     }
   })
   const explicitTotals = normalizeProgress(record.progress || record.Progress || record.totals || record.Totals)
@@ -429,7 +443,7 @@ export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
     updatedAt: asString(record.updatedAt || record.UpdatedAt) || undefined,
     stoppedAt: asString(record.stoppedAt || record.StoppedAt) || undefined,
     finishedAt: asString(record.finishedAt || record.FinishedAt) || undefined,
-    message: asString(record.message || record.Message) || poolErrors[0] || undefined,
+    message: asString(record.message || record.Message) || failedPoolErrors[0] || undefined,
     progressPercent: clampPercent(rawProgress),
     pools,
     totals,

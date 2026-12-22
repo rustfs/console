@@ -1,5 +1,7 @@
 {
   "Initial statistics": "الإحصاءات الأولية · غير مكتملة",
+  "Estimated": "تقديري",
+  "Estimated from last complete scan at {time}; writes are still in progress": "تقدير من آخر فحص مكتمل في {time}؛ عمليات الكتابة لا تزال جارية",
   "Scanned size": "الحجم الذي تم فحصه",
   "Scanned objects": "الكائنات التي تم فحصها",
   "Statistics pending": "في انتظار الإحصاءات",

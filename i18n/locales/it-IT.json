@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Statistiche iniziali · Parziali",
+  "Estimated": "Stimato",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Stimato dall’ultima scansione completa alle {time}; scritture ancora in corso",
   "Scanned size": "Dimensione analizzata",
   "Scanned objects": "Oggetti analizzati",
   "Statistics pending": "Statistiche in attesa",

@@ -1,5 +1,7 @@
 {
   "Initial statistics": "首次统计 · 未完成",
+  "Estimated": "估算值",
+  "Estimated from last complete scan at {time}; writes are still in progress": "基于 {time} 完成的扫描估算；写入仍在进行中",
   "Scanned size": "已扫描容量",
   "Scanned objects": "已扫描对象数",
   "Statistics pending": "待统计",

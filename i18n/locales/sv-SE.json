@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Inledande statistik · Delvis",
+  "Estimated": "Uppskattad",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Uppskattad från senaste fullständiga genomsökningen kl. {time}; skrivningar pågår fortfarande",
   "Scanned size": "Skannad storlek",
   "Scanned objects": "Skannade objekt",
   "Statistics pending": "Väntar på statistik",

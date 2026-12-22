@@ -27,7 +27,8 @@ export interface BucketListRow {
   IsPublic?: boolean
 }
 
-type BucketListViewRow = BucketListRow & BucketNameRow & { InitialUsage?: boolean }
+type BucketListViewRow = BucketListRow &
+  BucketNameRow & { InitialUsage?: boolean; EstimatedUsage?: boolean; ObservedAt?: number }
 
 interface BucketListProps {
   title: React.ReactNode
@@ -143,7 +144,9 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
           BucketHref,
           Count: usage.objectsCount,
           SizeBytes: usage.sizeBytes,
-          InitialUsage: usage.initial,
+          InitialUsage: "initial" in usage ? usage.initial : undefined,
+          EstimatedUsage: "estimated" in usage ? usage.estimated : undefined,
+          ObservedAt: "completedAt" in usage ? usage.completedAt : undefined,
         }
       }),
     [bucketUsage, data, getBucketHref],
@@ -176,6 +179,20 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
           typeof row.original.Count === "number" ? (
             <span>
               {formatInteger(row.original.Count)}
+              {row.original.EstimatedUsage && (
+                <span
+                  className="ms-2 text-xs text-muted-foreground"
+                  title={
+                    row.original.ObservedAt
+                      ? t("Estimated from last complete scan at {time}; writes are still in progress", {
+                          time: formatDateTime(row.original.ObservedAt),
+                        })
+                      : undefined
+                  }
+                >
+                  {t("Estimated")}
+                </span>
+              )}
               {row.original.InitialUsage && (
                 <span className="ms-2 text-xs text-muted-foreground">{t("Initial statistics")}</span>
               )}

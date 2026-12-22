@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "导入失败。{reason}",
   "kvCache.diagnosis.readFileError": "无法读取文件，请选择 UTF-8 编码的 JSON 文件。",
   "kvCache.diagnosis.queryFailed": "请求失败，未获取新的诊断结果。请检查访问权限和服务状态后重试。",
-  "kvCache.diagnosis.denied": "未确认诊断权限。请检查此桶的 s3:GetObject 权限。"
+  "kvCache.diagnosis.denied": "未确认诊断权限。请检查此桶的 s3:GetObject 权限。",
+  "Pending buckets": "待处理的存储桶",
+  "Running buckets": "处理中的存储桶",
+  "Failed data": "失败数据量",
+  "Abort Incomplete Multipart Upload": "中止未完成的分片上传",
+  "Delete Marker": "删除标记"
 }

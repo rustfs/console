@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "Falha ao importar. {reason}",
   "kvCache.diagnosis.readFileError": "Não foi possível ler o arquivo. Escolha um arquivo JSON com codificação UTF-8.",
   "kvCache.diagnosis.queryFailed": "Nenhum resultado novo. Verifique as permissões e a disponibilidade do serviço e tente de novo.",
-  "kvCache.diagnosis.denied": "Não foi possível confirmar o acesso ao diagnóstico. Verifique a permissão s3:GetObject deste bucket."
+  "kvCache.diagnosis.denied": "Não foi possível confirmar o acesso ao diagnóstico. Verifique a permissão s3:GetObject deste bucket.",
+  "Pending buckets": "Buckets pendentes",
+  "Running buckets": "Buckets em execução",
+  "Failed data": "Dados com falha",
+  "Abort Incomplete Multipart Upload": "Cancelar upload multiparte incompleto",
+  "Delete Marker": "Marcador de exclusão"
 }

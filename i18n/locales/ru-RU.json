@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "Ошибка импорта. {reason}",
   "kvCache.diagnosis.readFileError": "Не удалось прочитать файл. Выберите файл JSON в кодировке UTF-8.",
   "kvCache.diagnosis.queryFailed": "Новых результатов нет. Проверьте права и доступность сервиса, затем повторите запрос.",
-  "kvCache.diagnosis.denied": "Не удалось подтвердить доступ к диагностике. Проверьте разрешение s3:GetObject для этого бакета."
+  "kvCache.diagnosis.denied": "Не удалось подтвердить доступ к диагностике. Проверьте разрешение s3:GetObject для этого бакета.",
+  "Pending buckets": "Ожидающие бакеты",
+  "Running buckets": "Выполняющиеся бакеты",
+  "Failed data": "Данные с ошибками",
+  "Abort Incomplete Multipart Upload": "Прервать незавершённую составную загрузку",
+  "Delete Marker": "Маркер удаления"
 }

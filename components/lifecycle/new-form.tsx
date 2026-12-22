@@ -38,6 +38,7 @@ import {
   findIncompleteLifecycleTag,
   getBucketVersioningMode,
   hasCompleteLifecycleTags,
+  isValidLifecycleDays,
   MAX_LIFECYCLE_RULES,
   type BucketVersioningMode,
 } from "@/lib/bucket-lifecycle"
@@ -77,7 +78,7 @@ export function LifecycleNewForm({
 
   const [activeTab, setActiveTab] = useState<"expire" | "transition">("expire")
   const [versionType, setVersionType] = useState("current")
-  const [days, setDays] = useState(1)
+  const [days, setDays] = useState<number | "">(1)
   const [hours, setHours] = useState(1)
   const [expirationUnit, setExpirationUnit] = useState<"days" | "hours">("days")
   const [storageType, setStorageType] = useState("")
@@ -210,7 +211,15 @@ export function LifecycleNewForm({
     const errors: typeof fieldErrors = {}
     if (hourlyExpiration && !isPositiveLifecycleHours(hours)) {
       errors.days = t("Enter a whole number of hours from 1 to {max}.", { max: MAX_LIFECYCLE_HOURS })
-    } else if (!hourlyExpiration && (!Number.isInteger(days) || days < 1)) {
+    } else if (
+      !hourlyExpiration &&
+      !isValidLifecycleDays({
+        tab: activeTab,
+        versionType,
+        days,
+        expiredDeleteMark,
+      })
+    ) {
       errors.days = t("Please enter valid days")
     }
     if (activeTab === "transition" && !storageType) {
@@ -299,7 +308,7 @@ export function LifecycleNewForm({
           Filter: filter,
         }
 
-        const daysValue = Number(days)
+        const daysValue = days === "" ? 0 : Number(days)
         let newRules: Record<string, unknown>[]
 
         if (activeTab === "expire") {
@@ -462,16 +471,23 @@ export function LifecycleNewForm({
                           name="lifecycle-expire-days"
                           type="number"
                           inputMode="numeric"
-                          min={1}
+                          min={
+                            !hourlyExpiration &&
+                            activeTab === "expire" &&
+                            versionType === "current" &&
+                            expiredDeleteMark
+                              ? 0
+                              : 1
+                          }
                           max={hourlyExpiration ? MAX_LIFECYCLE_HOURS : undefined}
                           aria-label={t(hourlyExpiration ? "Hours" : "Days")}
                           aria-invalid={Boolean(fieldErrors.days)}
                           aria-describedby={fieldErrors.days ? "lifecycle-expire-days-error" : undefined}
                           value={hourlyExpiration ? hours : days}
                           onChange={(e) => {
-                            const value = Number(e.target.value)
-                            if (hourlyExpiration) setHours(value)
-                            else setDays(value)
+                            const raw = e.target.value.trim()
+                            if (hourlyExpiration) setHours(Number(raw))
+                            else setDays(raw === "" ? "" : Number(raw))
                             setFieldErrors((current) => ({ ...current, days: undefined }))
                           }}
                           className="w-32"
@@ -639,7 +655,12 @@ export function LifecycleNewForm({
                   </Alert>
                 ) : null}
 
-                {!hourlyExpiration && activeTab === "expire" && versionType === "current" && expiredDeleteMark ? (
+                {!hourlyExpiration &&
+                activeTab === "expire" &&
+                versionType === "current" &&
+                expiredDeleteMark &&
+                typeof days === "number" &&
+                days >= 1 ? (
                   <p className="text-sm text-muted-foreground">{t("2 lifecycle rules will be created.")}</p>
                 ) : null}
               </TabsContent>
@@ -677,13 +698,14 @@ export function LifecycleNewForm({
                           name="lifecycle-transition-days"
                           type="number"
                           inputMode="numeric"
-                          min={1}
+                          min={0}
                           aria-label={t("Days")}
                           aria-invalid={Boolean(fieldErrors.days)}
                           aria-describedby={fieldErrors.days ? "lifecycle-transition-days-error" : undefined}
                           value={days}
                           onChange={(e) => {
-                            setDays(Number(e.target.value))
+                            const raw = e.target.value.trim()
+                            setDays(raw === "" ? "" : Number(raw))
                             setFieldErrors((current) => ({ ...current, days: undefined }))
                           }}
                           className="w-32"

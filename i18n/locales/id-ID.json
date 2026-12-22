@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "Impor gagal. {reason}",
   "kvCache.diagnosis.readFileError": "File tidak dapat dibaca. Pilih file JSON berformat UTF-8.",
   "kvCache.diagnosis.queryFailed": "Tidak ada hasil baru. Periksa izin dan ketersediaan layanan, lalu coba lagi.",
-  "kvCache.diagnosis.denied": "Akses diagnosis belum dapat dikonfirmasi. Periksa izin s3:GetObject untuk bucket ini."
+  "kvCache.diagnosis.denied": "Akses diagnosis belum dapat dikonfirmasi. Periksa izin s3:GetObject untuk bucket ini.",
+  "Pending buckets": "Bucket tertunda",
+  "Running buckets": "Bucket berjalan",
+  "Failed data": "Data yang gagal",
+  "Abort Incomplete Multipart Upload": "Batalkan Unggahan Multipart Tidak Lengkap",
+  "Delete Marker": "Penanda Hapus"
 }

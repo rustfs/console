@@ -14,11 +14,13 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { useAccount, type AccountInfo } from "@/hooks/use-account"
 import { resolveAccountDisplayName } from "@/lib/account-display"
 import { buildRoute } from "@/lib/routes"
+import { isRegularIamSelfAccount } from "@/lib/service-account"
 
 export default function AccountPage() {
   const { t } = useTranslation()
   const { getAccountInfo } = useAccount()
-  const { canAccessPath } = usePermissions()
+  const { canAccessPath, userInfo } = usePermissions()
+  const canAccessOwnAccessKeys = canAccessPath("/access-keys") || isRegularIamSelfAccount(userInfo)
 
   const [info, setInfo] = useState<AccountInfo | null>(null)
   const [loading, setLoading] = useState(true)
@@ -70,7 +72,7 @@ export default function AccountPage() {
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
-            {canAccessPath("/access-keys") && (
+            {canAccessOwnAccessKeys && (
               <Button
                 variant="outline"
                 render={

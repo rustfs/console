@@ -161,6 +161,7 @@ async function mountDashboard(
       hasResolvedAdmin: true,
       canAccessPath: () => routeAllowed,
       hasPendingChecks: () => false,
+      hasUnavailableChecks: () => false,
     }),
     Spinner: () => null,
     Button: ({ children, render }: { children: ReactNode; render?: ReactElement<{ children?: ReactNode }> }) =>

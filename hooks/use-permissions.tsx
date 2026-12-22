@@ -45,15 +45,21 @@ interface PermissionsContextValue {
   registerActionChecks: (checks: ActionPermissionCheck[]) => () => void
   hasPendingChecks: (path?: string) => boolean
   permissionServiceStatus: PermissionServiceStatus
+  hasUnavailableChecks: (path: string) => boolean
   retryPermissions: () => void
   permissionVersion: number
   canAccessPath: (path: string) => boolean
   isAdmin: boolean
+  isOwner: boolean
   /** True when user has consoleAdmin (or is admin). Only these users can change password per RustFS backend. */
   canChangePassword: boolean
 }
 
 const PermissionsContext = createContext<PermissionsContextValue | null>(null)
+
+function isVectorRoute(path: string) {
+  return /^\/vectors\/?(?:[?#]|$)/.test(path)
+}
 
 function bucketRouteCheck(path: string): ActionPermissionCheck | null {
   const pathname = path.split(/[?#]/, 1)[0]
@@ -90,7 +96,9 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   const [userPolicy, setUserPolicy] = useState<ConsolePolicy | null>(null)
   const [userInfo, setUserInfo] = useState<Record<string, unknown> | null>(null)
-  const [isOwner, setIsOwner] = useState(false)
+  // undefined while loading, null when the identity request failed.
+  const [isOwner, setIsOwner] = useState<boolean | null>()
+  const [policyUnavailable, setPolicyUnavailable] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [hasResolvedAdmin, setHasResolvedAdmin] = useState(false)
   const [hasFetchedPolicy, setHasFetchedPolicy] = useState(false)
@@ -131,7 +139,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     requestEpochRef.current += 1
     setUserInfo(null)
     setUserPolicy(null)
-    setIsOwner(false)
+    setIsOwner(undefined)
+    setPolicyUnavailable(false)
     setIsLoading(false)
     setHasResolvedAdmin(false)
     setHasFetchedPolicy(false)
@@ -180,7 +189,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         if (isCurrentRequest()) setIsOwner((info as { is_admin?: unknown })?.is_admin === true)
       },
       () => {
-        if (isCurrentRequest()) setIsOwner(false)
+        if (isCurrentRequest()) setIsOwner(null)
       },
     )
     try {
@@ -194,6 +203,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         throw new SyntaxError("Account policy must be a JSON string")
       }
       const nextPolicy = policyStr ? (JSON.parse(policyStr) as ConsolePolicy) : null
+      setPolicyUnavailable(false)
       setUserInfo(info)
       setUserPolicy(nextPolicy)
       permissionClient.invalidate()
@@ -205,6 +215,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         !(e instanceof SyntaxError) &&
         (status === undefined || (typeof status === "number" && status >= 500 && status < 600))
       // Transient failures retain this identity's last successful snapshot.
+      setPolicyUnavailable(temporaryFailure)
       if (!temporaryFailure) {
         setUserInfo(null)
         setUserPolicy(null)
@@ -238,6 +249,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     (path?: string) => {
       const check = path ? bucketRouteCheck(path) : null
       if (!path) return permissionClient.hasPending()
+      if (isVectorRoute(path)) return !hasFetchedPolicy || isOwner === undefined
       if (!check) return false
       const upload =
         check.action === "s3:ListBucket"
@@ -245,9 +257,17 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           : null
       return permissionClient.hasPending(check) || Boolean(upload && permissionClient.hasPending(upload))
     },
-    [permissionClient],
+    [permissionClient, hasFetchedPolicy, isOwner],
   )
-  const retryPermissions = useCallback(() => permissionClient.invalidate(), [permissionClient])
+  const accountUnavailable = policyUnavailable || isOwner === null
+  const hasUnavailableChecks = useCallback(
+    (path: string) => permissionClient.status === "unavailable" || (isVectorRoute(path) && accountUnavailable),
+    [permissionClient, accountUnavailable],
+  )
+  const retryPermissions = useCallback(() => {
+    if (accountUnavailable) void fetchUserPolicy()
+    permissionClient.invalidate()
+  }, [accountUnavailable, fetchUserPolicy, permissionClient])
 
   const legacyAction = useCallback(
     (action: string, context: PermissionResourceContext = {}) => {
@@ -296,13 +316,14 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const hasPermission = useCallback(
     (action: string | string[], matchAll: boolean = true) => {
       const actions = Array.isArray(action) ? action : [action]
-      const allowed = (item: string) =>
-        item.startsWith("console:") || item === CONSOLE_SCOPES.CONSOLE_ADMIN
-          ? isAdmin || hasConsoleScopes(userPolicy ?? undefined, [item])
-          : canAction(item)
+      const allowed = (item: string) => {
+        if (!item.startsWith("console:") && item !== CONSOLE_SCOPES.CONSOLE_ADMIN) return canAction(item)
+        const privileged = item === CONSOLE_SCOPES.VIEW_VECTORS ? isOwner : isAdmin
+        return privileged || hasConsoleScopes(userPolicy ?? undefined, [item])
+      }
       return matchAll ? actions.every(allowed) : actions.some(allowed)
     },
-    [isAdmin, userPolicy, canAction],
+    [isAdmin, isOwner, userPolicy, canAction],
   )
 
   const canCapability = useCallback(
@@ -371,8 +392,6 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   const canAccessPath = useCallback(
     (path: string) => {
-      if (isAdmin) return true
-
       const pathname = path.split(/[?#]/, 1)[0]
 
       let requiredScopes = PAGE_PERMISSIONS[pathname]
@@ -386,6 +405,12 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       if (!requiredScopes) return true
 
       if (hasPermission(requiredScopes)) return true
+      // A named query can be authorized by the bucket policy alone. Opening
+      // the form does not grant any action or expose the catalog in navigation.
+      if (isVectorRoute(path) && isAuthenticated && !accountUnavailable && !hasPendingChecks(path)) {
+        const params = new URLSearchParams(path.split("?")[1]?.split("#")[0])
+        return !!params.get("bucket") && !!params.get("index") && params.get("tab") === "query"
+      }
       if (permissionClient.status === "unsupported") return false
       // Bucket-policy-only callers may have no matching identity-policy scope.
       // Query the bucket from the route rather than treating a global wildcard as a resource.
@@ -396,7 +421,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         check.action === "s3:ListBucket" && mayCapability("objects.upload", { bucket: check.context?.bucket })
       return readable || writable
     },
-    [isAdmin, hasPermission, permissionClient, canAction, mayCapability],
+    [hasPermission, permissionClient, canAction, mayCapability, isAuthenticated, accountUnavailable, hasPendingChecks],
   )
 
   useEffect(() => {
@@ -437,11 +462,13 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       loadAction,
       registerActionChecks,
       hasPendingChecks,
+      hasUnavailableChecks,
       permissionServiceStatus: permissionClient.status,
       retryPermissions,
       permissionVersion: permissionRevision,
       canAccessPath,
       isAdmin,
+      isOwner: isOwner === true,
       canChangePassword,
     }),
     [
@@ -460,11 +487,13 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       loadAction,
       registerActionChecks,
       hasPendingChecks,
+      hasUnavailableChecks,
       retryPermissions,
       permissionRevision,
       permissionClient.status,
       canAccessPath,
       isAdmin,
+      isOwner,
       canChangePassword,
     ],
   )

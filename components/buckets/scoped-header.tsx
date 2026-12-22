@@ -45,7 +45,7 @@ export function ResourceScopedHeader({
 }: {
   name: string
   description: ReactNode
-  href: string
+  href?: string
   backLabel: string
   actions?: ReactNode
   children: ReactNode
@@ -56,13 +56,15 @@ export function ResourceScopedHeader({
         description={description}
         actions={
           <>
-            <Link
-              href={href}
-              className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-9"
-            >
-              <RiArrowLeftLine className="size-4 rtl:rotate-180" aria-hidden />
-              {backLabel}
-            </Link>
+            {href && (
+              <Link
+                href={href}
+                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-9"
+              >
+                <RiArrowLeftLine className="size-4 rtl:rotate-180" aria-hidden />
+                {backLabel}
+              </Link>
+            )}
             {actions}
           </>
         }

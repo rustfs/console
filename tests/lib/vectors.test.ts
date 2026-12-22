@@ -9,11 +9,16 @@ import {
   type ConsolePolicy,
 } from "../../lib/console-policy-parser"
 import { createVectorClient, type IndexInfo } from "../../lib/vectors/client"
+import { vectorAccess } from "../../lib/vectors/access"
 import { sampleVectors } from "../../lib/vectors/examples"
 import {
+  bucketArn,
+  checkName,
   checkedRecords,
   checkedVector,
+  deleteVectorBucket,
   existingKeys,
+  listVectorPage,
   makeQuery,
   parseObject,
   score,
@@ -241,4 +246,215 @@ test("tag requests distinguish literal plus signs from spaces", async (t) => {
     return new Response(null, { status: 204 })
   })
   await client.untag(index.indexArn, ["a b", "a+b"])
+})
+
+test("admin and S3 wildcards do not grant Vector access", () => {
+  for (const action of ["admin:*", "*", "s3:*"]) {
+    assert.equal(
+      hasConsoleScopes([{ Effect: "Allow", Action: [action], Resource: ["*"] }], PAGE_PERMISSIONS["/vectors"]),
+      false,
+    )
+  }
+})
+
+test("deny-all overrides Vector page and resource grants", () => {
+  const policy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      { Effect: "Allow", Action: ["s3vectors:*"], Resource: ["*"] },
+      { Effect: "Deny", Action: ["*"], Resource: ["*"] },
+    ],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), false)
+  assert.equal(hasConsoleActionPotential(policy, "s3vectors:GetVectors", index.indexArn), false)
+  assert.equal(hasConsoleActionPotential(policy, "s3vectors:CreateVectorBucket"), false)
+})
+
+test("an index wildcard does not authorize listing buckets or creating indexes in a different bucket", () => {
+  const arn = bucketArn("us-east-1", scope.vectorBucketName)
+  const access = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:*"], Resource: [arn + "/index/team-*"] }],
+  })
+  assert.equal(access.can("ListVectorBuckets"), false)
+  assert.equal(access.canCreateIndex(arn), true)
+  assert.equal(access.canCreateIndex(arn + "-other"), false)
+  assert.equal(access.can("CreateIndex", arn + "/index/team-docs"), true)
+  assert.equal(access.can("CreateIndex", index.indexArn), false)
+  assert.equal(vectorAccess(true, null).can("ListVectorBuckets"), true)
+})
+
+test("index links and tabs reflect independent data, query and settings grants", () => {
+  for (const [action, expected] of [
+    ["ListIndexes", []],
+    ["QueryVectors", ["query"]],
+    ["ListVectors", ["data"]],
+    ["GetVectors", ["data"]],
+    ["PutVectors", ["data"]],
+    ["GetIndex", ["settings"]],
+    ["DeleteIndex", ["settings"]],
+    ["ListTagsForResource", ["settings"]],
+  ] as const) {
+    const access = vectorAccess(false, {
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Action: ["s3vectors:" + action], Resource: ["*"] }],
+    })
+    const grants = access.index(index.indexArn)
+    assert.deepEqual(
+      (["data", "query", "settings"] as const).filter((tab) => grants[tab]),
+      expected,
+      action,
+    )
+  }
+})
+
+test("opening by name validates the trimmed bucket and optional index with the creation rules", () => {
+  assert.equal(checkName("my-bucket", "bucket"), "my-bucket")
+  assert.equal(checkName("docs.v1", "index"), "docs.v1")
+  for (const name of ["", "   ", "docs.v1", "ab", "-abc", "a".repeat(64)])
+    assert.throws(() => checkName(name, "bucket"), VectorInputError)
+  assert.throws(() => checkName("docs/2026", "index"), VectorInputError)
+})
+
+test("bucket and index creation check the resource type, region and name pattern", () => {
+  const arn = bucketArn("us-east-1", scope.vectorBucketName)
+  const access = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:*"], Resource: [arn + "/index/doc-??"] }],
+  })
+  assert.equal(access.canCreateBucket("us-east-1"), false)
+  assert.equal(access.canCreateIndex(arn), true)
+  assert.equal(access.can("CreateIndex", arn + "/index/doc-12"), true)
+  assert.equal(access.can("CreateIndex", arn + "/index/doc-1"), false)
+  assert.equal(access.canCreateIndex(bucketArn("us-west-2", scope.vectorBucketName)), false)
+})
+
+test("NotAction grants stay in their service and an explicit Vector exception remains accessible", () => {
+  const other: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", NotAction: ["s3:GetObject"], Resource: ["*"] }],
+  }
+  assert.equal(hasConsoleScopes(other, PAGE_PERMISSIONS["/vectors"]), false)
+  assert.equal(vectorAccess(false, other).can("PutVectors", index.indexArn), false)
+  const policy: ConsolePolicy = {
+    ...other,
+    Statement: [
+      { Effect: "Allow", Action: ["s3vectors:*"], Resource: ["*"] },
+      { Effect: "Deny", NotAction: ["s3vectors:GetVectors"], Resource: ["*"] },
+    ],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), true)
+  assert.equal(vectorAccess(false, policy).can("GetVectors", index.indexArn), true)
+  assert.equal(vectorAccess(false, policy).can("PutVectors", index.indexArn), false)
+})
+
+test("bucket deletion explains pending index cleanup and preserves other service errors", async (t) => {
+  const conflict = Object.assign(new Error("Vector operation failed"), { status: 409 })
+  const denied = Object.assign(new Error("Access denied"), { status: 403 })
+  const call = t.mock.method(client, "call", async () => {
+    throw conflict
+  })
+  await assert.rejects(deleteVectorBucket(client, scope.vectorBucketName), /finish cleaning up the bucket/)
+  call.mock.mockImplementation(async () => {
+    throw denied
+  })
+  await assert.rejects(deleteVectorBucket(client, scope.vectorBucketName), (error) => error === denied)
+})
+
+test("listing vector buckets needs the service resource even when no bucket has been selected", () => {
+  const policy: ConsolePolicy = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:ListVectorBuckets"], Resource: [index.indexArn] }],
+  }
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), false)
+  policy.Statement[0].Resource = ["*"]
+  assert.equal(hasConsoleScopes(policy, PAGE_PERMISSIONS["/vectors"]), true)
+  assert.equal(vectorAccess(false, policy).can("ListVectorBuckets"), true)
+})
+
+test("index creation and index navigation use separate permissions", () => {
+  const bucket = bucketArn("us-east-1", scope.vectorBucketName)
+  const access = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [
+      { Effect: "Allow", Action: ["s3vectors:ListIndexes"], Resource: [bucket] },
+      { Effect: "Allow", Action: ["s3vectors:CreateIndex"], Resource: [bucket + "/index/*"] },
+    ],
+  })
+  assert.equal(access.canCreateIndex(bucket), true)
+  assert.equal(access.index(index.indexArn).open, false)
+})
+
+test("opening a query by URL allows RustFS to evaluate bucket grants without inferring write access", () => {
+  for (const action of ["admin:*", "s3vectors:ListVectors", "s3vectors:GetIndex"]) {
+    const access = vectorAccess(false, {
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Action: [action], Resource: ["*"] }],
+    })
+    assert.equal(access.index(index.indexArn).query, false)
+    const direct = access.index(index.indexArn, "query")
+    assert.equal(direct.query, true)
+    assert.equal(direct.write || direct.remove || direct.deleteVectors, false)
+  }
+  const queryOnly = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: ["s3vectors:QueryVectors"], Resource: ["*"] }],
+  })
+  assert.equal(queryOnly.index(index.indexArn, "query").manualKey, true)
+  assert.equal(queryOnly.index(index.indexArn, "query").read, false)
+  const denied = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Deny", Action: ["s3vectors:QueryVectors"], Resource: [index.indexArn] }],
+  })
+  assert.equal(denied.index(index.indexArn, "query").open, false)
+})
+
+test("a rejected GetIndex leaves independent query and tag grants available", () => {
+  const access = vectorAccess(false, {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3vectors:GetIndex"],
+        Resource: ["*"],
+        Condition: { StringEquals: { "aws:ResourceTag/team": "docs" } },
+      },
+      { Effect: "Allow", Action: ["s3vectors:QueryVectors"], Resource: ["*"] },
+      { Effect: "Allow", Action: ["s3vectors:ListTagsForResource"], Resource: [index.indexArn] },
+    ],
+  })
+  const queryOnly = access.index(index.indexArn + "2", "query", true)
+  assert.equal(queryOnly.query, true)
+  assert.equal(queryOnly.settings, false)
+  assert.equal(access.index(index.indexArn, "settings", true).settings, true)
+})
+
+test("listing keys retries a rejected metadata request on the same page", async (t) => {
+  const signal = new AbortController().signal
+  const call = t.mock.method(client, "call", async (_action: string, input: { returnMetadata: boolean }) => {
+    if (input.returnMetadata) throw Object.assign(new Error("Forbidden"), { status: 403 })
+    return { vectors: [{ key: "doc-001" }], nextToken: "second" }
+  })
+  const page = await listVectorPage(client, index, "first", true, signal)
+  assert.deepEqual(page, { items: [{ key: "doc-001" }], nextToken: "second", keysOnly: true })
+  assert.deepEqual(
+    call.mock.calls.map((c) => c.arguments),
+    [true, false].map((returnMetadata) => [
+      "ListVectors",
+      { ...scope, returnMetadata, maxResults: 100, nextToken: "first" },
+      signal,
+    ]),
+  )
+})
+
+test("listing keys preserves service errors and never retries a keys-only denial", async (t) => {
+  const signal = new AbortController().signal
+  const failure = Object.assign(new Error("Unavailable"), { status: 503 })
+  const call = t.mock.method(client, "call", async () => {
+    throw failure
+  })
+  await assert.rejects(listVectorPage(client, index, undefined, true, signal), (e) => e === failure)
+  failure.status = 403
+  await assert.rejects(listVectorPage(client, index, undefined, false, signal), (e) => e === failure)
+  assert.equal(call.mock.callCount(), 2)
 })

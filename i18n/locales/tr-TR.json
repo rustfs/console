@@ -1,5 +1,7 @@
 {
   "Initial statistics": "İlk istatistikler · Kısmi",
+  "Estimated": "Tahmini",
+  "Estimated from last complete scan at {time}; writes are still in progress": "{time} tarihinde tamamlanan son taramadan tahmin edildi; yazma işlemleri sürüyor",
   "Scanned size": "Taranan boyut",
   "Scanned objects": "Taranan nesneler",
   "Statistics pending": "İstatistikler bekleniyor",

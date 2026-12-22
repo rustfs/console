@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Thống kê đầu tiên · Chưa hoàn tất",
+  "Estimated": "Ước tính",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Ước tính từ lần quét hoàn tất gần nhất lúc {time}; quá trình ghi vẫn đang tiếp diễn",
   "Scanned size": "Dung lượng đã quét",
   "Scanned objects": "Đối tượng đã quét",
   "Statistics pending": "Chờ thống kê",

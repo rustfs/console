@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Statistik awal · Belum lengkap",
+  "Estimated": "Perkiraan",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Diperkirakan dari pemindaian lengkap terakhir pada {time}; penulisan masih berlangsung",
   "Scanned size": "Ukuran dipindai",
   "Scanned objects": "Objek dipindai",
   "Statistics pending": "Menunggu statistik",

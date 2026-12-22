@@ -256,6 +256,42 @@ test("a candidate must be a valid name in the selected region and bucket", () =>
   )
 })
 
+test("wildcards spanning the index path keep matching indexes discoverable", () => {
+  const prefix = "arn:aws:s3vectors:us-east-1::bucket/"
+  for (const path of ["media/*", "*-v1", "*docs*", "media/i*/docs-??", "media?index?docs-v1"]) {
+    const p = policy(grant(prefix + path))
+    assert.equal(hasConsolePermission(p, createIndex, parent + "docs-v1"), true, path)
+    assert.equal(hasConsolePermission(p, CONSOLE_SCOPES.VIEW_VECTORS), true, path)
+    assert.equal(hasResourceCandidate(p, createIndex, parent), true, path)
+    assert.equal(hasResourceCandidate(p, createIndex, parent.replace("us-east-1", "us-west-2")), false, path)
+  }
+})
+
+test("a bucket subtree grant only exposes matching indexes and respects exclusions", () => {
+  const subtree = "arn:aws:s3vectors:us-east-1::bucket/media/*"
+  const other = parent.replace("media", "other")
+  assert.equal(hasResourceCandidate(policy(grant(subtree)), createIndex, other), false)
+  const buckets = policy({ ...grant(subtree), Action: ["s3vectors:ListIndexes"] })
+  assert.equal(hasConsolePermission(buckets, CONSOLE_SCOPES.VIEW_VECTORS), false)
+  const denied = policy(grant(subtree), { ...grant(parent + "*"), Effect: "Deny" })
+  assert.equal(hasResourceCandidate(denied, createIndex, parent), false)
+  assert.equal(hasConsolePermission(denied, CONSOLE_SCOPES.VIEW_VECTORS), false)
+  const exception = policy(grant("*"), { Effect: "Deny", Action: [createIndex], NotResource: [subtree] })
+  assert.equal(hasResourceCandidate(exception, createIndex, parent), true)
+  assert.equal(hasResourceCandidate(exception, createIndex, other), false)
+})
+
+test("a deny covering every index excludes cross-path grants but a single-character deny does not", () => {
+  const prefix = "arn:aws:s3vectors:us-east-1::bucket/"
+  const allow = grant(prefix + "*-v1")
+  const deny = { ...grant(prefix + "*/index/*"), Effect: "Deny" } as const
+  assert.equal(hasConsolePermission(policy(allow, deny), CONSOLE_SCOPES.VIEW_VECTORS), false)
+  const partial = policy(allow, { ...deny, Resource: [parent + "?-v1"] })
+  assert.equal(hasResourceCandidate(partial, createIndex, parent), true)
+  assert.equal(hasConsolePermission(partial, createIndex, parent + "a-v1"), false)
+  assert.equal(hasConsolePermission(partial, createIndex, parent + "docs-v1"), true)
+})
+
 test("NotResource exceptions and conditional denies preserve eligible creation targets", () => {
   const docs = parent + "docs"
   const p = policy(grant("*"), { Effect: "Deny", Action: ["*"], NotResource: [docs] })

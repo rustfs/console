@@ -60,21 +60,40 @@ function validNamePattern(name: string, index: boolean) {
   return length <= 63 && (length >= 3 || name.includes("*"))
 }
 
-function candidatePattern(pattern: string, action: string, parent: string) {
-  if (pattern === "*") return parent + "*"
-  const arn = /^arn:aws:s3vectors:[a-z0-9?*-]+::bucket\/([^/]+)(?:\/index\/([^/]+))?$/.exec(pattern)
-  if (!arn || !validNamePattern(arn[1], false)) return
-  const [, bucket, index] = arn
+function* candidatePatterns(pattern: string, action: string, parent: string) {
+  if (pattern === "*") {
+    yield parent + "*"
+    return
+  }
+  const arn = /^(arn:aws:s3vectors:[a-z0-9?*-]+::bucket\/)([a-z0-9?*./-]+)$/.exec(pattern)
+  if (!arn) return
+  const [, prefix, names] = arn
   const bucketOnly = action.includes("VectorBucket") || action === "s3vectors:ListIndexes"
-  if (index) {
-    if (bucketOnly || !validNamePattern(index, true)) return
-  } else if (!bucketOnly && !action.endsWith("Resource") && !bucket.endsWith("*")) return
+  if (
+    (bucketOnly || action.endsWith("Resource")) &&
+    validNamePattern(names, false) &&
+    (!parent || matches(prefix, parent))
+  )
+    yield (parent || prefix) + names
+  if (bucketOnly) return
 
-  if (!parent) return pattern
-  // A trailing wildcard can span the bucket name and the entire index path.
-  if (pattern.endsWith("*") && matches(pattern, parent)) return parent + "*"
-  const split = pattern.lastIndexOf("/") + 1
-  if (matches(pattern.slice(0, split), parent)) return parent + pattern.slice(split)
+  // RustFS matches the whole path. A star covering part of /index/ can also consume either adjacent name.
+  const separator = "/index/"
+  const path = names.replace(/\*+/g, "*")
+  if (path.replaceAll("*", "").length > 63 + separator.length + 63) return
+  for (let start = 0; start < path.length; start++) {
+    if (!"/?*".includes(path[start])) continue
+    const bucket = path.slice(0, path[start] === "*" ? start + 1 : start)
+    if (!validNamePattern(bucket, false)) continue
+    const scope = prefix + bucket + separator
+    if (parent && !matches(scope, parent)) continue
+    // After collapsing stars, at most one star fits between each pair of separator characters.
+    for (let end = start; end < path.length && end <= start + 2 * separator.length; end++) {
+      if (!"/?*".includes(path[end]) || !matches(path.slice(start, end + 1), separator)) continue
+      const index = path.slice(path[end] === "*" ? end : end + 1)
+      if (validNamePattern(index, true)) yield (parent || scope) + index
+    }
+  }
 }
 
 // Exact grants and Deny/NotResource exceptions identify real candidates. For open patterns,
@@ -83,13 +102,22 @@ function hasCandidate(rules: ConsoleStatement[], action: string, parent = "") {
   const denies = rules.filter((rule) => rule.Effect === "Deny")
   const blocked = denies.flatMap((rule) => rule.Resource ?? [])
   function possible(pattern: string, excluded: string[] = []) {
-    const candidate = candidatePattern(pattern, action, parent)
-    if (!candidate) return false
-    const wildcard = candidate.search(/[?*]/)
-    if (wildcard === -1) return allows(rules, candidate)
-    return ![...blocked, ...excluded].some(
-      (deny) => deny === pattern || (deny.endsWith("*") && matches(deny, candidate.slice(0, wildcard))),
-    )
+    const exclusions = [...blocked, ...excluded]
+    for (const candidate of candidatePatterns(pattern, action, parent)) {
+      const wildcard = candidate.search(/[?*]/)
+      if (wildcard === -1) {
+        if (allows(rules, candidate)) return true
+        continue
+      }
+      const covered = exclusions.some((deny) => {
+        if (deny === pattern || deny === candidate) return true
+        // Without '?', only a deny's '*' can match a wildcard in the candidate, covering all its expansions.
+        if (!deny.includes("?")) return matches(deny, candidate)
+        return deny.endsWith("*") && matches(deny, candidate.slice(0, wildcard))
+      })
+      if (!covered) return true
+    }
+    return false
   }
   return (
     rules.some(

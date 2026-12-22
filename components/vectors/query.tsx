@@ -96,6 +96,7 @@ export function VectorQuery({ source, keys, ...actions }: RowActions & { source?
         className="min-w-0 space-y-4 border bg-card p-4 text-sm"
         onSubmit={(e) => {
           e.preventDefault()
+          setDraft(form)
           setSubmitted({ ...form })
         }}
       >

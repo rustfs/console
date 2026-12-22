@@ -30,6 +30,7 @@ import {
   getAccountBucketUsage,
   getAccountBucketDisplayUsage,
   getAccountBucketInitialUsage,
+  getAccountBucketObservedUsage,
 } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
@@ -49,7 +50,8 @@ interface BucketRow {
   legacyExpressSuffix?: boolean
 }
 
-type BucketViewRow = BucketRow & BucketNameRow & { InitialUsage?: boolean }
+type BucketViewRow = BucketRow &
+  BucketNameRow & { InitialUsage?: boolean; EstimatedUsage?: boolean; ObservedAt?: number }
 
 function BrowserBucketsPage() {
   const { t } = useTranslation()
@@ -204,6 +206,7 @@ function BrowserBucketsPage() {
   const bucketUsage = useMemo(() => getAccountBucketUsage(userInfo), [userInfo])
   const displayUsage = useMemo(() => getAccountBucketDisplayUsage(userInfo), [userInfo])
   const initialUsage = useMemo(() => getAccountBucketInitialUsage(userInfo), [userInfo])
+  const observedUsage = useMemo(() => getAccountBucketObservedUsage(userInfo), [userInfo])
   useEffect(() => {
     if (!hasFetchedPolicy || data.length === 0) return
     const timer = window.setInterval(() => {
@@ -224,7 +227,9 @@ function BrowserBucketsPage() {
           BucketHref,
           Count: usage.objectsCount,
           SizeBytes: usage.sizeBytes,
-          InitialUsage: usage.initial,
+          InitialUsage: "initial" in usage ? usage.initial : undefined,
+          EstimatedUsage: "estimated" in usage ? usage.estimated : undefined,
+          ObservedAt: "completedAt" in usage ? usage.completedAt : undefined,
         }
       }),
     [displayUsage, data, cacheBuckets],
@@ -261,6 +266,20 @@ function BrowserBucketsPage() {
         typeof row.original.Count === "number" ? (
           <span>
             {formatInteger(row.original.Count)}
+            {row.original.EstimatedUsage && (
+              <span
+                className="ms-2 text-xs text-muted-foreground"
+                title={
+                  row.original.ObservedAt
+                    ? t("Estimated from last complete scan at {time}; writes are still in progress", {
+                        time: formatDateTime(row.original.ObservedAt),
+                      })
+                    : undefined
+                }
+              >
+                {t("Estimated")}
+              </span>
+            )}
             {row.original.InitialUsage && (
               <span className="ms-2 text-xs text-muted-foreground">{t("Initial statistics")}</span>
             )}
@@ -410,6 +429,7 @@ function BrowserBucketsPage() {
           names={data.map((bucket) => bucket.Name)}
           usage={bucketUsage}
           initialUsage={initialUsage}
+          observedUsage={observedUsage}
           unavailable={pending || loadError !== null}
           usageLoading={pending || usageLoading}
           usageAvailable={Array.isArray(userInfo?.buckets)}

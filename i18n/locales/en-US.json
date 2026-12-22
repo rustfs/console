@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Initial statistics · Partial",
+  "Estimated": "Estimated",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Estimated from last complete scan at {time}; writes are still in progress",
   "Scanned size": "Scanned size",
   "Scanned objects": "Scanned objects",
   "Statistics pending": "Awaiting statistics",

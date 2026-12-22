@@ -1,5 +1,7 @@
 {
   "Initial statistics": "初回統計 · 未完了",
+  "Estimated": "推定値",
+  "Estimated from last complete scan at {time}; writes are still in progress": "{time} 完了のスキャンに基づく推定値です。書き込みが継続中です",
   "Scanned size": "スキャン済みサイズ",
   "Scanned objects": "スキャン済みオブジェクト",
   "Statistics pending": "統計待ち",

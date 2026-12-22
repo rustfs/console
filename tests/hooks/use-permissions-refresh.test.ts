@@ -891,6 +891,61 @@ test("API and S3 readiness continue to block guarded content", async (t) => {
   assert.equal(mounted.mounts, 1)
 })
 
+test("observed_usage resists out-of-order refreshes, tenant switches, and bucket recreation", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const mounted = await mountBrowser(t)
+  const observedSnapshot = (objects: number, completedAt: number, progressObjects = 7) => ({
+    policy,
+    buckets: [
+      {
+        name: "test-bucket",
+        initial_scan: true,
+        observed_usage: { objects, size: objects * 10, completed_at: completedAt },
+        scan_progress: {
+          stage: "scanning",
+          updated_at: completedAt + 1000,
+          objects: progressObjects,
+          size: progressObjects * 10,
+          sources_observed: 1,
+          sources_total: 1,
+          partial: true,
+          converged: false,
+        },
+      },
+    ],
+  })
+
+  await mounted.resolve(0, observedSnapshot(1000, 1800000000000, 7))
+  await mounted.resolve(1, observedSnapshot(1000, 1800000000000, 7))
+  assert.equal(JSON.parse(mounted.container.querySelector("output")!.textContent)[0].Count, 1000)
+
+  // Out-of-order refresh: newer estimate (1050) resolves before stale older refresh (900)
+  const olderIndex = mounted.requests.length
+  await mounted.poll()
+  await mounted.refresh()
+  await mounted.resolve(olderIndex + 1, observedSnapshot(1050, 1800000060000, 3))
+  await mounted.resolve(olderIndex, observedSnapshot(900, 1799999990000, 5))
+  assert.equal(JSON.parse(mounted.container.querySelector("output")!.textContent)[0].Count, 1050)
+
+  // Recreated bucket omits observed_usage and initial progress -> unknown (Count omitted)
+  const recreateIndex = mounted.requests.length
+  await mounted.refresh()
+  await mounted.resolve(recreateIndex, { policy, buckets: [{ name: "test-bucket", initial_scan: false }] })
+  assert.equal(JSON.parse(mounted.container.querySelector("output")!.textContent)[0].Count, undefined)
+
+  // Restore estimate, then switch tenant -> previous tenant estimate is cleared immediately
+  const beforeSwitch = mounted.requests.length
+  await mounted.refresh()
+  await mounted.resolve(beforeSwitch, observedSnapshot(2000, 1800000120000, 11))
+  assert.equal(JSON.parse(mounted.container.querySelector("output")!.textContent)[0].Count, 2000)
+
+  const afterSwitch = mounted.requests.length
+  await mounted.changeIdentity({ AccessKeyId: "tenant-b", SecretAccessKey: "secret-b", SessionToken: "token-b" })
+  assert.equal(mounted.permissions.userInfo, null)
+  await act(async () => mounted.requests[afterSwitch].reject(new TypeError("Network unavailable")))
+  assert.equal(mounted.permissions.userInfo, null)
+})
+
 for (const [action, route] of [
   ["admin:GetBucketOnDemandMigration", "/on-demand-migration"],
   ["admin:DataUsageInfo", "/status"],

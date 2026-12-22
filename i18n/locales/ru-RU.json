@@ -1,5 +1,7 @@
 {
   "Initial statistics": "Первичная статистика · Неполная",
+  "Estimated": "Оценка",
+  "Estimated from last complete scan at {time}; writes are still in progress": "Оценка по последнему полному сканированию в {time}; запись всё ещё продолжается",
   "Scanned size": "Просканированный объём",
   "Scanned objects": "Просканированные объекты",
   "Statistics pending": "Статистика ожидается",

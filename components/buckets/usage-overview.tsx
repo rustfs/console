@@ -13,6 +13,7 @@ export function BucketUsageOverview({
   usageAvailable = true,
   usageLoading = false,
   initialUsage = new Map(),
+  observedUsage = new Map(),
 }: {
   names: string[]
   usage: Map<string, { objectsCount: number; sizeBytes: number } | null>
@@ -20,11 +21,16 @@ export function BucketUsageOverview({
   usageAvailable?: boolean
   unavailable: boolean
   initialUsage?: ReadonlyMap<string, { objectsCount: number; sizeBytes: number }>
+  observedUsage?: ReadonlyMap<string, { objectsCount: number; sizeBytes: number; completedAt: number }>
 }) {
   const { t, i18n } = useTranslation()
   const formatBytes = useFormatBytes()
   const complete = !unavailable && usageAvailable ? summarizeBucketUsage(names, usage) : undefined
-  const initial = complete && complete.measuredBuckets === 0 ? summarizeBucketUsage(names, initialUsage) : undefined
+  const hasObservedVisible = names.some((name) => observedUsage.has(name))
+  const initial =
+    complete && complete.measuredBuckets === 0 && !hasObservedVisible
+      ? summarizeBucketUsage(names, initialUsage)
+      : undefined
   const showingInitial = initial && initial.measuredBuckets > 0
   const summary = showingInitial ? initial : complete
   const hasValues = summary && (summary.measuredBuckets > 0 || names.length === 0)

@@ -1,5 +1,7 @@
 {
   "Initial statistics": "첫 통계 · 미완료",
+  "Estimated": "추정치",
+  "Estimated from last complete scan at {time}; writes are still in progress": "{time} 완료된 스캔 기준 추정치이며 쓰기가 계속 진행 중입니다",
   "Scanned size": "스캔된 용량",
   "Scanned objects": "스캔된 객체",
   "Statistics pending": "통계 대기 중",

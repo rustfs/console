@@ -12,6 +12,7 @@ export function getEventsColumns(
   onEdit: (row: NotificationItem) => void,
   onDelete: (row: NotificationItem) => void,
   canManage: boolean,
+  exactEvents = false,
 ): ColumnDef<NotificationItem>[] {
   return [
     {
@@ -39,8 +40,12 @@ export function getEventsColumns(
       header: () => t("Events"),
       cell: ({ row }) => (
         <div className="flex flex-wrap gap-1">
-          {getDisplayEvents(row.original.events).map((event) => (
-            <Badge key={event} variant="secondary">
+          {getDisplayEvents(row.original.events, exactEvents).map((event) => (
+            <Badge
+              key={event}
+              variant="secondary"
+              className={exactEvents ? "max-w-full whitespace-normal break-all" : undefined}
+            >
               {event}
             </Badge>
           ))}

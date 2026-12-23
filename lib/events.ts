@@ -31,7 +31,8 @@ export const TYPE_BADGE_CLASSES: Record<NotificationItem["type"], string> = {
   Topic: "bg-indigo-100 text-indigo-900 dark:bg-indigo-900/40 dark:text-indigo-100",
 }
 
-export function getDisplayEvents(events: string[]): string[] {
+export function getDisplayEvents(events: string[], exact = false): string[] {
+  if (exact) return [...new Set(events)]
   return [...new Set(events.map((e) => EVENT_DISPLAY_MAP[e] ?? e))]
 }
 

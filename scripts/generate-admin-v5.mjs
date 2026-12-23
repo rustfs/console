@@ -54,6 +54,7 @@ for (const name of [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "GetBucketNotifications",
   "GetKvOverview",
   "VerifyKvEntryRead",
   "GetBucketQuotaStats",
@@ -83,7 +84,14 @@ for (const name of [
   const bucket =
     kvPost ||
     objectPost ||
-    ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
+    [
+      "GetBucketQuota",
+      "GetBucketQuotaStats",
+      "GetKvOverview",
+      "ListObjectEntries",
+      "GetBucketSettings",
+      "GetBucketNotifications",
+    ].includes(name)
   const resource = {
     GetUser: "user",
     GetUserMfa: "user",
@@ -223,6 +231,21 @@ for (const name of [
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
     assert.deepEqual(view?.schema.enum, ["BASIC", "SESSION"])
     assert.equal(view.schema.default, "BASIC")
+  }
+  if (name === "GetBucketNotifications") {
+    assert.equal(path, "/buckets/{bucket}/notifications")
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/BucketNotifications",
+    )
+    const { BucketNotifications, SubscriptionRule, NotificationRule, TargetChoice } = spec.components.schemas
+    assert.deepEqual(BucketNotifications.required, ["name", "rules", "module", "targets"])
+    assert.equal(BucketNotifications.properties.targetChoices.maxItems, 50)
+    assert.equal(BucketNotifications.properties.nextTargetPageToken.type, "string")
+    assert.deepEqual(SubscriptionRule.required, ["ruleId", "rule", "readOnly"])
+    assert.equal(SubscriptionRule.properties.readOnly.const, true)
+    assert.deepEqual(NotificationRule.properties.kind.enum, ["QUEUE", "TOPIC", "LAMBDA"])
+    assert.deepEqual(TargetChoice.required, ["name", "arn", "selectable"])
   }
   if (name === "GetBucketSettings") {
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")

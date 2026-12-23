@@ -21,6 +21,7 @@ export const adminV5 = {
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
+  GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   VerifyKvEntryRead: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
@@ -342,6 +343,48 @@ export type ListNotificationTargetsResponse = {
     canEdit?: boolean
   }
   moduleEnabled?: boolean
+}
+
+export type GetBucketNotificationsResponse = {
+  name: string
+  rules: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  module: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  targets: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  subscriptions?: Array<{
+    ruleId: string
+    rule: {
+      target: string
+      events: Array<string>
+      prefix?: string
+      suffix?: string
+      kind: "QUEUE" | "TOPIC" | "LAMBDA"
+    }
+    readOnly: true
+  }>
+  notifyEnabled?: boolean
+  targetChoices?: Array<{ name: string; arn: string; selectable: boolean }>
+  nextTargetPageToken?: string
 }
 
 export type GetKvOverviewResponse = {

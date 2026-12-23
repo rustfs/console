@@ -11,6 +11,9 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { EventsNewForm } from "@/components/events/new-form"
 import { EventsEditForm } from "@/components/events/edit-form"
 import { getEventsColumns } from "@/components/events/columns"
+import { NotificationSummary } from "@/components/events/notification-summary"
+import { useAdmin } from "@/contexts/api-context"
+import { useResource } from "@/hooks/use-resource"
 import { useBucket } from "@/hooks/use-bucket"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -26,6 +29,8 @@ import {
   type NotificationItem,
 } from "@/lib/events"
 
+const emptyRows: NotificationItem[] = []
+
 interface BucketEventsTabProps {
   bucketName: string
   hideTitle?: boolean
@@ -39,11 +44,21 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   const { canCapability, checkCapability, loadAction, canAction } = usePermissions()
   const { listBucketNotifications, putBucketNotifications } = useBucket()
   const { getModuleSwitches } = useModuleSwitches()
+  const { getBucketNotifications } = useAdmin()
+  const read = React.useCallback(
+    async (signal: AbortSignal) => (await getBucketNotifications(bucketName, signal)) ?? ("legacy" as const),
+    [bucketName, getBucketNotifications],
+  )
+  const snapshot = useResource(read)
+  const legacy = snapshot.data === "legacy"
+  const view = snapshot.data === "legacy" ? undefined : snapshot.data
   const eventsContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const canEditEvents = canCapability("bucket.events.edit", eventsContext)
+  const canEditEvents = legacy && canCapability("bucket.events.edit", eventsContext)
 
-  const [data, setData] = React.useState<NotificationItem[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [legacyRows, setData] = React.useState<NotificationItem[]>([])
+  const [legacyLoading, setLoading] = React.useState(true)
+  const loading = legacy ? legacyLoading : snapshot.loading
+  const data = legacy ? legacyRows : (view?.rules.data ?? emptyRows)
   const [loadError, setLoadError] = React.useState("")
   const [notifyError, setNotifyError] = React.useState("")
   const [mutatingId, setMutatingId] = React.useState<string | null>(null)
@@ -144,11 +159,12 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   }, [bucketName, canAction, getModuleSwitches, listBucketNotifications, loadAction, requestGate, t])
 
   React.useEffect(() => {
+    if (!legacy) return
     loadData()
     return () => {
       requestGate.invalidate()
     }
-  }, [loadData, requestGate])
+  }, [legacy, loadData, requestGate])
 
   const handleRowDelete = React.useCallback(
     (row: NotificationItem) => {
@@ -228,10 +244,10 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     [canEditEvents, canManageBucketEvents, message, t],
   )
 
-  const columns = React.useMemo(
-    () => getEventsColumns(t, handleRowEdit, handleRowDelete, canManageBucketEvents),
-    [canManageBucketEvents, handleRowDelete, handleRowEdit, t],
-  )
+  const columns = React.useMemo(() => {
+    const columns = getEventsColumns(t, handleRowEdit, handleRowDelete, canManageBucketEvents, !!view)
+    return view ? columns.filter((column) => column.id !== "actions") : columns
+  }, [canManageBucketEvents, handleRowDelete, handleRowEdit, t, view])
 
   const { table } = useDataTable<NotificationItem>({
     data,
@@ -247,15 +263,15 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
           <span>{t("Add Event Subscription")}</span>
         </Button>
       ) : null}
-      <Button variant="outline" onClick={loadData} disabled={loading || mutatingId !== null}>
+      <Button variant="outline" onClick={legacy ? loadData : snapshot.reload} disabled={loading || mutatingId !== null}>
         <RiRefreshLine className="size-4" aria-hidden />
         <span>{t("Refresh")}</span>
       </Button>
     </>
   )
 
-  return (
-    <div className="flex flex-col gap-4">
+  const header = (
+    <>
       {renderHeader ? (
         renderHeader(actions)
       ) : (
@@ -265,6 +281,31 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         </div>
       )}
 
+      {view && <NotificationSummary snapshot={view} />}
+    </>
+  )
+  if (!legacy && !view?.rules.data) {
+    return (
+      <div className="flex flex-col gap-4">
+        {header}
+        {loading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("Loading")}
+          </p>
+        ) : !view ? (
+          <Alert variant="destructive">
+            <AlertTitle>{t("Event subscriptions unavailable")}</AlertTitle>
+            <AlertDescription>
+              {t((snapshot.error as { status?: number })?.status === 403 ? "Access Denied" : "Refresh to try again.")}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {header}
       {canEditEvents && notifyEnabled === false ? (
         <Alert>
           <AlertTitle>{t("Notify is disabled")}</AlertTitle>
@@ -274,14 +315,14 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         </Alert>
       ) : null}
 
-      {notifyError ? (
+      {legacy && notifyError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Notify status unavailable")}</AlertTitle>
           <AlertDescription>{notifyError}</AlertDescription>
         </Alert>
       ) : null}
 
-      {loadError ? (
+      {legacy && loadError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Event subscriptions unavailable")}</AlertTitle>
           <AlertDescription>{loadError}</AlertDescription>
@@ -293,17 +334,19 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
           table={table}
           isLoading={loading}
           emptyTitle={t("No event subscriptions")}
-          emptyDescription={t("Add Event Subscription to get started")}
+          emptyDescription={legacy ? t("Add Event Subscription to get started") : ""}
         />
       </div>
 
       <div className="space-y-3 md:hidden" aria-live="polite">
         {loading && data.length === 0 ? (
           <div className="border p-4 text-sm text-muted-foreground">{t("Loading")}</div>
-        ) : data.length === 0 && !loadError ? (
+        ) : data.length === 0 && (!legacy || !loadError) ? (
           <div className="border p-4">
             <p className="text-sm font-medium">{t("No event subscriptions")}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t("Add Event Subscription to get started")}</p>
+            {legacy && (
+              <p className="mt-1 text-sm text-muted-foreground">{t("Add Event Subscription to get started")}</p>
+            )}
           </div>
         ) : (
           data.map((item) => (
@@ -316,8 +359,12 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
                 <Badge className={TYPE_BADGE_CLASSES[item.type] ?? ""}>{item.type}</Badge>
               </div>
               <div className="flex flex-wrap gap-1">
-                {getDisplayEvents(item.events).map((event) => (
-                  <Badge key={event} variant="secondary">
+                {getDisplayEvents(item.events, !!view).map((event) => (
+                  <Badge
+                    key={event}
+                    variant="secondary"
+                    className={view ? "max-w-full whitespace-normal break-all" : undefined}
+                  >
                     {event}
                   </Badge>
                 ))}
@@ -360,24 +407,28 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         )}
       </div>
 
-      <EventsNewForm
-        open={newFormOpen}
-        onOpenChange={setNewFormOpen}
-        bucketName={bucketName}
-        onSuccess={loadData}
-        disabled={!canManageBucketEvents}
-      />
+      {legacy ? (
+        <>
+          <EventsNewForm
+            open={newFormOpen}
+            onOpenChange={setNewFormOpen}
+            bucketName={bucketName}
+            onSuccess={loadData}
+            disabled={!canManageBucketEvents}
+          />
 
-      <EventsEditForm
-        open={editing !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setEditing(null)
-        }}
-        bucketName={bucketName}
-        subscription={editing}
-        onSuccess={loadData}
-        disabled={!canManageBucketEvents}
-      />
+          <EventsEditForm
+            open={editing !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setEditing(null)
+            }}
+            bucketName={bucketName}
+            subscription={editing}
+            onSuccess={loadData}
+            disabled={!canManageBucketEvents}
+          />
+        </>
+      ) : null}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import {
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
+  type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
   type VerifyKvEntryReadRequest,
   type VerifyKvEntryReadResponse,
@@ -53,6 +54,7 @@ import {
   type ProviderQuery,
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
+import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
@@ -108,6 +110,7 @@ const optInMethods = [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "GetBucketNotifications",
   "CheckVectorKeys",
   "QueryVectorsByKey",
   "VerifyKvEntryRead",
@@ -319,13 +322,15 @@ export function createAdminClient(
     return outcome.capabilities
   }
 
-  async function supports(method: ReadMethod, view?: string) {
-    signal.throwIfAborted()
-    if (!enabled.includes(method)) return false
-    const { methods, supportedViews } = await capabilities()
+  function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: ReadMethod, view?: string) {
     const views = supportedViews?.find((item) => item.method === method)
     const defaultView = method === "GetAccount" || method === "GetUser" ? "BASIC" : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
+  }
+
+  async function supports(method: ReadMethod, view?: string) {
+    signal.throwIfAborted()
+    return enabled.includes(method) && advertised(await capabilities(), method, view)
   }
 
   async function loadAccount(view: "BASIC" | "SESSION") {
@@ -501,6 +506,30 @@ export function createAdminClient(
     return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
   }
 
+  async function getBucketNotifications(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!enabled.includes("GetBucketNotifications")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "GetBucketNotifications")) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid notification bucket")
+    const result = bucketNotifications(bucket, await read(adminV5.GetBucketNotifications, { bucket, scope }))
+    // The first page uses one capability snapshot. Only a deliberate continuation can refresh it.
+    const more =
+      result.targets.data?.nextPageToken &&
+      enabled.includes("ListNotificationTargets") &&
+      advertised(offer, "ListNotificationTargets", "ARN")
+    async function nextTargets(pageToken: string) {
+      scope.throwIfAborted()
+      if (!pageToken || !(await supports("ListNotificationTargets", "ARN")))
+        throw new Error("Notification target capability changed")
+      const query = new URLSearchParams({ view: "ARN", pageToken })
+      const page: ListNotificationTargetsResponse = await read(adminV5.ListNotificationTargets, { query, scope })
+      return notificationTargets(page.notificationTargets, page.nextPageToken, pageToken)
+    }
+    return { ...result, nextTargets: more ? nextTargets : undefined }
+  }
+
   async function getBucketSettings(bucket: string, view: "all" | "kv", request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
@@ -623,7 +652,7 @@ export function createAdminClient(
       throw new Error("Invalid KV read verification")
     }
 
-    // Only the native flow needs a separate binding check. The v5 read checks it atomically.
+    // Only the native flow needs a separate binding check. The v5 service checks the binding before and after the read.
     scope.throwIfAborted()
     await assertKvBinding(engine, bucket, scope)
     scope.throwIfAborted()
@@ -758,6 +787,7 @@ export function createAdminClient(
     listBucketSummaries,
     selectObjectEntries,
     getBucketSettings,
+    getBucketNotifications,
     inspectObject,
     searchObjectVersions,
     getRunningStatus,

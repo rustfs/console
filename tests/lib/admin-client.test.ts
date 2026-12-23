@@ -121,6 +121,7 @@ test("all generated read routes use the selected management origin and reverse-p
     ListPolicies: "/policies",
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
+    GetBucketNotifications: "/buckets/{bucket}/notifications",
     GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     VerifyKvEntryRead: "/buckets/{bucket}/kvEntries:verifyRead",
@@ -2055,6 +2056,226 @@ const notificationPage = {
 const auditUrl = directoryBase + "auditTargets?pageSize=50&includeModuleState=true"
 const notificationUrl = directoryBase + "notificationTargets?pageSize=50&includeModuleState=true"
 const targetQuery = { pageSize: 50 }
+
+const subscriptionsUrl = directoryBase + "buckets/photos/notifications"
+const subscriptionMethods = "GetBucketNotifications,ListNotificationTargets"
+const subscriptionCapabilities = {
+  ...capabilities,
+  methods: subscriptionMethods.split(","),
+  supportedViews: [{ method: "ListNotificationTargets", views: ["FULL", "ARN"] }],
+}
+const primaryChoice = { name: notificationRow.name, arn: notificationRow.arn, selectable: true }
+const subscriptions = {
+  name: "buckets/photos/notifications",
+  rules: { state: "AVAILABLE", canEdit: false },
+  subscriptions: ["QUEUE", "TOPIC", "LAMBDA"].map((kind, index) => ({
+    ruleId: "rule-" + index,
+    readOnly: true,
+    rule: {
+      kind,
+      target: primaryChoice.arn,
+      prefix: "logs/ +%",
+      suffix: ".json",
+      events: ["s3:ObjectCreated:*", "s3:ObjectTransition:*", "s3:ObjectRestore:*", "s3:Future"],
+    },
+  })),
+  module: { state: "AVAILABLE" },
+  notifyEnabled: false,
+  targets: { state: "AVAILABLE" },
+  targetChoices: [primaryChoice],
+}
+
+test("bucket subscriptions require explicit rollout and discovery before choosing one protocol", async () => {
+  for (const [mode, methods, advertised, probes] of [
+    ["legacy", subscriptionMethods, subscriptionCapabilities, 0],
+    ["auto", undefined, subscriptionCapabilities, 1],
+    ["auto", "ListNotificationTargets", subscriptionCapabilities, 1],
+    ["auto", subscriptionMethods, targetCapabilities, 1],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(advertised)], mode, baseUrl, methods)
+    assert.equal(await client.getBucketNotifications("photos"), undefined)
+    assert.deepEqual(requests, probes ? [probe] : [])
+  }
+})
+
+test("one bucket read preserves all native rule types, filters and event names even when notifications are off", async () => {
+  const { client, requests, options } = fixture(
+    [Response.json(subscriptionCapabilities), Response.json(subscriptions)],
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  const result = await client.getBucketNotifications("photos")
+  assert.deepEqual(requests, [probe, subscriptionsUrl])
+  assert.equal(options[1]?.method, "GET")
+  assert.equal(result?.module.data, false)
+  assert.deepEqual(
+    result?.rules.data?.map((item) => item.type),
+    ["SQS", "SNS", "Lambda"],
+  )
+  assert.deepEqual(result?.rules.data?.[1], {
+    id: "rule-1",
+    sourceId: "rule-1",
+    type: "SNS",
+    arn: primaryChoice.arn,
+    events: subscriptions.subscriptions[1].rule.events,
+    prefix: "logs/ +%",
+    suffix: ".json",
+  })
+  assert.equal(result?.targets.data?.rows[0].arn, primaryChoice.arn)
+  assert.equal(result?.nextTargets, undefined)
+})
+
+test("unavailable rule sections are distinct from unconfigured and confirmed empty subscriptions", async () => {
+  const withoutRules = { ...subscriptions, subscriptions: undefined }
+  const states = ["NOT_CONFIGURED", "UNSUPPORTED", "UNAVAILABLE", "UNKNOWN", "PERMISSION_DENIED"]
+  const responses = [
+    subscriptionCapabilities,
+    ...states.map((state) => ({ ...withoutRules, rules: { state, canEdit: false } })),
+    { ...subscriptions, subscriptions: [] },
+  ]
+  const { client, requests } = fixture(
+    responses.map((item) => Response.json(item)),
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  for (const state of states) {
+    const result = await client.getBucketNotifications("photos")
+    assert.equal(result?.rules.state, state)
+    assert.equal(result?.rules.data, undefined)
+    assert.equal(result?.module.data, false)
+  }
+  assert.deepEqual((await client.getBucketNotifications("photos"))?.rules.data, [])
+  assert.deepEqual(requests, [probe, ...Array(states.length + 1).fill(subscriptionsUrl)])
+})
+
+test("denied or malformed optional notification sections cannot erase subscriptions or disclose target choices", async () => {
+  const responses = [
+    subscriptionCapabilities,
+    {
+      ...subscriptions,
+      module: { state: "PERMISSION_DENIED" },
+      targets: { state: "PERMISSION_DENIED" },
+      nextTargetPageToken: "do-not-read",
+    },
+    { ...subscriptions, notifyEnabled: undefined, targetChoices: undefined },
+    { ...subscriptions, module: undefined, targets: { state: "UNSUPPORTED" } },
+    { ...subscriptions, notifyEnabled: true, targetChoices: [primaryChoice, primaryChoice] },
+  ]
+  const { client, requests } = fixture(
+    responses.map((item) => Response.json(item)),
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  for (const [moduleState, targetState] of [
+    ["PERMISSION_DENIED", "PERMISSION_DENIED"],
+    ["UNAVAILABLE", "UNAVAILABLE"],
+    ["UNAVAILABLE", "UNSUPPORTED"],
+    ["AVAILABLE", "UNAVAILABLE"],
+  ]) {
+    const result = await client.getBucketNotifications("photos")
+    assert.equal(result?.module.state, moduleState)
+    assert.equal(result?.module.data, moduleState === "AVAILABLE" ? true : undefined)
+    assert.equal(result?.targets.state, targetState)
+    assert.equal(result?.targets.data, undefined)
+    assert.equal(result?.nextTargets, undefined)
+    assert.equal(result?.rules.data?.length, 3)
+  }
+  assert.deepEqual(requests, [probe, ...Array(4).fill(subscriptionsUrl)])
+})
+
+test("only explicitly requested, authorized ARN continuations use a bucket target token", async () => {
+  const first = { ...subscriptions, nextTargetPageToken: "next +%/" }
+  const next = {
+    notificationTargets: [{ name: "notificationTargets/webhook:other", arn: "arn:rustfs:sqs:us-east-1:other:webhook" }],
+  }
+  const { client, requests } = fixture(
+    [subscriptionCapabilities, first, next].map((v) => Response.json(v)),
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  const result = await client.getBucketNotifications("photos")
+  assert.deepEqual(requests, [probe, subscriptionsUrl])
+  assert.ok(result?.nextTargets)
+  const page = await result.nextTargets(result.targets.data!.nextPageToken!)
+  assert.equal(page.rows[0].name, next.notificationTargets[0].name)
+  assert.deepEqual(requests, [
+    probe,
+    subscriptionsUrl,
+    directoryBase + "notificationTargets?view=ARN&pageToken=next%20%2B%25%2F",
+  ])
+  for (const [methods, caps] of [
+    ["GetBucketNotifications", subscriptionCapabilities],
+    [subscriptionMethods, { ...subscriptionCapabilities, supportedViews: undefined }],
+  ] as const) {
+    const flow = fixture([Response.json(caps), Response.json(first)], "auto", baseUrl, methods)
+    assert.equal((await flow.client.getBucketNotifications("photos"))?.nextTargets, undefined)
+    assert.deepEqual(flow.requests, [probe, subscriptionsUrl])
+  }
+})
+
+test("expiring discovery during a subscription read cannot trigger another probe or hide the rules", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const pending = Promise.withResolvers<Response>()
+  const { client, requests } = fixture(
+    [
+      Response.json(subscriptionCapabilities),
+      pending.promise,
+      Response.json({ ...subscriptionCapabilities, supportedViews: [] }),
+    ],
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  now += 59_000
+  const task = client.getBucketNotifications("photos")
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(requests, [probe, subscriptionsUrl])
+  now += 2_000
+  pending.resolve(Response.json({ ...subscriptions, nextTargetPageToken: "next" }))
+  const result = await task
+  assert.equal(result?.rules.data?.length, 3)
+  assert.deepEqual(requests, [probe, subscriptionsUrl])
+  assert.ok(result?.nextTargets)
+  await assert.rejects(result.nextTargets("next"), /capability changed/)
+  assert.deepEqual(requests, [probe, subscriptionsUrl, probe])
+})
+
+test("invalid subscriptions or failed reads never select the old edit flow or restart a target page", async () => {
+  const rule = subscriptions.subscriptions[0]
+  const malformed = [
+    { name: "buckets/other/notifications" },
+    { rules: { state: "AVAILABLE", canEdit: true } },
+    { subscriptions: undefined },
+    { subscriptions: [rule, rule] },
+    { subscriptions: [{ ...rule, readOnly: false }] },
+    { subscriptions: [{ ...rule, ruleId: " " }] },
+    { subscriptions: [{ ...rule, rule: { ...rule.rule, kind: "OTHER" } }] },
+    { subscriptions: [{ ...rule, rule: { ...rule.rule, events: [] } }] },
+  ]
+  const responses = [
+    Response.json(subscriptionCapabilities),
+    ...malformed.map((fields) => Response.json({ ...subscriptions, ...fields })),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 503 }),
+    Response.json({ ...subscriptions, nextTargetPageToken: "next" }),
+    new Response(null, { status: 403 }),
+  ]
+  const { client, requests } = fixture(responses, "auto", baseUrl, subscriptionMethods)
+  for (let i = 0; i < malformed.length + 2; i++) await assert.rejects(client.getBucketNotifications("photos"))
+  const result = await client.getBucketNotifications("photos")
+  assert.ok(result?.nextTargets)
+  await assert.rejects(result.nextTargets("next"), { status: 403 })
+  assert.deepEqual(requests, [
+    probe,
+    ...Array(malformed.length + 3).fill(subscriptionsUrl),
+    directoryBase + "notificationTargets?view=ARN&pageToken=next",
+  ])
+})
 
 test("target lists are independently opt-in, require FULL and defer legacy selection to the page", async () => {
   for (const [mode, methods] of [

@@ -12,7 +12,7 @@ import {
 import { getBytes } from "../../lib/functions"
 import { getLifecycleActions, type LifecycleRule } from "../../lib/lifecycle-display"
 import { normalizeDecommissionInfo, normalizePoolsOverview, normalizeRebalanceStatus } from "../../lib/pool-operations"
-import { resyncActivity } from "../../lib/site-replication-operations"
+import { normalizeResyncResponse, resyncActivity } from "../../lib/site-replication-operations"
 import {
   buildFormStateFromStatus,
   getFormSyncDecision,
@@ -510,38 +510,30 @@ test("lib/sse/config hydrates real Rust kms_status.json without inventing redact
 
 test("lib/site-replication-operations evaluates real Rust site_replication_resync.json accurately", () => {
   const raw = loadGolden<GoldenSiteReplicationResync>("site_replication_resync.json")
-  const normalized: SiteReplicationResyncResponse = {
-    opType: raw.op,
-    resyncId: raw.id,
-    status: raw.status,
-    state: raw.state,
-    buckets: raw.buckets.map((bucket) => ({
-      bucket: bucket.bucket,
-      status: bucket.status,
-      errorDetail: bucket.errorDetail ?? "",
-    })),
-    totalBuckets: raw.totalBuckets ?? 0,
-    completedBuckets: raw.completedBuckets ?? 0,
-    canceledBuckets: raw.canceledBuckets ?? 0,
-    failedBuckets: raw.failedBuckets ?? 0,
-    replicatedObjects: raw.replicatedObjects ?? 0,
-    replicatedBytes: raw.replicatedBytes ?? 0,
-    failedObjects: raw.failedObjects ?? 0,
-    updatedAt: raw.updatedAt,
-    errorDetail: raw.errorDetail ?? "",
-  }
+  const normalized: SiteReplicationResyncResponse = normalizeResyncResponse(raw)
+  assert.equal(normalized.opType, "status")
+  assert.equal(normalized.resyncId, "resync-2026-01-15-01")
+  assert.equal(normalized.totalBuckets, 3)
+  assert.equal(normalized.pendingBuckets, 1)
+  assert.equal(normalized.runningBuckets, 1)
+  assert.equal(normalized.completedBuckets, 0)
+  assert.equal(normalized.canceledBuckets, 0)
+  assert.equal(normalized.failedBuckets, 1)
+  assert.equal(normalized.replicatedObjects, 120)
+  assert.equal(normalized.replicatedBytes, 524288000)
+  assert.equal(normalized.failedObjects, 2)
+  assert.equal(normalized.failedBytes, 4096)
 
   const activity = resyncActivity(normalized)
   assert.equal(activity.running, true)
   assert.equal(activity.hasFailures, true)
   assert.equal(activity.percent, 0)
-  assert.deepEqual(activity.failures, [
-    {
-      bucket: "failed-bucket",
-      status: "failed",
-      errorDetail: "peer site-b returned 503 SlowDown",
-    },
-  ])
+  assert.equal(activity.failures.length, 1)
+  assert.equal(activity.failures[0]?.bucket, "failed-bucket")
+  assert.equal(activity.failures[0]?.status, "failed")
+  assert.equal(activity.failures[0]?.errorDetail, "peer site-b returned 503 SlowDown")
+  assert.equal(activity.failures[0]?.failedObjects, 2)
+  assert.equal(activity.failures[0]?.failedBytes, 4096)
 })
 
 test("lib/storage-units, lib/functions, and lib/account-bucket-usage preserve fractional quota and null unmeasured usage", () => {

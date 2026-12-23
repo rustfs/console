@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiRefreshLine } from "@remixicon/react"
 import { useFormatBytes } from "@/contexts/storage-unit-context"
@@ -15,8 +16,8 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { formatDateTime, formatInteger } from "@/lib/functions"
-import { resyncActivity } from "@/lib/site-replication-operations"
-import type { SiteReplicationResyncResponse } from "@/types/site-replication"
+import { paginateResyncFailures, resyncActivity } from "@/lib/site-replication-operations"
+import type { SiteReplicationResyncPagination, SiteReplicationResyncResponse } from "@/types/site-replication"
 
 interface Props {
   name: string
@@ -26,6 +27,7 @@ interface Props {
   onClose: () => void
   onRefresh: () => void
   onCancel: () => void
+  onLoadPage?: (pagination: SiteReplicationResyncPagination) => void
 }
 
 const labels: Record<string, string> = {
@@ -54,10 +56,12 @@ export function SiteResyncState({ result }: { result: SiteReplicationResyncRespo
   )
 }
 
-export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh, onCancel }: Props) {
+export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh, onCancel, onLoadPage }: Props) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
+  const [page, setPage] = useState(1)
   const { running, failures } = resyncActivity(result)
+  const paginatedFailures = paginateResyncFailures(failures, page)
   const metrics = [
     [
       t("Buckets"),
@@ -65,12 +69,18 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
         ? `${formatInteger(result.completedBuckets)} / ${formatInteger(result.totalBuckets)}`
         : "—",
     ],
+    [t("Pending buckets"), formatInteger(result.pendingBuckets)],
+    [t("Running buckets"), formatInteger(result.runningBuckets)],
     [t("Failed buckets"), formatInteger(result.failedBuckets)],
     [t("Canceled buckets"), formatInteger(result.canceledBuckets)],
     [t("Replicated objects"), formatInteger(result.replicatedObjects)],
     [t("Failed objects"), formatInteger(result.failedObjects)],
     [t("Replicated data"), formatBytes(result.replicatedBytes)],
+    [t("Failed data"), formatBytes(result.failedBytes)],
   ]
+  const canLoadNextServerPage = Boolean(
+    onLoadPage && result.hasMoreBuckets && (result.nextBucketOffset !== undefined || result.nextCursor),
+  )
   return (
     <Dialog
       open
@@ -115,15 +125,75 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
                   {result.errorDetail}
                 </p>
               ) : null}
-              {failures.length ? (
-                <ul className="divide-y border-y text-sm">
-                  {failures.map((bucket, i) => (
-                    <li className="space-y-1 break-all py-3" key={`${bucket.bucket}-${i}`}>
-                      <p className="font-medium">{bucket.bucket}</p>
-                      <p className="text-destructive">{bucket.errorDetail || bucket.status}</p>
-                    </li>
-                  ))}
-                </ul>
+              {paginatedFailures.totalItems > 0 ? (
+                <div className="space-y-3">
+                  <ul className="divide-y border-y text-sm">
+                    {paginatedFailures.items.map((bucket, i) => (
+                      <li className="space-y-1 break-all py-3" key={`${bucket.bucket}-${paginatedFailures.page}-${i}`}>
+                        <p className="font-medium">{bucket.bucket}</p>
+                        <p className="text-destructive">{bucket.errorDetail || bucket.status}</p>
+                        {bucket.failedObjects || bucket.failedBytes ? (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {bucket.failedObjects
+                              ? `${t("Failed objects")}: ${formatInteger(bucket.failedObjects)}`
+                              : ""}
+                            {bucket.failedObjects && bucket.failedBytes ? " · " : ""}
+                            {bucket.failedBytes ? `${t("Failed data")}: ${formatBytes(bucket.failedBytes)}` : ""}
+                          </p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                  {paginatedFailures.totalPages > 1 || canLoadNextServerPage ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="tabular-nums">
+                        {paginatedFailures.page} / {paginatedFailures.totalPages}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {paginatedFailures.totalPages > 1 ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={paginatedFailures.page <= 1}
+                              onClick={() => setPage((current) => Math.max(1, current - 1))}
+                            >
+                              {t("Previous")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={paginatedFailures.page >= paginatedFailures.totalPages}
+                              onClick={() => setPage((current) => Math.min(paginatedFailures.totalPages, current + 1))}
+                            >
+                              {t("Next")}
+                            </Button>
+                          </>
+                        ) : null}
+                        {canLoadNextServerPage && paginatedFailures.page >= paginatedFailures.totalPages ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              setPage(1)
+                              onLoadPage?.({
+                                offset: result.nextBucketOffset,
+                                limit: result.bucketLimit,
+                                cursor: result.nextCursor,
+                              })
+                            }}
+                          >
+                            {t("Load more")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
             </>
           )}

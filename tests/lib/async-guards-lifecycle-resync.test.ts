@@ -1,0 +1,707 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import * as React from "react"
+import { createRoot } from "react-dom/client"
+import { Window } from "happy-dom"
+import ts from "typescript"
+import { getLifecycleActions } from "../../lib/lifecycle-display"
+import type { SiteReplicationPeerInfo, SiteReplicationResyncResponse } from "../../types/site-replication"
+
+type Props = {
+  children?: React.ReactNode
+  open?: boolean
+  show?: boolean
+  disabled?: boolean
+  type?: "button" | "submit" | "reset"
+  onClick?: () => void
+  onChange?: (event: { target: { value: string } }) => void
+  onValueChange?: (value: string) => void
+  onCheckedChange?: (checked: boolean) => void
+  id?: string
+  name?: string
+  value?: unknown
+  checked?: boolean
+  object?: Record<string, unknown> | null
+  bucketName?: string
+  [key: string]: unknown
+}
+
+const mocksKey = Symbol.for("async-guards-lifecycle-resync")
+
+function moduleUrl(path: string) {
+  const base = new URL(`../../${path}`, import.meta.url)
+  const source = ts.transpileModule(readFileSync(base, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText
+  const rewritten = source
+    .replace(/import\s+\*\s+as\s+React\s+from "react"/g, `import * as React from "${import.meta.resolve("react")}"`)
+    .replace(/import\s+Link\s+from "next\/link"/g, "const Link = ({ children }) => children")
+    .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
+      let url: string
+      if (
+        specifier.startsWith("@/components/") ||
+        specifier.startsWith("@/hooks/") ||
+        specifier.startsWith("@/contexts/") ||
+        specifier === "next/navigation" ||
+        specifier === "react-i18next" ||
+        specifier === "@remixicon/react" ||
+        specifier === "@/lib/feedback/message" ||
+        specifier === "@/lib/feedback/dialog" ||
+        specifier === "@aws-sdk/client-s3" ||
+        specifier === "@aws-sdk/s3-request-presigner"
+      ) {
+        const names = bindings
+          .split(",")
+          .map((name) => name.trim().split(/\s+as\s+/)[0])
+          .filter(Boolean)
+        const exports = names
+          .map(
+            (name) =>
+              `export function ${name}(...args) { return globalThis[Symbol.for("async-guards-lifecycle-resync")].invoke(${JSON.stringify(specifier)}, ${JSON.stringify(name)}, ...args) }`,
+          )
+          .join("\n")
+        url = `data:text/javascript,${encodeURIComponent(exports)}`
+      } else if (specifier.startsWith("@/")) {
+        const stem = new URL(`../../${specifier.slice(2)}`, import.meta.url)
+        url = ["", ".ts", ".tsx", ".js"].map((ext) => `${stem.href}${ext}`).find((value) => existsSync(new URL(value)))!
+      } else {
+        url = import.meta.resolve(specifier)
+      }
+      return match.replace(`"${specifier}"`, `"${url}"`)
+    })
+    .replace(/from "(react(?:\/jsx-runtime)?)"/g, (_, specifier) => `from "${import.meta.resolve(specifier)}"`)
+  return `data:text/javascript,${encodeURIComponent(rewritten)}`
+}
+
+const { ObjectInfo } = await import(moduleUrl("components/object/info.tsx"))
+const { BrowserContent } = await import(moduleUrl("app/(dashboard)/browser/content.tsx"))
+const { LifecycleNewForm } = await import(moduleUrl("components/lifecycle/new-form.tsx"))
+const { useSiteReplication } = await import(moduleUrl("hooks/use-site-replication.ts"))
+const { SiteResyncDialog } = await import(moduleUrl("components/site-replication/resync-dialog.tsx"))
+const { default: SiteReplicationPage } = await import(moduleUrl("app/(dashboard)/site-replication/page.tsx"))
+
+function setupDom(t: TestContext) {
+  const browser = new Window()
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const descriptors = Object.keys(globals).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  )
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  const container = browser.document.createElement("div")
+  browser.document.body.appendChild(container)
+  const root = createRoot(container as unknown as Element)
+  t.after(async () => {
+    await React.act(async () => root.unmount())
+    await browser.happyDOM.close()
+    Reflect.deleteProperty(globalThis, mocksKey)
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+  return { browser, container, root }
+}
+
+test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection", async (t) => {
+  const { container, root } = setupDom(t)
+  const pendingInfo = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>()
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const translation = { t: (key: string) => key }
+  const formatBytes = (v?: number) => (v == null ? "-" : `${v} B`)
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const dialog = { warning: () => {} }
+  const s3Client = {}
+  const permissions = { canCapability: () => true, mayCapability: () => true, checkCapability: async () => true }
+  const objectApi = {
+    getObjectInfo: (key: string) => {
+      const d = Promise.withResolvers<Record<string, unknown>>()
+      pendingInfo.set(key, d)
+      return d.promise
+    },
+    getObjectTags: async (key: string) => [{ Key: "owner", Value: key }],
+    getObjectRetention: async () => ({ Mode: "", RetainUntilDate: "" }),
+    getObjectLegalHold: async () => ({ Status: "OFF" }),
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useFormatBytes") return formatBytes
+      if (name === "useMessage") return feedback
+      if (name === "useDialog") return dialog
+      if (name === "useS3") return s3Client
+      if (name === "useCapabilityChecks") return
+      if (name === "usePermissions") return permissions
+      if (name === "useObject") return objectApi
+      const props = (args[0] ?? {}) as Props
+      if (name === "Drawer") return props.open ? passthrough(props) : null
+      if (name === "Dialog") return props.open ? passthrough(props) : null
+      if (
+        name === "ObjectVersions" ||
+        name === "DateTimePicker" ||
+        name === "CopyInput" ||
+        name === "CopyButton" ||
+        specifier === "@remixicon/react"
+      ) {
+        return null
+      }
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+
+  await React.act(async () => {
+    root.render(
+      React.createElement(ObjectInfo, {
+        bucketName: "bucket-a",
+        objectKey: "slow.txt",
+        open: true,
+        onOpenChange: () => {},
+        onPreview: () => {},
+      }),
+    )
+  })
+  await React.act(async () => {
+    root.render(
+      React.createElement(ObjectInfo, {
+        bucketName: "bucket-a",
+        objectKey: "fast.txt",
+        open: true,
+        onOpenChange: () => {},
+        onPreview: () => {},
+      }),
+    )
+  })
+
+  // Resolve newer object first, then resolve stale slow.txt later
+  await React.act(async () => {
+    pendingInfo.get("fast.txt")?.resolve({ Key: "fast.txt", ContentLength: 10, ContentType: "text/plain" })
+  })
+  assert.match(container.textContent ?? "", /fast\.txt/)
+
+  await React.act(async () => {
+    pendingInfo.get("slow.txt")?.resolve({ Key: "slow.txt", ContentLength: 999, ContentType: "text/plain" })
+  })
+  assert.match(container.textContent ?? "", /fast\.txt/)
+  assert.doesNotMatch(container.textContent ?? "", /slow\.txt/)
+})
+
+test("P2-5b: BrowserContent ignores stale preview responses when switching previewed objects or closing modal", async (t) => {
+  const { root } = setupDom(t)
+  const pendingPreview = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>()
+  let triggerPreview: ((params: { key?: string; data?: Record<string, unknown> }) => Promise<void>) | undefined
+  let modalProps: { show?: boolean; object?: Record<string, unknown> | null; onShowChange?: (show: boolean) => void } =
+    {}
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const translation = { t: (key: string) => key }
+  const router = { push: () => {}, replace: () => {} }
+  const searchParams = new URLSearchParams()
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const emptyTasks: unknown[] = []
+  const bucketApi = { headBucket: async () => ({}) }
+  const permissions = {
+    canAction: () => false,
+    canCapability: () => true,
+    mayCapability: () => true,
+    checkCapability: async () => true,
+    retryPermissions: () => {},
+  }
+  const objectApi = {
+    getObjectInfo: (key: string) => {
+      const d = Promise.withResolvers<Record<string, unknown>>()
+      pendingPreview.set(key, d)
+      return d.promise
+    },
+    getSignedUrl: async () => "https://example.test/file",
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useRouter") return router
+      if (name === "useSearchParams") return searchParams
+      if (name === "useMessage") return feedback
+      if (name === "useTasks") return emptyTasks
+      if (name === "useBucket") return bucketApi
+      if (name === "usePermissions") return permissions
+      if (name === "useObject") return objectApi
+      const props = (args[0] ?? {}) as Props
+      if (name === "ObjectList") {
+        triggerPreview = props.onPreview as typeof triggerPreview
+        return null
+      }
+      if (name === "ObjectPreviewModal") {
+        modalProps = {
+          show: props.show,
+          object: props.object,
+          onShowChange: props.onShowChange as ((show: boolean) => void) | undefined,
+        }
+        return null
+      }
+      if (["ObjectInfo", "ObjectUploadPicker", "ObjectView", "ObjectPathLinks", "BucketNavigation"].includes(name)) {
+        return null
+      }
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(BrowserContent, { bucketName: "demo", keyPath: "" }))
+  })
+  assert.ok(triggerPreview)
+
+  let slowPromise: Promise<void>
+  let fastPromise: Promise<void>
+  await React.act(async () => {
+    slowPromise = triggerPreview!({ key: "slow.pdf" })
+    fastPromise = triggerPreview!({ key: "fast.txt" })
+  })
+
+  await React.act(async () => {
+    pendingPreview.get("fast.txt")?.resolve({ Key: "fast.txt", ContentType: "text/plain" })
+    await fastPromise!
+  })
+  assert.equal(modalProps.show, true)
+  assert.equal(modalProps.object?.Key, "fast.txt")
+
+  // Late resolution of slow.pdf must NOT overwrite fast.txt
+  await React.act(async () => {
+    pendingPreview.get("slow.pdf")?.resolve({ Key: "slow.pdf", ContentType: "application/pdf" })
+    await slowPromise!
+  })
+  assert.equal(modalProps.object?.Key, "fast.txt")
+
+  // Close modal while a third preview is in-flight; late response must NOT reopen modal
+  let closedPromise: Promise<void>
+  await React.act(async () => {
+    closedPromise = triggerPreview!({ key: "closing.txt" })
+  })
+  await React.act(async () => {
+    modalProps.onShowChange?.(false)
+  })
+  await React.act(async () => {
+    pendingPreview.get("closing.txt")?.resolve({ Key: "closing.txt", ContentType: "text/plain" })
+    await closedPromise!
+  })
+  assert.equal(modalProps.show, false)
+  assert.equal(modalProps.object, null)
+})
+
+test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount", async (t) => {
+  const { root } = setupDom(t)
+  const pendingResync = Promise.withResolvers<SiteReplicationResyncResponse>()
+  const errors: string[] = []
+  let onStatusClick: (() => void) | undefined
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const localPeer: SiteReplicationPeerInfo = {
+    endpoint: "https://site-a.test",
+    name: "site-a",
+    deploymentId: "dep-a",
+    syncState: "enable",
+    defaultBandwidth: { limit: 0, set: false },
+    replicateIlmExpiry: false,
+    objectNamingMode: "auto",
+    skipTlsVerify: false,
+    caCertPem: "",
+  }
+  const remotePeer: SiteReplicationPeerInfo = {
+    ...localPeer,
+    endpoint: "https://site-b.test",
+    name: "site-b",
+    deploymentId: "dep-b",
+  }
+
+  const translation = { t: (key: string) => key }
+  const formatBytes = (v?: number) => `${v ?? 0} B`
+  const feedback = { error: (m: string) => errors.push(m), success: () => {}, warning: () => {} }
+  const dialog = { warning: () => {}, error: () => {} }
+  const permissions = { canAction: () => true, hasPendingChecks: () => false, retryPermissions: () => {} }
+  const systemApi = { getSystemInfo: async () => ({ info: { deploymentID: "dep-a" } }) }
+  const siteReplicationApi = {
+    getSiteReplicationInfo: async () => ({
+      enabled: true,
+      name: "site-a",
+      sites: [localPeer, remotePeer],
+      serviceAccountAccessKey: "svc",
+    }),
+    getSiteReplicationStatus: async () => ({
+      enabled: true,
+      maxBuckets: 1,
+      maxUsers: 0,
+      maxGroups: 0,
+      maxPolicies: 0,
+      maxIlmExpiryRules: 0,
+      sites: { "dep-a": localPeer, "dep-b": remotePeer },
+      statsSummary: {},
+      peerStates: {},
+      peerErrors: {},
+      metrics: {
+        activeWorkers: { curr: 0, avg: 0, max: 0 },
+        replicaSize: 0,
+        replicaCount: 0,
+        queued: { curr: { count: 0, bytes: 0 }, avg: { count: 0, bytes: 0 }, max: { count: 0, bytes: 0 } },
+        metrics: {},
+      },
+      bucketStats: {},
+      policyStats: {},
+      userSites: {},
+      groupSites: {},
+      ilmExpiryRuleSites: {},
+    }),
+    removeSiteReplication: async () => ({ status: "success", errorDetail: "" }),
+    resyncSiteReplication: () => pendingResync.promise,
+    setSiteReplicationIlmExpiry: async () => ({ success: true, status: "ok", errorDetail: "" }),
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useFormatBytes") return formatBytes
+      if (name === "useMessage") return feedback
+      if (name === "useDialog") return dialog
+      if (name === "useActionChecks") return
+      if (name === "usePermissions") return permissions
+      if (name === "useSystem") return systemApi
+      if (name === "useSiteReplication") return siteReplicationApi
+      if (name === "useDataTable") {
+        const opts = args[0] as {
+          data: SiteReplicationPeerInfo[]
+          columns: Array<{
+            id?: string
+            cell?: (ctx: { row: { original: SiteReplicationPeerInfo } }) => React.ReactNode
+          }>
+        }
+        const resyncCol = opts.columns.find((c) => c.id === "resync")
+        const node = resyncCol?.cell?.({ row: { original: remotePeer } }) as
+          | React.ReactElement<{ onClick?: () => void }>
+          | undefined
+        onStatusClick = node?.props?.onClick
+        return { table: {} }
+      }
+      const props = (args[0] ?? {}) as Props
+      if (name === "Badge") return React.createElement("span", null, props.children)
+      if (
+        [
+          "DataTable",
+          "SiteResyncDialog",
+          "SiteResyncState",
+          "SiteReplicationEditForm",
+          "SiteReplicationNewForm",
+          "CopyButton",
+        ].includes(name) ||
+        specifier === "@remixicon/react"
+      ) {
+        return null
+      }
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(SiteReplicationPage))
+  })
+  assert.ok(onStatusClick, "expected resync status click handler")
+
+  await React.act(async () => {
+    onStatusClick!()
+  })
+
+  // Unmount while resync request is still in-flight, then reject it
+  await React.act(async () => {
+    root.unmount()
+  })
+  await React.act(async () => {
+    pendingResync.reject(new Error("late failure after unmount"))
+    await Promise.resolve()
+  })
+
+  assert.deepEqual(errors, [])
+})
+
+test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only expiration rules", async (t) => {
+  const { browser, container, root } = setupDom(t)
+  const savedPayloads: Array<{ Rules: Array<Record<string, unknown>> }> = []
+  const inputs = new Map<string, (event: { target: { value: string } }) => void>()
+  const selects = new Map<string, (value: string) => void>()
+  const checkboxes = new Map<string, (checked: boolean) => void>()
+  let setTab: ((tab: string) => void) | undefined
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const translation = { t: (key: string) => key }
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const permissions = { checkCapability: async () => true }
+  const tiersApi = { listTiers: async () => [{ type: "s3", s3: { name: "WARM" } }] }
+  const bucketApi = {
+    getBucketVersioning: async () => ({ Status: "Enabled" }),
+    getBucketLifecycleConfiguration: async () => ({ Rules: [] }),
+    putBucketLifecycleConfiguration: async (_bucket: string, payload: { Rules: Array<Record<string, unknown>> }) => {
+      savedPayloads.push(payload)
+    },
+    putBucketHourlyLifecycle: async () => {},
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useMessage") return feedback
+      if (name === "usePermissions") return permissions
+      if (name === "useTiers") return tiersApi
+      if (name === "useBucket") return bucketApi
+      const props = (args[0] ?? {}) as Props
+      if (name === "Dialog") return props.open ? passthrough(props) : null
+      if (name === "Tabs") {
+        setTab = props.onValueChange
+        return passthrough(props)
+      }
+      if (name === "Select") {
+        const findId = (node: React.ReactNode): string | undefined => {
+          let found: string | undefined
+          React.Children.forEach(node, (child) => {
+            if (found || !React.isValidElement(child)) return
+            const p = child.props as { id?: string; children?: React.ReactNode }
+            if (p.id) {
+              found = p.id
+              return
+            }
+            found = findId(p.children)
+          })
+          return found
+        }
+        const triggerId = findId(props.children) ?? "select"
+        if (props.onValueChange) selects.set(triggerId, props.onValueChange)
+        return passthrough(props)
+      }
+      if (name === "Input") {
+        if (props.onChange && props.id) inputs.set(props.id, props.onChange)
+        return React.createElement("input", { id: props.id, value: String(props.value ?? ""), onChange: () => {} })
+      }
+      if (name === "Checkbox") {
+        if (props.onCheckedChange && props.id) checkboxes.set(props.id, props.onCheckedChange)
+        return React.createElement("input", {
+          type: "checkbox",
+          id: props.id,
+          checked: Boolean(props.checked),
+          readOnly: true,
+        })
+      }
+      if (name === "Button") {
+        return React.createElement(
+          "button",
+          { type: props.type ?? "button", disabled: props.disabled, onClick: props.onClick },
+          props.children,
+        )
+      }
+      if (specifier === "@remixicon/react") return null
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(
+      React.createElement(LifecycleNewForm, {
+        open: true,
+        onOpenChange: () => {},
+        bucketName: "versioned-bucket",
+        standardAvailable: true,
+        hourlyConfig: null,
+      }),
+    )
+  })
+
+  // Case 1: 0-day transition
+  await React.act(async () => {
+    setTab?.("transition")
+  })
+  await React.act(async () => {
+    inputs.get("lifecycle-transition-days")?.({ target: { value: "0" } })
+    selects.get("lifecycle-storage-type")?.("WARM")
+  })
+  const form = container.querySelector("form")
+  assert.ok(form)
+  await React.act(async () => {
+    form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+
+  assert.equal(savedPayloads.length, 1, "expected 0-day transition rule to pass validation and save")
+  assert.deepEqual(savedPayloads[0].Rules[0].Transitions, [{ Days: 0, StorageClass: "WARM" }])
+
+  // Case 2: delete-marker-only rule on Expire tab (days cleared to "")
+  await React.act(async () => {
+    setTab?.("expire")
+  })
+  await React.act(async () => {
+    checkboxes.get("lifecycle-expired-delete-marker")?.(true)
+    inputs.get("lifecycle-expire-days")?.({ target: { value: "" } })
+  })
+  await React.act(async () => {
+    form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+
+  assert.equal(savedPayloads.length, 2, "expected delete-marker-only rule to pass validation and save")
+  assert.equal(savedPayloads[1].Rules.length, 1)
+  assert.deepEqual(savedPayloads[1].Rules[0].Expiration, { ExpiredObjectDeleteMarker: true })
+})
+
+test("P2-6b: lifecycle-display renders AbortIncompleteMultipartUpload and DelMarkerExpiration actions", () => {
+  assert.deepEqual(
+    getLifecycleActions({
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 },
+    } as Parameters<typeof getLifecycleActions>[0]),
+    [{ type: "Abort Incomplete Multipart Upload", version: "Multipart Upload", days: 7 }],
+  )
+
+  assert.deepEqual(
+    getLifecycleActions({
+      DelMarkerExpiration: { Days: 14 },
+    } as Parameters<typeof getLifecycleActions>[0]),
+    [{ type: "Expire", version: "Delete Marker", days: 14, deleteMarker: true }],
+  )
+
+  assert.deepEqual(
+    getLifecycleActions({
+      AbortIncompleteMultipartUpload: {},
+      DelMarkerExpiration: {},
+    } as Parameters<typeof getLifecycleActions>[0]),
+    [],
+  )
+})
+
+test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyncDialog paginates failed bucket details", async (t) => {
+  const { container, root } = setupDom(t)
+  const failedBucketList = Array.from({ length: 25 }, (_, i) => ({
+    bucket: `bucket-${String(i + 1).padStart(2, "0")}`,
+    status: "failed",
+    errorDetail: `sync error ${i + 1}`,
+    failedObjects: i + 1,
+    failedBytes: (i + 1) * 1024,
+  }))
+  const requestedUrls: string[] = []
+  let hookResult: ReturnType<typeof useSiteReplication> | undefined
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const translation = { t: (key: string) => key }
+  const formatBytes = (v?: number) => `${v ?? 0} B`
+  const permissions = { checkAction: async () => true }
+  const api = {
+    put: async (url: string) => {
+      requestedUrls.push(url)
+      return {
+        op: "status",
+        id: "resync-99",
+        status: "failed",
+        state: "running",
+        totalBuckets: 40,
+        pendingBuckets: 5,
+        runningBuckets: 3,
+        completedBuckets: 7,
+        canceledBuckets: 0,
+        failedBuckets: 25,
+        replicatedObjects: 120,
+        failedObjects: 325,
+        replicatedBytes: 8192,
+        failedBytes: 4096,
+        bucketOffset: 0,
+        bucketLimit: 25,
+        hasMoreBuckets: true,
+        nextBucketOffset: 25,
+        buckets: failedBucketList,
+        errorDetail: "",
+      }
+    },
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useFormatBytes") return formatBytes
+      if (name === "usePermissions") return permissions
+      if (name === "useApi") return api
+      const props = (args[0] ?? {}) as Props
+      if (name === "Dialog") return props.open ? passthrough(props) : null
+      if (name === "Button") {
+        return React.createElement(
+          "button",
+          { type: props.type ?? "button", disabled: props.disabled, onClick: props.onClick },
+          props.children,
+        )
+      }
+      if (specifier === "@remixicon/react") return null
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+
+  function HookProbe() {
+    hookResult = useSiteReplication()
+    return null
+  }
+  await React.act(async () => {
+    root.render(React.createElement(HookProbe))
+  })
+  assert.ok(hookResult)
+
+  const peer: SiteReplicationPeerInfo = {
+    endpoint: "https://site-b.test",
+    name: "site-b",
+    deploymentId: "dep-b",
+    syncState: "enable",
+    defaultBandwidth: { limit: 0, set: false },
+    replicateIlmExpiry: false,
+    objectNamingMode: "auto",
+    skipTlsVerify: false,
+    caCertPem: "",
+  }
+  const resync = (await hookResult.resyncSiteReplication("status", peer)) as unknown as Record<string, unknown>
+
+  assert.equal(resync.pendingBuckets, 5)
+  assert.equal(resync.runningBuckets, 3)
+  assert.equal(resync.failedBytes, 4096)
+  assert.equal(resync.hasMoreBuckets, true)
+  assert.equal(resync.nextBucketOffset, 25)
+
+  // Render SiteResyncDialog with the normalized response and check metrics + pagination
+  await React.act(async () => {
+    root.render(
+      React.createElement(SiteResyncDialog, {
+        name: "site-b",
+        result: resync as unknown as SiteReplicationResyncResponse,
+        busy: false,
+        onClose: () => {},
+        onRefresh: () => {},
+        onCancel: () => {},
+      }),
+    )
+  })
+
+  const text = container.textContent ?? ""
+  assert.match(text, /Pending buckets/i)
+  assert.match(text, /Running buckets/i)
+  assert.match(text, /4096 B/)
+  // Must paginate the 25 failed buckets instead of rendering all 25 at once
+  const renderedItems = container.querySelectorAll("li")
+  assert.ok(
+    renderedItems.length > 0 && renderedItems.length < 25,
+    `expected paginated failures, got ${renderedItems.length}`,
+  )
+  assert.match(container.textContent ?? "", /1 \/ 3/)
+
+  // Verify pagination options forward offset and limit to the resync status endpoint
+  await hookResult.resyncSiteReplication("status", peer, { offset: 25, limit: 25 })
+  assert.equal(requestedUrls.at(-1), "/site-replication/resync/op?operation=status&offset=25&limit=25")
+})

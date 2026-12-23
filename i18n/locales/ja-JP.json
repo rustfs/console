@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "インポートに失敗しました。{reason}",
   "kvCache.diagnosis.readFileError": "ファイルを読み取れません。UTF-8 の JSON ファイルを選択してください。",
   "kvCache.diagnosis.queryFailed": "新しい結果を取得できませんでした。権限とサービスの状態を確認し、再試行してください。",
-  "kvCache.diagnosis.denied": "診断権限を確認できません。このバケットの s3:GetObject 権限を確認してください。"
+  "kvCache.diagnosis.denied": "診断権限を確認できません。このバケットの s3:GetObject 権限を確認してください。",
+  "Pending buckets": "待機中のバケット",
+  "Running buckets": "実行中のバケット",
+  "Failed data": "失敗したデータ",
+  "Abort Incomplete Multipart Upload": "未完了のマルチパートアップロードを中止",
+  "Delete Marker": "削除マーカー"
 }

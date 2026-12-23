@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "Importen misslyckades. {reason}",
   "kvCache.diagnosis.readFileError": "Det gick inte att läsa filen. Välj en JSON-fil i UTF-8.",
   "kvCache.diagnosis.queryFailed": "Inga nya resultat. Kontrollera behörigheterna och att tjänsten är tillgänglig och försök igen.",
-  "kvCache.diagnosis.denied": "Det går inte att bekräfta åtkomst till diagnosen. Kontrollera s3:GetObject för denna bucket."
+  "kvCache.diagnosis.denied": "Det går inte att bekräfta åtkomst till diagnosen. Kontrollera s3:GetObject för denna bucket.",
+  "Pending buckets": "Väntande bucketar",
+  "Running buckets": "Körande bucketar",
+  "Failed data": "Misslyckade data",
+  "Abort Incomplete Multipart Upload": "Avbryt ofullständig flerdelad uppladdning",
+  "Delete Marker": "Borttagningsmarkör"
 }

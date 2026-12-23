@@ -17,6 +17,7 @@ import {
 } from "@/lib/audit-target-config"
 import { useMessage } from "@/lib/feedback/message"
 import { buildRoute } from "@/lib/routes"
+import { buildTargetKeyValues, getTargetNameError } from "@/lib/target-form"
 
 interface AuditTargetNewFormProps {
   open: boolean
@@ -64,16 +65,10 @@ export function AuditTargetNewForm({ open, onOpenChange, onSuccess }: AuditTarge
     }
   }, [type])
 
-  const validateNameFormat = (v: string) => {
-    if (!v) {
-      setNameError(t("Please enter name"))
-      return
-    }
-    if (!/^[A-Za-z0-9_]+$/.test(v)) {
-      setNameError(t("Please enter name") + " (A-Z,0-9,_)")
-    } else {
-      setNameError("")
-    }
+  const validateNameFormat = (v: string): boolean => {
+    const error = getTargetNameError(v, t)
+    setNameError(error)
+    return error === ""
   }
 
   const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -83,17 +78,17 @@ export function AuditTargetNewForm({ open, onOpenChange, onSuccess }: AuditTarge
   }
 
   const validateForm = () => {
-    validateNameFormat(name)
+    const currentNameError = getTargetNameError(name, t)
+    const isNameValid = validateNameFormat(name)
     if (!type) {
       message.error(t("Please select audit target type"))
       return false
     }
-    if (nameError) {
-      message.error(nameError)
+    if (!isNameValid) {
+      message.error(currentNameError)
       return false
     }
-    const hasConfig = Object.values(config).some((v) => v !== "" && v !== null && v !== undefined)
-    if (!hasConfig) {
+    if (buildTargetKeyValues(config).length === 0) {
       message.error(t("Please fill in at least one configuration item"))
       return false
     }
@@ -108,10 +103,7 @@ export function AuditTargetNewForm({ open, onOpenChange, onSuccess }: AuditTarge
       if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
       if (!type) return
       const targetType = AUDIT_TARGET_TYPE_MAPPING[type]
-      const keyValues = Object.entries(config).map(([key, value]) => ({
-        key,
-        value: String(value ?? ""),
-      }))
+      const keyValues = buildTargetKeyValues(config)
       await updateAuditTarget(targetType, name, { key_values: keyValues })
       message.success(t("Audit target created successfully"))
       onSuccess?.()
@@ -224,7 +216,12 @@ export function AuditTargetNewForm({ open, onOpenChange, onSuccess }: AuditTarge
                         onChange={(e) =>
                           setConfig((prev) => ({
                             ...prev,
-                            [cfg.name]: cfg.type === "number" ? Number(e.target.value) || 0 : e.target.value,
+                            [cfg.name]:
+                              cfg.type === "number"
+                                ? e.target.value === ""
+                                  ? ""
+                                  : Number(e.target.value) || 0
+                                : e.target.value,
                           }))
                         }
                         type={cfg.type === "password" ? "password" : "text"}

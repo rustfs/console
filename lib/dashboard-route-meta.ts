@@ -52,10 +52,16 @@ export function canAccessDashboardRoute(
   options: {
     isAdmin: boolean
     canAccessPath: (path: string) => boolean
+    allowSelfAccessKeys?: boolean
   },
 ): boolean {
   if (isAdminOnlyDashboardRoute(pathname)) {
     return options.isAdmin
+  }
+
+  const normalizedPath = pathname.split(/[?#]/, 1)[0]
+  if (options.allowSelfAccessKeys && matchesRoutePrefix(normalizedPath, "/access-keys")) {
+    return true
   }
 
   return options.canAccessPath(pathname)

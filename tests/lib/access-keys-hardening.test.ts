@@ -1,0 +1,559 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import * as React from "react"
+import { createRoot } from "react-dom/client"
+import { Window } from "happy-dom"
+import ts from "typescript"
+
+type Props = {
+  children?: React.ReactNode
+  open?: boolean
+  disabled?: boolean
+  type?: "button" | "submit" | "reset"
+  onClick?: () => void
+  onChange?: (eventOrValue: unknown) => void
+  onCheckedChange?: (checked: boolean) => void
+  id?: string
+  name?: string
+  value?: unknown
+  checked?: boolean
+  [key: string]: unknown
+}
+
+const mocksKey = Symbol.for("access-keys-hardening")
+
+function moduleUrl(path: string) {
+  const base = new URL(`../../${path}`, import.meta.url)
+  const source = ts.transpileModule(readFileSync(base, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText
+  const rewritten = source
+    .replace(/import\s+\*\s+as\s+React\s+from "react"/g, `import * as React from "${import.meta.resolve("react")}"`)
+    .replace(/import\s+dayjs\s+from "dayjs"/g, `import dayjs from "${import.meta.resolve("dayjs")}"`)
+    .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
+      let url: string
+      if (
+        specifier.startsWith("@/components/") ||
+        specifier.startsWith("@/hooks/") ||
+        specifier.startsWith("@/contexts/") ||
+        specifier === "next/navigation" ||
+        specifier === "react-i18next" ||
+        specifier === "@remixicon/react" ||
+        specifier === "@/lib/feedback/message" ||
+        specifier === "@/lib/feedback/dialog"
+      ) {
+        const names = bindings
+          .split(",")
+          .map((name) => name.trim().split(/\s+as\s+/)[0])
+          .filter(Boolean)
+        const exports = names
+          .map(
+            (name) =>
+              `export function ${name}(...args) { return globalThis[Symbol.for("access-keys-hardening")].invoke(${JSON.stringify(specifier)}, ${JSON.stringify(name)}, ...args) }`,
+          )
+          .join("\n")
+        url = `data:text/javascript,${encodeURIComponent(exports)}`
+      } else if (specifier.startsWith("@/")) {
+        const stem = new URL(`../../${specifier.slice(2)}`, import.meta.url)
+        url = [".ts", ".tsx", ".js"].map((ext) => `${stem.href}${ext}`).find((value) => existsSync(new URL(value)))!
+      } else {
+        url = import.meta.resolve(specifier)
+      }
+      return match.replace(`"${specifier}"`, `"${url}"`)
+    })
+    .replace(/from "(react(?:\/jsx-runtime)?)"/g, (_, specifier) => `from "${import.meta.resolve(specifier)}"`)
+  return `data:text/javascript,${encodeURIComponent(rewritten)}`
+}
+
+const { AccessKeysEditItem } = await import(moduleUrl("components/access-keys/edit-item.tsx"))
+const { UserEditAccessKeys } = await import(moduleUrl("components/user/edit/access-keys.tsx"))
+const { default: AccessKeysPage } = await import(moduleUrl("app/(dashboard)/access-keys/page.tsx"))
+const { DashboardAuthGuard } = await import(moduleUrl("components/dashboard-auth-guard.tsx"))
+
+function setupDom(t: TestContext) {
+  const browser = new Window()
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const descriptors = Object.keys(globals).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  )
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  const container = browser.document.createElement("div")
+  browser.document.body.appendChild(container)
+  const root = createRoot(container as unknown as Element)
+  t.after(async () => {
+    await React.act(async () => root.unmount())
+    await browser.happyDOM.close()
+    Reflect.deleteProperty(globalThis, mocksKey)
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+  return { browser, container, root }
+}
+
+test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and clears expiration with epoch-0 sentinel", async (t) => {
+  const { browser, container, root } = setupDom(t)
+  const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
+  const inputs = new Map<string, (value: unknown) => void>()
+  let capturedExpiryValue: unknown = "unset"
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const translation = { t: (key: string) => key }
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const permissions = {
+    userInfo: { account_name: "alice" },
+    checkAction: async () => false,
+  }
+  const accessKeysApi = {
+    getServiceAccount: async () => ({
+      impliedPolicy: true,
+      policy: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3:GetObject"] }] },
+      expiration: "1970-01-01T00:00:00Z",
+      name: "svc-name",
+      description: "old-desc",
+      accountStatus: "on",
+    }),
+    updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
+      updates.push({ accessKey, payload })
+    },
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useMessage") return feedback
+      if (name === "usePermissions") return permissions
+      if (name === "useAccessKeys") return accessKeysApi
+      const props = (args[0] ?? {}) as Props
+      if (name === "Dialog") return props.open ? passthrough(props) : null
+      if (name === "DateTimePicker") {
+        capturedExpiryValue = props.value
+        if (props.onChange) inputs.set(String(props.id), props.onChange)
+        return React.createElement("input", { id: props.id, value: String(props.value ?? ""), readOnly: true })
+      }
+      if (name === "Input" || name === "Textarea") {
+        if (props.onChange) inputs.set(String(props.id), props.onChange)
+        return React.createElement(name === "Input" ? "input" : "textarea", {
+          id: props.id,
+          value: String(props.value ?? ""),
+          onChange: () => {},
+        })
+      }
+      if (name === "Switch") {
+        if (props.onCheckedChange) inputs.set(String(props.id), (v) => props.onCheckedChange!(Boolean(v)))
+        return React.createElement("input", {
+          type: "checkbox",
+          id: props.id,
+          checked: Boolean(props.checked),
+          readOnly: true,
+        })
+      }
+      if (name === "Button") {
+        return React.createElement(
+          "button",
+          { type: props.type ?? "button", disabled: props.disabled, onClick: props.onClick },
+          props.children,
+        )
+      }
+      if (specifier === "@remixicon/react") return null
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(
+      React.createElement(AccessKeysEditItem, {
+        open: true,
+        onOpenChange: () => {},
+        row: { accessKey: "AKIA_SVC_1" },
+        onSuccess: () => {},
+      }),
+    )
+  })
+
+  // Epoch-0 sentinel from backend must be treated as no-expiration (null), not 1970.
+  assert.equal(capturedExpiryValue, null)
+
+  // Edit only description; leave policy untouched.
+  const descHandler = inputs.get("edit-access-key-description")
+  assert.ok(descHandler)
+  await React.act(async () => {
+    descHandler({ target: { value: "new-desc" } })
+  })
+
+  const form = container.querySelector("form")
+  assert.ok(form)
+  await React.act(async () => {
+    form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].accessKey, "AKIA_SVC_1")
+  assert.equal("newPolicy" in updates[0].payload, false, "must omit newPolicy when impliedPolicy is true and untouched")
+  assert.equal(updates[0].payload.newExpiration, "1970-01-01T00:00:00Z")
+  assert.equal(updates[0].payload.newDescription, "new-desc")
+
+  // Editing the policy text explicitly must include newPolicy in the update payload.
+  const policyHandler = inputs.get("edit-access-key-policy")
+  assert.ok(policyHandler)
+  const customPolicy = JSON.stringify({ Version: "2012-10-17", Statement: [] }, null, 2)
+  await React.act(async () => {
+    policyHandler({ target: { value: customPolicy } })
+  })
+  await React.act(async () => {
+    form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+  assert.equal(updates.length, 2)
+  assert.equal(updates[1].payload.newPolicy, customPolicy)
+})
+
+test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolicy when impliedPolicy is true, and displays epoch-0/9999 as '-'", async (t) => {
+  const { browser, container, root } = setupDom(t)
+  const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
+  const inputs = new Map<string, (value: unknown) => void>()
+  type MockTableProps = {
+    data: Array<Record<string, unknown>>
+    columns: Array<{
+      accessorKey?: string
+      id?: string
+      cell?: (ctx: { row: { original: Record<string, unknown> } }) => React.ReactNode
+    }>
+  }
+  const tableRef: { current: MockTableProps | null } = { current: null }
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+
+  const rows = [
+    { accessKey: "KEY_EPOCH", expiration: "1970-01-01T00:00:00Z", accountStatus: "on", name: "k1", description: "" },
+    { accessKey: "KEY_9999", expiration: "9999-01-01T00:00:00.000Z", accountStatus: "on", name: "k2", description: "" },
+    { accessKey: "KEY_FUTURE", expiration: "2030-06-01T00:00:00Z", accountStatus: "on", name: "k3", description: "" },
+  ]
+
+  const translation = { t: (key: string) => key }
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const dialog = { error: () => {}, warning: () => {} }
+  const permissions = {
+    userInfo: { account_name: "alice" },
+    canCapability: () => false,
+    mayCapability: () => false,
+    canAction: () => false,
+    checkAction: async () => false,
+    checkCapability: async () => false,
+  }
+  const usersApi = {
+    listAllUserServiceAccounts: async () => ({ accounts: rows }),
+    createAUserServiceAccount: async () => ({}),
+  }
+  const policiesApi = { getPolicyByUserName: async () => ({ Version: "2012-10-17", Statement: [] }) }
+  const accessKeysApi = {
+    getServiceAccount: async () => ({
+      impliedPolicy: true,
+      policy: null,
+      expiration: "2030-06-01T00:00:00Z",
+      name: "k3",
+      description: "d3",
+      accountStatus: "on",
+    }),
+    updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
+      updates.push({ accessKey, payload })
+    },
+    deleteServiceAccount: async () => {},
+  }
+
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useMessage") return feedback
+      if (name === "useDialog") return dialog
+      if (name === "usePermissions") return permissions
+      if (name === "useUsers") return usersApi
+      if (name === "usePolicies") return policiesApi
+      if (name === "useAccessKeys") return accessKeysApi
+      if (name === "useDataTable") {
+        tableRef.current = args[0] as MockTableProps
+        return { table: {} }
+      }
+      const props = (args[0] ?? {}) as Props
+      if (name === "DataTable") {
+        // Render action buttons from columns so we can click Edit on KEY_FUTURE
+        const actionsCol = tableRef.current?.columns.find((c) => c.id === "actions")
+        return React.createElement(
+          "div",
+          null,
+          tableRef.current?.data.map((row) =>
+            React.createElement(
+              "div",
+              { key: String(row.accessKey), "data-row": String(row.accessKey) },
+              actionsCol?.cell?.({ row: { original: row } }),
+            ),
+          ),
+        )
+      }
+      if (name === "Dialog") return props.open ? passthrough(props) : null
+      if (name === "DateTimePicker") {
+        if (props.onChange) inputs.set(String(props.id), props.onChange)
+        return React.createElement("input", { id: props.id, value: String(props.value ?? ""), readOnly: true })
+      }
+      if (name === "Input" || name === "Textarea") {
+        if (props.onChange) inputs.set(String(props.id), props.onChange)
+        return React.createElement(name === "Input" ? "input" : "textarea", {
+          id: props.id,
+          value: String(props.value ?? ""),
+          onChange: () => {},
+        })
+      }
+      if (name === "Switch") {
+        return React.createElement("input", {
+          type: "checkbox",
+          id: props.id,
+          checked: Boolean(props.checked),
+          readOnly: true,
+        })
+      }
+      if (name === "Button") {
+        return React.createElement(
+          "button",
+          { type: props.type ?? "button", disabled: props.disabled, onClick: props.onClick },
+          props.children,
+        )
+      }
+      if (name === "UserNotice" || name === "SearchInput" || specifier === "@remixicon/react") return null
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(UserEditAccessKeys, { userName: "alice" }))
+  })
+
+  // Expiration display for epoch-0 and 9999 sentinels must be "-"
+  const expirationCol = tableRef.current?.columns.find((col) => col.accessorKey === "expiration")
+  assert.ok(expirationCol?.cell)
+  assert.equal(expirationCol.cell({ row: { original: rows[0] } }), "-")
+  assert.equal(expirationCol.cell({ row: { original: rows[1] } }), "-")
+
+  // Click Edit on KEY_FUTURE (regular user alice editing her own key!)
+  const futureRow = container.querySelector('[data-row="KEY_FUTURE"]')
+  const editButton = Array.from(futureRow?.querySelectorAll("button") ?? []).find((b) =>
+    (b.textContent ?? "").includes("Edit"),
+  )
+  assert.ok(editButton, "regular IAM user must see Edit button for their own service account")
+  await React.act(async () => {
+    editButton.click()
+  })
+
+  // Clear expiration to null and submit
+  const clearExpiry = inputs.get("edit-user-expiry")
+  assert.ok(clearExpiry)
+  await React.act(async () => {
+    clearExpiry(null)
+  })
+
+  const form = container.querySelector("form")
+  assert.ok(form)
+  await React.act(async () => {
+    form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].accessKey, "KEY_FUTURE")
+  assert.equal("newPolicy" in updates[0].payload, false, "must omit newPolicy when impliedPolicy is true")
+  assert.equal(updates[0].payload.newExpiration, "1970-01-01T00:00:00Z")
+})
+
+test("DashboardAuthGuard allows /access-keys for authenticated regular IAM user without admin scopes", async (t) => {
+  const { container, root } = setupDom(t)
+  const replaced: string[] = []
+  const translation = { t: (key: string) => key }
+  const router = { replace: (target: string) => replaced.push(target) }
+  const searchParams = new URLSearchParams()
+  const auth = {
+    isAuthenticated: true,
+    getIsLoggingOut: () => false,
+    credentials: { AccessKeyId: "AKIAALICE", SecretAccessKey: "sec", SessionToken: "tok" },
+  }
+  const ready = { isReady: true }
+  const permissions = {
+    isAdmin: false,
+    hasFetchedPolicy: true,
+    hasResolvedAdmin: true,
+    userInfo: { account_name: "alice", policy: "" },
+    canAccessPath: () => false,
+    hasPendingChecks: () => false,
+    permissionVersion: 1,
+    hasUnavailableChecks: () => false,
+    retryPermissions: () => {},
+  }
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useRouter") return router
+      if (name === "usePathname") return "/access-keys"
+      if (name === "useSearchParams") return searchParams
+      if (name === "useAuth") return auth
+      if (name === "useApiReady" || name === "useS3Ready") return ready
+      if (name === "usePermissions") return permissions
+      const props = (args[0] ?? {}) as Props
+      if (specifier.startsWith("@/components/")) return React.createElement("div", null, props.children)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(DashboardAuthGuard, null, React.createElement("main", null, "Own Access Keys")))
+  })
+
+  assert.deepEqual(replaced, [])
+  assert.match(container.textContent ?? "", /Own Access Keys/)
+})
+
+test("DashboardAuthGuard still blocks /access-keys for service account identities without admin scopes", async (t) => {
+  const { root } = setupDom(t)
+  const replaced: string[] = []
+  const translation = { t: (key: string) => key }
+  const router = { replace: (target: string) => replaced.push(target) }
+  const searchParams = new URLSearchParams()
+  const auth = {
+    isAuthenticated: true,
+    getIsLoggingOut: () => false,
+    credentials: { AccessKeyId: "SVC_KEY", SecretAccessKey: "sec", SessionToken: "tok" },
+  }
+  const ready = { isReady: true }
+  const permissions = {
+    isAdmin: false,
+    hasFetchedPolicy: true,
+    hasResolvedAdmin: true,
+    userInfo: { account_name: "svc-key", identity_type: "service-account", is_service_account: true },
+    canAccessPath: () => false,
+    hasPendingChecks: () => false,
+    permissionVersion: 1,
+    hasUnavailableChecks: () => false,
+    retryPermissions: () => {},
+  }
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useRouter") return router
+      if (name === "usePathname") return "/access-keys"
+      if (name === "useSearchParams") return searchParams
+      if (name === "useAuth") return auth
+      if (name === "useApiReady" || name === "useS3Ready") return ready
+      if (name === "usePermissions") return permissions
+      const props = (args[0] ?? {}) as Props
+      if (specifier.startsWith("@/components/")) return React.createElement("div", null, props.children)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(DashboardAuthGuard, null, React.createElement("main", null, "Blocked")))
+  })
+
+  assert.deepEqual(replaced, ["/403/"])
+})
+
+test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users revoke own service accounts", async (t) => {
+  const { container, root } = setupDom(t)
+  const deleted: string[] = []
+  type PageTableProps = {
+    data: Array<Record<string, unknown>>
+    columns: Array<{
+      accessorKey?: string
+      id?: string
+      cell?: (ctx: { row: { original: Record<string, unknown> } }) => React.ReactNode
+    }>
+  }
+  const tableRef: { current: PageTableProps | null } = { current: null }
+  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
+  const accounts = [
+    { accessKey: "SVC_1", expiration: "1970-01-01T00:00:00Z", name: "k1", description: "", accountStatus: "on" },
+    { accessKey: "SVC_2", expiration: "9999-01-01T00:00:00.000Z", name: "k2", description: "", accountStatus: "on" },
+  ]
+
+  const translation = { t: (key: string) => key }
+  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
+  const dialog = { error: (opts: { onPositiveClick?: () => void }) => opts.onPositiveClick?.() }
+  const permissions = {
+    userInfo: { account_name: "alice" },
+    canCapability: () => false,
+    mayCapability: () => false,
+    checkAction: async () => false,
+  }
+  const accessKeysApi = {
+    listUserServiceAccounts: async () => ({ accounts }),
+    deleteServiceAccount: async (key: string) => {
+      deleted.push(key)
+    },
+  }
+  const mocks = {
+    invoke(specifier: string, name: string, ...args: unknown[]) {
+      if (name === "useTranslation") return translation
+      if (name === "useMessage") return feedback
+      if (name === "useDialog") return dialog
+      if (name === "usePermissions") return permissions
+      if (name === "useAccessKeys") return accessKeysApi
+      if (name === "useDataTable") {
+        tableRef.current = args[0] as PageTableProps
+        return { table: { resetRowSelection: () => {} }, selectedRowIds: [] }
+      }
+      const props = (args[0] ?? {}) as Props
+      if (name === "DataTable") {
+        const actionsCol = tableRef.current?.columns.find((c) => c.id === "actions")
+        return React.createElement(
+          "div",
+          null,
+          tableRef.current?.data.map((row) =>
+            React.createElement(
+              "div",
+              { key: String(row.accessKey), "data-row": String(row.accessKey) },
+              actionsCol?.cell?.({ row: { original: row } }),
+            ),
+          ),
+        )
+      }
+      if (name === "Button") {
+        return React.createElement(
+          "button",
+          { type: props.type ?? "button", disabled: props.disabled, onClick: props.onClick },
+          props.children,
+        )
+      }
+      if (
+        ["AccessKeysNewItem", "AccessKeysEditItem", "UserNotice", "SearchInput", "DataTablePagination"].includes(
+          name,
+        ) ||
+        specifier === "@remixicon/react"
+      ) {
+        return null
+      }
+      if (specifier.startsWith("@/components/")) return passthrough(props)
+      throw new Error(`Unexpected mock ${specifier}:${name}`)
+    },
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  await React.act(async () => {
+    root.render(React.createElement(AccessKeysPage))
+  })
+
+  const expCol = tableRef.current?.columns.find((col) => col.accessorKey === "expiration")
+  assert.ok(expCol?.cell)
+  assert.equal(expCol.cell({ row: { original: accounts[0] } }), "-")
+  assert.equal(expCol.cell({ row: { original: accounts[1] } }), "-")
+
+  const row1 = container.querySelector('[data-row="SVC_1"]')
+  const deleteBtn = Array.from(row1?.querySelectorAll("button") ?? []).find((b) =>
+    (b.textContent ?? "").includes("Delete"),
+  )
+  assert.ok(deleteBtn, "regular IAM user must see Delete button to revoke own service account")
+  await React.act(async () => {
+    deleteBtn.click()
+  })
+  assert.deepEqual(deleted, ["SVC_1"])
+})

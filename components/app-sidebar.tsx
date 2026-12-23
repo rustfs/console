@@ -38,6 +38,7 @@ import type { NavItem } from "@/types/app-config"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useFirstAccessibleDashboardRoute } from "@/hooks/use-first-accessible-dashboard-route"
 import { canAccessDashboardRoute } from "@/lib/dashboard-route-meta"
+import { isRegularIamSelfAccount } from "@/lib/service-account"
 import { getVisibleNavigation, groupNavigation, isExternalNav, isNavigationItemActive } from "@/lib/sidebar-navigation"
 import { UserDropdown } from "@/components/user/dropdown"
 import { SidebarVersion } from "@/components/sidebars/version"
@@ -213,11 +214,12 @@ export function AppSidebar() {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const isCollapsed = state === "collapsed" && !isMobile
   const dir = useDirection()
-  const { isAdmin, canAccessPath, hasResolvedAdmin, hasFetchedPolicy } = usePermissions()
+  const { isAdmin, userInfo, canAccessPath, hasResolvedAdmin, hasFetchedPolicy } = usePermissions()
   const { route: homeRoute } = useFirstAccessibleDashboardRoute()
   if (!hasResolvedAdmin || (!isAdmin && !hasFetchedPolicy)) return null
 
-  const canAccess = (path: string) => canAccessDashboardRoute(path, { isAdmin, canAccessPath })
+  const allowSelfAccessKeys = isRegularIamSelfAccount(userInfo)
+  const canAccess = (path: string) => canAccessDashboardRoute(path, { isAdmin, canAccessPath, allowSelfAccessKeys })
   const groups = groupNavigation(getVisibleNavigation(navs, canAccess))
 
   return (

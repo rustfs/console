@@ -3148,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "Échec de l’importation. {reason}",
   "kvCache.diagnosis.readFileError": "Fichier illisible. Sélectionnez un fichier JSON encodé en UTF-8.",
   "kvCache.diagnosis.queryFailed": "Aucun nouveau résultat. Vérifiez vos droits et la disponibilité du service, puis réessayez.",
-  "kvCache.diagnosis.denied": "Impossible de confirmer l’accès au diagnostic. Vérifiez le droit s3:GetObject sur ce compartiment."
+  "kvCache.diagnosis.denied": "Impossible de confirmer l’accès au diagnostic. Vérifiez le droit s3:GetObject sur ce compartiment.",
+  "Pending buckets": "Compartiments en attente",
+  "Running buckets": "Compartiments en cours",
+  "Failed data": "Données en échec",
+  "Abort Incomplete Multipart Upload": "Abandonner l’envoi partitionné incomplet",
+  "Delete Marker": "Marqueur de suppression"
 }

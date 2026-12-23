@@ -35,6 +35,10 @@ export const adminV5 = {
   GetBucketSettings: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
   InspectObject: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:inspect" },
   SearchObjectVersions: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search" },
+  CheckVectorKeys: {
+    method: "POST",
+    path: "/rustfs/admin/v5/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
+  },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -723,3 +727,7 @@ export type SearchObjectVersionsResponse = {
   }>
   nextPageToken?: string
 }
+
+export type CheckVectorKeysRequest = { keys: Array<string> }
+
+export type CheckVectorKeysResponse = { present: Array<boolean> }

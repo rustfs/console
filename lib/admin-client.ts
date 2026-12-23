@@ -5,6 +5,8 @@ import {
   type GetApiCapabilitiesResponse,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
+  type CheckVectorKeysRequest,
+  type CheckVectorKeysResponse,
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
@@ -48,6 +50,8 @@ import {
   type ProviderQuery,
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
+import type { Scope as VectorScope } from "./vectors/client"
+import { checkName, validVectorKey } from "./vectors/model"
 import { accountSnapshot, permissionBody } from "./admin-account"
 import {
   directoryId,
@@ -100,6 +104,7 @@ const optInMethods = [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "CheckVectorKeys",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -214,16 +219,26 @@ export function createAdminClient(
     route: (typeof adminV5)[keyof typeof adminV5],
     {
       bucket,
+      vector,
       id,
       query,
       scope = signal,
       body,
-    }: { bucket?: string; id?: string; query?: URLSearchParams; scope?: AbortSignal; body?: string } = {},
+    }: {
+      bucket?: string
+      vector?: VectorScope
+      id?: string
+      query?: URLSearchParams
+      scope?: AbortSignal
+      body?: string
+    } = {},
   ) {
     scope.throwIfAborted()
     if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
+      .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
+      .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(/\{(?:user|group|policy|provider)\}/, () => encodeURIComponent(directoryId(id ?? "")))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
@@ -328,6 +343,28 @@ export function createAdminClient(
   ): Promise<CheckAccountPermissionsResponse | undefined> {
     if (!(await supports("CheckAccountPermissions"))) return undefined
     return read(adminV5.CheckAccountPermissions, { body: permissionBody(checks) })
+  }
+
+  async function checkVectorKeys(vector: VectorScope, keys: string[]) {
+    const supported = await supports("CheckVectorKeys")
+    signal.throwIfAborted()
+    if (!supported) return undefined
+    if (!Array.isArray(keys) || !keys.length || keys.length > 500) throw new Error("Invalid vector key count")
+    const request: CheckVectorKeysRequest = { keys: [...keys] }
+    if (!request.keys.every(validVectorKey) || new Set(request.keys).size !== request.keys.length)
+      throw new Error("Invalid vector keys")
+    const result: CheckVectorKeysResponse = await read(adminV5.CheckVectorKeys, {
+      vector,
+      body: JSON.stringify(request),
+    })
+    if (
+      !Array.isArray(result?.present) ||
+      Object.keys(result).length !== 1 ||
+      result.present.length !== request.keys.length ||
+      !result.present.every((flag) => typeof flag === "boolean")
+    )
+      throw new Error("Invalid vector key check")
+    return result.present
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
@@ -647,6 +684,7 @@ export function createAdminClient(
     getAccountSession: enabled.includes("GetAccount") ? getAccountSession : undefined,
     getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
+    checkVectorKeys,
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers: directoryReader(userDirectory),

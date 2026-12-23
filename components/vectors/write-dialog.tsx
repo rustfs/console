@@ -7,17 +7,10 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
+import { useAdmin } from "@/contexts/api-context"
 import { useMessage } from "@/lib/feedback/message"
 import type { InputVector, Vector, VectorClient } from "@/lib/vectors/client"
-import {
-  checkedRecords,
-  existingKeys,
-  indexScope,
-  object,
-  parseJson,
-  parseObject,
-  type QueryTarget,
-} from "@/lib/vectors/model"
+import { checkedRecords, previewKeys, indexScope, parseJson, parseObject, type QueryTarget } from "@/lib/vectors/model"
 import { sampleVectors } from "@/lib/vectors/examples"
 import { FormDialog, SectionTabs } from "./shared"
 
@@ -38,6 +31,7 @@ export function WriteDialog({
 }) {
   const { t } = useTranslation()
   const message = useMessage()
+  const { checkVectorKeys } = useAdmin()
   const target = `${index.vectorBucketName} / ${index.indexName}`
   const warning = useId()
   const [mode, setMode] = useState("one")
@@ -58,15 +52,7 @@ export function WriteDialog({
         ? [{ key, data: { float32: parseJson(values) }, metadata: metadata.trim() ? parseObject(metadata) : undefined }]
         : parseJson(batch)
     const vectors = checkedRecords(input, index)
-    let matches: string[] | null = null
-    if (canRead) {
-      const keys = vectors.map((v) => v.key)
-      try {
-        matches = await existingKeys(client, index, keys)
-      } catch (error) {
-        if (!object(error) || error.status !== 403) throw error
-      }
-    }
+    const matches = await previewKeys(client, checkVectorKeys, index, vectors, canRead)
     setPreview({ vectors, matches })
   }
 

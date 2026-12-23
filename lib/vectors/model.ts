@@ -23,7 +23,10 @@ export function indexScope(index: Scope): Scope {
 
 export class VectorInputError extends Error {}
 export function checkName(name: string, kind: "bucket" | "index") {
-  if (!(kind === "index" ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name))
+  if (
+    typeof name !== "string" ||
+    !(kind === "index" ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name)
+  )
     throw new VectorInputError("Start and end the name with a letter or number. Check length and punctuation.")
   return name
 }
@@ -90,18 +93,18 @@ export function checkedVector(
   return input
 }
 
+export function validVectorKey(key: unknown): key is string {
+  return (
+    typeof key === "string" && key.length > 0 && key.length <= 2048 && !/\p{Cs}/u.test(key) && [...key].length <= 1024
+  )
+}
+
 export function checkedRecords(input: unknown, index: QueryTarget): InputVector[] {
   if (!Array.isArray(input) || !input.length || input.length > 500)
     throw new VectorInputError("Provide between 1 and 500 vectors.")
   const keys = new Set<string>()
   const vectors = input.map((row) => {
-    if (
-      !object(row) ||
-      typeof row.key !== "string" ||
-      !row.key.length ||
-      [...row.key].length > 1024 ||
-      keys.has(row.key)
-    )
+    if (!object(row) || !validVectorKey(row.key) || keys.has(row.key))
       throw new VectorInputError("Each vector needs a unique key of 1–1024 characters.")
     keys.add(row.key)
     const data = { float32: checkedVector(object(row.data) ? row.data.float32 : null, index) }
@@ -147,6 +150,25 @@ export async function existingKeys(client: VectorClient, scope: Scope, keys: str
     found.push(...result.vectors.map((r) => r.key))
   }
   return found
+}
+
+export async function previewKeys(
+  client: VectorClient,
+  check: (scope: Scope, keys: string[]) => Promise<boolean[] | undefined>,
+  index: Scope,
+  vectors: InputVector[],
+  canRead: boolean,
+) {
+  if (!canRead) return null
+  const keys = vectors.map(({ key }) => key)
+  try {
+    const present = await check(indexScope(index), keys)
+    // Undefined is a pre-dispatch choice. A failed v5 check never replays a native read.
+    return present === undefined ? await existingKeys(client, index, keys) : keys.filter((_, i) => present[i])
+  } catch (error) {
+    if (accessDenied(error)) return null
+    throw error
+  }
 }
 
 export type QueryTarget = Scope & Pick<IndexInfo, "indexArn"> & Partial<IndexInfo>

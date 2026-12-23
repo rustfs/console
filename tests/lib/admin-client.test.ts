@@ -136,6 +136,7 @@ test("all generated read routes use the selected management origin and reverse-p
     GetBucketSettings: "/buckets/{bucket}/settings",
     InspectObject: "/buckets/{bucket}/objects:inspect",
     SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
+    CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(
@@ -147,7 +148,9 @@ test("all generated read routes use the selected management origin and reverse-p
     for (const [name, { method, path }] of Object.entries(adminV5)) {
       assert.equal(
         method,
-        ["InspectObject", "SearchObjectVersions", "CheckAccountPermissions"].includes(name) ? "POST" : "GET",
+        ["InspectObject", "SearchObjectVersions", "CheckAccountPermissions", "CheckVectorKeys"].includes(name)
+          ? "POST"
+          : "GET",
       )
       assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name as keyof typeof routes]}`)
     }
@@ -1381,7 +1384,14 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
     else process.env.NEXT_PUBLIC_API_PREFIX = previous
   })
   const requests: Request[] = []
-  const bodies = [detailsProbe, kvSettings, { ...detailBody, versionId: "null" }, { objectVersions: [] }]
+  const vectorKeys = ["单键 +%/🗝", "key\u0000", "Key"]
+  const bodies = [
+    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys"] },
+    kvSettings,
+    { ...detailBody, versionId: "null" },
+    { objectVersions: [] },
+    { present: [true, false, true] },
+  ]
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     requests.push(request)
     return Response.json(bodies.shift())
@@ -1396,6 +1406,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
     mode: "auto",
+    methods: [...detailMethods, "CheckVectorKeys"].join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -1405,6 +1416,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   assert.equal(settings?.bindingEtag, '"binding"')
   assert.equal((await client.inspectObject("photos", inspect))?.metadata.ContentLength, 0n)
   assert.deepEqual((await client.searchObjectVersions("photos", history))?.rows, [])
+  assert.deepEqual(await client.checkVectorKeys(vectorScope, vectorKeys), [true, false, true])
   const prefix = origin + "/rustfs/admin/v5/buckets/photos/"
   assert.deepEqual(
     requests.map((r) => r.url),
@@ -1413,10 +1425,11 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       prefix + "settings?sections=policy&sections=tags",
       prefix + "objects:inspect",
       prefix + "objectVersions:search",
+      vectorCheckUrl,
     ],
   )
   for (const [index, request] of requests.entries()) {
-    const json = [undefined, undefined, inspect, history][index]
+    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }][index]
     const headers = new Headers({ Accept: "application/json" })
     assert.equal(request.method, json ? "POST" : "GET")
     assert.equal(request.redirect, "error")
@@ -1438,7 +1451,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       headers,
       signAllQueryValues: true,
     })
-    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search)$/)
+    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search|checkKeys)$/)
     if (index === 1) assert.equal(upstream.encodedSearch, "sections=policy&sections=tags")
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
@@ -2321,4 +2334,90 @@ test("provider methods are opt-in independently and never retry a denied or malf
     probe,
     ...Array(4).fill(directoryBase + "identityProviders/" + encodeURIComponent(oidcId)),
   ])
+})
+
+const vectorScope = { vectorBucketName: "vector-data", indexName: "docs.v1" }
+const vectorCheckUrl = directoryBase + "vectorBuckets/vector-data/indexes/docs.v1/vectors:checkKeys"
+const vectorCapabilities = { ...capabilities, methods: ["CheckVectorKeys"] }
+
+test("CheckVectorKeys requires discovery and explicit activation before issuing one bounded POST", async () => {
+  for (const [mode, methods, discovery] of [
+    ["legacy", "CheckVectorKeys", vectorCapabilities],
+    ["auto", undefined, vectorCapabilities],
+    ["auto", "GetUser", vectorCapabilities],
+    ["auto", "CheckVectorKeys", capabilities],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(discovery)], mode, baseUrl, methods)
+    assert.equal(await client.checkVectorKeys(vectorScope, ["key"]), undefined)
+    assert.deepEqual(requests, mode === "legacy" ? [] : [probe])
+  }
+  const responses = [Response.json(vectorCapabilities)]
+  const { client, requests, options } = fixture(responses, "auto", baseUrl, "CheckVectorKeys")
+  for (const size of [1, 100, 101, 500]) {
+    const keys = Array.from({ length: size }, (_, i) => (i === 0 ? "🔑".repeat(1024) : String(i)))
+    const present = keys.map((_, i) => i % 3 === 0)
+    responses.push(Response.json({ present }))
+    assert.deepEqual(await client.checkVectorKeys(vectorScope, keys), present)
+    assert.equal(options.at(-1)?.method, "POST")
+    assert.equal(options.at(-1)?.body, JSON.stringify({ keys }))
+  }
+  assert.deepEqual(requests, [probe, ...Array(4).fill(vectorCheckUrl)])
+})
+
+test("only valid vector paths and unique Unicode scalar keys reach the service", async () => {
+  const { client, requests } = fixture([Response.json(vectorCapabilities)], "auto", baseUrl, "CheckVectorKeys")
+  for (const keys of [
+    [],
+    [""],
+    ["x", "x"],
+    ["\uD800"],
+    ["\uDC00"],
+    ["🚵".repeat(1025)],
+    Array.from({ length: 501 }, (_, i) => String(i)),
+  ]) {
+    await assert.rejects(client.checkVectorKeys(vectorScope, keys))
+  }
+  for (const patch of [
+    { vectorBucketName: "one.two" },
+    { vectorBucketName: "/abc" },
+    { vectorBucketName: "a" },
+    { indexName: "../other" },
+    { indexName: "bad%2Fname" },
+    { indexName: "a".repeat(64) },
+  ]) {
+    await assert.rejects(client.checkVectorKeys({ ...vectorScope, ...patch }, ["key"]))
+  }
+  assert.deepEqual(requests, [probe])
+})
+
+test("vector checks reject extra data, missing flags, stale sessions and post-discovery failures without retry", async () => {
+  const responses: Array<Response | Promise<Response>> = [Response.json(vectorCapabilities)]
+  const { client, requests, handled, session } = fixture(responses, "auto", baseUrl, "CheckVectorKeys")
+  const run = () => client.checkVectorKeys(vectorScope, ["a", "b"])
+  const invalid = [
+    null,
+    {},
+    [true, false],
+    { present: "00" },
+    { present: [true] },
+    { present: [false, true, false] },
+    { present: [true, null] },
+    { present: [1, false] },
+    { present: [true, "false"] },
+    { present: [true, false], vectors: [] },
+  ]
+  for (const result of invalid) {
+    responses.push(Response.json(result))
+    await assert.rejects(run(), /Invalid vector key check/)
+  }
+  for (const status of [401, 403, 404, 501, 503]) {
+    responses.push(new Response(null, { status }))
+    await assert.rejects(run(), { status })
+  }
+  responses.push(Promise.reject(new DOMException("timeout", "TimeoutError")))
+  await assert.rejects(run(), { name: "TimeoutError" })
+  session.abort()
+  await assert.rejects(run(), { name: "AbortError" })
+  assert.deepEqual(handled, [401])
+  assert.deepEqual(requests, [probe, ...Array(invalid.length + 6).fill(vectorCheckUrl)])
 })

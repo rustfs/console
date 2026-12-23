@@ -95,7 +95,19 @@ const { WriteDialog } = await load("../../components/vectors/write-dialog.tsx")
 const vectorScope = { vectorBucketName: "docs", indexName: "titles" }
 const draft = { key: "doc-1", data: { float32: [1, 0] }, metadata: { title: "Draft" } }
 
-async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, edit = false } = {}) {
+async function mountWriteDialog(
+  t: TestContext,
+  call: Mock,
+  {
+    canRead = true,
+    edit = false,
+    checkVectorKeys = async () => undefined,
+  }: {
+    canRead?: boolean
+    edit?: boolean
+    checkVectorKeys?: Mock
+  } = {},
+) {
   let form: { disabled: boolean; onSubmit: () => Promise<void>; onBack: () => void }
   let checkbox: { checked: boolean; onCheckedChange: (checked: boolean) => void }
   let tabs: { onValueChange: (mode: string) => void }
@@ -113,6 +125,7 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
     }),
     {
       useMessage: () => ({ success: () => {} }),
+      useAdmin: () => ({ checkVectorKeys }),
       FormDialog: (props: typeof form & Props) => {
         form = props
         return props.children
@@ -147,6 +160,52 @@ async function mountWriteDialog(t: TestContext, call: Mock, { canRead = true, ed
       }),
   }
 }
+
+test("the negotiated vector preview sends keys only and never submits before confirmation", async (t) => {
+  const call = t.mock.fn(async () => {})
+  const checkVectorKeys = t.mock.fn(async () => [true, false])
+  const dialog = await mountWriteDialog(t, call, { checkVectorKeys })
+  const records = [draft, { ...draft, key: "doc-2" }]
+  await dialog.enterBatch(JSON.stringify(records))
+  await dialog.submit()
+  assert.deepEqual(
+    checkVectorKeys.mock.calls.map((c) => c.arguments),
+    [[vectorScope, [draft.key, "doc-2"]]],
+  )
+  assert.match(dialog.container.textContent, /Matching keys found/)
+  assert.equal(dialog.checked(), false)
+  assert.equal(dialog.disabled(), true)
+  await dialog.submit()
+  assert.equal(call.mock.callCount(), 0)
+  await dialog.allow()
+  await dialog.submit()
+  assert.deepEqual(
+    call.mock.calls.map((c) => c.arguments),
+    [["PutVectors", { ...vectorScope, vectors: records }]],
+  )
+  assert.equal(checkVectorKeys.mock.callCount(), 1)
+})
+
+test("a refused v5 preview shows unknown and a failed retry keeps the draft without a native lookup", async (t) => {
+  const call = t.mock.fn(async () => {})
+  const checkVectorKeys = t.mock.fn(async () => {
+    throw new Error("Unavailable")
+  })
+  checkVectorKeys.mock.mockImplementationOnce(async () => {
+    throw Object.assign(new Error("Forbidden"), { status: 403 })
+  })
+  const dialog = await mountWriteDialog(t, call, { checkVectorKeys })
+  const batch = JSON.stringify([draft])
+  await dialog.enterBatch(batch)
+  await dialog.submit()
+  assert.match(dialog.container.textContent, /requires GetVectors permission/)
+  assert.equal(dialog.disabled(), true)
+  await dialog.back()
+  await assert.rejects(async () => dialog.submit(), /Unavailable/)
+  assert.equal(dialog.batch(), batch)
+  assert.equal(checkVectorKeys.mock.callCount(), 2)
+  assert.equal(call.mock.callCount(), 0)
+})
 
 test("a concurrent insert after an empty vector lookup survives until replacement is acknowledged", async (t) => {
   const other = { key: draft.key, data: { float32: [0, 1] }, metadata: { author: "other client" } }

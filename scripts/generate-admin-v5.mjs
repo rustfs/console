@@ -67,9 +67,11 @@ for (const name of [
   "GetBucketSettings",
   "InspectObject",
   "SearchObjectVersions",
+  "CheckVectorKeys",
 ]) {
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
-  const verb = objectPost || name === "CheckAccountPermissions" ? "post" : "get"
+  const vectorPost = name === "CheckVectorKeys"
+  const verb = objectPost || vectorPost || name === "CheckAccountPermissions" ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -85,7 +87,16 @@ for (const name of [
     GetIdentityProvider: "provider",
   }[name]
   const parameter = bucket ? "bucket" : resource
-  assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], parameter ? ["{" + parameter + "}"] : [])
+  if (vectorPost) {
+    assert.equal(path, "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys")
+    for (const id of ["vectorBucket", "index"]) {
+      const segment = operation.parameters.find((p) => p.in === "path" && p.name === id)
+      assert.equal(segment?.required, true)
+      assert.equal(segment.schema.type, "string")
+      assert.equal(segment.schema.minLength, 3)
+      assert.equal(segment.schema.maxLength, 63)
+    }
+  } else assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], parameter ? ["{" + parameter + "}"] : [])
   if (resource) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
@@ -129,6 +140,22 @@ for (const name of [
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)
       if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else if (vectorPost) {
+      assert.deepEqual(schema.required, ["keys"])
+      assert.equal(schema.additionalProperties, false)
+      const keys = schema.properties.keys
+      assert.equal(keys.minItems, 1)
+      assert.equal(keys.maxItems, 500)
+      assert.equal(keys.uniqueItems, true)
+      assert.deepEqual(keys.items, { type: "string", minLength: 1, maxLength: 1024 })
+      const response = operation.responses["200"].content["application/json"].schema
+      assert.equal(response.$ref, "#/components/schemas/VectorKeyCheck")
+      const check = spec.components.schemas.VectorKeyCheck
+      assert.deepEqual(check.required, ["present"])
+      assert.equal(check.additionalProperties, false)
+      assert.equal(check.properties.present.minItems, 1)
+      assert.equal(check.properties.present.maxItems, 500)
+      assert.equal(check.properties.present.items.type, "boolean")
     } else {
       assert.deepEqual(schema.required, ["checks"])
       assert.equal(schema.properties.checks.minItems, 1)

@@ -13,6 +13,7 @@ import { ObjectView } from "@/components/object/view"
 import { ObjectInfo } from "@/components/object/info"
 import { ObjectUploadPicker } from "@/components/object/upload-picker"
 import { useBucket } from "@/hooks/use-bucket"
+import type { ObjectReader } from "@/lib/admin-listings"
 import { useMessage } from "@/lib/feedback/message"
 import { buildBucketPath } from "@/lib/bucket-path"
 import { useTasks } from "@/contexts/task-context"
@@ -37,7 +38,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const searchParams = useSearchParams()
   const message = useMessage()
   const { canAction, canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
-  const { headBucket } = useBucket()
+  const { headBucket, selectObjectEntries } = useBucket()
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
   const prefix = keyPath.endsWith("/") ? keyPath : keyPath ? `${keyPath}/` : ""
@@ -53,7 +54,24 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const { getObjectInfo, getSignedUrl } = useObject(bucketName)
   const canUploadObjects = mayCapability("objects.upload", { bucket: bucketName, prefix })
 
-  const canCheckBucket = canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
+  const [plan, setPlan] = React.useState<{ source: typeof selectObjectEntries; reader?: ObjectReader | "failed" }>()
+  const [retryPlan, setRetryPlan] = React.useState(0)
+  React.useEffect(() => {
+    let active = true
+    void selectObjectEntries().then(
+      (reader) => {
+        if (active) setPlan({ source: selectObjectEntries, reader })
+      },
+      () => {
+        if (active) setPlan({ source: selectObjectEntries, reader: "failed" })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [selectObjectEntries, retryPlan])
+  const reader = plan?.source === selectObjectEntries ? plan.reader : null
+  const canCheckBucket = reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
   React.useEffect(() => {
     if (!bucketName || !canCheckBucket) return
     let current = true
@@ -93,6 +111,11 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   }
 
   const handleRefresh = () => {
+    if (reader === "failed") {
+      setPlan(undefined)
+      setRetryPlan((value) => value + 1)
+      return
+    }
     retryPermissions()
     setRefreshTrigger((n) => n + 1)
   }
@@ -265,6 +288,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       <div className="flex flex-col gap-4">
         {isObjectList ? (
           <ObjectList
+            reader={reader}
             heading={heading}
             navigation={<BucketNavigation bucketName={bucketName} />}
             bucket={bucketName}

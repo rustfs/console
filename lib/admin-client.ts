@@ -19,6 +19,15 @@ import type { KvClient } from "./kv-cache/client"
 import type { StorageUnitSystem } from "./storage-units"
 import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
+import {
+  bucketPage,
+  bucketQuery,
+  objectPage,
+  objectQuery,
+  validBucket,
+  type BucketQuery,
+  type ObjectReader,
+} from "./admin-listings"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
 export interface BucketQuota {
@@ -38,6 +47,8 @@ const autoMethods = [
   "GetCluster",
   "GetStorage",
   "GetDataUsage",
+  "ListBucketSummaries",
+  "ListObjectEntries",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 interface AdminOptions {
@@ -170,7 +181,7 @@ export function createAdminClient(
   ) {
     scope.throwIfAborted()
     const path = route.path.replace("{bucket}", encodeURIComponent(bucket ?? ""))
-    const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString() : ""))
+    const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
     const response = await transport.fetch(url, {
       method: route.method,
@@ -228,10 +239,37 @@ export function createAdminClient(
     if (!enabled.includes(method)) return false
     const { methods, supportedViews } = await capabilities()
     const views = supportedViews?.find((item) => item.method === method)
-    return methods.includes(method) && (!view || !views || views.views.includes(view))
+    return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === "FULL"))
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
+
+  // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
+  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const supported = await supports("ListBucketSummaries", query.view)
+    scope.throwIfAborted()
+    if (!supported) {
+      if (query.pageToken) throw new Error("Bucket listing capability changed")
+      return undefined
+    }
+    return bucketPage(query, await get(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
+  }
+
+  const listObjectEntries: ObjectReader = async (query, request) => {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("ListObjectEntries"))) throw new Error("Object listing capability changed")
+    return objectPage(
+      query,
+      await get(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
+    )
+  }
+
+  async function selectObjectEntries() {
+    return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+  }
 
   async function getRunningStatus(sections: StatusSection[], request: AbortSignal, includeInventory = true) {
     const scope = AbortSignal.any([signal, request])
@@ -345,7 +383,7 @@ export function createAdminClient(
 
   async function load(bucket: string) {
     signal.throwIfAborted()
-    if (!bucket || bucket === "." || bucket === ".." || /[\\/%]/.test(bucket)) throw new Error("Invalid quota bucket")
+    if (!validBucket(bucket)) throw new Error("Invalid quota bucket")
     if (await supports("GetBucketQuota", "FULL"))
       return readQuota(bucket, await get(adminV5.GetBucketQuota, { bucket }))
     try {
@@ -372,6 +410,8 @@ export function createAdminClient(
   }
 
   return {
+    listBucketSummaries,
+    selectObjectEntries,
     getRunningStatus,
     getSystemInfo,
     getBucketQuota,

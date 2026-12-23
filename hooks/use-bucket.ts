@@ -65,7 +65,7 @@ const ensureBucketsClient = (client: S3Client) => {
 export function useBucket() {
   const client = useS3()
   const api = useApi()
-  const { getBucketQuota } = useAdmin()
+  const { getBucketQuota, listBucketSummaries, selectObjectEntries } = useAdmin()
 
   const listBuckets = useCallback(
     async (options?: { force?: boolean }) => {
@@ -430,6 +430,8 @@ export function useBucket() {
 
   return {
     listBuckets,
+    listBucketSummaries,
+    selectObjectEntries,
     createBucket,
     headBucket,
     deleteBucket,

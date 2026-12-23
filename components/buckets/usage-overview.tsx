@@ -5,9 +5,11 @@ import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { summarizeBucketUsage } from "@/lib/account-bucket-usage"
 import { formatInteger } from "@/lib/functions"
+import type { BucketRow } from "@/lib/admin-listings"
 
 export function BucketUsageOverview({
   names,
+  page,
   usage,
   unavailable,
   usageAvailable = true,
@@ -16,6 +18,7 @@ export function BucketUsageOverview({
   observedUsage = new Map(),
 }: {
   names: string[]
+  page?: { rows: BucketRow[]; number: number }
   usage: Map<string, { objectsCount: number; sizeBytes: number } | null>
   usageLoading?: boolean
   usageAvailable?: boolean
@@ -25,16 +28,40 @@ export function BucketUsageOverview({
 }) {
   const { t, i18n } = useTranslation()
   const formatBytes = useFormatBytes()
-  const complete = !unavailable && usageAvailable ? summarizeBucketUsage(names, usage) : undefined
+  // The summary endpoint reports only this page. Never mix it with the account-wide legacy snapshot.
+  const measured =
+    page &&
+    new Map(
+      page.rows.flatMap((row) =>
+        row.SizeBytes !== undefined && row.Count !== undefined
+          ? [[row.Name, { sizeBytes: BigInt(row.SizeBytes), objectsCount: BigInt(row.Count) }] as const]
+          : [],
+      ),
+    )
+  const complete =
+    !unavailable && usageAvailable
+      ? measured
+        ? {
+            measuredBuckets: measured.size,
+            sizeBytes: [...measured.values()].reduce((sum, entry) => sum + entry.sizeBytes, 0n),
+            objectsCount: [...measured.values()].reduce((sum, entry) => sum + entry.objectsCount, 0n),
+          }
+        : summarizeBucketUsage(names, usage)
+      : undefined
   const hasObservedVisible = names.some((name) => observedUsage.has(name))
   const initial =
-    complete && complete.measuredBuckets === 0 && !hasObservedVisible
+    !page && complete && complete.measuredBuckets === 0 && !hasObservedVisible
       ? summarizeBucketUsage(names, initialUsage)
       : undefined
   const showingInitial = initial && initial.measuredBuckets > 0
   const summary = showingInitial ? initial : complete
   const hasValues = summary && (summary.measuredBuckets > 0 || names.length === 0)
-  const measurementReported = summary && (names.length === 0 || names.some((name) => usage.has(name)))
+  const measurementReported =
+    summary &&
+    (names.length === 0 ||
+      (page
+        ? page.rows.some((row) => row.UsageState === "AVAILABLE" || row.UsageState === "UNKNOWN")
+        : names.some((name) => usage.has(name))))
   const statisticsState = usageLoading
     ? t("Loading…")
     : measurementReported
@@ -52,9 +79,9 @@ export function BucketUsageOverview({
     summary.sizeBytes !== undefined &&
     summary.sizeBytes > 0
       ? names
-          .map((name) => ({ name, size: usage.get(name)!.sizeBytes }))
+          .map((name) => ({ name, size: measured ? measured.get(name)!.sizeBytes : usage.get(name)!.sizeBytes }))
           .filter((bucket) => bucket.size > 0)
-          .sort((a, b) => b.size - a.size)
+          .sort((a, b) => (a.size < b.size ? 1 : a.size > b.size ? -1 : 0))
       : []
   const segments = distribution.slice(0, 4).map(({ name, size }, index) => ({
     name,
@@ -65,14 +92,16 @@ export function BucketUsageOverview({
   if (distribution.length > 4) {
     segments.push({
       name: t("Other buckets"),
-      size: distribution.slice(4).reduce((total, bucket) => total + bucket.size, 0),
+      size: measured
+        ? distribution.slice(4).reduce((total, bucket) => total + BigInt(bucket.size), 0n)
+        : distribution.slice(4).reduce((total, bucket) => total + Number(bucket.size), 0),
       color: "bg-muted-foreground",
       href: undefined,
     })
   }
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 })
-  const share = (size: number) => {
-    const ratio = size / summary!.sizeBytes!
+  const share = (size: number | bigint) => {
+    const ratio = Number(size) / Number(summary!.sizeBytes!)
     if (ratio < 0.001) return `<${percent.format(0.001)}`
     if (ratio > 0.999 && ratio < 1) return `>${percent.format(0.999)}`
     return percent.format(ratio)
@@ -84,6 +113,12 @@ export function BucketUsageOverview({
       aria-label={t("Storage Usage Statistics")}
     >
       <div className="min-w-0">
+        {page && (
+          <p className="mb-2 text-xs text-muted-foreground">
+            {t("kvCache.entries.page", { page: page.number })}
+            {page.rows.some((row) => row.Stale) ? " · " + t("Stale") : ""}
+          </p>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
           {hasValues ? (
             <dl className="contents">
@@ -133,7 +168,7 @@ export function BucketUsageOverview({
           <h2 className="text-xs text-muted-foreground">{t("Bucket size distribution")}</h2>
           <div className="flex h-2 gap-0.5 overflow-hidden" aria-hidden="true">
             {segments.map(({ name, size, color }) => (
-              <span key={name} className={color} style={{ flex: size }} />
+              <span key={name} className={color} style={{ flex: Number(size) }} />
             ))}
           </div>
           <ul className="grid gap-2 text-xs">

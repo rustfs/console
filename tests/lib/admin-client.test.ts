@@ -106,6 +106,8 @@ test("all generated read routes use the selected management origin and reverse-p
     GetStorage: "/storage",
     GetDataUsage: "/dataUsage",
     GetHealthReport: "/healthReport",
+    ListBucketSummaries: "/bucketSummaries",
+    ListObjectEntries: "/buckets/{bucket}/objectEntries",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(
@@ -320,6 +322,8 @@ test("signs the selected management address once with STS and never follows a re
     runtime,
     release,
     { ...overview, sampleState: "PERMISSION_DENIED" },
+    summaryBody,
+    directoryBody,
   ]
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     requests.push(request)
@@ -343,9 +347,23 @@ test("signs the selected management address once with STS and never follows a re
   await client.getRuntimeCapabilities()
   await client.getReleaseInfo()
   await client.getKvOverview(engine, "photos", true)
+  await client.listBucketSummaries({ ...listing, search: "red fox" })
+  const read = await client.selectObjectEntries()
+  assert.ok(read)
+  await read({ ...directory, search: undefined })
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe, quota, unitsUrl, runtimeUrl, releaseUrl, sampleUrl],
+    [
+      probe,
+      quota,
+      unitsUrl,
+      runtimeUrl,
+      releaseUrl,
+      sampleUrl,
+      origin + "/rustfs/admin/v5/bucketSummaries?pageSize=50&filter=bucket%20%3A%20%22red%20fox%22",
+      origin +
+        "/rustfs/admin/v5/buckets/photos/objectEntries?pageSize=100&prefix=%E7%9B%AE%E5%BD%95%20%2B%25%2F&delimiter=%2F&deletedView=HIDE",
+    ],
   )
   for (const request of requests) {
     assert.equal(request.method, "GET")
@@ -727,4 +745,160 @@ test("KV cancellation during discovery skips both the overview and the engine fa
   gate.resolve(Response.json(kvCapabilities))
   await assert.rejects(reading, { name: "AbortError" })
   assert.deepEqual(requests, [probe])
+})
+
+const listingCapabilities = {
+  ...capabilities,
+  methods: ["GetApiCapabilities", "ListBucketSummaries", "ListObjectEntries"],
+  supportedViews: [{ method: "ListBucketSummaries", views: ["BASIC", "FULL", "CATALOG"] }],
+}
+const directory = {
+  bucket: "photos",
+  prefix: "目录 +%/",
+  deletedView: "HIDE" as const,
+  pageSize: 100,
+  search: "  中文 +%  ",
+}
+const directoryBody = { objectEntries: [], commonPrefixes: [], versioning: { state: "NOT_CONFIGURED" } }
+const listing = { view: "FULL" as const, pageSize: 50 }
+const summaryBody = { bucketSummaries: [] }
+
+test("listing method and view controls are independent and choose legacy only before a request", async () => {
+  const legacy = fixture([], "legacy")
+  assert.equal(await legacy.client.selectObjectEntries(), undefined)
+  assert.equal(await legacy.client.listBucketSummaries(listing), undefined)
+  assert.deepEqual(legacy.requests, [])
+  const bucketOnly = fixture(
+    [Response.json(listingCapabilities), Response.json(summaryBody)],
+    "auto",
+    baseUrl,
+    "ListBucketSummaries",
+  )
+  assert.equal(await bucketOnly.client.selectObjectEntries(), undefined)
+  assert.deepEqual((await bucketOnly.client.listBucketSummaries(listing))?.rows, [])
+  assert.equal(bucketOnly.requests.length, 2)
+  const objectOnly = fixture(
+    [Response.json(listingCapabilities), Response.json(directoryBody)],
+    "auto",
+    baseUrl,
+    "ListObjectEntries",
+  )
+  assert.equal(await objectOnly.client.listBucketSummaries(listing), undefined)
+  const read = await objectOnly.client.selectObjectEntries()
+  assert.ok(read)
+  assert.deepEqual((await read(directory)).Contents, [])
+  assert.equal(objectOnly.requests.length, 2)
+  const full = fixture([
+    Response.json({ ...listingCapabilities, supportedViews: undefined }),
+    Response.json(summaryBody),
+  ])
+  for (const view of ["BASIC", "CATALOG"] as const)
+    assert.equal(await full.client.listBucketSummaries({ ...listing, view }), undefined)
+  assert.deepEqual((await full.client.listBucketSummaries(listing))?.rows, [])
+  assert.equal(full.requests.length, 2)
+  const explicit = fixture([
+    Response.json({ ...listingCapabilities, supportedViews: [{ method: "ListBucketSummaries", views: ["BASIC"] }] }),
+  ])
+  assert.equal(await explicit.client.listBucketSummaries(listing), undefined)
+  assert.deepEqual(explicit.requests, [probe])
+})
+
+test("bucket filters and literal prefixes, raw object keys and cursors survive one signed request per page", async () => {
+  const token = "next+%/?=&"
+  const { client, requests } = fixture([
+    Response.json(listingCapabilities),
+    Response.json({ ...summaryBody, nextPageToken: token }),
+    Response.json(summaryBody),
+    Response.json({ ...directoryBody, nextPageToken: token }),
+    Response.json({
+      ...directoryBody,
+      objectEntries: [{ object: directory.prefix + "中文 +%", sizeBytes: "9007199254740993" }],
+    }),
+  ])
+  const q = { ...listing, search: 'hello "notes"', orderBy: "createTime desc" as const, view: "BASIC" as const }
+  const first = await client.listBucketSummaries(q)
+  await client.listBucketSummaries({ ...q, pageToken: first?.nextPageToken })
+  const read = await client.selectObjectEntries()
+  assert.ok(read)
+  const empty = await read(directory)
+  assert.deepEqual(empty.Contents, [])
+  const more = await read({ ...directory, pageToken: empty.NextContinuationToken })
+  assert.equal(more.Contents[0].Size, 9007199254740993n)
+  assert.equal(more.Contents[0].Key, "目录 +%/中文 +%")
+  assert.equal(requests.length, 5)
+  for (const [index, url] of requests.slice(1).entries()) {
+    const { pathname, searchParams } = new URL(url)
+    assert.equal(searchParams.get("pageToken"), index % 2 ? token : null)
+    assert.equal(
+      pathname,
+      "/proxy/rustfs/admin/v5/" + (index <= 1 ? "bucketSummaries" : "buckets/photos/objectEntries"),
+    )
+    if (index <= 1) {
+      assert.equal(searchParams.get("filter"), 'bucket : "hello \\"notes\\""')
+      assert.equal(searchParams.get("orderBy"), "createTime desc")
+      assert.equal(searchParams.get("view"), "BASIC")
+    } else {
+      assert.equal(searchParams.get("prefix"), directory.prefix)
+      assert.equal(searchParams.get("search"), directory.search.trim())
+      assert.equal(searchParams.get("delimiter"), "/")
+      assert.equal(searchParams.get("deletedView"), "HIDE")
+      assert.match(url, /%20%2B%25%2F/)
+    }
+  }
+})
+
+test("revoking a capability between pages never forwards a continuation to S3 or a different endpoint", async (t) => {
+  let now = 10_000
+  t.mock.method(Date, "now", () => now)
+  const { client, requests } = fixture([
+    Response.json(listingCapabilities),
+    Response.json({ ...summaryBody, nextPageToken: "older" }),
+    Response.json({ ...directoryBody, nextPageToken: "older" }),
+    Response.json(capabilities),
+  ])
+  const first = await client.listBucketSummaries(listing)
+  const read = await client.selectObjectEntries()
+  assert.ok(read)
+  const objects = await read(directory)
+  now += 60_000
+  await assert.rejects(
+    client.listBucketSummaries({ ...listing, pageToken: first?.nextPageToken }),
+    /capability changed/,
+  )
+  await assert.rejects(read({ ...directory, pageToken: objects.NextContinuationToken }), /capability changed/)
+  assert.equal(await client.selectObjectEntries(), undefined)
+  assert.equal(requests.length, 4)
+  assert.equal(requests.at(-1), probe)
+})
+
+test("directory access failures, timeouts and ambiguous bucket segments cannot select a second transport", async () => {
+  for (const status of [401, 403, 404, 409, 503]) {
+    const { client, requests, handled } = fixture([
+      Response.json(listingCapabilities),
+      new Response(null, { status }),
+      new Response(null, { status }),
+    ])
+    await assert.rejects(client.listBucketSummaries(listing), { status })
+    const read = await client.selectObjectEntries()
+    assert.ok(read)
+    await assert.rejects(read(directory), { status })
+    assert.equal(requests.length, 3)
+    assert.deepEqual(handled, status === 401 ? [401, 401] : [])
+  }
+  const failure = Promise.withResolvers<Response>()
+  const { client, requests } = fixture([Response.json(listingCapabilities), failure.promise])
+  const read = await client.selectObjectEntries()
+  assert.ok(read)
+  for (const bucket of ["..", "photos%2Fprivate", "logs/archive", "a\\b"])
+    await assert.rejects(read({ ...directory, bucket }), /Invalid listing bucket/)
+  const pending = read(directory)
+  failure.reject(new DOMException("timeout", "TimeoutError"))
+  await assert.rejects(pending, { name: "TimeoutError" })
+  assert.equal(requests.length, 2)
+  const session = fixture([Response.json(listingCapabilities)])
+  const stale = await session.client.selectObjectEntries()
+  assert.ok(stale)
+  session.session.abort()
+  await assert.rejects(stale(directory), { name: "AbortError" })
+  assert.deepEqual(session.requests, [probe])
 })

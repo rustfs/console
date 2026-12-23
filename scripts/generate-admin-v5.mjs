@@ -40,11 +40,13 @@ for (const name of [
   "GetStorage",
   "GetDataUsage",
   "GetHealthReport",
+  "ListBucketSummaries",
+  "ListObjectEntries",
 ]) {
   const entries = Object.entries(spec.paths).filter(([, item]) => item.get?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous GET for ${name}`)
   const [[path, { get }]] = entries
-  const bucket = ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview"].includes(name)
+  const bucket = ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries"].includes(name)
   assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], bucket ? ["{bucket}"] : [])
   if (name === "GetKvOverview") {
     const sample = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "includeSample")
@@ -58,6 +60,17 @@ for (const name of [
     assert.equal(sections.schema.type, "array")
     assert.deepEqual(sections.schema.items.enum, ["system", "usage", "storage"])
     assert.deepEqual(sections.schema.default, ["system"])
+  }
+  if (name === "ListBucketSummaries" || name === "ListObjectEntries") {
+    const parameters = new Map(get.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    const listings = name === "ListBucketSummaries"
+    const queryNames = listings ? ["view", "filter", "orderBy"] : ["prefix", "delimiter", "deletedView", "search"]
+    for (const key of [...queryNames, "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
+    assert.equal(parameters.get("pageSize")?.type, "integer")
+    assert.equal(parameters.get("pageSize").default, 50)
+    const view = parameters.get(listings ? "view" : "deletedView")
+    assert.deepEqual(view.enum, listings ? ["BASIC", "FULL", "CATALOG"] : ["HIDE", "SHOW", "ONLY"])
+    assert.equal(view.default, listings ? "FULL" : "HIDE")
   }
   routes[name] = { method: "GET", path: spec.servers[0].url + path }
   const schema = get.responses["200"].content["application/json"].schema

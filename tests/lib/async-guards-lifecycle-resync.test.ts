@@ -205,7 +205,7 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
   const searchParams = new URLSearchParams()
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const emptyTasks: unknown[] = []
-  const bucketApi = { headBucket: async () => ({}) }
+  const bucketApi = { headBucket: async () => ({}), selectObjectEntries: async () => undefined }
   const permissions = {
     canAction: () => false,
     canCapability: () => true,

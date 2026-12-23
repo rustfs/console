@@ -52,6 +52,12 @@ const mocks: Record<string, unknown> = {
       ...props,
       onInput: (event) => props.onChange?.(event as unknown as React.ChangeEvent<HTMLInputElement>),
     }),
+  SearchInput: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
+    React.createElement("input", {
+      type: "search",
+      value,
+      onInput: (event) => onChange((event.target as HTMLInputElement).value),
+    }),
   Link: ({ children }: UiProps) => React.createElement("a", null, children),
   AlertDialog: ({ open, children, onOpenChange }: UiProps) =>
     open
@@ -68,9 +74,21 @@ const mocks: Record<string, unknown> = {
   },
   AlertDialogTitle: ({ children }: UiProps) => React.createElement("h2", null, children),
   Dialog: ({ open, children }: UiProps) => (open ? passthrough({ children }) : null),
-  DropdownMenu: function Menu({ children }: UiProps) {
+  DropdownMenu: function Menu({ children, onOpenChange }: UiProps) {
     const [open, setOpen] = React.useState(false)
-    return React.createElement(menuContext.Provider, { value: { open, setOpen } }, children)
+    return React.createElement(
+      menuContext.Provider,
+      {
+        value: {
+          open,
+          setOpen: (next: boolean) => {
+            setOpen(next)
+            onOpenChange?.(next)
+          },
+        },
+      },
+      children,
+    )
   },
   DropdownMenuTrigger: function Trigger({ render }: UiProps) {
     const { setOpen } = React.useContext(menuContext)
@@ -233,21 +251,21 @@ async function mount(
           ? options.allowRename === true && target.targetObjectKey !== options.deniedTarget
           : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
   const objectApi = {
-    listObject: async () => ({
+    listObject: t.mock.fn(async () => ({
       CommonPrefixes: folders.map((Prefix) => ({ Prefix })),
       Contents: [{ Key: "file.txt" }, { Key: "literal-object/" }],
-    }),
+    })),
     getSignedUrl: async () => "",
     renameObject: async (...args: unknown[]) => {
       renames.push(args)
     },
   }
   const versioningApi = {
-    getBucketVersioning: async () => {
+    getBucketVersioning: t.mock.fn(async () => {
       if (versioning === "unknown") return new Promise<never>(() => {})
       if (versioning === "denied") throw new Error("AccessDenied")
       return { Status: versioning }
-    },
+    }),
   }
   const translate = (key: string) => key
   const tasks: never[] = []
@@ -337,6 +355,11 @@ async function mount(
     errors,
     renames,
     prefetched,
+    nativeList: objectApi.listObject,
+    nativeVersioning: versioningApi.getBucketVersioning,
+    async settle() {
+      await React.act(async () => browser.happyDOM.waitUntilComplete())
+    },
     denySubmission() {
       submissionAllowed = false
     },
@@ -651,4 +674,85 @@ test("successful tasks do not display stale backend errors", async (t) => {
   }
   await React.act(async () => ui.root.render(React.createElement(TaskItem, { task })))
   assert.equal(ui.container.querySelector('[role="alert"]'), null)
+})
+
+test("an Admin directory never preloads row actions and lets the reader continue after an empty filtered page", async (t) => {
+  const pages: Array<string | undefined> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      pages.push(query.pageToken)
+      assert.equal(query.pageSize, 500)
+      return {
+        CommonPrefixes: [],
+        Contents: query.pageToken ? [{ Key: "item", Size: 0n, Deleted: false, LastModified: "" }] : [],
+        NextContinuationToken: query.pageToken ? undefined : "page-2",
+        versioning: "PERMISSION_DENIED",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.settle()
+  assert.deepEqual(pages, [undefined])
+  await ui.click(ui.findButton("Load next objects"))
+  await ui.settle()
+  assert.deepEqual(pages, [undefined, "page-2"])
+  assert.deepEqual(ui.prefetched.flat(), [])
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  assert.equal(ui.nativeVersioning.mock.callCount(), 0)
+  await ui.openMenu("item")
+  assert.ok(ui.findButton("Delete"))
+})
+
+test("a rejected Admin continuation drops its cursor without retrying or replaying a native request", async (t) => {
+  const pages: Array<string | undefined> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      pages.push(query.pageToken)
+      if (query.pageToken) throw Object.assign(new Error("Expired cursor"), { status: 409 })
+      return {
+        CommonPrefixes: [],
+        Contents: [{ Key: "item", Size: 20n, Deleted: false, LastModified: "" }],
+        NextContinuationToken: "expired",
+        versioning: "NOT_CONFIGURED",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.settle()
+  await ui.click(ui.findButton("Load next objects"))
+  await ui.settle()
+  assert.deepEqual(pages, [undefined, "expired"])
+  assert.ok(ui.container.querySelector('[data-object-key="item"]'))
+  assert.equal(ui.findButton("Retry"), null)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  await ui.click(ui.findButton("Refresh"))
+  assert.deepEqual(pages, [undefined, "expired", undefined])
+})
+
+test("an Admin search is scoped to its directory before changing prefixes", async (t) => {
+  const requests: Array<[string, string | undefined]> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      requests.push([query.prefix, query.search])
+      return {
+        CommonPrefixes: [],
+        Contents: [],
+        NextContinuationToken: undefined,
+        versioning: "UNKNOWN",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.input(ui.container.querySelector('[type="search"]'), "exact")
+  await ui.settle()
+  await ui.render({ path: "next/" })
+  await ui.settle()
+  assert.deepEqual(requests, [
+    ["", ""],
+    ["", "exact"],
+    ["next/", ""],
+  ])
 })

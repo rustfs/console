@@ -32,7 +32,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useBucket } from "@/hooks/use-bucket"
+import { useBucketPage } from "@/hooks/use-bucket-page"
+import { BucketPages } from "@/components/buckets/pages"
 import {
   useTableCatalog,
   type CatalogConfig,
@@ -70,19 +71,7 @@ function namespaceKey(namespace: readonly string[]) {
   return namespace.join(NAMESPACE_KEY_SEPARATOR)
 }
 
-function parseBucketNames(response: unknown) {
-  if (!response || typeof response !== "object") return []
-  const buckets = (response as { Buckets?: unknown }).Buckets
-  if (!Array.isArray(buckets)) return []
-  return buckets
-    .map((bucket) => {
-      if (!bucket || typeof bucket !== "object") return ""
-      const name = (bucket as { Name?: unknown }).Name
-      return typeof name === "string" ? name.trim() : ""
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b))
-}
+type CatalogBinding = Pick<TableBucketInfo, "enabled" | "disableSupported"> & Partial<TableBucketInfo>
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
@@ -139,7 +128,6 @@ function TableCatalog({
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listBuckets } = useBucket()
   const [config, setConfig] = React.useState<CatalogConfig | null>(null)
   const [catalogRequestPrefix, setCatalogRequestPrefix] = React.useState(TABLE_CATALOG_PREFIX)
   const {
@@ -159,7 +147,19 @@ function TableCatalog({
 
   const [bucketNames, setBucketNames] = React.useState<string[]>([])
   const [bucketSearch, setBucketSearch] = React.useState("")
-  const [bucketInfo, setBucketInfo] = React.useState<Record<string, TableBucketInfo>>({})
+  const summaries = useBucketPage({ view: "CATALOG", enabled: !direct && canList, search: bucketSearch })
+  const {
+    allRows: catalogRows,
+    admin: projected,
+    pending: listingPending,
+    error: listingError,
+    refresh: refreshList,
+  } = summaries
+  const catalogConfig = React.useRef<ReturnType<typeof getCatalogConfig> | null>(null)
+  React.useEffect(() => {
+    catalogConfig.current = null
+  }, [getCatalogConfig, canReadConfig])
+  const [bucketInfo, setBucketInfo] = React.useState<Record<string, CatalogBinding>>({})
   const [bucketErrors, setBucketErrors] = React.useState<Record<string, string>>({})
   const [bucketStatusLoading, setBucketStatusLoading] = React.useState<Record<string, boolean>>({})
   const [selectedBucket, setSelectedBucket] = React.useState("")
@@ -197,7 +197,6 @@ function TableCatalog({
   const viewRequestId = React.useRef(0)
   const workspaceStatusRequestId = React.useRef(0)
   const hasLoadedRef = React.useRef(false)
-  const bucketNamesRef = React.useRef<string[]>([])
   const catalogRequestPrefixRef = React.useRef(catalogRequestPrefix)
   React.useEffect(() => {
     catalogRequestPrefixRef.current = catalogRequestPrefix
@@ -210,7 +209,7 @@ function TableCatalog({
   const tableContext = tableCatalogPermissionContext(selectedBucket, currentTable?.namespace, currentTable?.name)
   const viewContext = tableCatalogPermissionContext(selectedBucket, currentView?.namespace, currentView?.name, "views")
   useActionChecks([
-    ...bucketNames.map((bucket) => ({
+    ...(projected || listingPending || listingError ? [] : bucketNames).map((bucket) => ({
       action: "admin:GetTableBucket",
       context: tableCatalogPermissionContext(bucket),
     })),
@@ -252,7 +251,7 @@ function TableCatalog({
   const canReplaceView = Boolean(currentView) && canAction("admin:CommitTable", viewContext)
   const canDeleteView = Boolean(currentView) && canAction("admin:DeleteTable", viewContext)
 
-  const selectedInfo = canReadBucket ? bucketInfo[selectedBucket] : undefined
+  const selectedInfo = canReadBucket && !listingPending && !listingError ? bucketInfo[selectedBucket] : undefined
   const selectedBucketEnabled = Boolean(selectedInfo?.enabled)
   const selectedNamespaceSegments = React.useMemo(() => {
     const match = namespaces.find((item) => displayNamespace(item.namespace) === selectedNamespace)
@@ -343,6 +342,13 @@ function TableCatalog({
 
   const loadPage = React.useCallback(
     async (force = false) => {
+      if (force) {
+        catalogConfig.current = null
+        if (!direct && canList) {
+          refreshList()
+          return
+        }
+      }
       const requestId = ++pageRequestId.current
       const isInitial = !hasLoadedRef.current
       namespaceRequestId.current += 1
@@ -355,38 +361,38 @@ function TableCatalog({
       setConfigError("")
       setBucketStatusLoading({})
 
+      if (listingPending) return
       const [bucketResult, configResult] = await Promise.allSettled([
         direct || !canList
           ? Promise.resolve(namedBucket ? [namedBucket] : [])
-          : listBuckets(force ? { force: true } : undefined).then(parseBucketNames),
-        canReadConfig ? getCatalogConfig() : Promise.resolve(null),
+          : listingError
+            ? Promise.reject(
+                new Error(listingError === "denied" ? t("Access Denied") : t("Unable to list S3 buckets.")),
+              )
+            : Promise.resolve(catalogRows.map((row) => row.Name)),
+        canReadConfig ? (catalogConfig.current ??= getCatalogConfig()) : Promise.resolve(null),
       ])
       if (requestId !== pageRequestId.current) return
 
-      let names = bucketNamesRef.current
-      if (bucketResult.status === "fulfilled") {
-        names = bucketResult.value
-        bucketNamesRef.current = names
-        setBucketNames(names)
-        setSelectedBucket((current) => (current && names.includes(current) ? current : (names[0] ?? "")))
-        setBucketInfo((current) => {
-          const next: Record<string, TableBucketInfo> = {}
-          for (const name of names) {
-            if (current[name]) next[name] = current[name]
-          }
-          return next
-        })
-        setBucketErrors((current) => {
-          const next: Record<string, string> = {}
-          for (const name of names) {
-            if (current[name]) next[name] = current[name]
-          }
-          return next
-        })
-      } else {
+      const names = bucketResult.status === "fulfilled" ? bucketResult.value : []
+      setBucketNames(names)
+      setSelectedBucket((current) => (current && names.includes(current) ? current : projected ? "" : (names[0] ?? "")))
+      if (bucketResult.status === "rejected") {
         setPageError(errorText(bucketResult.reason, t("Unable to list S3 buckets.")))
+        setBucketInfo({})
+        setBucketErrors({})
+      } else if (projected) {
+        const bindings: Record<string, CatalogBinding> = {}
+        const errors: Record<string, string> = {}
+        for (const row of catalogRows) {
+          if (row.Catalog) bindings[row.Name] = row.Catalog
+          else
+            errors[row.Name] =
+              row.CatalogState === "PERMISSION_DENIED" ? t("Access Denied") : t("Table bucket status is unavailable.")
+        }
+        setBucketInfo(bindings)
+        setBucketErrors(errors)
       }
-
       let nextCatalogPrefix = catalogRequestPrefixRef.current
       if (configResult.status === "fulfilled") {
         nextCatalogPrefix = resolveTableCatalogPrefix(configResult.value)
@@ -401,9 +407,23 @@ function TableCatalog({
       hasLoadedRef.current = true
       setInitializing(false)
       setRefreshing(false)
-      void loadBucketStatuses(names, requestId, !isInitial, nextCatalogPrefix)
+      if (!projected && bucketResult.status === "fulfilled")
+        void loadBucketStatuses(names, requestId, !isInitial, nextCatalogPrefix)
     },
-    [canList, canReadConfig, direct, namedBucket, getCatalogConfig, listBuckets, loadBucketStatuses, t],
+    [
+      canList,
+      canReadConfig,
+      direct,
+      namedBucket,
+      getCatalogConfig,
+      loadBucketStatuses,
+      t,
+      catalogRows,
+      projected,
+      listingPending,
+      listingError,
+      refreshList,
+    ],
   )
 
   React.useEffect(() => {
@@ -1056,7 +1076,7 @@ function TableCatalog({
         />
       )
     }
-    if (!bucketNames.length) {
+    if (!bucketNames.length && !bucketSearch && !summaries.previous && !summaries.next) {
       return (
         <EmptyState
           className="min-h-96"
@@ -1105,7 +1125,7 @@ function TableCatalog({
               <Spinner className="size-3.5 shrink-0" aria-label={t("Loading…")} />
             ) : bucketErrors[name] ||
               !bucketInfo[name] ||
-              !canAction("admin:GetTableBucket", tableCatalogPermissionContext(name)) ? (
+              (!projected && !canAction("admin:GetTableBucket", tableCatalogPermissionContext(name))) ? (
               <Badge variant="outline" title={bucketErrors[name]}>
                 {t("Unknown")}
               </Badge>
@@ -1118,7 +1138,9 @@ function TableCatalog({
               <Badge variant="outline">{t("S3 bucket")}</Badge>
             )
           }
-        />
+        >
+          <BucketPages {...summaries} />
+        </CatalogBucketPane>
 
         <section className="min-w-0" aria-labelledby="selected-table-bucket-heading">
           <header className="flex flex-col items-start justify-between gap-4 border-b px-5 py-5 sm:flex-row sm:flex-wrap">
@@ -1187,14 +1209,23 @@ function TableCatalog({
                   <p className="mt-1 break-words text-sm text-muted-foreground">{bucketErrors[selectedBucket]}</p>
                 </div>
               </div>
-              <Button variant="outline" size="sm" className="mt-3" onClick={() => void refreshWorkspace()}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => (projected ? refreshList() : void refreshWorkspace())}
+              >
                 <RiRefreshLine className="size-4" aria-hidden />
                 {t("Retry")}
               </Button>
             </div>
           ) : null}
 
-          {!canReadBucket && bucketInfo[selectedBucket] ? (
+          {!selectedBucket ? (
+            <p role="status" className="p-5">
+              {t("Select a bucket")}
+            </p>
+          ) : !canReadBucket && bucketInfo[selectedBucket] ? (
             <p role="status" className="p-5">
               {t("Access Denied")}
             </p>

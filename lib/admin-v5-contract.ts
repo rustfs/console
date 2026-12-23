@@ -14,6 +14,8 @@ export const adminV5 = {
   GetStorage: { method: "GET", path: "/rustfs/admin/v5/storage" },
   GetDataUsage: { method: "GET", path: "/rustfs/admin/v5/dataUsage" },
   GetHealthReport: { method: "GET", path: "/rustfs/admin/v5/healthReport" },
+  ListBucketSummaries: { method: "GET", path: "/rustfs/admin/v5/bucketSummaries" },
+  ListObjectEntries: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/objectEntries" },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -223,4 +225,64 @@ export type GetHealthReportResponse = {
   name: "healthReport"
   state: "HEALTHY" | "DEGRADED" | "UNKNOWN"
   checks: Array<{ field: string; reason: string; message?: string }>
+}
+
+export type ListBucketSummariesResponse = {
+  bucketSummaries: Array<{
+    name: string
+    bucket: string
+    createTime?: string
+    etag?: string
+    policyStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    isPublic?: boolean
+    usage?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    usedBytes?: string
+    objectCount?: string
+    catalogStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    catalog?: { enabled: boolean; disableSupported: boolean }
+  }>
+  nextPageToken?: string
+}
+
+export type ListObjectEntriesResponse = {
+  objectEntries: Array<{
+    object: string
+    sizeBytes?: string
+    lastModified?: string
+    contentEtag?: string
+    versionId?: string
+    deleteMarker?: boolean
+  }>
+  commonPrefixes: Array<string>
+  versioning: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  versioningMode?: "ENABLED" | "SUSPENDED"
+  nextPageToken?: string
 }

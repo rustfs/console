@@ -22,10 +22,13 @@ test("object list distinguishes access errors from a confirmed empty bucket", ()
   assert.equal(source.includes("{!listError ? ("), true)
 })
 
-test("object list lazy loads additional object batches instead of showing a paginator", () => {
+test("object list auto-loads only native S3 batches and requires explicit Admin continuation", () => {
   const source = fs.readFileSync("components/object/list.tsx", "utf8")
 
-  assert.match(source, /useObjectListPagination\(\{ loadMoreRef, nextToken, loading, loadMoreError, loadNextBatch \}\)/)
+  assert.match(
+    source,
+    /useObjectListPagination\(\{\s*loadMoreRef,\s*nextToken: admin \? undefined : nextToken,\s*loading,\s*loadMoreError,\s*loadNextBatch,?\s*\}\)/,
+  )
   assert.equal(source.includes("setData((currentRows) => [...currentRows, ...rows])"), true)
   assert.equal(source.includes('t("Rows per page")'), false)
   assert.equal(source.includes('t("Previous Page")'), false)
@@ -48,13 +51,19 @@ test("last modified sorting discloses partial results and keeps continuation vis
   assert.match(source, /\{nextToken \? \(\s+<span[^>]*>\{t\("Loaded objects only"\)\}/)
   assert.match(
     source,
-    /\{data\.length > 0 \|\| nextToken \? \(\s+<div[\s\S]*?ref=\{loadMoreRef\}[\s\S]*?<Button[\s\S]*?onClick=\{loadNextBatch\}/,
+    /\{data\.length > 0 \|\| nextToken \|\| loadMoreError \? \(\s+<div[\s\S]*?ref=\{loadMoreRef\}[\s\S]*?<Button[\s\S]*?onClick=\{admin && loadMoreError \? resetAndFetchObjects : loadNextBatch\}/,
   )
   assert.equal(source.includes('t("Load next objects")'), true)
   assert.equal(source.includes('t("All objects loaded")'), true)
-  assert.match(source, /if \(shouldAppend\) \{\s+setLoadMoreError\(true\)\s+\} else \{\s+message\.error/)
+  assert.match(
+    source,
+    /if \(shouldAppend && !\(reader && isAccessDeniedError\(error\)\)\) \{\s+setLoadMoreError\(true\)\s+\} else \{\s+if \(reader\) message\.error/,
+  )
   assert.equal(source.includes('role={loadMoreError ? "alert" : undefined}'), true)
-  assert.match(source, /onClick=\{loadNextBatch\}[\s\S]*?\{loadMoreError[\s\S]*?t\("Retry"\)/)
+  assert.match(
+    source,
+    /onClick=\{admin && loadMoreError \? resetAndFetchObjects : loadNextBatch\}[\s\S]*?\{loadMoreError[\s\S]*?t\("Retry"\)/,
+  )
 })
 
 test("object list distinguishes filtered-empty states from an empty bucket", () => {

@@ -87,6 +87,7 @@ async function mount(
     legalHold?: "ON" | "OFF"
     retentionDate?: string
     infoReadFailure?: boolean
+    directoryMode?: "admin" | "failed"
     previewData?: Record<string, unknown>
   } = {},
 ) {
@@ -110,7 +111,11 @@ async function mount(
     deleteObject: async (...args: unknown[]) => mutations.push(args),
     restoreObjectVersion: async (...args: unknown[]) => mutations.push(args),
     createBucket: async (...args: unknown[]) => mutations.push(args),
-    headBucket: async () => ({}),
+    headBucket: t.mock.fn(async () => ({})),
+    selectObjectEntries: async () => {
+      if (options.directoryMode === "failed") throw new Error("Discovery failed")
+      return options.directoryMode === "admin" ? async () => ({}) : undefined
+    },
     getSignedUrl: async (...args: unknown[]) => {
       urlRequests.push(args)
       return "https://example.test/download"
@@ -277,6 +282,7 @@ async function mount(
     downloads,
     urlRequests,
     errors,
+    headBucket: api.headBucket,
     denySubmission() {
       submitAllowed = false
     },
@@ -627,3 +633,12 @@ test("a scoped bucket-creation grant checks the typed bucket name and rechecks b
   assert.deepEqual(ui.checks.at(-1), { capability: "bucket.create", context: { bucket: "alice-data" } })
   assert.deepEqual(ui.mutations, [])
 })
+
+for (const directoryMode of ["admin", "failed", undefined] as const) {
+  test("deep links probe bucket existence only in the legacy flow: " + (directoryMode ?? "legacy"), async (t) => {
+    const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+      directoryMode,
+    })
+    assert.equal(ui.headBucket.mock.callCount(), directoryMode ? 0 : 1)
+  })
+}

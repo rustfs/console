@@ -4,7 +4,7 @@ import type { DialogOptions } from "./feedback/dialog"
 interface DisableOptions {
   bucket: string
   canManage: boolean
-  info: TableBucketInfo | undefined
+  info: Pick<TableBucketInfo, "enabled" | "disableSupported"> | undefined
   disable: (bucket: string) => Promise<TableBucketInfo>
   onDisabled: (bucket: string, info: TableBucketInfo) => void
   dialog: { warning: (options: DialogOptions) => unknown }

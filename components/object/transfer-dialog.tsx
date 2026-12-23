@@ -19,7 +19,8 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { useS3 } from "@/contexts/s3-context"
-import { useBucket } from "@/hooks/use-bucket"
+import { useBucketPage } from "@/hooks/use-bucket-page"
+import { BucketPages } from "@/components/buckets/pages"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { buildBucketPath } from "@/lib/bucket-path"
 import { useMessage } from "@/lib/feedback/message"
@@ -51,13 +52,15 @@ export function ObjectTransferDialog({
   const { t } = useTranslation()
   const client = useS3()
   const message = useMessage()
-  const { listBuckets } = useBucket()
-  const { mayCapability, checkAction } = usePermissions()
+  const { mayCapability, checkAction, canAction } = usePermissions()
   const [targetBucket, setTargetBucket] = React.useState(bucket)
   const [targetKey, setTargetKey] = React.useState(objectKey)
-  const [buckets, setBuckets] = React.useState<string[]>([bucket])
-  const [bucketLoadState, setBucketLoadState] = React.useState<"loading" | "loaded" | "error">("loading")
-  const [bucketLoadAttempt, setBucketLoadAttempt] = React.useState(0)
+  const suggestions = useBucketPage({
+    view: "BASIC",
+    enabled: canAction("s3:ListAllMyBuckets"),
+    search: targetBucket === bucket ? "" : targetBucket,
+  })
+  const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])]
   const [validation, setValidation] = React.useState<ReturnType<typeof validateObjectTransfer>>(null)
   const [error, setError] = React.useState<ObjectTransferError | null>(null)
   const [progress, setProgress] = React.useState<ObjectTransferProgress | null>(null)
@@ -77,25 +80,6 @@ export function ObjectTransferDialog({
     { capability: sourceCapability, context: sourceContext },
     { capability: "objects.transferDestination", context: targetContext },
   ])
-
-  React.useEffect(() => {
-    let cancelled = false
-    setBucketLoadState("loading")
-    listBuckets({ force: bucketLoadAttempt > 0 })
-      .then((response) => {
-        if (cancelled) return
-        setBuckets([
-          ...new Set([bucket, ...(response.Buckets ?? []).flatMap((item) => (item.Name ? [item.Name] : []))]),
-        ])
-        setBucketLoadState("loaded")
-      })
-      .catch(() => {
-        if (!cancelled) setBucketLoadState("error")
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [bucket, bucketLoadAttempt, listBuckets])
 
   React.useEffect(() => {
     if (!submitting) return
@@ -223,22 +207,17 @@ export function ObjectTransferDialog({
                   ))}
                 </datalist>
                 <FieldDescription id={`${id}-bucket-help`}>
-                  {bucketLoadState === "loading" ? <span role="status">{t("Loading")} </span> : null}
-                  {bucketLoadState === "error"
+                  {suggestions.pending ? <span role="status">{t("Loading")} </span> : null}
+                  {suggestions.error
                     ? t("Bucket suggestions could not be loaded. Enter a bucket name or retry.")
                     : t("Select or enter a bucket name on this server.")}
-                  {bucketLoadState === "error" ? (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="sm"
-                      disabled={submitting}
-                      onClick={() => setBucketLoadAttempt((value) => value + 1)}
-                    >
+                  {suggestions.error ? (
+                    <Button type="button" variant="link" size="sm" disabled={submitting} onClick={suggestions.refresh}>
                       {t("Retry")}
                     </Button>
                   ) : null}
                 </FieldDescription>
+                <BucketPages {...suggestions} />
                 {validation?.field === "bucket" ? (
                   <FieldError id={`${id}-bucket-error`}>{t(validation.message)}</FieldError>
                 ) : null}

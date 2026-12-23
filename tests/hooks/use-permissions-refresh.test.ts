@@ -7,6 +7,7 @@ import { Window } from "happy-dom"
 import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import type { AdminClient } from "../../lib/admin-client"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
 
@@ -28,6 +29,7 @@ const mockExports: Record<string, string[]> = {
   "@/hooks/use-data-table": ["useDataTable"],
   "@/components/buckets/open-location": ["OpenLocation"],
   "@/components/buckets/new-form": ["BucketNewForm"],
+  "@/components/buckets/actions": ["BucketActions"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
   "@/hooks/use-bucket": ["useBucket"],
   "@/components/kv-cache/directory": ["useKvDirectory"],
@@ -63,7 +65,9 @@ function moduleUrl(path: string, overrides: Record<string, string> = {}) {
 const permissionsUrl = moduleUrl("hooks/use-permissions.tsx")
 const overrides = {
   "@/hooks/use-permissions": permissionsUrl,
+  "@/hooks/use-bucket-page": moduleUrl("hooks/use-bucket-page.ts", { "@/hooks/use-permissions": permissionsUrl }),
   "@/components/buckets/name-cell": moduleUrl("components/buckets/name-cell.tsx"),
+  "@/components/buckets/pages": moduleUrl("components/buckets/pages.tsx"),
 }
 const { PermissionsProvider, usePermissions } = (await import(
   permissionsUrl
@@ -155,6 +159,7 @@ async function mountBrowser(
     deferOwners?: boolean
     usesDefaultS3Endpoint?: boolean
     listBucketsError?: Error
+    readPage?: AdminClient["listBucketSummaries"]
   } = {},
 ) {
   const browser = new Window()
@@ -202,6 +207,7 @@ async function mountBrowser(
     if (options.listBucketsError) throw options.listBucketsError
     return { Buckets: [{ Name: options.bucketName ?? "test-bucket" }] }
   })
+  const listBucketSummaries = t.mock.fn<AdminClient["listBucketSummaries"]>(options.readPage ?? (async () => undefined))
   const getBucketPolicyStatus = t.mock.fn(async () => {
     if (options.deniedPolicyStatus) throw new Error("AccessDenied")
     return { PolicyStatus: { IsPublic: false } }
@@ -224,7 +230,7 @@ async function mountBrowser(
       t: (key: string, values: Record<string, unknown> = {}) =>
         Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
     }),
-    useBucket: () => ({ listBuckets, getBucketPolicyStatus }),
+    useBucket: () => ({ listBuckets, listBucketSummaries, getBucketPolicyStatus }),
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
@@ -237,7 +243,11 @@ async function mountBrowser(
         "div",
         null,
         errorDescription ? createElement("p", null, errorDescription) : null,
-        createElement("output", null, JSON.stringify(table.data)),
+        createElement(
+          "output",
+          null,
+          JSON.stringify(table.data, (_key, value) => (typeof value === "bigint" ? value.toString() : value)),
+        ),
         createElement(
           "table",
           null,
@@ -322,6 +332,8 @@ async function mountBrowser(
     container,
     router,
     listBuckets,
+    listBucketSummaries,
+    pollTimers,
     getBucketPolicyStatus,
     requests: initial.requests,
     ownerRequests: initial.ownerRequests,
@@ -1147,4 +1159,82 @@ test("administrator discovery waits for initial policy invalidation and policy r
   await mounted.resolve(1)
   assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 1)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+for (const surface of ["Browser", "BucketList"] as const) {
+  test(
+    surface + " reads one authorized summary per page, never overlaying legacy usage or probing row policy",
+    async (t) => {
+      const mount = await mountBrowser(t, {
+        surface,
+        readPage: async ({ pageToken }) => {
+          if (pageToken)
+            return {
+              rows: [{ Name: "stale", CreationDate: "", Count: 9007199254740993n, SizeBytes: 0n, Stale: true }],
+              nextPageToken: undefined,
+            }
+          return {
+            rows: [{ Name: "test-bucket", CreationDate: "", PolicyState: "PERMISSION_DENIED", UsageState: "UNKNOWN" }],
+            nextPageToken: "page-2",
+          }
+        },
+      })
+      await mount.resolve(0, accountInfo(123))
+      assert.equal(mount.listBucketSummaries.mock.callCount(), 1)
+      assert.equal(mount.container.querySelector('[data-metric="Count"]')?.textContent, "--")
+      assert.equal(mount.container.querySelector('[data-metric="SizeBytes"]')?.textContent, "--")
+      assert.equal(mount.pollTimers.size, 0)
+      const next = Array.from(mount.container.querySelectorAll("button")).find(
+        (button) => button.textContent === "Next",
+      )
+      assert.ok(next)
+      await act(async () => next.click())
+      assert.match(mount.container.querySelector('[data-metric="Count"]')!.textContent, /9,007,199,254,740,993Stale/)
+      assert.equal(mount.container.querySelector('[data-metric="SizeBytes"]')?.textContent, "0 B")
+      await mount.refresh()
+      assert.deepEqual(
+        mount.listBucketSummaries.mock.calls.map((call) => call.arguments[0].pageToken),
+        [undefined, "page-2", "page-2"],
+      )
+      assert.equal(mount.getBucketPolicyStatus.mock.callCount(), 0)
+      assert.equal(mount.listBuckets.mock.callCount(), 0)
+      assert.equal(mount.requests.length, 1)
+    },
+  )
+}
+test("bucket summary permission denial cannot turn into a native read, extra snapshot or zero", async (t) => {
+  const mount = await mountBrowser(t, {
+    readPage: async () => {
+      throw Object.assign(new Error("Not allowed"), { status: 403 })
+    },
+  })
+  await mount.resolve(0)
+  assert.equal(mount.listBucketSummaries.mock.callCount(), 1)
+  assert.equal(mount.listBuckets.mock.callCount(), 0)
+  assert.equal(mount.requests.length, 1)
+  assert.equal(mount.pollTimers.size, 0)
+  assert.equal(mount.container.querySelector("[data-bucket]"), null)
+})
+
+test("an expired bucket cursor is discarded before a manual refresh, without replay or legacy reads", async (t) => {
+  const mount = await mountBrowser(t, {
+    readPage: async ({ pageToken }) => {
+      if (pageToken) throw Object.assign(new Error("Expired cursor"), { status: 409 })
+      return {
+        rows: [{ Name: "test-bucket", CreationDate: "" }],
+        nextPageToken: "expired",
+      }
+    },
+  })
+  await mount.resolve(0)
+  const tokens = () => mount.listBucketSummaries.mock.calls.map((call) => call.arguments[0].pageToken)
+  const next = Array.from(mount.container.querySelectorAll("button")).find((button) => button.textContent === "Next")
+  assert.ok(next)
+  await act(async () => next.click())
+  assert.deepEqual(tokens(), [undefined, "expired"])
+  assert.equal(mount.container.querySelector("[data-bucket]"), null)
+  await mount.refresh()
+  assert.deepEqual(tokens(), [undefined, "expired", undefined])
+  assert.equal(mount.getBucketPolicyStatus.mock.callCount(), 0)
+  assert.equal(mount.listBuckets.mock.callCount(), 0)
 })

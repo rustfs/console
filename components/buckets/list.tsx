@@ -11,23 +11,17 @@ import { SearchInput } from "@/components/search-input"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useBucket } from "@/hooks/use-bucket"
+import { useBucketPage } from "@/hooks/use-bucket-page"
+import { BucketPages } from "@/components/buckets/pages"
+import type { BucketRow } from "@/lib/admin-listings"
 import { usePermissions } from "@/hooks/use-permissions"
 import { Spinner } from "@/components/ui/spinner"
 import { formatDateTime, formatInteger } from "@/lib/functions"
-import { normalizeDateToIso } from "@/lib/safe-date"
 import { getAccountBucketDisplayUsage } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
-import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
 import type { ColumnDef } from "@tanstack/react-table"
 
-export interface BucketListRow {
-  Name: string
-  CreationDate: string
-  Count?: number
-  SizeBytes?: number
-  IsPublic?: boolean
-}
+export type BucketListRow = BucketRow
 
 type BucketListViewRow = BucketListRow &
   BucketNameRow & { InitialUsage?: boolean; EstimatedUsage?: boolean; ObservedAt?: number }
@@ -41,133 +35,20 @@ interface BucketListProps {
 export function BucketList({ title, emptyDescription, getBucketHref }: BucketListProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
-  const { listBuckets, getBucketPolicyStatus } = useBucket()
-  const {
-    userInfo,
-    isLoading: accountInfoLoading,
-    hasFetchedPolicy,
-    fetchUserPolicy,
-    checkAction,
-    permissionServiceStatus,
-  } = usePermissions()
-  const supportsChecks = permissionServiceStatus !== "unsupported"
-  // Administrators can mount before accountinfo returns. That first snapshot
-  // invalidates outstanding action checks, so do not start discovery early.
-  const readyForDiscovery = !supportsChecks || hasFetchedPolicy
-  const [denied, setDenied] = React.useState(false)
-
+  const { userInfo, isLoading: accountInfoLoading, hasFetchedPolicy } = usePermissions()
   const [searchTerm, setSearchTerm] = React.useState("")
-  const [data, setData] = React.useState<BucketListRow[]>([])
-  const [loadError, setLoadError] = React.useState(false)
-  const [pending, setPending] = React.useState(true)
-  const [policyLoading, setPolicyLoading] = React.useState(false)
-  const fetchIdRef = React.useRef(0)
-
-  const loadPolicyStatus = React.useCallback(
-    async (fetchId: number, bucketNames: string[]) => {
-      if (bucketNames.length === 0) {
-        setPolicyLoading(false)
-        return
-      }
-
-      try {
-        const policyMap = await loadBucketPolicyStatuses(bucketNames, async (bucket) => {
-          if (supportsChecks && !(await checkAction("s3:GetBucketPolicyStatus", { bucket }))) return {}
-          if (fetchId !== fetchIdRef.current) return {}
-          return getBucketPolicyStatus(bucket)
-        })
-        if (fetchId !== fetchIdRef.current) return
-
-        setData((prev) =>
-          prev.map((row) => ({
-            ...row,
-            IsPublic: policyMap[row.Name],
-          })),
-        )
-      } finally {
-        if (fetchId === fetchIdRef.current) {
-          setPolicyLoading(false)
-        }
-      }
-    },
-    [getBucketPolicyStatus, supportsChecks, checkAction],
+  const page = useBucketPage({ view: "FULL", search: searchTerm })
+  const { rows: data, error: loadError, pending, policyLoading, admin } = page
+  const denied = loadError === "denied"
+  const usageLoading = !admin && (accountInfoLoading || !hasFetchedPolicy)
+  const bucketUsage = React.useMemo(
+    () => (admin ? undefined : getAccountBucketDisplayUsage(userInfo)),
+    [admin, userInfo],
   )
-
-  const fetchBuckets = React.useCallback(
-    async (options?: { force?: boolean }) => {
-      const fetchId = fetchIdRef.current + 1
-      fetchIdRef.current = fetchId
-      setPending(true)
-      setLoadError(false)
-      setDenied(false)
-      try {
-        if (supportsChecks && !(await checkAction("s3:ListAllMyBuckets"))) {
-          if (fetchId !== fetchIdRef.current) return
-          setData([])
-          setPolicyLoading(false)
-          setDenied(true)
-          return
-        }
-        if (fetchId !== fetchIdRef.current) return
-        const response = await listBuckets(options)
-        if (fetchId !== fetchIdRef.current) return
-
-        const buckets = ((response as { Buckets?: Array<{ Name?: string; CreationDate?: string }> })?.Buckets ?? [])
-          .map((item) => {
-            const name = item?.Name
-            if (!name) return null
-
-            return {
-              Name: name,
-              CreationDate: normalizeDateToIso(item?.CreationDate),
-            }
-          })
-          .filter((bucket): bucket is BucketListRow => bucket !== null)
-          .sort((a, b) => a.Name.localeCompare(b.Name))
-
-        setData(buckets)
-
-        const bucketNames = buckets.map((bucket) => bucket.Name)
-        // Refresh invalidates in-flight permission checks. Wait for that
-        // boundary before asking about policy visibility for the new rows.
-        setPolicyLoading(true)
-        if (options?.force) await fetchUserPolicy()
-        if (fetchId !== fetchIdRef.current) return
-        void loadPolicyStatus(fetchId, bucketNames)
-      } catch {
-        if (fetchId !== fetchIdRef.current) return
-        setData([])
-        setLoadError(true)
-      } finally {
-        if (fetchId === fetchIdRef.current) {
-          setPending(false)
-        }
-      }
-    },
-    [fetchUserPolicy, listBuckets, loadPolicyStatus, checkAction, supportsChecks],
-  )
-
-  React.useEffect(() => {
-    if (!readyForDiscovery) return
-    void fetchBuckets()
-    return () => {
-      fetchIdRef.current++
-    }
-  }, [fetchBuckets, readyForDiscovery])
-
-  const usageLoading = accountInfoLoading || !hasFetchedPolicy
-  const bucketUsage = React.useMemo(() => getAccountBucketDisplayUsage(userInfo), [userInfo])
-  React.useEffect(() => {
-    if (!hasFetchedPolicy || data.length === 0) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchUserPolicy()
-    }, 30000)
-    return () => window.clearInterval(timer)
-  }, [hasFetchedPolicy, data.length, fetchUserPolicy])
   const rowsWithUsage = React.useMemo(
     () =>
       data.map((row) => {
-        const usage = bucketUsage.get(row.Name)
+        const usage = bucketUsage?.get(row.Name)
         const BucketHref = getBucketHref(row.Name)
         if (!usage) return { ...row, BucketHref }
 
@@ -183,14 +64,6 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       }),
     [bucketUsage, data, getBucketHref],
   )
-  const filteredData = React.useMemo(
-    () =>
-      searchTerm
-        ? rowsWithUsage.filter((bucket) => bucket.Name.toLowerCase().includes(searchTerm.toLowerCase()))
-        : rowsWithUsage,
-    [rowsWithUsage, searchTerm],
-  )
-
   const columns: ColumnDef<BucketListViewRow>[] = React.useMemo(
     () => [
       {
@@ -206,11 +79,20 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       {
         header: () => t("Object Count"),
         accessorKey: "Count",
+        enableSorting: !admin,
         meta: { align: "end" },
         cell: ({ row }) =>
-          typeof row.original.Count === "number" ? (
+          row.original.Count !== undefined ? (
             <span>
               {formatInteger(row.original.Count)}
+              {row.original.Stale && (
+                <span
+                  className="ms-2 text-xs text-muted-foreground"
+                  title={row.original.ObservedAt ? formatDateTime(row.original.ObservedAt) : undefined}
+                >
+                  {t("Stale")}
+                </span>
+              )}
               {row.original.EstimatedUsage && (
                 <span
                   className="ms-2 text-xs text-muted-foreground"
@@ -231,6 +113,8 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
             </span>
           ) : usageLoading ? (
             <Spinner className="size-3 text-muted-foreground" />
+          ) : row.original.UsageState === "PERMISSION_DENIED" ? (
+            t("Access Denied")
           ) : (
             "--"
           ),
@@ -238,8 +122,9 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       {
         header: () => t("Size"),
         id: "SizeBytes",
+        enableSorting: !admin,
         meta: { align: "end" },
-        accessorFn: (row) => (typeof row.SizeBytes === "number" ? row.SizeBytes : undefined),
+        accessorFn: (row) => row.SizeBytes,
         cell: ({ row }) =>
           row.original.SizeBytes === undefined && usageLoading ? (
             <Spinner className="size-3 text-muted-foreground" />
@@ -250,6 +135,7 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
       {
         header: () => t("Access Policy"),
         accessorKey: "IsPublic",
+        enableSorting: !admin,
         cell: ({ row }) => {
           if (typeof row.original.IsPublic === "boolean") {
             return row.original.IsPublic ? (
@@ -258,15 +144,24 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
               <span className="text-muted-foreground">{t("Private")}</span>
             )
           }
-          return policyLoading ? <Spinner className="size-3 text-muted-foreground" /> : "-"
+          return policyLoading ? (
+            <Spinner className="size-3 text-muted-foreground" />
+          ) : row.original.PolicyState === "PERMISSION_DENIED" ? (
+            t("Access Denied")
+          ) : admin ? (
+            t("Unknown")
+          ) : (
+            "-"
+          )
         },
       },
     ],
-    [formatBytes, policyLoading, t, usageLoading],
+    [admin, formatBytes, policyLoading, t, usageLoading],
   )
 
   const { table } = useDataTable<BucketListViewRow>({
-    data: filteredData,
+    data: rowsWithUsage,
+    serverSorting: page.sorting,
     columns,
     manualPagination: true,
     getRowId: (row) => row.Name,
@@ -275,11 +170,11 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
   return (
     <>
       <PageHeader
-        count={!pending && !loadError ? data.length : undefined}
+        count={!pending && !loadError && !page.next && !page.previous ? page.allRows.length : undefined}
         actions={
           <>
             <OpenLocation getBucketHref={getBucketHref} />
-            <Button variant="outline" onClick={() => fetchBuckets({ force: true })}>
+            <Button variant="outline" onClick={page.refresh}>
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
@@ -299,7 +194,7 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
             className="max-w-sm"
           />
         }
-        keepPreviousData={!loadError && !denied}
+        keepPreviousData={!loadError && !pending}
         table={table}
         isLoading={pending}
         caption={t("Buckets")}
@@ -310,10 +205,11 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
               ? t("Failed to load bucket list")
               : undefined
         }
-        onRetry={() => void fetchBuckets({ force: true })}
+        onRetry={page.refresh}
         emptyTitle={searchTerm ? t("No buckets match your search") : t("No Buckets")}
         emptyDescription={searchTerm ? "" : emptyDescription}
       />
+      <BucketPages {...page} />
     </>
   )
 }

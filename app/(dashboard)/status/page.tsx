@@ -29,19 +29,27 @@ function RunningStatus() {
   const { t } = useTranslation()
   const { canAccessPath, permissionServiceStatus, hasPendingChecks } = usePermissions()
   const endpoint = useSearchParams().get("node")
-  const { system, usage, storage, loading, refreshing, refetch } = usePerformanceData()
+  const { system, inventory, capacity, storage, loading, refreshing, refetch } = usePerformanceData()
   const waiting =
-    loading || (!system && !usage && !storage && (permissionServiceStatus === "pending" || hasPendingChecks()))
-  const view = system?.value && buildRunningStatusView(system.value)
+    loading ||
+    (!system && !inventory && !capacity && !storage && (permissionServiceStatus === "pending" || hasPendingChecks()))
+  const summary = {
+    ...system?.value,
+    inventory: inventory?.value ?? system?.value?.inventory,
+    backend: storage?.value?.topology ?? system?.value?.backend,
+  }
+  const view = system?.value && buildRunningStatusView(summary)
   const backend = storage?.value?.backend
-  const stale = Boolean(system?.error)
-  const lastUpdatedAt = system?.updatedAt ?? usage?.updatedAt ?? storage?.updatedAt
+  const capacityValue = storage?.value?.capacity ?? capacity?.value
+  const stale = Boolean(system?.error || (storage?.value?.topology && storage.error))
+  const lastUpdatedAt = system?.updatedAt ?? inventory?.updatedAt ?? capacity?.updatedAt ?? storage?.updatedAt
   const errors = [
     { label: t("Cluster information"), source: system },
-    { label: t("Storage capacity"), source: usage },
+    { label: t("Measured objects"), source: inventory },
+    { label: t("Storage capacity"), source: capacity },
     { label: t("Storage Configuration"), source: storage },
   ].filter(({ source }) => source?.error)
-  const hasData = Boolean(system?.value || usage?.value || storage?.value)
+  const hasData = Boolean(system?.value || inventory?.value || capacityValue || storage?.value)
   const status = stale
     ? t("Stale")
     : view?.health === "online"
@@ -121,14 +129,20 @@ function RunningStatus() {
             ))}
           </div>
         )}
-        {view && system?.value && (
+        {(view || summary.inventory) && (
           <PerformanceSummaryCards
-            system={system.value}
+            system={summary}
             view={view}
             browserHref={canAccessPath("/browser") ? "/browser" : undefined}
           />
         )}
-        {usage?.value && <PerformanceUsageCard capacity={usage.value} failed={Boolean(usage.error)} t={t} />}
+        {capacityValue && (
+          <PerformanceUsageCard
+            capacity={capacityValue}
+            failed={Boolean(storage?.value?.capacity ? storage.error : capacity?.error)}
+            t={t}
+          />
+        )}
         {view && (
           <PerformanceServerList key={endpoint} servers={view.servers} initialEndpoint={endpoint} stale={stale} t={t} />
         )}

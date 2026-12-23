@@ -5,15 +5,20 @@ import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { createAdminClient } from "@/lib/admin-client"
+import { ApiClient } from "@/lib/api-client"
+import { ApiErrorHandler } from "@/lib/api-error-handler"
 
 const mocksKey = Symbol.for("console-status")
 const dataUrl = (src: string) => "data:text/javascript," + encodeURIComponent(src)
 const mocks = dataUrl(`
   const state = () => globalThis[Symbol.for("console-status")]
   export const useApi = () => state().api
+  export const useAdmin = () => state().admin
   export const useActionChecks = () => {}
   export const usePermissions = () => ({
     canAction: action => state().allowed.has(action),
+    hasPendingChecks: () => state().resolving,
     mayReadDataUsage: () => state().allowed.has("admin:DataUsageInfo") || state().usageHint,
   })
 `)
@@ -41,7 +46,7 @@ const { usePerformanceData } = (await import(
 )) as typeof import("../../hooks/use-performance-data")
 
 type RequestOptions = { signal: AbortSignal; params?: unknown; suppress403Redirect?: boolean }
-async function mountStatus(t: TestContext, grants: string[]) {
+async function mountStatus(t: TestContext, grants: string[], mode: "legacy" | "auto" = "legacy") {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const original = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -60,7 +65,38 @@ async function mountStatus(t: TestContext, grants: string[]) {
       return replies[path]()
     },
   }
-  const state = { api, allowed: new Set(grants), usageHint: false }
+  const v5Requests: string[] = []
+  const sampleTime = "2026-03-06T12:00:00Z"
+  const transport = {
+    async fetch(input: string | Request) {
+      const url = new URL(String(input))
+      v5Requests.push(url.pathname + url.search)
+      if (url.pathname.endsWith("/apiCapabilities")) {
+        return Response.json({
+          name: "apiCapabilities",
+          apiVersion: "v5",
+          methods: ["GetCluster", "GetDataUsage", "GetStorage", "GetClusterSnapshot"],
+          features: ["CLUSTER_SECTIONS"],
+        })
+      }
+      return Response.json({
+        name: "clusterSnapshot",
+        sampleTime,
+        partial: true,
+        systemStatus: { state: "PERMISSION_DENIED" },
+        usageStatus: { state: "AVAILABLE", sampleTime },
+        usage: { name: "dataUsage", partial: false, objects: "9007199254740993", usedBytes: "0" },
+        storageStatus: { state: "UNAVAILABLE" },
+      })
+    },
+  }
+  const connect = () =>
+    createAdminClient(
+      Object.assign(new ApiClient(transport, { baseUrl: "https://management.example.test/rustfs/admin/v3" }), api),
+      transport,
+      { mode, signal: new AbortController().signal, errorHandler: new ApiErrorHandler() },
+    )
+  const state = { api, admin: connect(), allowed: new Set(grants), usageHint: false, resolving: false }
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: state })
   let current: ReturnType<typeof usePerformanceData>
   function Harness() {
@@ -79,7 +115,7 @@ async function mountStatus(t: TestContext, grants: string[]) {
   })
   const render = async () => act(async () => root.render(createElement(Harness)))
   await render()
-  return { read: () => current, calls, replies, state, render }
+  return { read: () => current, calls, replies, state, render, connect, v5Requests }
 }
 
 test("status only requests sources allowed for the current session and discards revoked data", async (t) => {
@@ -99,31 +135,31 @@ test("status only requests sources allowed for the current session and discards 
   )
   assert.ok(calls.every((call) => call.options.suppress403Redirect))
   assert.equal(read().system, undefined)
-  assert.equal(read().usage?.value?.total_capacity, 10)
+  assert.equal(read().capacity?.value?.total_capacity, 10)
   assert.equal(read().storage?.value?.backend?.StandardSCParity, 2)
   state.usageHint = false
   state.allowed.clear()
   await render()
   assert.equal(calls.length, 3)
-  assert.equal(read().usage, undefined)
+  assert.equal(read().capacity, undefined)
   assert.equal(read().storage, undefined)
 })
 
 test("retain last successful data only for transient failures, never after denial", async (t) => {
   const { read, replies } = await mountStatus(t, ["admin:DataUsageInfo", "admin:ServerInfo"])
-  const previous = read().usage
+  const previous = read().capacity
   replies["/datausageinfo"] = () => Promise.reject({ status: 503 })
   await act(async () => read().refetch())
-  assert.deepEqual(read().usage, { ...previous, error: "failed" })
+  assert.deepEqual(read().capacity, { ...previous, error: "failed" })
   assert.equal(read().system?.error, undefined)
   replies["/datausageinfo"] = () => Promise.reject({ status: 403 })
   await act(async () => read().refetch())
-  assert.deepEqual(read().usage, { error: "denied" })
+  assert.deepEqual(read().capacity, { error: "denied" })
   assert.equal(read().system?.value?.objects?.count, 100)
 })
 
 test("one refresh at a time and no late results across client changes", async (t) => {
-  const { read, replies, state, render, calls } = await mountStatus(t, ["admin:ServerInfo"])
+  const { read, replies, state, render, calls, connect } = await mountStatus(t, ["admin:ServerInfo"])
   const { promise, resolve } = Promise.withResolvers<unknown>()
   replies["/info"] = () => promise
   let pending: Promise<void> | undefined
@@ -132,7 +168,7 @@ test("one refresh at a time and no late results across client changes", async (t
     await read().refetch()
   })
   assert.equal(calls.length, 2)
-  state.api = { ...state.api }
+  state.admin = connect()
   replies["/info"] = () => ({ objects: { count: 0 } })
   await render()
   assert.ok(calls[1].options.signal.aborted)
@@ -148,11 +184,35 @@ test("status requests usage alongside server inventory when only global ListBuck
   state.usageHint = true
   await render()
   assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
-  assert.equal(read().usage?.value?.total_capacity, 10)
+  assert.equal(read().capacity?.value?.total_capacity, 10)
   assert.equal(read().system?.value?.objects?.count, 100)
   assert.equal(read().storage, undefined)
   state.usageHint = false
   await render()
-  assert.equal(read().usage, undefined)
+  assert.equal(read().capacity, undefined)
   assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
+})
+
+test("one v5 status read waits for permission resolution and discards unavailable and revoked sections", async (t) => {
+  const { read, calls, state, render, v5Requests } = await mountStatus(t, [], "auto")
+  state.allowed = new Set(["admin:ServerInfo", "admin:DataUsageInfo", "admin:StorageInfo"])
+  state.resolving = true
+  await render()
+  assert.deepEqual(v5Requests, ["/rustfs/admin/v5/apiCapabilities"])
+  state.resolving = false
+  await render()
+  assert.deepEqual(v5Requests, [
+    "/rustfs/admin/v5/apiCapabilities",
+    "/rustfs/admin/v5/clusterSnapshot?sections=system&sections=usage&sections=storage",
+  ])
+  assert.equal(read().inventory?.value?.measuredObjects, 9007199254740993n)
+  assert.equal(read().inventory?.value?.measuredBytes, 0n)
+  assert.deepEqual(read().system, { error: "denied" })
+  assert.deepEqual(read().storage, { error: "failed" })
+  state.allowed = new Set(["admin:ServerInfo"])
+  await render()
+  assert.equal(read().inventory, undefined)
+  assert.equal(v5Requests.at(-1), "/rustfs/admin/v5/clusterSnapshot?sections=system")
+  assert.equal(v5Requests.length, 3)
+  assert.deepEqual(calls, [])
 })

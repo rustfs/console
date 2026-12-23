@@ -18,6 +18,8 @@ import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview 
 import type { KvClient } from "./kv-cache/client"
 import type { StorageUnitSystem } from "./storage-units"
 import { isMissingBucketConfiguration } from "./bucket-configuration"
+import { parseUint64, validEtag } from "./admin-values"
+import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
 export interface BucketQuota {
   quota: number | bigint | null
@@ -32,6 +34,10 @@ const autoMethods = [
   "GetKvOverview",
   "GetRuntimeCapabilities",
   "GetReleaseInfo",
+  "GetClusterSnapshot",
+  "GetCluster",
+  "GetStorage",
+  "GetDataUsage",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 interface AdminOptions {
@@ -62,17 +68,6 @@ function readCapabilities(value: GetApiCapabilitiesResponse) {
   )
     throw new Error("Invalid Admin API capabilities")
   return value
-}
-
-function parseBytes(value: unknown, positive = false) {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value)) throw new Error("Invalid byte count")
-  const bytes = BigInt(value)
-  if ((positive && bytes === 0n) || bytes > 0xffff_ffff_ffff_ffffn) throw new Error("Byte count out of range")
-  return bytes
-}
-
-function validEtag(value: unknown): value is string {
-  return typeof value === "string" && /^"[^"]+"$/.test(value)
 }
 
 function readKvOverview(bucket: string, includeSample: boolean, value: GetKvOverviewResponse): KvOverview {
@@ -108,7 +103,7 @@ function readKvOverview(bucket: string, includeSample: boolean, value: GetKvOver
     keys.add(item.key)
     return {
       key: item.key,
-      size: parseBytes(item.sizeBytes),
+      size: parseUint64(item.sizeBytes),
       etag: item.etag,
       lastModified: new Date(item.lastModified),
     }
@@ -128,8 +123,8 @@ function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota {
   )
     throw new Error("Invalid bucket quota")
   return {
-    quota: value.mode === "HARD" ? parseBytes(value.limitBytes, true) : null,
-    size: value.usageState === "MEASURED" ? parseBytes(value.usedBytes, false) : null,
+    quota: value.mode === "HARD" ? parseUint64(value.limitBytes, true) : null,
+    size: value.usageState === "MEASURED" ? parseUint64(value.usedBytes, false) : null,
     etag: value.etag,
   }
 }
@@ -171,16 +166,15 @@ export function createAdminClient(
 
   async function get(
     route: (typeof adminV5)[keyof typeof adminV5],
-    bucket?: string,
-    includeSample = false,
-    scope = signal,
+    { bucket, query, scope = signal }: { bucket?: string; query?: URLSearchParams; scope?: AbortSignal } = {},
   ) {
     scope.throwIfAborted()
     const path = route.path.replace("{bucket}", encodeURIComponent(bucket ?? ""))
-    const url = legacy.resolveUrl(path + (includeSample ? "?includeSample=true" : ""))
+    const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString() : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
     const response = await transport.fetch(url, {
       method: route.method,
+      ...(route === adminV5.GetClusterSnapshot && { aws: { signAllQueryValues: true } }),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
@@ -216,9 +210,8 @@ export function createAdminClient(
   const enabled = mode === "auto" ? autoMethods.filter((method) => !configured || configured.includes(method)) : []
   let discovery = enabled.length ? discover() : undefined
 
-  async function supports(method: (typeof autoMethods)[number], view?: string) {
+  async function capabilities() {
     signal.throwIfAborted()
-    if (!enabled.includes(method)) return false
     if (!discovery || discovery.expires <= Date.now()) discovery = discover()
     const current = discovery
     const outcome = await current.result
@@ -227,12 +220,59 @@ export function createAdminClient(
       if (current === discovery) discovery = undefined
       throw outcome.error
     }
-    const { methods, supportedViews } = outcome.capabilities
+    return outcome.capabilities
+  }
+
+  async function supports(method: (typeof autoMethods)[number], view?: string) {
+    signal.throwIfAborted()
+    if (!enabled.includes(method)) return false
+    const { methods, supportedViews } = await capabilities()
     const views = supportedViews?.find((item) => item.method === method)
     return methods.includes(method) && (!view || !views || views.views.includes(view))
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
+
+  async function getRunningStatus(sections: StatusSection[], request: AbortSignal, includeInventory = true) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const selected = sections.map((section) => statusMethods[section])
+    const snapshotEnabled = enabled.includes("GetClusterSnapshot")
+    const singleRead = sections.length === 1 && sections[0] !== "system"
+    const canNegotiate =
+      (snapshotEnabled || singleRead) && selected.length > 0 && selected.every((method) => enabled.includes(method))
+    const advertised = canNegotiate ? await capabilities() : undefined
+    scope.throwIfAborted()
+    const result = await readRunningStatus(sections, {
+      advertised:
+        advertised && selected.every((method) => advertised.methods.includes(method)) ? advertised : undefined,
+      snapshotEnabled,
+      read: (route, query) => get(route, { query, scope }),
+      legacy: (url, options) => legacy.get(url, { ...legacyOptions, ...(includeInventory && options), signal: scope }),
+    })
+    scope.throwIfAborted()
+    return result
+  }
+
+  async function getSystemInfo(
+    request?: AbortSignal,
+    options?: { includeInventory?: boolean; suppress403Redirect?: boolean },
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    // Site replication only needs the deployment ID. The quick navigator and alerts need node inventory.
+    if (options?.includeInventory === false) {
+      if (await supports("GetCluster")) return clusterIdentity(await get(adminV5.GetCluster, { scope }))
+      scope.throwIfAborted()
+      const value = await legacy.get("/info", { ...legacyOptions, signal: scope })
+      scope.throwIfAborted()
+      return value
+    }
+    const { system } = await getRunningStatus(["system"], scope, options?.includeInventory === true)
+    scope.throwIfAborted()
+    if (!system?.value) throw new Error("Cluster information unavailable")
+    return system.value
+  }
 
   async function getKvOverview(
     engine: Pick<KvClient, "placement">,
@@ -246,7 +286,8 @@ export function createAdminClient(
     const supported = await supports("GetKvOverview")
     scope.throwIfAborted()
     if (supported) {
-      return readKvOverview(bucket, includeSample, await get(adminV5.GetKvOverview, bucket, includeSample, scope))
+      const query = includeSample ? new URLSearchParams({ includeSample: "true" }) : undefined
+      return readKvOverview(bucket, includeSample, await get(adminV5.GetKvOverview, { bucket, query, scope }))
     }
     const placement = await assertKvBinding(engine, bucket, scope)
     scope.throwIfAborted()
@@ -305,7 +346,8 @@ export function createAdminClient(
   async function load(bucket: string) {
     signal.throwIfAborted()
     if (!bucket || bucket === "." || bucket === ".." || /[\\/%]/.test(bucket)) throw new Error("Invalid quota bucket")
-    if (await supports("GetBucketQuota", "FULL")) return readQuota(bucket, await get(adminV5.GetBucketQuota, bucket))
+    if (await supports("GetBucketQuota", "FULL"))
+      return readQuota(bucket, await get(adminV5.GetBucketQuota, { bucket }))
     try {
       const value = await legacy.get(`/quota/${encodeURIComponent(bucket)}`, legacyOptions)
       signal.throwIfAborted()
@@ -329,6 +371,15 @@ export function createAdminClient(
     }
   }
 
-  return { getBucketQuota, getKvOverview, getStorageUnits, updateStorageUnits, getRuntimeCapabilities, getReleaseInfo }
+  return {
+    getRunningStatus,
+    getSystemInfo,
+    getBucketQuota,
+    getKvOverview,
+    getStorageUnits,
+    updateStorageUnits,
+    getRuntimeCapabilities,
+    getReleaseInfo,
+  }
 }
 export type AdminClient = ReturnType<typeof createAdminClient>

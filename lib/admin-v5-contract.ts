@@ -9,6 +9,11 @@ export const adminV5 = {
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
   GetReleaseInfo: { method: "GET", path: "/rustfs/admin/v5/releaseInfo" },
+  GetCluster: { method: "GET", path: "/rustfs/admin/v5/cluster" },
+  GetClusterSnapshot: { method: "GET", path: "/rustfs/admin/v5/clusterSnapshot" },
+  GetStorage: { method: "GET", path: "/rustfs/admin/v5/storage" },
+  GetDataUsage: { method: "GET", path: "/rustfs/admin/v5/dataUsage" },
+  GetHealthReport: { method: "GET", path: "/rustfs/admin/v5/healthReport" },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -91,4 +96,131 @@ export type GetReleaseInfoResponse = {
   currentVersion: string
   availableVersion?: string
   checkTime?: string
+}
+
+export type GetClusterResponse = {
+  name: "cluster"
+  deploymentId: string
+  version: string
+  state: "ONLINE" | "DEGRADED" | "UNKNOWN"
+  nodes: Array<{ name: string; etag?: string }>
+  etag: string
+}
+
+export type GetClusterSnapshotResponse = {
+  name: "clusterSnapshot"
+  sampleTime: string
+  partial: boolean
+  unreachable?: Array<string>
+  systemStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  system?: {
+    name: "cluster"
+    deploymentId: string
+    version: string
+    state: "ONLINE" | "DEGRADED" | "UNKNOWN"
+    nodes: Array<{ name: string; etag?: string }>
+    etag: string
+  }
+  inventory?: Array<{
+    node: string
+    endpoint: string
+    state: "ONLINE" | "OFFLINE" | "UNKNOWN"
+    version?: string
+    uptime?: string
+    onlineDisks?: number
+    offlineDisks?: number
+    drives?: Array<{
+      id?: string
+      state: "ONLINE" | "OFFLINE" | "UNKNOWN"
+      healing?: boolean
+      rootDisk?: boolean
+      capacityObservationSource?: "live_probe" | "snapshot"
+      totalBytes?: string
+      usedBytes?: string
+      freeBytes?: string
+    }>
+  }>
+  storageStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  storage?: {
+    name: "storage"
+    totalBytes?: string
+    usedBytes?: string
+    freeBytes?: string
+    totalCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+    usedFreeCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+    onlineDisks: number
+    offlineDisks: number
+    unknownDisks: number
+    backendType: "ERASURE" | "FS" | "UNKNOWN"
+    standardSCParity?: number
+    rrSCParity?: number
+    totalDrivesPerSet: Array<number>
+    totalSets: Array<number>
+  }
+  usageStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  usage?: {
+    name: "dataUsage"
+    partial: boolean
+    sampleTime?: string
+    currentBuckets?: string
+    measuredBuckets?: string
+    objects?: string
+    usedBytes?: string
+    converged?: boolean
+  }
+}
+
+export type GetStorageResponse = {
+  name: "storage"
+  totalBytes?: string
+  usedBytes?: string
+  freeBytes?: string
+  totalCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+  usedFreeCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+  onlineDisks: number
+  offlineDisks: number
+  unknownDisks: number
+  backendType: "ERASURE" | "FS" | "UNKNOWN"
+  standardSCParity?: number
+  rrSCParity?: number
+  totalDrivesPerSet: Array<number>
+  totalSets: Array<number>
+}
+
+export type GetDataUsageResponse = {
+  name: "dataUsage"
+  partial: boolean
+  sampleTime?: string
+  currentBuckets?: string
+  measuredBuckets?: string
+  objects?: string
+  usedBytes?: string
+  converged?: boolean
+}
+
+export type GetHealthReportResponse = {
+  name: "healthReport"
+  state: "HEALTHY" | "DEGRADED" | "UNKNOWN"
+  checks: Array<{ field: string; reason: string; message?: string }>
 }

@@ -4,103 +4,48 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import { PAGE_ANY_ACTION } from "@/lib/console-permissions"
 import { useSystem } from "@/hooks/use-system"
-import {
-  hasUsageSnapshot,
-  normalizeDataUsageInfo,
-  normalizeStorageInfo,
-  normalizeSystemInfo,
-  type DataUsageInfo,
-  type StorageInfo,
-  type SystemInfo,
-} from "@/lib/performance-data"
+import { failedStatus, mergeStatus, type RunningStatus, type StatusSection } from "@/lib/admin-status"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 
 const checks = PAGE_ANY_ACTION["/status"].map((action) => ({
   action,
 }))
 
-type Observation<T> = {
-  value?: T
-  updatedAt?: Date
-  error?: "denied" | "failed"
-}
-
-async function observe<T>(read: () => Promise<T | undefined>): Promise<Observation<T>> {
-  try {
-    const value = await read()
-    if (value !== undefined) return { value, updatedAt: new Date() }
-  } catch (error) {
-    const status = (error as { status?: number } | null)?.status
-    // An authorization failure invalidates even the previous observation.
-    if (status === 401 || status === 403) return { error: "denied" }
-  }
-  return { error: "failed" }
-}
-
-type Snapshot = {
-  system?: Observation<SystemInfo>
-  usage?: Observation<DataUsageInfo>
-  storage?: Observation<StorageInfo>
-}
-
 export function usePerformanceData() {
-  const { getSystemInfo, getDataUsageInfo, getStorageInfo } = useSystem()
-  const { canAction, mayReadDataUsage } = usePermissions()
+  const { getRunningStatus } = useSystem()
+  const { canAction, mayReadDataUsage, hasPendingChecks } = usePermissions()
   useActionChecks(checks)
   const system = canAction("admin:ServerInfo")
   const usage = mayReadDataUsage()
   const storage = canAction("admin:StorageInfo")
-  // Each API client is scoped to a session. Permission changes also discard old data synchronously.
-  const scope = useMemo(
-    () => ({
-      system: system ? getSystemInfo : null,
-      usage: usage ? getDataUsageInfo : null,
-      storage: storage ? getStorageInfo : null,
-    }),
-    [getDataUsageInfo, getStorageInfo, getSystemInfo, system, usage, storage],
-  )
-  const [snapshot, setSnapshot] = useState<Snapshot & { scope: typeof scope }>()
+  const resolving = hasPendingChecks("/status")
+  // Wait for the permission batch before selecting a single projection. Drop old data on a scope change.
+  const scope = useMemo(() => {
+    const sections: StatusSection[] = []
+    if (system) sections.push("system")
+    if (usage) sections.push("usage")
+    if (storage) sections.push("storage")
+    return { sections, getRunningStatus, resolving }
+  }, [getRunningStatus, system, usage, storage, resolving])
+  const [snapshot, setSnapshot] = useState<RunningStatus & { scope: typeof scope }>()
   const [pending, setPending] = useState(true)
   const current = snapshot?.scope === scope ? snapshot : undefined
   const controller = useRef<AbortController | null>(null)
 
   const refetch = useCallback(async () => {
-    if (controller.current) return
+    if (controller.current || scope.resolving) return
     const request = new AbortController()
     controller.current = request
     const timer = window.setTimeout(() => request.abort(), 15_000)
     setPending(true)
-    const { system: readSystem, usage: readUsage, storage: readStorage } = scope
     try {
-      const [system, usage, storage] = await Promise.all([
-        readSystem &&
-          observe(async () => {
-            const data = normalizeSystemInfo(
-              await readSystem(request.signal, { includeInventory: true, suppress403Redirect: true }),
-            )
-            return data.inventory || data.buckets || data.objects || data.servers || data.backend ? data : undefined
-          }),
-        readUsage &&
-          observe(async () => {
-            const data = normalizeDataUsageInfo(await readUsage(request.signal))
-            return hasUsageSnapshot(data) ? data : undefined
-          }),
-        readStorage &&
-          observe(async () => {
-            const data = normalizeStorageInfo(await readStorage(request.signal))
-            return data.backend && Object.values(data.backend).some((item) => item !== undefined) ? data : undefined
-          }),
-      ])
+      const next = scope.sections.length
+        ? await scope
+            .getRunningStatus(scope.sections, request.signal)
+            .catch((error) => failedStatus(scope.sections, error))
+        : {}
       if (controller.current !== request) return
-      setSnapshot((last) => {
-        const previous = last?.scope === scope ? last : undefined
-        return {
-          scope,
-          system: keepLastGood(system, previous?.system),
-          usage: keepLastGood(usage, previous?.usage),
-          storage: keepLastGood(storage, previous?.storage),
-        }
-      })
+      setSnapshot((last) => ({ scope, ...mergeStatus(next, last?.scope === scope ? last : undefined) }))
     } finally {
       window.clearTimeout(timer)
       if (controller.current === request) {
@@ -130,8 +75,4 @@ export function usePerformanceData() {
   }, [refetch])
 
   return { ...current, loading: !current, refreshing: !current || pending, refetch }
-}
-
-function keepLastGood<T>(next: Observation<T> | null, previous?: Observation<T>) {
-  return next?.error === "failed" ? { ...previous, ...next } : (next ?? undefined)
 }

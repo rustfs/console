@@ -1,3 +1,5 @@
+type Measurement = number | bigint
+
 export type ServerHealthState = "online" | "offline" | "degraded" | "initializing" | "unknown"
 
 export interface ServerInfo {
@@ -7,29 +9,31 @@ export interface ServerInfo {
   uptime?: number
   drives?: Array<{
     uuid?: string
+    displayId?: string
     endpoint?: string
     rootDisk?: boolean
     capacityObservationSource?: string
     drive_path?: string
     path?: string
-    usedspace?: number
-    totalspace?: number
-    availspace?: number
+    usedspace?: Measurement
+    totalspace?: Measurement
+    availspace?: Measurement
     healing?: boolean
     state?: string
   }>
 }
 
 export interface Inventory {
-  currentBuckets?: number
-  measuredBuckets?: number
-  measuredObjects?: number
-  measuredBytes?: number
+  currentBuckets?: Measurement
+  measuredBuckets?: Measurement
+  measuredObjects?: Measurement
+  measuredBytes?: Measurement
   snapshotAt?: string
   converged?: boolean
 }
 
 export interface SystemInfo {
+  incomplete?: boolean
   inventory?: Inventory
   buckets?: { count?: number }
   objects?: { count?: number }
@@ -47,9 +51,9 @@ export interface SystemInfo {
 export type CapacityObservationStatus = "live" | "cached" | "partial" | "unknown"
 
 export interface DataUsageInfo {
-  total_capacity?: number
-  total_free_capacity?: number
-  total_used_capacity?: number
+  total_capacity?: Measurement
+  total_free_capacity?: Measurement
+  total_used_capacity?: Measurement
   total_capacity_status?: CapacityObservationStatus
   used_free_capacity_status?: CapacityObservationStatus
 }
@@ -332,13 +336,23 @@ export function formatStatusDuration(seconds: number | undefined, locale?: strin
     .join(" ")
 }
 
-/** STANDARD capacity comes from the admin usage response, never the sum of physical drives. */
+/** STANDARD capacity comes from the server, never the sum of physical drives. */
 export function capacityUsedPercent(usage: DataUsageInfo) {
   const { total_capacity: total, total_used_capacity: used, total_free_capacity: free } = usage
   if (
-    total === undefined ||
-    used === undefined ||
-    free === undefined ||
+    usage.total_capacity_status !== usage.used_free_capacity_status ||
+    usage.total_capacity_status === "partial" ||
+    usage.total_capacity_status === "unknown"
+  )
+    return undefined
+  if (typeof total === "bigint" && typeof used === "bigint" && typeof free === "bigint") {
+    if (total <= 0n || used < 0n || free < 0n || used + free !== total) return undefined
+    return (Number(used) / Number(total)) * 100
+  }
+  if (
+    typeof total !== "number" ||
+    typeof used !== "number" ||
+    typeof free !== "number" ||
     !Number.isFinite(total) ||
     !Number.isFinite(used) ||
     !Number.isFinite(free) ||
@@ -347,10 +361,7 @@ export function capacityUsedPercent(usage: DataUsageInfo) {
     free < 0 ||
     used > total ||
     free > total ||
-    Math.abs(total - (used + free)) > total * Number.EPSILON ||
-    usage.total_capacity_status !== usage.used_free_capacity_status ||
-    usage.total_capacity_status === "partial" ||
-    usage.total_capacity_status === "unknown"
+    Math.abs(total - (used + free)) > total * Number.EPSILON
   )
     return undefined
   return (used / total) * 100
@@ -373,15 +384,25 @@ export function observedDriveCapacity(drive: Drive) {
 
 export function nodeCapacity(server: ServerInfo) {
   if (!server.drives?.length || server.state !== "online") return
-  const result = { used: 0, total: 0, cached: false }
+  const result: { used: Measurement; total: Measurement; cached: boolean } = { used: 0, total: 0, cached: false }
   const identities = new Set<string>()
   for (const drive of server.drives) {
     const sample = observedDriveCapacity(drive)
     const identity = drive.uuid || drive.endpoint || drive.drive_path || drive.path
     if (!sample || driveHealth(drive.state) !== "online" || !identity || identities.has(identity)) return
     identities.add(identity)
-    result.used += sample.used
-    result.total += sample.total
+    if (typeof sample.used === "bigint" && typeof sample.total === "bigint") {
+      result.used = BigInt(result.used) + sample.used
+      result.total = BigInt(result.total) + sample.total
+    } else if (
+      typeof sample.used === "number" &&
+      typeof sample.total === "number" &&
+      typeof result.used === "number" &&
+      typeof result.total === "number"
+    ) {
+      result.used += sample.used
+      result.total += sample.total
+    } else return
     result.cached ||= sample.cached
   }
   return result
@@ -413,6 +434,7 @@ export function buildRunningStatusView(system: SystemInfo) {
     servers.every((server) => server.endpoint && server.drives?.length) &&
     new Set(servers.map((server) => server.endpoint)).size === servers.length &&
     !incomplete &&
+    !system.incomplete &&
     expectedDrives === drives.length &&
     backend?.onlineDisks === expectedDrives &&
     drives.every((drive) => driveHealth(drive.state) === "online" && drive.uuid && !drive.healing)

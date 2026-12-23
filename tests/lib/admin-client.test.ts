@@ -101,6 +101,11 @@ test("all generated read routes use the selected management origin and reverse-p
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
     GetRuntimeCapabilities: "/runtimeCapabilities",
     GetReleaseInfo: "/releaseInfo",
+    GetCluster: "/cluster",
+    GetClusterSnapshot: "/clusterSnapshot",
+    GetStorage: "/storage",
+    GetDataUsage: "/dataUsage",
+    GetHealthReport: "/healthReport",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(

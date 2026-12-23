@@ -74,3 +74,18 @@ test("AwsV4Signer: normalizes a trailing slash on the prefix", () => {
     assert.equal(s.encodedPath, "/mybucket")
   })
 })
+
+test("snapshot signing includes every repeated section while native S3 keeps its original query handling", () => {
+  withEnv("/proxy", () => {
+    const query = "?sections=system&sections=usage&sections=storage"
+    const url = "https://example.com/proxy/rustfs/admin/v5/clusterSnapshot" + query
+    const signed = new AwsV4Signer({ ...baseOpts, url, signAllQueryValues: true })
+    assert.equal(signed.encodedPath, "/rustfs/admin/v5/clusterSnapshot")
+    assert.equal(signed.encodedSearch, "sections=storage&sections=system&sections=usage")
+    assert.equal(signed.url.search, query)
+    assert.equal(
+      new AwsV4Signer({ ...baseOpts, url: "https://example.com/proxy/bucket" + query }).encodedSearch,
+      "sections=system",
+    )
+  })
+})

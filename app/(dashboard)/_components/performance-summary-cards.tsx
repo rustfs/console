@@ -21,33 +21,63 @@ export function PerformanceSummaryCards({
   browserHref,
 }: {
   system: SystemInfo
-  view: ReturnType<typeof buildRunningStatusView>
+  view?: ReturnType<typeof buildRunningStatusView>
   browserHref?: string
 }) {
   const { t, i18n } = useTranslation()
   const formatBytes = useFormatBytes()
   const { inventory, backend, servers } = system
-  const { serverSummary, topology } = view
+  const { serverSummary, topology } = view ?? {}
   const number = new Intl.NumberFormat(i18n.resolvedLanguage)
-  const count = (value?: number) => (value === undefined ? "—" : number.format(value))
+  const count = (value?: number | bigint) => (value === undefined ? "—" : number.format(value))
   const buckets = inventory ? inventory.currentBuckets : system.buckets?.count
   const measured = inventory?.measuredBuckets
   const validCoverage = measured !== undefined && buckets !== undefined && measured <= buckets
   const complete = validCoverage && measured === buckets && inventory?.converged === true
   const objects = inventory ? inventory.measuredObjects : system.objects?.count
-  const summary = [
-    { icon: RiServerLine, label: t("Nodes online"), value: serverSummary?.online, total: servers?.length || undefined },
-    { icon: RiHardDrive2Line, label: t("Disks online"), value: backend?.onlineDisks, total: topology.expectedDrives },
-    { icon: RiBox3Line, label: t("Buckets"), value: buckets, href: browserHref },
-    {
-      icon: RiFileCopyLine,
-      label: complete ? t("Total objects") : inventory ? t("Measured objects") : t("Reported objects"),
-      value: objects,
-    },
+  const summary: Array<{
+    icon: typeof RiServerLine
+    label: string
+    value?: number | bigint
+    total?: number
+    href?: string
+  }> = [
+    ...(view
+      ? [
+          {
+            icon: RiServerLine,
+            label: t("Nodes online"),
+            value: serverSummary?.online,
+            total: servers?.length || undefined,
+          },
+          {
+            icon: RiHardDrive2Line,
+            label: t("Disks online"),
+            value: backend?.onlineDisks,
+            total: topology?.expectedDrives,
+          },
+        ]
+      : []),
+    ...(inventory || system.buckets || system.objects
+      ? [
+          { icon: RiBox3Line, label: t("Buckets"), value: buckets, href: browserHref },
+          {
+            icon: RiFileCopyLine,
+            label: complete ? t("Total objects") : inventory ? t("Measured objects") : t("Reported objects"),
+            value: objects,
+          },
+        ]
+      : []),
   ]
   return (
     <section aria-label={t("Cluster information")} className="border bg-card">
-      <dl className="grid grid-cols-2 gap-px bg-border @2xl:grid-cols-[1fr_1fr_1fr_1.25fr]">
+      <dl
+        className={
+          summary.length > 2
+            ? "grid grid-cols-2 gap-px bg-border @2xl:grid-cols-[1fr_1fr_1fr_1.25fr]"
+            : "grid grid-cols-2 gap-px bg-border"
+        }
+      >
         {summary.map(({ icon: Icon, label, value, total, href }) => (
           <div key={label} className="min-w-0 bg-card p-4 @4xl:px-6 @4xl:py-5">
             <dt className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -94,7 +124,7 @@ export function PerformanceSummaryCards({
           )}
         </div>
       )}
-      {(topology.incomplete || Boolean(backend?.unknownDisks || backend?.offlineDisks)) && (
+      {(topology?.incomplete || Boolean(backend?.unknownDisks || backend?.offlineDisks)) && (
         <div role="status" className="flex flex-wrap gap-x-6 gap-y-2 border-t px-4 py-3 text-sm text-warning @4xl:px-6">
           {Boolean(backend?.offlineDisks) && (
             <span>
@@ -106,7 +136,7 @@ export function PerformanceSummaryCards({
               {t("Unconfirmed disks")} {count(backend?.unknownDisks)}
             </span>
           )}
-          {topology.incomplete && <span>{t("The reported health rows do not cover the full cluster topology.")}</span>}
+          {topology?.incomplete && <span>{t("The reported health rows do not cover the full cluster topology.")}</span>}
         </div>
       )}
     </section>

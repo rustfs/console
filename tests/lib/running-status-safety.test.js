@@ -4,19 +4,20 @@ import fs from "node:fs"
 
 const hookSource = fs.readFileSync("hooks/use-performance-data.ts", "utf8")
 const systemSource = fs.readFileSync("hooks/use-system.ts", "utf8")
+const adapterSource = fs.readFileSync("lib/admin-status.ts", "utf8")
 const pageSource = fs.readFileSync("app/(dashboard)/status/page.tsx", "utf8")
 const serverSource = fs.readFileSync("app/(dashboard)/_components/performance-server-list.tsx", "utf8")
 const summarySource = fs.readFileSync("app/(dashboard)/_components/performance-summary-cards.tsx", "utf8")
 
 test("running status never probes diagnostics, performance, scanning, or recovery", () => {
-  for (const source of [pageSource, hookSource, systemSource, serverSource, summarySource]) {
+  for (const source of [pageSource, hookSource, systemSource, serverSource, summarySource, adapterSource]) {
     assert.doesNotMatch(
       source,
-      /\/realtime|\/metrics|\/heal\/|scanner|replacementRecovery|clusterSnapshot|diagnostics|networkCount/i,
+      /\/realtime|\/metrics|\/heal\/|scanner|replacementRecovery|\/v4\/cluster\/snapshot|GetHealthReport|diagnostics|networkCount/i,
     )
   }
-  assert.match(systemSource, /params: \{ include: "inventory" \}/)
-  assert.match(hookSource, /includeInventory: true/)
+  assert.match(adapterSource, /params: \{ include: "inventory" \}/)
+  assert.match(hookSource, /getRunningStatus/)
   assert.match(hookSource, /visibilitychange/)
   assert.match(hookSource, /AbortController/)
 })

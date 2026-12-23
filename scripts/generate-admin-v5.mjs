@@ -35,6 +35,11 @@ for (const name of [
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",
   "GetReleaseInfo",
+  "GetCluster",
+  "GetClusterSnapshot",
+  "GetStorage",
+  "GetDataUsage",
+  "GetHealthReport",
 ]) {
   const entries = Object.entries(spec.paths).filter(([, item]) => item.get?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous GET for ${name}`)
@@ -45,6 +50,14 @@ for (const name of [
     const sample = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "includeSample")
     assert.equal(sample?.schema.type, "boolean")
     assert.equal(sample?.schema.default, false)
+  }
+  if (name === "GetClusterSnapshot") {
+    const sections = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "sections")
+    assert.equal(sections?.style, "form")
+    assert.equal(sections.explode, true)
+    assert.equal(sections.schema.type, "array")
+    assert.deepEqual(sections.schema.items.enum, ["system", "usage", "storage"])
+    assert.deepEqual(sections.schema.default, ["system"])
   }
   routes[name] = { method: "GET", path: spec.servers[0].url + path }
   const schema = get.responses["200"].content["application/json"].schema

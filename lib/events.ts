@@ -109,6 +109,33 @@ export function getEventSelection(events: string[]): string[] {
   return selection
 }
 
+/** Extracts S3 prefix/suffix filter values matching rule names case-insensitively. */
+export function extractNotificationFilterValues(filterRules?: Array<{ Name?: string; Value?: string }>): {
+  prefix?: string
+  suffix?: string
+} {
+  const prefix = filterRules?.find((rule) => rule.Name?.toLowerCase() === "prefix")?.Value
+  const suffix = filterRules?.find((rule) => rule.Name?.toLowerCase() === "suffix")?.Value
+  return { prefix, suffix }
+}
+
+/** Rebuilds filter rules with updated prefix/suffix while preserving any additional rules. */
+export function buildNotificationFilterRules(
+  existingRules: Array<{ Name: string; Value: string }> | undefined,
+  prefix: string,
+  suffix: string,
+): Array<{ Name: string; Value: string }> {
+  const additionalRules = (existingRules ?? []).filter((rule) => {
+    const normalizedName = rule.Name?.toLowerCase()
+    return normalizedName !== "prefix" && normalizedName !== "suffix"
+  })
+  return [
+    ...(prefix ? [{ Name: "Prefix", Value: prefix }] : []),
+    ...(suffix ? [{ Name: "Suffix", Value: suffix }] : []),
+    ...additionalRules,
+  ]
+}
+
 /**
  * Replaces a single rule inside a bucket notification configuration, keeping the
  * rest of the configuration untouched. Returns null when the target rule cannot

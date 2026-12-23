@@ -49,6 +49,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const [showPreview, setShowPreview] = React.useState(false)
   const [previewObject, setPreviewObject] = React.useState<Record<string, unknown> | null>(null)
   const [previewBucketName, setPreviewBucketName] = React.useState("")
+  const previewRequestIdRef = React.useRef(0)
   const { getObjectInfo, getSignedUrl } = useObject(bucketName)
   const canUploadObjects = mayCapability("objects.upload", { bucket: bucketName, prefix })
 
@@ -99,6 +100,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const handleOpenPreview = React.useCallback(
     async ({ key, data }: { key?: string; data?: Record<string, unknown> }) => {
       if (!key) return
+      const requestId = ++previewRequestIdRef.current
       const versionId = typeof data?.SelectedVersionId === "string" ? data.SelectedVersionId : undefined
       if (
         !(await checkCapability(versionId ? "objects.version.preview" : "objects.preview", {
@@ -107,10 +109,13 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
           versionId,
         }))
       ) {
+        if (requestId !== previewRequestIdRef.current) return
         message.error(t("Access Denied"))
         return
       }
+      if (requestId !== previewRequestIdRef.current) return
       const info = data ?? (await getObjectInfo(key))
+      if (requestId !== previewRequestIdRef.current) return
       setPreviewObject(createObjectPreviewInfo(key, info))
       setPreviewBucketName(bucketName)
       setShowPreview(true)
@@ -171,12 +176,25 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   React.useEffect(() => {
     if (!preview || !previewKey) return
+    let cancelled = false
 
     handleOpenPreview({ key: previewKey }).catch((error) => {
+      if (cancelled) return
       message.error((error as Error)?.message ?? t("Failed to fetch object info"))
       clearPreviewQueryParams()
     })
+
+    return () => {
+      cancelled = true
+      previewRequestIdRef.current += 1
+    }
   }, [preview, previewKey, handleOpenPreview, message, t, clearPreviewQueryParams])
+
+  React.useEffect(() => {
+    return () => {
+      previewRequestIdRef.current += 1
+    }
+  }, [bucketName])
 
   const tasks = useTasks()
   const debounceTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -208,6 +226,9 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   const handlePreviewModalChange = React.useCallback(
     (show: boolean) => {
+      if (!show) {
+        previewRequestIdRef.current += 1
+      }
       setShowPreview(show)
 
       if (!show) {

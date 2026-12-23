@@ -1,5 +1,7 @@
 {
   "Initial statistics": "首次统计 · 未完成",
+  "Estimated": "估算值",
+  "Estimated from last complete scan at {time}; writes are still in progress": "基于 {time} 完成的扫描估算；写入仍在进行中",
   "Scanned size": "已扫描容量",
   "Scanned objects": "已扫描对象数",
   "Statistics pending": "待统计",
@@ -3146,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "导入失败。{reason}",
   "kvCache.diagnosis.readFileError": "无法读取文件，请选择 UTF-8 编码的 JSON 文件。",
   "kvCache.diagnosis.queryFailed": "请求失败，未获取新的诊断结果。请检查访问权限和服务状态后重试。",
-  "kvCache.diagnosis.denied": "未确认诊断权限。请检查此桶的 s3:GetObject 权限。"
+  "kvCache.diagnosis.denied": "未确认诊断权限。请检查此桶的 s3:GetObject 权限。",
+  "Pending buckets": "待处理的存储桶",
+  "Running buckets": "处理中的存储桶",
+  "Failed data": "失败数据量",
+  "Abort Incomplete Multipart Upload": "中止未完成的分片上传",
+  "Delete Marker": "删除标记"
 }

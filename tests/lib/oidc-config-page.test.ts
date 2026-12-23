@@ -6,7 +6,12 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { OidcForm as OidcFormComponent } from "../../components/oidc/form"
-import type { OidcConfigProvider, OidcProviderFormValues, SaveOidcConfigPayload } from "../../types/oidc"
+import type {
+  OidcConfigProvider,
+  OidcProviderFormValues,
+  SaveOidcConfigPayload,
+  ValidateOidcConfigPayload,
+} from "../../types/oidc"
 
 type FormProps = React.ComponentProps<typeof OidcFormComponent>
 const mocksKey = Symbol.for("oidc-config-page")
@@ -15,7 +20,7 @@ const source = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX } },
 ).outputText
 const testSource = source.replace(/import (.*?) from "([^"]+)";/gs, (statement, bindings, specifier) => {
-  if (!specifier.startsWith("@/") || specifier === "@/types/oidc") {
+  if (!specifier.startsWith("@/") || specifier === "@/types/oidc" || specifier === "@/lib/oidc-wire") {
     const url = specifier.startsWith("@/")
       ? new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href
       : specifier === "react-i18next"
@@ -80,6 +85,7 @@ async function mount(
   let reads = 0
   let readError = initialReadError
   const saves: { providerId: string; payload: SaveOidcConfigPayload }[] = []
+  const validates: ValidateOidcConfigPayload[] = []
   const errors: string[] = []
   const successes: string[] = []
   const message = {
@@ -100,7 +106,12 @@ async function mount(
       currentProvider = { ...currentProvider, ...payload, redirect_uri: payload.redirect_uri || null }
       return { success: true, message: "OIDC provider saved", restart_required: true }
     },
+    validateOidcConfig: async (payload: ValidateOidcConfigPayload) => {
+      validates.push(payload)
+      return { valid: true, message: "Valid" }
+    },
   }
+  let onAddProvider: (() => void) | undefined
   const passthrough = ({ children }: { children: React.ReactNode }) => React.createElement("div", null, children)
   const mocks = {
     useTranslation: () => ({ t: tKey }),
@@ -119,7 +130,10 @@ async function mount(
     Alert: passthrough,
     AlertTitle: passthrough,
     AlertDescription: passthrough,
-    ProviderList: () => null,
+    ProviderList: (props: { onAddProvider?: () => void }) => {
+      onAddProvider = props.onAddProvider
+      return null
+    },
     OidcForm: (props: FormProps) => {
       form = props
       return null
@@ -151,11 +165,25 @@ async function mount(
       await getForm().onSave()
     })
   }
+  const validate = async () => {
+    await React.act(async () => {
+      await getForm().onValidate()
+    })
+  }
+  const addProvider = async () => {
+    assert.ok(onAddProvider, "expected ProviderList onAddProvider")
+    await React.act(async () => {
+      onAddProvider!()
+    })
+  }
   return {
     getForm,
     change,
     save,
+    validate,
+    addProvider,
     saves,
+    validates,
     errors,
     successes,
     getReads: () => reads,
@@ -289,3 +317,45 @@ for (const action of ["admin:ConfigUpdate", "admin:ManageOpenIDConfig"]) {
     assert.deepEqual(ui.errors, ["Access Denied"])
   })
 }
+
+test("saving an existing OIDC provider preserves issuer, allowed_groups, allowed_groups_claim, and hide_from_ui", async (t) => {
+  const ui = await mount(t, {
+    issuer: "https://issuer.example.com/realms/main",
+    allowed_groups: ["admins", "CN=Platform,OU=Groups"],
+    allowed_groups_claim: "custom_groups",
+    hide_from_ui: true,
+  } as Partial<OidcConfigProvider>)
+
+  await ui.change("display_name", "Renamed Provider")
+  await ui.save()
+
+  assert.equal(ui.saves.length, 1)
+  const payload = ui.saves[0].payload as unknown as Record<string, unknown>
+  assert.equal(payload.issuer, "https://issuer.example.com/realms/main")
+  assert.deepEqual(payload.allowed_groups, ["admins", "CN=Platform,OU=Groups"])
+  assert.equal(payload.allowed_groups_claim, "custom_groups")
+  assert.equal(payload.hide_from_ui, true)
+  assert.deepEqual(ui.errors, [])
+})
+
+test("validating an OIDC provider passes through issuer, allowed_groups, allowed_groups_claim, and hide_from_ui", async (t) => {
+  const ui = await mount(t)
+  await ui.addProvider()
+  await ui.change("provider_id", "corp_sso")
+  await ui.change("config_url", "https://idp.example.com/.well-known/openid-configuration")
+  await ui.change("client_id", "console-app")
+  await ui.change("client_secret", "top-secret")
+  await ui.change("redirect_uri_dynamic", true)
+  await (ui.change as (field: string, value: unknown) => Promise<void>)("issuer", "https://issuer.example.com/corp")
+  await (ui.change as (field: string, value: unknown) => Promise<void>)("allowed_groups", ["sre", "ops"])
+  await (ui.change as (field: string, value: unknown) => Promise<void>)("allowed_groups_claim", "corp_groups")
+  await (ui.change as (field: string, value: unknown) => Promise<void>)("hide_from_ui", true)
+  await ui.validate()
+
+  assert.equal(ui.validates.length, 1)
+  const payload = ui.validates[0] as unknown as Record<string, unknown>
+  assert.equal(payload.issuer, "https://issuer.example.com/corp")
+  assert.deepEqual(payload.allowed_groups, ["sre", "ops"])
+  assert.equal(payload.allowed_groups_claim, "corp_groups")
+  assert.equal(payload.hide_from_ui, true)
+})

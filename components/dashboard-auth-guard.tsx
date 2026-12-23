@@ -11,6 +11,7 @@ import { useS3Ready } from "@/contexts/s3-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { canAccessDashboardRoute } from "@/lib/dashboard-route-meta"
 import { getLoginRoute } from "@/lib/routes"
+import { isRegularIamSelfAccount } from "@/lib/service-account"
 
 export function DashboardAuthGuard({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation()
@@ -46,6 +47,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   const { isReady: s3Ready } = useS3Ready()
   const {
     isAdmin,
+    userInfo,
     hasFetchedPolicy,
     hasResolvedAdmin,
     canAccessPath,
@@ -55,6 +57,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     retryPermissions,
   } = usePermissions()
 
+  const allowSelfAccessKeys = isAuthenticated && isRegularIamSelfAccount(userInfo)
   const isReady = apiReady && s3Ready
   const unavailable = hasUnavailableChecks(accessPath)
 
@@ -68,7 +71,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     if (!isReady || !isAuthenticated || !hasResolvedAdmin || getIsLoggingOut()) return
     if (!isAdmin && !hasFetchedPolicy) return
     if (
-      !canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath }) &&
+      !canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys }) &&
       !hasPendingChecks(accessPath) &&
       !unavailable
     ) {
@@ -81,6 +84,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
     isAdmin,
     hasFetchedPolicy,
     canAccessPath,
+    allowSelfAccessKeys,
     hasPendingChecks,
     permissionVersion,
     unavailable,
@@ -90,7 +94,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   ])
 
   // Background refreshes must not unmount the page that requested them.
-  const routeAllowed = canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath })
+  const routeAllowed = canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys })
   const routePending = !routeAllowed && hasPendingChecks(accessPath)
   const ready = isReady && isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
   const preservePage =

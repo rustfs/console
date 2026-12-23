@@ -1,5 +1,7 @@
 {
   "Initial statistics": "الإحصاءات الأولية · غير مكتملة",
+  "Estimated": "تقديري",
+  "Estimated from last complete scan at {time}; writes are still in progress": "تقدير من آخر فحص مكتمل في {time}؛ عمليات الكتابة لا تزال جارية",
   "Scanned size": "الحجم الذي تم فحصه",
   "Scanned objects": "الكائنات التي تم فحصها",
   "Statistics pending": "في انتظار الإحصاءات",
@@ -3146,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "تعذّر الاستيراد. {reason}",
   "kvCache.diagnosis.readFileError": "تعذّرت قراءة الملف. اختر ملف JSON بترميز UTF-8.",
   "kvCache.diagnosis.queryFailed": "لا توجد نتائج جديدة. تحقق من الصلاحيات وتوفّر الخدمة ثم أعد المحاولة.",
-  "kvCache.diagnosis.denied": "تعذّر تأكيد صلاحية التشخيص. تحقق من صلاحية s3:GetObject لهذه الحاوية."
+  "kvCache.diagnosis.denied": "تعذّر تأكيد صلاحية التشخيص. تحقق من صلاحية s3:GetObject لهذه الحاوية.",
+  "Pending buckets": "الحاويات قيد الانتظار",
+  "Running buckets": "الحاويات قيد المعالجة",
+  "Failed data": "البيانات الفاشلة",
+  "Abort Incomplete Multipart Upload": "إلغاء الرفع متعدد الأجزاء غير المكتمل",
+  "Delete Marker": "علامة الحذف"
 }

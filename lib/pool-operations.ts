@@ -157,6 +157,17 @@ function asNumber(value: unknown): number {
   return 0
 }
 
+function pickFiniteNumber(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) return value
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value)
+      if (Number.isFinite(parsed)) return parsed
+    }
+  }
+  return null
+}
+
 function asBoolean(value: unknown): boolean {
   return typeof value === "boolean" ? value : false
 }
@@ -289,28 +300,44 @@ function normalizePool(value: unknown, index: number): PoolSummary {
   const record = asRecord(value)
   const decommissionInfo = asRecord(record.decommissionInfo || record.DecommissionInfo)
   const decommission = normalizeDecommissionSummary(decommissionInfo)
-  const total = asNumber(
-    record.total || record.capacity || record.totalSize || record.Total || record.TotalSize || decommission.totalSize,
-  )
-  const explicitUsed = asNumber(record.usedSize || record.UsedSize || record.usedCapacity || record.UsedCapacity)
-  const rawUsed = asNumber(record.used || record.Used)
+  const total =
+    pickFiniteNumber(
+      record.total,
+      record.capacity,
+      record.totalSize,
+      record.Total,
+      record.TotalSize,
+      decommission.totalSize || undefined,
+    ) ?? 0
+  const explicitUsed = pickFiniteNumber(record.usedSize, record.UsedSize, record.usedCapacity, record.UsedCapacity)
+  const rawUsed = pickFiniteNumber(record.used, record.Used)
   const used =
-    explicitUsed || (rawUsed > 0 && rawUsed <= 1 && total > 0 ? total * rawUsed : rawUsed) || decommission.currentSize
-  const currentSize = asNumber(record.currentSize || record.CurrentSize || decommission.currentSize)
+    explicitUsed !== null
+      ? Math.max(explicitUsed, 0)
+      : rawUsed !== null
+        ? Math.max(rawUsed > 0 && rawUsed <= 1 && total > 0 ? total * rawUsed : rawUsed, 0)
+        : Math.max(decommission.currentSize, 0)
+  const currentSize = pickFiniteNumber(record.currentSize, record.CurrentSize) ?? decommission.currentSize
   const available =
-    asNumber(record.available || record.availableCapacity || record.Available || record.AvailableCapacity) ||
+    pickFiniteNumber(record.available, record.availableCapacity, record.Available, record.AvailableCapacity) ??
     Math.max(total - used, 0)
-  const rawUsagePercent = asNumber(record.used || record.Used || record.usagePercent || record.UsagePercent)
-  const usagePercent = clampPercent(
-    rawUsagePercent > 0 && rawUsagePercent <= 1 ? rawUsagePercent * 100 : rawUsagePercent,
-  )
+  const explicitPercent = pickFiniteNumber(record.usagePercent, record.UsagePercent)
+  const rawUsagePercent =
+    explicitPercent ?? (explicitUsed === null && rawUsed !== null && rawUsed <= 1 ? rawUsed : null)
+  const usagePercent =
+    rawUsagePercent !== null
+      ? clampPercent(rawUsagePercent > 0 && rawUsagePercent <= 1 ? rawUsagePercent * 100 : rawUsagePercent)
+      : total > 0
+        ? clampPercent((used / total) * 100)
+        : 0
   const progress = normalizeProgress(record.progress || record.Progress)
   const cleanupWarnings = normalizeCleanupWarnings(record.cleanupWarnings || record.CleanupWarnings)
   const rawId =
     record.id ?? record.poolId ?? record.pool ?? record.index ?? record.ID ?? record.PoolID ?? record.poolIndex
   const decommissionStatus =
     pickFieldStatus(record, "decommissionStatus", "DecommissionStatus") || deriveDecommissionStatus(decommissionInfo)
-  const rebalanceStatus = pickFieldStatus(record, "rebalanceStatus", "RebalanceStatus")
+  const poolStopping = asBoolean(record.stopping ?? record.Stopping)
+  const rebalanceStatus = poolStopping ? "stopping" : pickFieldStatus(record, "rebalanceStatus", "RebalanceStatus")
   const lifecycleStatus = pickStatus(record) || derivePoolLifecycleStatus(decommissionStatus)
 
   return {
@@ -320,7 +347,7 @@ function normalizePool(value: unknown, index: number): PoolSummary {
     used,
     available,
     currentSize,
-    usagePercent: usagePercent || (total > 0 ? clampPercent((used / total) * 100) : 0),
+    usagePercent,
     lastUpdate: asString(record.lastUpdate || record.LastUpdate || record.updatedAt || record.UpdatedAt) || undefined,
     status: lifecycleStatus,
     decommissionStatus,
@@ -356,6 +383,17 @@ export function normalizePoolsOverview(value: unknown): PoolsOverview {
   return computeOverview(pools)
 }
 
+const INTERNAL_REBALANCE_NOTE_PREFIXES = [
+  "deferred transient rebalance entry failure:",
+  "deferred rebalance source cleanup conflict:",
+  "rebalance stop propagation incomplete:",
+]
+
+function isInternalRebalancePoolNote(message: string): boolean {
+  const normalized = message.trim().toLowerCase()
+  return INTERNAL_REBALANCE_NOTE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+}
+
 export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
   const record = asRecord(value)
   const poolsSource = asArray(record.pools).length
@@ -363,18 +401,35 @@ export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
     : asArray(record.Pools).length
       ? asArray(record.Pools)
       : []
+  const failedPoolErrors: string[] = []
   const pools = poolsSource.map((pool, index) => {
     const normalized = normalizePool(pool, index)
     const poolRecord = asRecord(pool)
+    const poolStopping = asBoolean(poolRecord.stopping ?? poolRecord.Stopping)
+    const poolError = asString(poolRecord.lastError || poolRecord.LastError).trim()
+    const actionableError = Boolean(poolError) && !isInternalRebalancePoolNote(poolError)
+    const rawPoolStatus = normalized.rebalanceStatus || pickStatus(poolRecord)
+    const rebalanceStatus = poolStopping ? "stopping" : rawPoolStatus || (actionableError ? "failed" : "")
+    if (actionableError && (poolStopping || ["failed", "error"].includes(normalizeState(rebalanceStatus)))) {
+      failedPoolErrors.push(poolError)
+    }
     return {
       ...normalized,
-      rebalanceStatus: normalized.rebalanceStatus || pickStatus(poolRecord),
+      rebalanceStatus,
     }
   })
   const explicitTotals = normalizeProgress(record.progress || record.Progress || record.totals || record.Totals)
   const totalsAreExplicit = hasProgress(explicitTotals)
   const totals = totalsAreExplicit ? explicitTotals : aggregatePoolProgress(pools)
-  const status = pickStatus(record) || deriveStatusFromPools(pools)
+  const rawStatus = pickStatus(record) || deriveStatusFromPools(pools)
+  const topStopping =
+    asBoolean(record.stopping ?? record.Stopping) ||
+    Boolean(asRecord(record.stopPropagation || record.StopPropagation).pendingTerminalReload)
+  const status =
+    topStopping &&
+    !["stopped", "completed", "complete", "finished", "failed", "error"].includes(normalizeState(rawStatus))
+      ? "stopping"
+      : rawStatus
   const rawProgress = hasExplicitProgressPercent(record)
     ? asNumber(record.progressPercent || record.ProgressPercent || record.percent || record.Percent)
     : totalsAreExplicit && totals.bytes > 0 && pools.length > 0
@@ -388,7 +443,7 @@ export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
     updatedAt: asString(record.updatedAt || record.UpdatedAt) || undefined,
     stoppedAt: asString(record.stoppedAt || record.StoppedAt) || undefined,
     finishedAt: asString(record.finishedAt || record.FinishedAt) || undefined,
-    message: asString(record.message || record.Message) || undefined,
+    message: asString(record.message || record.Message) || failedPoolErrors[0] || undefined,
     progressPercent: clampPercent(rawProgress),
     pools,
     totals,

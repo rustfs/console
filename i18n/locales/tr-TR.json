@@ -1,5 +1,7 @@
 {
   "Initial statistics": "İlk istatistikler · Kısmi",
+  "Estimated": "Tahmini",
+  "Estimated from last complete scan at {time}; writes are still in progress": "{time} tarihinde tamamlanan son taramadan tahmin edildi; yazma işlemleri sürüyor",
   "Scanned size": "Taranan boyut",
   "Scanned objects": "Taranan nesneler",
   "Statistics pending": "İstatistikler bekleniyor",
@@ -3146,5 +3148,10 @@
   "kvCache.diagnosis.importFailure": "İçe aktarma başarısız. {reason}",
   "kvCache.diagnosis.readFileError": "Dosya okunamadı. UTF-8 kodlu bir JSON dosyası seçin.",
   "kvCache.diagnosis.queryFailed": "Yeni sonuç alınamadı. İzinlerinizi ve hizmetin durumunu kontrol edip tekrar deneyin.",
-  "kvCache.diagnosis.denied": "Tanı erişimi doğrulanamadı. Bu kova için s3:GetObject iznini kontrol edin."
+  "kvCache.diagnosis.denied": "Tanı erişimi doğrulanamadı. Bu kova için s3:GetObject iznini kontrol edin.",
+  "Pending buckets": "Bekleyen kovalar",
+  "Running buckets": "Çalışan kovalar",
+  "Failed data": "Başarısız veriler",
+  "Abort Incomplete Multipart Upload": "Tamamlanmamış Çok Parçalı Yüklemeyi İptal Et",
+  "Delete Marker": "Silme İşaretçisi"
 }

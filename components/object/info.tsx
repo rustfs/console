@@ -102,6 +102,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const updatingRetentionRef = React.useRef(false)
   const [isUpdatingTags, setIsUpdatingTags] = React.useState(false)
   const updatingTagsRef = React.useRef(false)
+  const requestIdRef = React.useRef(0)
   const retentionDialogContentRef = React.useRef<HTMLDivElement>(null)
   const resolvedObjectKey = React.useMemo(() => String(object?.Key ?? objectKey ?? ""), [object?.Key, objectKey])
   const objectPermissionContext = React.useMemo(
@@ -202,8 +203,9 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   }, [expirationDays, expirationHours, expirationMinutes, validateExpiration])
 
   const loadObjectInfo = React.useCallback(
-    async (key: string) => {
+    async (key: string, requestId: number) => {
       const info = await objectApi.getObjectInfo(key)
+      if (requestId !== requestIdRef.current) return false
       setObject(info as Record<string, unknown>)
       setLockStatus(isObjectLegalHoldEnabled(info))
       setExpirationDays(0)
@@ -214,16 +216,19 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       setTotalExpirationSeconds(2 * 60 * 60)
       setIsExpirationValid(true)
       setIsGeneratingUrl(false)
+      return true
     },
     [objectApi],
   )
 
   const fetchTags = React.useCallback(
-    async (key: string) => {
+    async (key: string, requestId: number) => {
       try {
         const response = await objectApi.getObjectTags(key)
+        if (requestId !== requestIdRef.current) return
         setTags(response)
       } catch {
+        if (requestId !== requestIdRef.current) return
         setTags([])
       }
     },
@@ -231,13 +236,15 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   )
 
   const fetchRetention = React.useCallback(
-    async (key: string) => {
+    async (key: string, requestId: number) => {
       try {
         const response = await objectApi.getObjectRetention(key)
+        if (requestId !== requestIdRef.current) return
         setRetention(response.Mode ?? "")
         setRetainUntilDate(response.RetainUntilDate ?? "")
         setRetentionMode(response.Mode === "COMPLIANCE" ? "COMPLIANCE" : "GOVERNANCE")
       } catch {
+        if (requestId !== requestIdRef.current) return
         setRetention("")
         setRetainUntilDate("")
       }
@@ -246,9 +253,10 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   )
 
   const fetchLegalHold = React.useCallback(
-    async (key: string) => {
+    async (key: string, requestId: number) => {
       try {
         const response = await objectApi.getObjectLegalHold(key)
+        if (requestId !== requestIdRef.current) return
         if (response.Status) {
           setLockStatus(isObjectLegalHoldEnabled(response))
         }
@@ -272,21 +280,42 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   }, [loadObjectInfo, fetchTags, fetchRetention, fetchLegalHold])
 
   React.useEffect(() => {
+    const requestId = ++requestIdRef.current
     if (open && objectKey) {
       const key = objectKey
+      setObject(null)
+      setTags([])
+      setLockStatus(false)
+      setRetention("")
+      setRetainUntilDate("")
+      setSignedUrl("")
       loadObjectInfoRef
-        .current(key)
-        .then(() =>
-          Promise.all([fetchTagsRef.current(key), fetchRetentionRef.current(key), fetchLegalHoldRef.current(key)]),
-        )
+        .current(key, requestId)
+        .then((current) => {
+          if (!current || requestId !== requestIdRef.current) return
+          return Promise.all([
+            fetchTagsRef.current(key, requestId),
+            fetchRetentionRef.current(key, requestId),
+            fetchLegalHoldRef.current(key, requestId),
+          ])
+        })
         .catch(() => {
+          if (requestId !== requestIdRef.current) return
           message.error(t("Failed to fetch object info"))
           setObject(null)
         })
     } else {
       setObject(null)
+      setTags([])
+      setLockStatus(false)
+      setRetention("")
+      setRetainUntilDate("")
+      setSignedUrl("")
     }
-  }, [open, objectKey, message, t])
+    return () => {
+      requestIdRef.current += 1
+    }
+  }, [open, bucketName, objectKey, message, t])
 
   const download = async () => {
     if (!canDownloadObject || !resolvedObjectKey) return
@@ -340,6 +369,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   }
   const toggleLegalHold = async () => {
     if (!canEditLegalHold || !resolvedObjectKey) return
+    const requestId = requestIdRef.current
     const enabled = !lockStatus
     const legalHoldStatus = enabled ? "ON" : "OFF"
     try {
@@ -348,9 +378,11 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         return
       }
       await objectApi.setLegalHold(resolvedObjectKey, enabled)
+      if (requestId !== requestIdRef.current) return
       setLockStatus(enabled)
       message.success(t("Update Success"))
     } catch (err) {
+      if (requestId !== requestIdRef.current) return
       message.error((err as Error)?.message ?? t("Update Failed"))
     }
   }
@@ -361,6 +393,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       message.error(expirationError || t("Please enter a valid expiration time"))
       return
     }
+    const requestId = requestIdRef.current
     setIsGeneratingUrl(true)
     try {
       if (!(await checkCapability("objects.share", objectPermissionContext))) {
@@ -368,12 +401,14 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         return
       }
       const url = await objectApi.getSignedUrl(resolvedObjectKey, totalExpirationSeconds)
+      if (requestId !== requestIdRef.current) return
       setSignedUrl(url)
       message.success(t("URL generated successfully"))
     } catch (err) {
+      if (requestId !== requestIdRef.current) return
       message.error((err as Error)?.message ?? t("Failed to generate URL"))
     } finally {
-      setIsGeneratingUrl(false)
+      if (requestId === requestIdRef.current) setIsGeneratingUrl(false)
     }
   }
 
@@ -485,7 +520,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
       message.success(t("Update Success"))
       setShowRetentionView(false)
-      fetchRetention(resolvedObjectKey)
+      void fetchRetention(resolvedObjectKey, requestIdRef.current)
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -520,7 +555,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       }
       await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
       message.success(t("Update Success"))
-      fetchRetention(resolvedObjectKey)
+      void fetchRetention(resolvedObjectKey, requestIdRef.current)
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -969,7 +1004,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         visible={showVersions}
         onClose={() => setShowVersions(false)}
         onPreview={handlePreviewVersion}
-        onRefreshParent={() => objectKey && loadObjectInfo(objectKey)}
+        onRefreshParent={() => objectKey && void loadObjectInfo(objectKey, ++requestIdRef.current)}
       />
     </>
   )

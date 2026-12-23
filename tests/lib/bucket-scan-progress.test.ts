@@ -4,6 +4,7 @@ import {
   getAccountBucketScanStatus,
   getAccountBucketUsage,
   getAccountBucketInitialUsage,
+  getAccountBucketObservedUsage,
   getAccountBucketDisplayUsage,
   summarizeBucketUsage,
 } from "../../lib/account-bucket-usage.js"
@@ -155,4 +156,145 @@ test("restart, leader changes and repeated responses replace a sample without ac
     assert.equal(status?.progress?.objectsCount, response.buckets[0].scan_progress.objects)
     assert.equal(status?.progress?.sizeBytes, response.buckets[0].scan_progress.size)
   }
+})
+
+test("verified observed_usage outranks both larger and reset initial progress without entering measured totals", () => {
+  const observed = { objects: 1000, size: 10000, completed_at: 1800000000000 }
+  for (const liveObjects of [1100, 7]) {
+    const response = {
+      buckets: [
+        {
+          name: "hot",
+          initial_scan: true,
+          observed_usage: observed,
+          scan_progress: { ...progress, objects: liveObjects, size: liveObjects * 10 },
+        },
+        { name: "cold", initial_scan: false, objects: 42, size: 420, usage_value_state: "certified" },
+      ],
+    }
+    assert.equal(getAccountBucketUsage(response).get("hot"), null)
+    assert.equal(getAccountBucketInitialUsage(response).has("hot"), false)
+    assert.deepEqual(getAccountBucketObservedUsage(response).get("hot"), {
+      objectsCount: 1000,
+      sizeBytes: 10000,
+      completedAt: 1800000000000,
+      estimated: true,
+    })
+    assert.deepEqual(getAccountBucketDisplayUsage(response).get("hot"), {
+      objectsCount: 1000,
+      sizeBytes: 10000,
+      completedAt: 1800000000000,
+      estimated: true,
+    })
+    assert.deepEqual(summarizeBucketUsage(["hot", "cold"], getAccountBucketUsage(response)), {
+      measuredBuckets: 1,
+      objectsCount: 42,
+      sizeBytes: 420,
+    })
+  }
+})
+
+test("newer observed_usage replaces earlier estimate and certified/carried measurement always wins", () => {
+  const first = {
+    buckets: [
+      { name: "hot", initial_scan: false, observed_usage: { objects: 1000, size: 10000, completed_at: 1800000000000 } },
+    ],
+  }
+  const second = {
+    buckets: [
+      {
+        name: "hot",
+        initial_scan: true,
+        observed_usage: { objects: 1050, size: 10500, completed_at: 1800000060000 },
+        scan_progress: { ...progress, objects: 7, size: 70 },
+      },
+    ],
+  }
+  const carried = {
+    buckets: [
+      {
+        name: "hot",
+        initial_scan: false,
+        objects: 51,
+        size: 510,
+        usage_value_state: "carried",
+        usage_updated_at: 1799999999000,
+        observed_usage: { objects: 1050, size: 10500, completed_at: 1800000060000 },
+      },
+    ],
+  }
+  assert.deepEqual(getAccountBucketDisplayUsage(first).get("hot"), {
+    objectsCount: 1000,
+    sizeBytes: 10000,
+    completedAt: 1800000000000,
+    estimated: true,
+  })
+  assert.deepEqual(getAccountBucketDisplayUsage(second).get("hot"), {
+    objectsCount: 1050,
+    sizeBytes: 10500,
+    completedAt: 1800000060000,
+    estimated: true,
+  })
+  assert.equal(getAccountBucketObservedUsage(carried).has("hot"), false)
+  assert.deepEqual(getAccountBucketDisplayUsage(carried).get("hot"), { objectsCount: 51, sizeBytes: 510 })
+})
+
+test("malformed observed_usage is rejected while valid zero estimate and legacy responses remain distinct", () => {
+  for (const invalid of [
+    null,
+    "1000",
+    [],
+    { objects: -1, size: 10, completed_at: 1800000000000 },
+    { objects: 10, size: -1, completed_at: 1800000000000 },
+    { objects: 1.5, size: 10, completed_at: 1800000000000 },
+    { objects: Number.MAX_SAFE_INTEGER + 1, size: 10, completed_at: 1800000000000 },
+    { objects: 10, size: Number.MAX_SAFE_INTEGER + 1, completed_at: 1800000000000 },
+    { objects: 10, size: 10, completed_at: 0 },
+    { objects: 10, size: 10, completed_at: -1 },
+    { objects: 10, size: 10, completed_at: 8640000000000001 },
+    { objects: 10, size: 10 },
+    { objects: 10, completed_at: 1800000000000 },
+    { size: 10, completed_at: 1800000000000 },
+  ]) {
+    const withProgress = {
+      buckets: [{ name: "hot", initial_scan: true, observed_usage: invalid, scan_progress: progress }],
+    }
+    assert.equal(getAccountBucketObservedUsage(withProgress).has("hot"), false)
+    assert.deepEqual(getAccountBucketDisplayUsage(withProgress).get("hot"), {
+      objectsCount: 7,
+      sizeBytes: 71,
+      initial: true,
+    })
+    const withoutProgress = { buckets: [{ name: "hot", observed_usage: invalid }] }
+    assert.equal(getAccountBucketDisplayUsage(withoutProgress).get("hot"), null)
+  }
+
+  // Malformed complete counters must never fall back to observed_usage.
+  const malformedComplete = {
+    buckets: [
+      {
+        name: "bad",
+        objects: "90",
+        size: 900,
+        observed_usage: { objects: 1000, size: 10000, completed_at: 1800000000000 },
+      },
+    ],
+  }
+  assert.equal(getAccountBucketObservedUsage(malformedComplete).has("bad"), false)
+  assert.equal(getAccountBucketDisplayUsage(malformedComplete).has("bad"), false)
+
+  // Confirmed empty bucket observation (0 objects, 0 bytes) stays distinct from unknown.
+  const emptyObserved = {
+    buckets: [
+      { name: "empty-obs", initial_scan: false, observed_usage: { objects: 0, size: 0, completed_at: 1800000000000 } },
+      { name: "unknown", initial_scan: false },
+    ],
+  }
+  assert.deepEqual(getAccountBucketDisplayUsage(emptyObserved).get("empty-obs"), {
+    objectsCount: 0,
+    sizeBytes: 0,
+    completedAt: 1800000000000,
+    estimated: true,
+  })
+  assert.equal(getAccountBucketDisplayUsage(emptyObserved).get("unknown"), null)
 })

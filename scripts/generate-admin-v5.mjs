@@ -44,6 +44,9 @@ for (const name of [
   "GetModuleSwitches",
   "ListUsers",
   "GetUser",
+  "GetUserMfa",
+  "ListIdentityProviders",
+  "GetIdentityProvider",
   "ListGroups",
   "GetGroup",
   "ListPolicies",
@@ -74,13 +77,31 @@ for (const name of [
   const bucket =
     objectPost ||
     ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
-  const resource = { GetUser: "user", GetGroup: "group", GetPolicy: "policy" }[name]
+  const resource = {
+    GetUser: "user",
+    GetUserMfa: "user",
+    GetGroup: "group",
+    GetPolicy: "policy",
+    GetIdentityProvider: "provider",
+  }[name]
   const parameter = bucket ? "bucket" : resource
   assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], parameter ? ["{" + parameter + "}"] : [])
   if (resource) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
+  }
+  if (name === "GetUser") {
+    const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
+    assert.deepEqual(view?.schema.enum, ["BASIC", "DETAIL"])
+    assert.equal(view.schema.default, "BASIC")
+  }
+  if (name === "ListIdentityProviders") {
+    const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    assert.deepEqual(parameters.get("providerType")?.enum, ["OIDC", "LDAP"])
+    assert.equal(parameters.get("pageToken")?.type, "string")
+    assert.equal(parameters.get("pageSize")?.type, "integer")
+    assert.equal(parameters.get("pageSize").default, 50)
   }
   if (["ListUsers", "ListGroups", "ListPolicies", "ListAuditTargets", "ListNotificationTargets"].includes(name)) {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))

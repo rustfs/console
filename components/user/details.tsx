@@ -9,7 +9,9 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useUsers, type UserMfaStatus } from "@/hooks/use-users"
+import { useUsers } from "@/hooks/use-users"
+import { useAdmin } from "@/contexts/api-context"
+import { readUserDetailView, type UserDetailView } from "@/lib/user-detail-view"
 import { buildRoute } from "@/lib/routes"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
@@ -20,21 +22,19 @@ interface UserDetailsProps {
   onEdit?: () => void
 }
 
-interface UserInfo {
-  status?: string
-  policyName?: string
-  memberOf?: string[]
-}
-
 export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { userInfo, canAction, checkAction } = usePermissions()
+  const { userInfo, canAction, checkAction, loadAction } = usePermissions()
+  const { getUserForView } = useAdmin()
   const { getUser, getUserMfa, resetUserMfa, listAllUserServiceAccounts } = useUsers()
-  const [user, setUser] = useState<UserInfo | null>(null)
-  const [mfa, setMfa] = useState<UserMfaStatus | null>(null)
-  const [keyCount, setKeyCount] = useState<number | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [view, setView] = useState<UserDetailView>()
+  const loading = !view
+  const detail = view?.kind === "detail" ? view.user : undefined
+  const legacy = view?.kind === "legacy" ? view : undefined
+  const user = detail ?? legacy?.user
+  const mfa = detail?.mfa.value ?? legacy?.mfa
+  const activatedAt = detail?.mfa.value?.activatedAt ?? legacy?.mfa?.activated_at
   const [version, setVersion] = useState(0)
   const [confirm, setConfirm] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -46,30 +46,60 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
     caller.length > 0 &&
     !self &&
     canAction("admin:EnableUser") &&
-    user &&
-    mfa?.enabled &&
-    mfa.access_key === name
+    legacy?.user &&
+    legacy.mfa?.enabled &&
+    legacy.mfa.access_key === name
 
   useEffect(() => {
-    let current = true
-    setLoading(true)
+    const controller = new AbortController()
+    const { signal } = controller
+    setView(undefined)
     setConfirm(null)
-    Promise.allSettled([
-      getUser(name),
-      getUserMfa(name),
-      canListKeys ? listAllUserServiceAccounts(name) : Promise.resolve(null),
-    ]).then(([profile, status, keys]) => {
-      if (!current) return
-      setUser(profile.status === "fulfilled" ? (profile.value as UserInfo | null) : null)
-      setMfa(status.status === "fulfilled" ? status.value : null)
-      const accounts = keys.status === "fulfilled" ? (keys.value as { accounts?: unknown[] } | null)?.accounts : null
-      setKeyCount(Array.isArray(accounts) ? accounts.length : null)
-      setLoading(false)
-    })
-    return () => {
-      current = false
+    const load = async () => {
+      // Wait for the same preflight batch before choosing a read path, including on direct lookup.
+      if (!self)
+        await Promise.all([
+          loadAction({ action: "admin:EnableUser" }),
+          loadAction({ action: "admin:ListServiceAccounts" }),
+        ])
+      signal.throwIfAborted()
+      return readUserDetailView(
+        name,
+        { getUserForView, getUser, getUserMfa, listAllUserServiceAccounts },
+        {
+          canReset: !self && canAction("admin:EnableUser"),
+          canListKeys: self || canAction("admin:ListServiceAccounts"),
+        },
+        signal,
+      )
     }
-  }, [name, getUser, getUserMfa, canListKeys, listAllUserServiceAccounts, version])
+    void load().then(
+      (result) => {
+        if (!signal.aborted) setView(result)
+      },
+      (error) => {
+        if (!signal.aborted) setView({ kind: "failed", denied: error?.status === 401 || error?.status === 403 })
+      },
+    )
+    return () => controller.abort()
+  }, [name, self, canAction, loadAction, getUserForView, getUser, getUserMfa, listAllUserServiceAccounts, version])
+
+  function sectionLabel(state: string) {
+    if (state === "AVAILABLE") return "—"
+    if (state === "PERMISSION_DENIED") return t("Access Denied")
+    if (state === "UNSUPPORTED") return t("Unsupported")
+    if (state === "UNKNOWN") return t("Unknown")
+    if (state === "NOT_CONFIGURED") return t("Not configured")
+    return t("Unavailable")
+  }
+  const retry =
+    view?.kind === "failed"
+      ? !view.denied
+      : detail
+        ? [detail.policies, detail.groups, detail.keyCount, detail.mfa].some(
+            (section) => section.state === "UNAVAILABLE",
+          )
+        : legacy && (!legacy.user || !legacy.mfa || (canListKeys && legacy.keyCount === null))
 
   const reset = async () => {
     if (saving || loading || !canReset || confirm !== name) return
@@ -80,7 +110,7 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
         return
       }
       await resetUserMfa(name)
-      setMfa(null)
+      setView(undefined)
       setConfirm(null)
       message.success(t("MFA reset successfully"))
       setVersion((v) => v + 1)
@@ -122,69 +152,95 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
                         : t("Unknown")}
                   </dd>
                   <dt className="text-muted-foreground">{t("Policies")}</dt>
-                  <dd className="break-all">{user.policyName?.split(",").join(", ") || "—"}</dd>
+                  <dd className="break-all">
+                    {detail
+                      ? detail.policies.value?.join(", ") || sectionLabel(detail.policies.state)
+                      : legacy?.user?.policyName?.split(",").join(", ") || "—"}
+                  </dd>
                   <dt className="text-muted-foreground">{t("Groups")}</dt>
-                  <dd className="break-all">{user.memberOf?.join(", ") || "—"}</dd>
-                  {canListKeys && (
+                  <dd className="break-all">
+                    {detail
+                      ? detail.groups.value?.join(", ") || sectionLabel(detail.groups.state)
+                      : legacy?.user?.memberOf?.join(", ") || "—"}
+                  </dd>
+                  {(detail || canListKeys) && (
                     <>
                       <dt className="text-muted-foreground">{t("Access Keys")}</dt>
-                      <dd className="tabular-nums">{keyCount ?? t("Unavailable")}</dd>
+                      <dd className="tabular-nums">
+                        {detail
+                          ? (detail.keyCount.value ?? sectionLabel(detail.keyCount.state))
+                          : (legacy?.keyCount ?? t("Unavailable"))}
+                      </dd>
                     </>
                   )}
                 </dl>
               ) : (
                 <p role="alert" className="text-sm text-destructive">
-                  {t("Failed to get data")}
+                  {view?.kind === "failed" && view.denied ? t("Access Denied") : t("Failed to get data")}
                 </p>
               )}
-              <div className="space-y-3 border-t pt-4 text-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="font-medium">{t("Two-factor authentication")}</h3>
-                  <span>{!mfa ? t("Unavailable") : mfa.enabled ? t("Enabled") : t("Disabled")}</span>
+              {view?.kind !== "failed" && (
+                <div className="space-y-3 border-t pt-4 text-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="font-medium">{t("Two-factor authentication")}</h3>
+                    <span>
+                      {!mfa
+                        ? detail
+                          ? sectionLabel(detail.mfa.state)
+                          : t("Unavailable")
+                        : mfa.enabled
+                          ? t("Enabled")
+                          : t("Disabled")}
+                    </span>
+                  </div>
+                  {mfa?.enabled && (activatedAt || legacy) && (
+                    <dl className="grid grid-cols-[auto_1fr] gap-2">
+                      {activatedAt && (
+                        <>
+                          <dt className="text-muted-foreground">{t("Activated at")}</dt>
+                          <dd className="text-end">{formatDateTime(activatedAt)}</dd>
+                        </>
+                      )}
+                      {legacy?.mfa && (
+                        <>
+                          <dt className="text-muted-foreground">{t("Recovery codes remaining")}</dt>
+                          <dd className="text-end tabular-nums">{legacy.mfa.recovery_codes_remaining}</dd>
+                        </>
+                      )}
+                    </dl>
+                  )}
+                  {self && (
+                    <Link href={buildRoute("/account/security")} className="underline underline-offset-4">
+                      {t("Account Security")}
+                    </Link>
+                  )}
+                  {canReset &&
+                    (confirm === null ? (
+                      <Button type="button" variant="outline" onClick={() => setConfirm("")}>
+                        {t("Reset MFA")}
+                      </Button>
+                    ) : (
+                      <Field>
+                        <p role="alert" className="text-destructive">
+                          {t(
+                            "Resetting MFA invalidates the authenticator and all recovery codes. The user must set up MFA again.",
+                          )}
+                        </p>
+                        <FieldLabel htmlFor="confirm-reset-mfa" className="break-all">
+                          {t("Type {name} to confirm", { name })}
+                        </FieldLabel>
+                        <Input
+                          id="confirm-reset-mfa"
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={confirm}
+                          onChange={(event) => setConfirm(event.target.value)}
+                          disabled={saving}
+                        />
+                      </Field>
+                    ))}
                 </div>
-                {mfa?.enabled && (
-                  <dl className="grid grid-cols-[auto_1fr] gap-2">
-                    {mfa.activated_at && (
-                      <>
-                        <dt className="text-muted-foreground">{t("Activated at")}</dt>
-                        <dd className="text-end">{formatDateTime(mfa.activated_at)}</dd>
-                      </>
-                    )}
-                    <dt className="text-muted-foreground">{t("Recovery codes remaining")}</dt>
-                    <dd className="text-end tabular-nums">{mfa.recovery_codes_remaining}</dd>
-                  </dl>
-                )}
-                {self && (
-                  <Link href={buildRoute("/account/security")} className="underline underline-offset-4">
-                    {t("Account Security")}
-                  </Link>
-                )}
-                {canReset &&
-                  (confirm === null ? (
-                    <Button type="button" variant="outline" onClick={() => setConfirm("")}>
-                      {t("Reset MFA")}
-                    </Button>
-                  ) : (
-                    <Field>
-                      <p role="alert" className="text-destructive">
-                        {t(
-                          "Resetting MFA invalidates the authenticator and all recovery codes. The user must set up MFA again.",
-                        )}
-                      </p>
-                      <FieldLabel htmlFor="confirm-reset-mfa" className="break-all">
-                        {t("Type {name} to confirm", { name })}
-                      </FieldLabel>
-                      <Input
-                        id="confirm-reset-mfa"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={confirm}
-                        onChange={(event) => setConfirm(event.target.value)}
-                        disabled={saving}
-                      />
-                    </Field>
-                  ))}
-              </div>
+              )}
             </>
           )}
         </DialogBody>
@@ -209,7 +265,7 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
               <Button type="button" variant="outline" onClick={onClose}>
                 {t("Close")}
               </Button>
-              {!loading && (!user || !mfa || (canListKeys && keyCount === null)) && (
+              {retry && (
                 <Button type="button" variant="outline" onClick={() => setVersion((v) => v + 1)}>
                   {t("Retry")}
                 </Button>

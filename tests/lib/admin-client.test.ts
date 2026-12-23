@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import { createAdminClient } from "@/lib/admin-client"
+import { createAdminClient, type AdminClient } from "@/lib/admin-client"
+import { readUserDetailView } from "@/lib/user-detail-view"
 import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
@@ -112,6 +113,9 @@ test("all generated read routes use the selected management origin and reverse-p
     GetModuleSwitches: "/moduleSwitches",
     ListUsers: "/users",
     GetUser: "/users/{user}",
+    GetUserMfa: "/users/{user}/mfa",
+    ListIdentityProviders: "/identityProviders",
+    GetIdentityProvider: "/identityProviders/{provider}",
     ListGroups: "/groups",
     GetGroup: "/groups/{group}",
     ListPolicies: "/policies",
@@ -343,12 +347,15 @@ test("signs the selected management address once with STS and never follows a re
   })
   const requests: Request[] = []
   const payloads = [
-    { ...capabilities, methods: Object.keys(adminV5) },
+    { ...detailCapabilities, methods: Object.keys(adminV5) },
     measured,
     units,
     moduleSwitches,
     groupDetail,
     policyDetail,
+    userDetail,
+    { identityProviders: [oidcProvider] },
+    oidcProvider,
     auditPage,
     notificationPage,
     runtime,
@@ -380,6 +387,9 @@ test("signs the selected management address once with STS and never follows a re
   await client.getModuleSwitches()
   await client.getGroupForView(directoryName)
   await client.getPolicyForView(directoryName)
+  await client.getUserForView(directoryName)
+  await client.listIdentityProviders({ pageSize: 50, providerType: "OIDC" })
+  await client.getIdentityProvider(oidcId)
   await client.listAuditTargets({ pageSize: 50, search: "web +%" })
   await client.listNotificationTargets({ pageSize: 50, pageToken: "opaque +%/" })
   await client.getRuntimeCapabilities()
@@ -398,6 +408,9 @@ test("signs the selected management address once with STS and never follows a re
       modulesUrl,
       groupDetailUrl,
       policyDetailUrl,
+      userDetailUrl,
+      directoryBase + "identityProviders?pageSize=50&providerType=OIDC",
+      directoryBase + "identityProviders/" + encodeURIComponent(oidcId),
       directoryBase + "auditTargets?pageSize=50&filter=name%20%3A%20%22web%20%2B%25%22&includeModuleState=true",
       directoryBase + "notificationTargets?pageSize=50&pageToken=opaque%20%2B%25%2F&includeModuleState=true",
       runtimeUrl,
@@ -2008,4 +2021,304 @@ test("malformed target identities, settings, states and module claims fail close
     await assert.rejects(client.listNotificationTargets(targetQuery))
   }
   assert.deepEqual(requests, [probe, ...Array(invalid.length).fill(auditUrl), ...Array(3).fill(notificationUrl)])
+})
+
+const identityMethods = "GetUser,ListIdentityProviders,GetIdentityProvider"
+const detailCapabilities = {
+  ...capabilities,
+  methods: identityMethods.split(","),
+  supportedViews: [{ method: "GetUser", views: ["BASIC", "DETAIL"] }],
+}
+const userDetailUrl = directoryBase + "users/" + encodeURIComponent(directoryName) + "?view=DETAIL"
+const available = { state: "AVAILABLE" }
+const userDetail = {
+  name: "users/" + directoryName,
+  accessKey: directoryName,
+  status: "ENABLED",
+  mfaStatus: available,
+  mfa: { name: "users/" + directoryName + "/mfa", enabled: true, activatedAt: "2024-03-12T01:23:45Z" },
+  keyStatus: available,
+  serviceAccountCount: "9007199254740993",
+  groupStatus: available,
+  groupNames: ["groups/a,b"],
+  policyStatus: available,
+  policies: ["policies/" + directoryName],
+}
+const oidcId = "oidc:" + directoryName
+const oidcProvider = {
+  name: "identityProviders/" + oidcId,
+  providerType: "OIDC",
+  enabled: false,
+  credentialsConfigured: true,
+  settings: { source: "ENV", displayName: "Employees", hideFromUi: false, redirectUriDynamic: true },
+}
+const ldapProvider = {
+  name: "identityProviders/ldap:_",
+  providerType: "LDAP",
+  enabled: true,
+  credentialsConfigured: false,
+  settings: {},
+}
+
+function userView(client: AdminClient, canReset = false, canListKeys = true) {
+  const calls: string[] = []
+  const readers = {
+    getUserForView: client.getUserForView,
+    async getUser() {
+      calls.push("profile")
+      return { status: "enabled", policyName: "viewer" }
+    },
+    async getUserMfa() {
+      calls.push("mfa")
+      return { access_key: directoryName, enabled: true, recovery_codes_remaining: 2 }
+    },
+    async listAllUserServiceAccounts() {
+      calls.push("keys")
+      return { accounts: [{}, {}] }
+    },
+  }
+  const controller = new AbortController()
+  const load = () => readUserDetailView(directoryName, readers, { canReset, canListKeys }, controller.signal)
+  return { load, calls, controller }
+}
+
+test("user DETAIL reads only the authorized snapshot and preserves exact counts, zero and independent denials", async () => {
+  const partial = {
+    ...userDetail,
+    mfa: { ...userDetail.mfa, enabled: false, activatedAt: undefined },
+    keyStatus: { state: "PERMISSION_DENIED" },
+    serviceAccountCount: undefined,
+    groupStatus: { state: "UNSUPPORTED" },
+    groupNames: undefined,
+    policyStatus: { state: "UNAVAILABLE" },
+    policies: undefined,
+  }
+  const { client, requests } = fixture(
+    [
+      Response.json(detailCapabilities),
+      Response.json(userDetail),
+      Response.json(partial),
+      Response.json({
+        ...userDetail,
+        mfaStatus: { state: "PERMISSION_DENIED" },
+        mfa: undefined,
+        serviceAccountCount: "0",
+        groupNames: [],
+        policies: [],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    identityMethods,
+  )
+  const view = userView(client)
+  assert.deepEqual(await view.load(), {
+    kind: "detail",
+    user: {
+      status: "enabled",
+      mfa: { ...available, value: { enabled: true, activatedAt: "2024-03-12T01:23:45.000Z" } },
+      keyCount: { ...available, value: "9007199254740993" },
+      groups: { ...available, value: ["a,b"] },
+      policies: { ...available, value: [directoryName] },
+    },
+  })
+  assert.deepEqual(await view.load(), {
+    kind: "detail",
+    user: {
+      status: "enabled",
+      mfa: { ...available, value: { enabled: false, activatedAt: undefined } },
+      keyCount: partial.keyStatus,
+      groups: partial.groupStatus,
+      policies: partial.policyStatus,
+    },
+  })
+  assert.deepEqual(await view.load(), {
+    kind: "detail",
+    user: {
+      status: "enabled",
+      mfa: { state: "PERMISSION_DENIED" },
+      keyCount: { ...available, value: "0" },
+      groups: { ...available, value: [] },
+      policies: { ...available, value: [] },
+    },
+  })
+  assert.deepEqual(view.calls, [])
+  assert.deepEqual(requests, [probe, userDetailUrl, userDetailUrl, userDetailUrl])
+})
+
+test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use complete legacy reads before dispatch", async () => {
+  for (const [mode, methods, advertised, canReset] of [
+    ["legacy", identityMethods, detailCapabilities, false],
+    ["auto", undefined, detailCapabilities, false],
+    ["auto", "ListIdentityProviders", detailCapabilities, false],
+    ["auto", identityMethods, capabilities, false],
+    ["auto", identityMethods, { ...detailCapabilities, supportedViews: undefined }, false],
+    [
+      "auto",
+      identityMethods,
+      { ...detailCapabilities, supportedViews: [{ method: "GetUser", views: ["BASIC"] }] },
+      false,
+    ],
+    ["auto", identityMethods, detailCapabilities, true],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(advertised)], mode, baseUrl, methods)
+    const view = userView(client, canReset)
+    assert.deepEqual(await view.load(), {
+      kind: "legacy",
+      user: { status: "enabled", policyName: "viewer" },
+      mfa: { access_key: directoryName, enabled: true, recovery_codes_remaining: 2 },
+      keyCount: 2,
+    })
+    assert.deepEqual(view.calls, ["profile", "mfa", "keys"])
+    const noKeys = userView(client, canReset, false)
+    const legacy = await noKeys.load()
+    assert.ok(legacy.kind === "legacy" && legacy.keyCount === null)
+    assert.deepEqual(noKeys.calls, ["profile", "mfa"])
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
+  }
+})
+
+test("an invalid or refused DETAIL never becomes a legacy profile, MFA or credentials request", async () => {
+  const responses: Array<Response | Promise<Response>> = [Response.json(detailCapabilities)]
+  const { client, requests, handled, session } = fixture(responses, "auto", baseUrl, identityMethods)
+  const view = userView(client)
+  const invalid = [
+    { name: "users/other" },
+    { accessKey: "other" },
+    { status: "enabled" },
+    { mfaStatus: undefined },
+    { keyStatus: undefined },
+    { groupStatus: undefined },
+    { policyStatus: undefined },
+    { mfa: { ...userDetail.mfa, name: "users/other/mfa" } },
+    { mfa: { ...userDetail.mfa, enabled: false } },
+    { mfa: { ...userDetail.mfa, activatedAt: "invalid" } },
+    { mfa: undefined },
+    { mfaStatus: { state: "PERMISSION_DENIED" } },
+    { keyStatus: { state: "UNAVAILABLE" } },
+    { policyStatus: { state: "UNSUPPORTED" } },
+    { groupStatus: { state: "PERMISSION_DENIED" } },
+    { groupNames: ["groups/a", "groups/a"] },
+    { policies: ["groups/a"] },
+    { groupNames: null },
+    { policies: undefined },
+    { serviceAccountCount: 0 },
+    { serviceAccountCount: "01" },
+    { serviceAccountCount: "-1" },
+  ]
+  for (const malformed of invalid) {
+    responses.push(Response.json({ ...userDetail, ...malformed }))
+    await assert.rejects(view.load())
+  }
+  for (const status of [401, 403, 404, 501]) {
+    responses.push(new Response(null, { status }))
+    await assert.rejects(view.load(), { status })
+  }
+  responses.push(Promise.reject(new DOMException("timeout", "TimeoutError")))
+  await assert.rejects(view.load(), { name: "TimeoutError" })
+  const late = Promise.withResolvers<Response>()
+  responses.push(late.promise)
+  const pending = view.load()
+  await new Promise((resolve) => setImmediate(resolve))
+  view.controller.abort()
+  late.resolve(Response.json(userDetail))
+  await assert.rejects(pending, { name: "AbortError" })
+  session.abort()
+  await assert.rejects(userView(client).load(), { name: "AbortError" })
+  assert.deepEqual(handled, [401])
+  assert.deepEqual(view.calls, [])
+  assert.deepEqual(requests, [probe, ...Array(invalid.length + 6).fill(userDetailUrl)])
+})
+
+test("provider reads preserve type-qualified IDs, server filters, redacted settings and opaque cursors", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(detailCapabilities),
+      Response.json({ identityProviders: [ldapProvider, oidcProvider], nextPageToken: "part +%/" }),
+      Response.json({ identityProviders: [] }),
+      Response.json({ identityProviders: [ldapProvider] }),
+      Response.json(ldapProvider),
+      Response.json({ ...oidcProvider, settings: { ...oidcProvider.settings, source: "PERSISTED" } }),
+    ],
+    "auto",
+    baseUrl,
+    identityMethods,
+  )
+  const first = await client.listIdentityProviders({ pageSize: 50 })
+  assert.deepEqual(first, { identityProviders: [ldapProvider, oidcProvider], nextPageToken: "part +%/" })
+  assert.deepEqual(
+    (await client.listIdentityProviders({ pageSize: 2, pageToken: first.nextPageToken }))?.identityProviders,
+    [],
+  )
+  assert.deepEqual((await client.listIdentityProviders({ pageSize: 50, providerType: "LDAP" }))?.identityProviders, [
+    ldapProvider,
+  ])
+  assert.deepEqual(await client.getIdentityProvider("ldap:_"), ldapProvider)
+  const oidc = await client.getIdentityProvider(oidcId)
+  assert.ok(oidc?.providerType === "OIDC" && oidc.settings.source === "PERSISTED")
+  assert.deepEqual(requests, [
+    probe,
+    ...[
+      "?pageSize=50",
+      "?pageSize=2&pageToken=part%20%2B%25%2F",
+      "?pageSize=50&providerType=LDAP",
+      "/ldap%3A_",
+      "/" + encodeURIComponent(oidcId),
+    ].map((suffix) => directoryBase + "identityProviders" + suffix),
+  ])
+})
+
+test("provider methods are opt-in independently and never retry a denied or malformed page", async () => {
+  for (const [methods, advertised] of [
+    [undefined, detailCapabilities],
+    [identityMethods, capabilities],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(advertised)], "auto", baseUrl, methods)
+    assert.equal(await client.listIdentityProviders({ pageSize: 50 }), undefined)
+    assert.equal(await client.getIdentityProvider("ldap:_"), undefined)
+    await assert.rejects(client.listIdentityProviders({ pageSize: 50, pageToken: "old" }), /capability changed/)
+    assert.deepEqual(requests, [probe])
+  }
+  const responses = [Response.json(detailCapabilities)]
+  const { client, requests } = fixture(responses, "auto", baseUrl, "ListIdentityProviders")
+  assert.equal(await client.getIdentityProvider("ldap:_"), undefined)
+  for (const identityProviders of [
+    undefined,
+    [oidcProvider],
+    [ldapProvider, ldapProvider],
+    [{ ...ldapProvider, credentialsConfigured: null }],
+    [{ ...ldapProvider, settings: { lookupBindPassword: "not allowed" } }],
+    [{ ...ldapProvider, name: "identityProviders/oidc:_" }],
+  ]) {
+    responses.push(Response.json({ identityProviders }))
+    await assert.rejects(client.listIdentityProviders({ pageSize: 50, providerType: "LDAP" }))
+  }
+  responses.push(new Response(null, { status: 403 }))
+  await assert.rejects(client.listIdentityProviders({ pageSize: 50 }), { status: 403 })
+  assert.deepEqual(requests, [
+    probe,
+    ...Array(6).fill(directoryBase + "identityProviders?pageSize=50&providerType=LDAP"),
+    directoryBase + "identityProviders?pageSize=50",
+  ])
+  const only = fixture(
+    [
+      Response.json(detailCapabilities),
+      Response.json(ldapProvider),
+      Response.json({ ...oidcProvider, settings: { ...oidcProvider.settings, clientId: "not allowed" } }),
+      Response.json({ ...oidcProvider, settings: { ...oidcProvider.settings, displayName: undefined } }),
+      new Response(null, { status: 403 }),
+    ],
+    "auto",
+    baseUrl,
+    "GetIdentityProvider",
+  )
+  assert.equal(await only.client.listIdentityProviders({ pageSize: 50 }), undefined)
+  for (const id of ["", "oidc:", "ldap: ", "oidc:..", "ldap:/a", "ldap:a\\b", "oidc: a", "oidc:a\nb", "invalid:foo"])
+    await assert.rejects(only.client.getIdentityProvider(id))
+  for (let attempt = 0; attempt < 3; attempt++) await assert.rejects(only.client.getIdentityProvider(oidcId))
+  await assert.rejects(only.client.getIdentityProvider(oidcId), { status: 403 })
+  assert.deepEqual(only.requests, [
+    probe,
+    ...Array(4).fill(directoryBase + "identityProviders/" + encodeURIComponent(oidcId)),
+  ])
 })

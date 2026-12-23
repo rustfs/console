@@ -12,6 +12,9 @@ export const adminV5 = {
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
+  GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
+  ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
+  GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
@@ -154,11 +157,112 @@ export type GetModuleSwitchesResponse = {
 }
 
 export type ListUsersResponse = {
-  users: Array<{ name: string; accessKey: string; status: "ENABLED" | "DISABLED" }>
+  users: Array<{
+    name: string
+    accessKey: string
+    status: "ENABLED" | "DISABLED"
+    mfaStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    mfa?: { name: string; enabled: boolean; activatedAt?: string }
+    keyStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    serviceAccountCount?: string
+    groupStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    groupNames?: Array<string>
+    policyStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    policies?: Array<string>
+  }>
   nextPageToken?: string
 }
 
-export type GetUserResponse = { name: string; accessKey: string; status: "ENABLED" | "DISABLED" }
+export type GetUserResponse = {
+  name: string
+  accessKey: string
+  status: "ENABLED" | "DISABLED"
+  mfaStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  keyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  serviceAccountCount?: string
+  groupStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  groupNames?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policies?: Array<string>
+}
+
+export type GetUserMfaResponse = { name: string; enabled: boolean; activatedAt?: string }
+
+export type ListIdentityProvidersResponse = {
+  identityProviders: Array<{
+    name: string
+    providerType: "OIDC" | "LDAP"
+    enabled: boolean
+    credentialsConfigured: boolean
+    settings: { source?: "ENV" | "PERSISTED"; displayName?: string; hideFromUi?: boolean; redirectUriDynamic?: boolean }
+  }>
+  nextPageToken?: string
+}
+
+export type GetIdentityProviderResponse = {
+  name: string
+  providerType: "OIDC" | "LDAP"
+  enabled: boolean
+  credentialsConfigured: boolean
+  settings: { source?: "ENV" | "PERSISTED"; displayName?: string; hideFromUi?: boolean; redirectUriDynamic?: boolean }
+}
 
 export type ListGroupsResponse = {
   groups: Array<{

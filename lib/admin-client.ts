@@ -40,11 +40,19 @@ import {
 } from "./admin-listings"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
+import {
+  identityProvider,
+  providerId,
+  providerPage,
+  providerQuery,
+  type ProviderQuery,
+} from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { accountSnapshot, permissionBody } from "./admin-account"
 import {
   directoryId,
   directoryQuery,
+  userDetails,
   groupDetails,
   policyDetails,
   userDirectory,
@@ -83,6 +91,9 @@ const optInMethods = [
   "CheckAccountPermissions",
   "GetModuleSwitches",
   "ListUsers",
+  "GetUser",
+  "ListIdentityProviders",
+  "GetIdentityProvider",
   "ListGroups",
   "ListPolicies",
   "GetGroup",
@@ -213,7 +224,7 @@ export function createAdminClient(
     if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
-      .replace(/\{(?:group|policy)\}/, () => encodeURIComponent(directoryId(id ?? "")))
+      .replace(/\{(?:user|group|policy|provider)\}/, () => encodeURIComponent(directoryId(id ?? "")))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
     const response = await transport.fetch(url, {
@@ -286,7 +297,7 @@ export function createAdminClient(
     if (!enabled.includes(method)) return false
     const { methods, supportedViews } = await capabilities()
     const views = supportedViews?.find((item) => item.method === method)
-    const defaultView = method === "GetAccount" ? "BASIC" : "FULL"
+    const defaultView = method === "GetAccount" || method === "GetUser" ? "BASIC" : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
   }
 
@@ -366,6 +377,29 @@ export function createAdminClient(
   }
 
   // These projections have no binding revision. Editors keep their complete legacy reads.
+  async function getUserForView(name: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const supported = await supports("GetUser", "DETAIL")
+    scope.throwIfAborted()
+    if (!supported) return undefined
+    const query = new URLSearchParams({ view: "DETAIL" })
+    return userDetails(name, await read(adminV5.GetUser, { id: name, query, scope }))
+  }
+
+  async function listIdentityProviders(query: ProviderQuery) {
+    if (!(await supports("ListIdentityProviders"))) {
+      if (query.pageToken !== undefined) throw new Error("Identity provider capability changed")
+      return undefined
+    }
+    return providerPage(query, await read(adminV5.ListIdentityProviders, { query: providerQuery(query) }))
+  }
+
+  async function getIdentityProvider(id: string) {
+    if (!(await supports("GetIdentityProvider"))) return undefined
+    return identityProvider(await read(adminV5.GetIdentityProvider, { id: providerId(id) }), id)
+  }
+
   async function getGroupForView(name: string) {
     if (!(await supports("GetGroup"))) return undefined
     return groupDetails(name, await read(adminV5.GetGroup, { id: name }))
@@ -618,6 +652,9 @@ export function createAdminClient(
     listUsers: directoryReader(userDirectory),
     listGroups: directoryReader(groupDirectory),
     listPolicies: directoryReader(policyDirectory),
+    getUserForView,
+    listIdentityProviders,
+    getIdentityProvider,
     getGroupForView,
     getPolicyForView,
     listBucketSummaries,

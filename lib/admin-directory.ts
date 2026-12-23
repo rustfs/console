@@ -3,9 +3,11 @@ import type {
   ListGroupsResponse,
   ListPoliciesResponse,
   GetGroupResponse,
+  GetUserResponse,
   GetPolicyResponse,
 } from "./admin-v5-contract"
 import { pageQuery, type PageRequest } from "./admin-listings"
+import { listingTimestamp, sectionState } from "./admin-values"
 import { isBuiltInPolicy } from "./user-policy"
 
 export interface DirectoryQuery extends PageRequest {
@@ -136,6 +138,48 @@ export const policyDirectory = {
       .map(([name, content]) => ({ name, builtIn: isBuiltInPolicy(name), content }))
   },
 } as const
+
+function userSection<T, Result>(
+  section: GetUserResponse["mfaStatus"],
+  value: T | undefined,
+  project: (value: T) => Result,
+) {
+  if (section === undefined) throw new Error("Missing user section")
+  const state = sectionState(section)
+  if (state === "AVAILABLE") {
+    if (value === undefined) throw new Error("Missing user section data")
+    return { state, value: project(value) } as const
+  }
+  if (value !== undefined) throw new Error("Unexpected user section data")
+  return { state } as const
+}
+
+// A display-only projection. Keep unknown and denied sections separate from confirmed empty values.
+export function userDetails(name: string, value: GetUserResponse) {
+  if (resourceId(value?.name, "users/") !== name || value.accessKey !== name)
+    throw new Error("Mismatched user identity")
+  return {
+    status: status(value.status),
+    policies: userSection(value.policyStatus, value.policies, (names) => ids(names, "policies/")),
+    groups: userSection(value.groupStatus, value.groupNames, (names) => ids(names, "groups/")),
+    keyCount: userSection(value.keyStatus, value.serviceAccountCount, (count) => {
+      if (typeof count !== "string" || !/^(0|[1-9][0-9]*)$/.test(count))
+        throw new Error("Invalid service account count")
+      return count
+    }),
+    mfa: userSection(value.mfaStatus, value.mfa, (mfa) => {
+      if (
+        mfa?.name !== value.name + "/mfa" ||
+        typeof mfa.enabled !== "boolean" ||
+        (!mfa.enabled && mfa.activatedAt !== undefined)
+      )
+        throw new Error("Invalid user MFA status")
+      return { enabled: mfa.enabled, activatedAt: listingTimestamp(mfa.activatedAt) || undefined }
+    }),
+  }
+}
+
+export type UserDetailsSnapshot = ReturnType<typeof userDetails>
 
 export function groupDetails(name: string, value: GetGroupResponse) {
   if (resourceId(value?.name, "groups/") !== name) throw new Error("Mismatched group identity")

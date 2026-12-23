@@ -410,7 +410,7 @@ export function normalizeRebalanceStatus(value: unknown): RebalanceStatus {
     const actionableError = Boolean(poolError) && !isInternalRebalancePoolNote(poolError)
     const rawPoolStatus = normalized.rebalanceStatus || pickStatus(poolRecord)
     const rebalanceStatus = poolStopping ? "stopping" : rawPoolStatus || (actionableError ? "failed" : "")
-    if (actionableError && ["failed", "error"].includes(normalizeState(rebalanceStatus))) {
+    if (actionableError && (poolStopping || ["failed", "error"].includes(normalizeState(rebalanceStatus)))) {
       failedPoolErrors.push(poolError)
     }
     return {

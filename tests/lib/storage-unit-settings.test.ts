@@ -13,26 +13,21 @@ const defer = <T>() => {
 test("reads a shared setting in a new session, including for read-only users", async () => {
   let mode: StorageUnitSystem = "binary"
   const admin = createStorageUnitStore({
-    async get() {
+    async getStorageUnits() {
       return snapshot(mode)
     },
-    async put(path, data, options) {
-      assert.equal(path, "/storage-units")
-      assert.deepEqual(data, { mode: "decimal" })
-      assert.ok(options?.suppress403Redirect)
-      mode = "decimal"
+    async updateStorageUnits(nextMode) {
+      assert.equal(nextMode, "decimal")
+      mode = nextMode
       return snapshot(mode)
     },
   })
   const newViewer = () =>
     createStorageUnitStore({
-      async get(path, options) {
-        assert.equal(path, "/storage-units")
-        assert.ok(options?.suppress403Redirect)
-        assert.equal(options?.dedupe, false)
+      async getStorageUnits() {
         return snapshot(mode, false)
       },
-      async put() {
+      async updateStorageUnits() {
         assert.fail("a read-only client must not send a mutation")
       },
     })
@@ -55,10 +50,10 @@ test("does not optimistically update and discards a pending GET older than a suc
   const write = defer<ReturnType<typeof snapshot>>()
   let reads = 0
   const store = createStorageUnitStore({
-    async get() {
+    async getStorageUnits() {
       return ++reads === 1 ? snapshot("binary") : oldRead.promise
     },
-    async put() {
+    async updateStorageUnits() {
       return write.promise
     },
   })
@@ -78,11 +73,11 @@ test("does not optimistically update and discards a pending GET older than a suc
 test("does not treat an unavailable or malformed configuration as a confirmed binary setting", async () => {
   let response: unknown = snapshot("decimal")
   const store = createStorageUnitStore({
-    async get() {
+    async getStorageUnits() {
       if (response instanceof Error) throw response
       return response
     },
-    async put() {
+    async updateStorageUnits() {
       throw new Error("write denied")
     },
   })
@@ -106,11 +101,11 @@ test("a fresh read after a failed write does not wait for a stale request", asyn
   const oldRead = defer<ReturnType<typeof snapshot>>()
   let reads = 0
   const store = createStorageUnitStore({
-    async get() {
+    async getStorageUnits() {
       if (++reads === 2) return oldRead.promise
       return snapshot(reads === 1 ? "binary" : "decimal")
     },
-    async put() {
+    async updateStorageUnits() {
       throw new Error("network connection lost after request")
     },
   })

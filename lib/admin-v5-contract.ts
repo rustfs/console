@@ -5,6 +5,10 @@ export const adminV5 = {
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
+  GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
+  GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
+  GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
+  GetReleaseInfo: { method: "GET", path: "/rustfs/admin/v5/releaseInfo" },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -53,4 +57,38 @@ export type GetStorageUnitsResponse = {
   mode: "BINARY" | "DECIMAL"
   canUpdate: boolean
   etag: string
+}
+
+export type GetKvOverviewResponse = {
+  name: string
+  bindingEtag: string
+  placement: { version: string; hash: string; replicas: number; nodes: Array<{ node: string; drives: number }> }
+  sampleState?: "AVAILABLE" | "PERMISSION_DENIED" | "UNAVAILABLE"
+  sample?: Array<{ key: string; sizeBytes: string; etag: string; lastModified: string }>
+}
+
+export type GetBucketQuotaStatsResponse = {
+  name: string
+  limitBytes?: string
+  usageState: "MEASURED" | "UNKNOWN"
+  usedBytes?: string
+  reservedBytes?: string
+  sampleTime?: string
+}
+
+export type GetRuntimeCapabilitiesResponse = {
+  name: "runtimeCapabilities"
+  features: Array<{
+    id: string
+    supported: boolean
+    reason?: "UNKNOWN" | "DISABLED" | "UNSUPPORTED" | "READ_ONLY_HISTORICAL"
+  }>
+  sampleTime?: string
+}
+
+export type GetReleaseInfoResponse = {
+  name: "releaseInfo"
+  currentVersion: string
+  availableVersion?: string
+  checkTime?: string
 }

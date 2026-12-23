@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useCallback, useMemo, useState } from "react"
+import { Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiArchiveLine, RiRefreshLine, RiCpuLine } from "@remixicon/react"
@@ -11,13 +11,13 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import { useS3 } from "@/contexts/s3-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import { createKvClient } from "@/lib/kv-cache/client"
 import type { DiagnosisResult } from "@/lib/kv-cache/diagnosis"
-import { assertKvBinding, kvErrorCode, kvHref, kvTabs, validCacheBucket } from "@/lib/kv-cache/workspace"
+import { bindKvClient, kvErrorCode, kvHref, kvTabs, validCacheBucket } from "@/lib/kv-cache/workspace"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import { OpenDialog } from "@/components/kv-cache/open-dialog"
 import { Workspace } from "@/components/kv-cache/workspace"
@@ -38,6 +38,7 @@ function Catalog() {
   const params = useSearchParams()
   const s3 = useS3()
   const api = useApi()
+  const admin = useAdmin()
   const client = useMemo(() => createKvClient(s3, api), [s3, api])
   const { names, record } = useKvDirectory()
   const { mayCapability, hasFetchedPolicy, hasPendingChecks, permissionServiceStatus, retryPermissions } =
@@ -45,6 +46,8 @@ function Catalog() {
   const mobile = useIsMobile()
   const bucket = params.get("bucket") ?? ""
   const tab = kvTabs.find((item) => item === params.get("tab")) ?? "overview"
+  const activeTab = useRef(tab)
+  const sampleInvalidated = useRef<string | null>(null)
   const [prefix, setPrefix] = useState("")
   const [dialog, setDialog] = useState<"open" | "create" | null>(null)
   const [reports, setReports] = useState(new Map<string, DiagnosisResult>())
@@ -66,10 +69,11 @@ function Catalog() {
   const check = useCallback(
     async (signal: AbortSignal) => {
       try {
-        const placement = await assertKvBinding(client, bucket, signal)
+        const overview = await admin.getKvOverview(client, bucket, activeTab.current === "overview", signal)
         signal.throwIfAborted()
+        sampleInvalidated.current = null
         record(bucket, true)
-        return { placement, updated: Date.now() }
+        return { ...overview, updated: Date.now() }
       } catch (error) {
         if (!signal.aborted) {
           // A denial or a transient failure does not prove the name is a regular bucket.
@@ -79,9 +83,24 @@ function Catalog() {
         throw error
       }
     },
-    [client, bucket, record, remember],
+    [admin, client, bucket, record, remember],
   )
   const binding = useResource(allowed ? check : null)
+  const bindingEtag = binding.data?.bindingEtag
+  const boundClient = useMemo(
+    () => bindKvClient(client, bucket, bindingEtag, admin),
+    [client, bucket, bindingEtag, admin],
+  )
+  const sampleMissing = tab === "overview" && !!bindingEtag && !binding.data?.sample
+  const reload = binding.reload
+  // Do not request a sample on unrelated tabs. A direct link or a deletion needs one on return.
+  useLayoutEffect(() => {
+    activeTab.current = tab
+    if (sampleMissing || (tab === "overview" && bindingEtag && sampleInvalidated.current === bucket)) {
+      sampleInvalidated.current = null
+      reload()
+    }
+  }, [bindingEtag, bucket, reload, sampleMissing, tab])
   const select = (name: string) => {
     if (dialog === "create") remember(name, null)
     setDialog(null)
@@ -180,7 +199,7 @@ function Catalog() {
                 {t("Open by name")}
               </Button>
             </div>
-          ) : binding.loading || pending ? (
+          ) : binding.loading || pending || sampleMissing ? (
             <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
               <Spinner />
               {t("kvCache.checking")}
@@ -189,8 +208,13 @@ function Catalog() {
             <Workspace
               key={bucket}
               bucket={bucket}
-              client={client}
+              client={boundClient}
               placement={binding.data.placement}
+              sample={binding.data.sample}
+              reload={reload}
+              onEntriesDeleted={() => {
+                sampleInvalidated.current = bucket
+              }}
               updated={binding.data.updated}
               tab={tab}
               result={reports.get(bucket) ?? null}
@@ -208,7 +232,7 @@ function Catalog() {
               <p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
                 {!validCacheBucket(bucket)
                   ? t("kvCache.invalid")
-                  : !allowed || ["AccessDenied", "403"].includes(code)
+                  : !allowed || ["AccessDenied", "PERMISSION_DENIED", "403"].includes(code)
                     ? t("kvCache.noRead")
                     : t("kvCache.unverified", { code })}
               </p>

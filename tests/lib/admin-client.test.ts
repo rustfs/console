@@ -6,6 +6,11 @@ import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
 import { adminV5 } from "@/lib/admin-v5-contract"
+import { createStorageUnitStore } from "@/lib/storage-unit-settings"
+import type { KvClient } from "@/lib/kv-cache/client"
+import { bindKvClient, removeCacheBucket } from "@/lib/kv-cache/workspace"
+import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
+import { getVersionCheckDisplayState } from "@/lib/version-check"
 import { createByteFormatter } from "@/lib/storage-units"
 
 const origin = "https://admin.example.test:9043/proxy"
@@ -25,12 +30,19 @@ const measured = {
 }
 const legacy = { bucket: "photos", quota: 1000, size: null, quota_type: "hard" }
 
-function fixture(responses: Array<Response | Promise<Response>>, mode: "legacy" | "auto" = "auto", endpoint = baseUrl) {
+function fixture(
+  responses: Array<Response | Promise<Response>>,
+  mode: "legacy" | "auto" = "auto",
+  endpoint = baseUrl,
+  methods?: string,
+) {
   const requests: string[] = []
   const handled: number[] = []
+  const options: Array<Parameters<ApiTransport["fetch"]>[1]> = []
   const session = new AbortController()
   const transport: ApiTransport = {
-    async fetch(input) {
+    async fetch(input, init) {
+      options.push(init)
       requests.push(String(input))
       const response = responses.shift()
       assert.ok(response, "Unexpected extra request")
@@ -46,8 +58,8 @@ function fixture(responses: Array<Response | Promise<Response>>, mode: "legacy" 
     },
   })
   const api = new ApiClient(transport, { baseUrl: endpoint, errorHandler })
-  const client = createAdminClient(api, transport, { mode, signal: session.signal, errorHandler })
-  return { client, requests, handled, session }
+  const client = createAdminClient(api, transport, { mode, methods, signal: session.signal, errorHandler })
+  return { client, requests, handled, session, options }
 }
 
 test("legacy mode never probes and keeps the old missing-quota behavior", async () => {
@@ -85,6 +97,10 @@ test("all generated read routes use the selected management origin and reverse-p
     GetBucketQuota: "/buckets/{bucket}/quota",
     GetAccount: "/account",
     GetStorageUnits: "/storageUnits",
+    GetKvOverview: "/buckets/{bucket}/kvOverview",
+    GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
+    GetRuntimeCapabilities: "/runtimeCapabilities",
+    GetReleaseInfo: "/releaseInfo",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(
@@ -292,9 +308,17 @@ test("signs the selected management address once with STS and never follows a re
     else process.env.NEXT_PUBLIC_API_PREFIX = previous
   })
   const requests: Request[] = []
+  const payloads = [
+    { ...capabilities, methods: Object.keys(adminV5) },
+    measured,
+    units,
+    runtime,
+    release,
+    { ...overview, sampleState: "PERMISSION_DENIED" },
+  ]
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     requests.push(request)
-    return Response.json(requests.length === 1 ? capabilities : measured)
+    return Response.json(payloads.shift())
   })
   const credentials = {
     accessKeyId: "test",
@@ -310,9 +334,13 @@ test("signs the selected management address once with STS and never follows a re
     errorHandler: new ApiErrorHandler(),
   })
   await client.getBucketQuota("photos")
+  await client.getStorageUnits()
+  await client.getRuntimeCapabilities()
+  await client.getReleaseInfo()
+  await client.getKvOverview(engine, "photos", true)
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe, quota],
+    [probe, quota, unitsUrl, runtimeUrl, releaseUrl, sampleUrl],
   )
   for (const request of requests) {
     assert.equal(request.method, "GET")
@@ -329,4 +357,369 @@ test("signs the selected management address once with STS and never follows a re
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
+})
+
+const unitCapabilities = { ...capabilities, methods: ["GetApiCapabilities", "GetStorageUnits"] }
+const units = { name: "storageUnits", mode: "DECIMAL", canUpdate: false, etag: '"u1"' }
+const unitsUrl = `${origin}/rustfs/admin/v5/storageUnits`
+
+test("an operator can roll back one method before dispatch without changing other v5 reads", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...capabilities, methods: Object.keys(adminV5) }), Response.json(legacy), Response.json(units)],
+    "auto",
+    baseUrl,
+    " GetStorageUnits,GetKvOverview, GetRuntimeCapabilities,GetReleaseInfo ",
+  )
+  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  assert.deepEqual(await client.getStorageUnits(), { mode: "decimal", can_update: false })
+  assert.deepEqual(requests, [probe, legacyQuota, unitsUrl])
+})
+
+test("empty and unknown rollout lists do not enable v5, and legacy mode always wins", async () => {
+  for (const [mode, methods] of [
+    ["auto", ""],
+    ["auto", "GetAccount,GetOther"],
+    ["legacy", "GetBucketQuota"],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)
+    assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+    assert.deepEqual(requests, [legacyQuota])
+  }
+})
+
+test("storage preferences share discovery with quota but select their own method and preserve viewer rights", async () => {
+  const { client, requests } = fixture([Response.json(unitCapabilities), Response.json(units), Response.json(legacy)])
+  const store = createStorageUnitStore(client)
+  await Promise.all([store.refresh(), store.refresh(), store.refresh()])
+  assert.deepEqual(store.getSnapshot(), { status: "ready", mode: "decimal", canUpdate: false, saving: false })
+  await assert.rejects(store.save("binary"))
+  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  assert.deepEqual(requests, [probe, unitsUrl, legacyQuota])
+})
+
+test("authorized storage changes use the existing v3 PUT once even after a v5 read", async () => {
+  const { client, requests, options } = fixture([
+    Response.json(unitCapabilities),
+    Response.json({ ...units, canUpdate: true }),
+    Response.json({ mode: "binary", can_update: true }),
+  ])
+  const store = createStorageUnitStore(client)
+  await store.refresh()
+  await store.save("binary")
+  assert.equal(store.getSnapshot().mode, "binary")
+  assert.deepEqual(requests, [probe, unitsUrl, `${baseUrl}/storage-units`])
+  assert.equal(options.at(-1)?.method, "PUT")
+  assert.equal(options.at(-1)?.body, JSON.stringify({ mode: "binary" }))
+})
+
+test("an unconfirmed storage update is never replayed and requires a fresh read", async () => {
+  for (const failure of [new Response(null, { status: 403 }), new DOMException("timeout", "TimeoutError")]) {
+    const responses: Array<Response | Promise<Response>> = [
+      Response.json(unitCapabilities),
+      Response.json({ ...units, canUpdate: true }),
+    ]
+    const { client, requests, options, handled } = fixture(responses)
+    const store = createStorageUnitStore(client)
+    await store.refresh()
+    responses.push(failure instanceof Response ? failure : Promise.reject(failure))
+    await assert.rejects(store.save("binary"))
+    await assert.rejects(store.save("binary"))
+    assert.deepEqual(store.getSnapshot(), { mode: "decimal", canUpdate: false, status: "unavailable", saving: false })
+    assert.deepEqual(requests, [probe, unitsUrl, baseUrl + "/storage-units"])
+    assert.equal(options.at(-1)?.method, "PUT")
+    assert.deepEqual(handled, [])
+  }
+})
+
+test("legacy settings bypass discovery and a missing storage method selects v3 without affecting quota", async () => {
+  for (const mode of ["auto", "legacy"] as const) {
+    const { client, requests, options } = fixture(
+      [...(mode === "auto" ? [Response.json(capabilities)] : []), Response.json({ mode: "binary", can_update: false })],
+      mode,
+    )
+    const store = createStorageUnitStore(client)
+    await store.refresh()
+    assert.equal(store.getSnapshot().status, "ready")
+    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), `${baseUrl}/storage-units`])
+    assert.equal(options.at(-1)?.method, "GET")
+    assert.equal((options.at(-1) as { dedupe?: boolean }).dedupe, false)
+  }
+})
+
+test("a denied legacy storage read never redirects the whole session", async () => {
+  const { client, requests, handled } = fixture([new Response(null, { status: 403 })], "legacy")
+  const store = createStorageUnitStore(client)
+  await store.refresh()
+  assert.deepEqual(handled, [])
+  assert.equal(store.getSnapshot().status, "unavailable")
+  assert.deepEqual(requests, [baseUrl + "/storage-units"])
+})
+
+test("denied, malformed and timed out storage reads preserve the last confirmed format and prohibit writes", async () => {
+  for (const error of [
+    new Response(null, { status: 403 }),
+    Response.json({ ...units, mode: "decimal" }),
+    Response.json({ ...units, canUpdate: "true" }),
+    Response.json({ ...units, name: "other" }),
+    Response.json({ ...units, etag: "weak" }),
+    new DOMException("timed out", "TimeoutError"),
+  ]) {
+    const responses: Array<Response | Promise<Response>> = [
+      Response.json(unitCapabilities),
+      Response.json({ ...units, canUpdate: true }),
+    ]
+    const { client, requests, handled } = fixture(responses)
+    const store = createStorageUnitStore(client)
+    await store.refresh()
+    if (error instanceof Response) responses.push(error)
+    else responses.push(Promise.reject(error))
+    await store.refresh()
+    assert.deepEqual(store.getSnapshot(), { status: "unavailable", mode: "decimal", canUpdate: false, saving: false })
+    await assert.rejects(store.save("binary"))
+    assert.deepEqual(requests, [probe, unitsUrl, unitsUrl])
+    assert.deepEqual(handled, [])
+  }
+})
+
+const runtimeUrl = `${origin}/rustfs/admin/v5/runtimeCapabilities`
+const releaseUrl = `${origin}/rustfs/admin/v5/releaseInfo`
+const runtime = {
+  name: "runtimeCapabilities",
+  sampleTime: "2026-05-11T00:01:00Z",
+  features: [
+    { id: "replication.bucketReplication", supported: true },
+    { id: "replication.bucketReplication.fields.Rule.DeleteReplication.Status", supported: true },
+    { id: "replication.bucketReplication.fields.Rule.Historical", supported: false, reason: "READ_ONLY_HISTORICAL" },
+    { id: "replication.remoteTargets", supported: false, reason: "UNKNOWN" },
+    { id: "replication.remoteTargets.fields.endpoint", supported: true },
+    { id: "storageClasses.write.STANDARD", supported: true },
+    { id: "storageClasses.write.GLACIER", supported: false, reason: "UNSUPPORTED" },
+  ],
+}
+const release = { name: "releaseInfo", currentVersion: "1.0.2" }
+const systemCapabilities = { ...capabilities, methods: ["GetRuntimeCapabilities", "GetReleaseInfo"] }
+
+test("runtime feature IDs preserve dotted field names and never grant an absent or disabled capability", async () => {
+  const { client, requests } = fixture([Response.json(systemCapabilities), Response.json(runtime)])
+  const [{ capabilities: value }, duplicate] = await Promise.all([
+    client.getRuntimeCapabilities(),
+    client.getRuntimeCapabilities(),
+  ])
+  assert.deepEqual(requests, [probe, runtimeUrl])
+  assert.equal(value, duplicate.capabilities)
+  assert.equal(getRuntimeCapabilityFieldState(value, "bucketReplication", "Rule.DeleteReplication.Status"), "supported")
+  assert.equal(getRuntimeCapabilityFieldState(value, "bucketReplication", "Rule.Historical"), "read_only_historical")
+  assert.equal(getRuntimeCapabilityFieldState(value, "bucketReplication", "Rule.Absent"), "unsupported")
+  assert.equal(getRuntimeCapabilityFieldState(value, "remoteTargets", "endpoint"), "unsupported")
+  assert.deepEqual(value?.storageClasses.supportedWriteClasses, ["STANDARD"])
+})
+
+test("invalid runtime features, session failures and timeouts never imply permission to edit or trigger v4", async () => {
+  for (const error of [
+    Response.json({ ...runtime, features: [...runtime.features, runtime.features[0]] }),
+    Response.json({ ...runtime, features: [{ id: "replication.remoteTargets", supported: "yes" }] }),
+    Response.json({ ...runtime, features: [{ id: "replication.remoteTargets", supported: true, reason: "UNKNOWN" }] }),
+    Response.json({ error: { status: "AccessDenied" } }, { status: 403 }),
+    new Response(null, { status: 401 }),
+    new DOMException("timed out", "TimeoutError"),
+  ]) {
+    const { client, requests, handled } = fixture([
+      Response.json(systemCapabilities),
+      error instanceof Response ? error : Promise.reject(error),
+    ])
+    await assert.rejects(client.getRuntimeCapabilities())
+    assert.deepEqual(requests, [probe, runtimeUrl])
+    assert.deepEqual(handled, error instanceof Response && error.status === 401 ? [401] : [])
+  }
+})
+
+test("a missing runtime method uses the original v4 denial semantics while release checks independently use v5", async () => {
+  const { client, requests, handled } = fixture([
+    Response.json({ ...capabilities, methods: ["GetReleaseInfo"] }),
+    Response.json({ code: "AccessDenied", message: "not allowed" }, { status: 403 }),
+    Response.json(release),
+  ])
+  assert.deepEqual(await client.getRuntimeCapabilities(), { capabilities: null, discoveryDenied: true })
+  assert.equal(getVersionCheckDisplayState(await client.getReleaseInfo(), false), "unavailable")
+  assert.deepEqual(handled, [])
+  assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v4/runtime/capabilities`, releaseUrl])
+})
+
+test("release checks distinguish an unchecked server, an up-to-date release and an available update", async () => {
+  const checked = { ...release, checkTime: "2026-05-11T00:01:00Z" }
+  const { client, requests } = fixture([
+    Response.json(systemCapabilities),
+    Response.json(release),
+    Response.json(checked),
+    Response.json({ ...checked, availableVersion: "1.0.3" }),
+  ])
+  for (const expected of ["unavailable", "up_to_date", "update_available"]) {
+    const value = await client.getReleaseInfo()
+    assert.equal(value?.current_version, "1.0.2")
+    assert.equal(getVersionCheckDisplayState(value, false), expected)
+  }
+  assert.deepEqual(requests, [probe, releaseUrl, releaseUrl, releaseUrl])
+})
+
+test("release check errors stay local, and legacy settings continue to use version-check", async () => {
+  for (const response of [
+    Response.json({ ...release, currentVersion: "   " }),
+    Response.json({ ...release, checkTime: "invalid" }),
+    new Response(null, { status: 403 }),
+  ]) {
+    const { client, requests, handled } = fixture([Response.json(systemCapabilities), response])
+    await assert.rejects(client.getReleaseInfo())
+    assert.deepEqual(handled, [])
+    assert.deepEqual(requests, [probe, releaseUrl])
+  }
+  const old = { current_version: "1.0.2", latest_version: "1.0.3", update_available: true }
+  const { client, requests } = fixture([Response.json(old)], "legacy")
+  assert.deepEqual(await client.getReleaseInfo(), old)
+  assert.deepEqual(requests, [`${baseUrl}/version-check`])
+})
+
+const kvCapabilities = { ...capabilities, methods: ["GetKvOverview"] }
+const kvUrl = `${origin}/rustfs/admin/v5/buckets/photos/kvOverview`
+const sampleUrl = kvUrl + "?includeSample=true"
+const placement = { version: "18446744073709551615", hash: "rendezvous", replicas: 2, nodes: [{ node: "", drives: 2 }] }
+const overview = { name: "buckets/photos/kvOverview", bindingEtag: '"binding-1"', placement }
+const sampleItem = {
+  key: "a/b+%",
+  sizeBytes: "9007199254740993",
+  etag: '"entry"',
+  lastModified: "2026-02-03T04:05:06Z",
+}
+const engine: Pick<KvClient, "placement"> = { placement: async () => assert.fail("unexpected engine probe") }
+
+test("one overview returns exact placement and up to four samples, copying only authorized placement fields", async () => {
+  const { client, requests } = fixture([
+    Response.json(kvCapabilities),
+    Response.json({
+      ...overview,
+      placement: { ...placement, internal: "skip", nodes: [{ ...placement.nodes[0], details: "skip" }] },
+      sampleState: "AVAILABLE",
+      sample: [sampleItem],
+    }),
+  ])
+  const result = await client.getKvOverview(engine, "photos", true)
+  assert.deepEqual(requests, [probe, sampleUrl])
+  assert.equal(result.bindingEtag, overview.bindingEtag)
+  assert.deepEqual(JSON.parse(result.placement.raw), placement)
+  assert.deepEqual(result.sample, {
+    state: "AVAILABLE",
+    items: [
+      {
+        key: sampleItem.key,
+        size: 9007199254740993n,
+        etag: sampleItem.etag,
+        lastModified: new Date(sampleItem.lastModified),
+      },
+    ],
+  })
+})
+
+test("a denied or unavailable sample keeps placement without a list retry, distinct from an empty cache", async () => {
+  for (const sampleState of ["PERMISSION_DENIED", "UNAVAILABLE", "AVAILABLE"]) {
+    const { client, requests } = fixture([
+      Response.json(kvCapabilities),
+      Response.json({ ...overview, sampleState, ...(sampleState === "AVAILABLE" ? { sample: [] } : {}) }),
+    ])
+    const result = await client.getKvOverview(engine, "photos", true)
+    assert.equal(result.placement.version, placement.version)
+    assert.deepEqual(
+      result.sample,
+      sampleState === "AVAILABLE" ? { state: sampleState, items: [] } : { state: sampleState },
+    )
+    assert.deepEqual(requests, [probe, sampleUrl])
+  }
+})
+
+test("a placement-only KV request never includes samples, and a recreated binding blocks later operations", async () => {
+  const { client, requests } = fixture([
+    Response.json(kvCapabilities),
+    Response.json(overview),
+    Response.json({ ...overview, bindingEtag: '"binding-2"' }),
+  ])
+  const snapshot = await client.getKvOverview(engine, "photos", false)
+  assert.equal(snapshot.sample, undefined)
+  const bound = bindKvClient(
+    { ...engine, remove: async () => assert.fail("unexpected delete") },
+    "photos",
+    snapshot.bindingEtag,
+    client,
+  )
+  await assert.rejects(
+    removeCacheBucket(bound, "photos", false, "photos", async () => true),
+    /binding changed/i,
+  )
+  assert.deepEqual(requests, [probe, kvUrl, kvUrl])
+})
+
+test("only a known missing KV overview can select native placement; v5 request and schema failures never do", async () => {
+  const legacyPlacement = { ...placement, raw: "{}" }
+  const old = fixture([Response.json(capabilities)])
+  assert.deepEqual(await old.client.getKvOverview({ placement: async () => legacyPlacement }, "photos", true), {
+    placement: legacyPlacement,
+  })
+  assert.deepEqual(old.requests, [probe])
+  const ok = { ...overview, sampleState: "AVAILABLE", sample: [sampleItem] }
+  let engineReads = 0
+  const native = {
+    placement: async () => {
+      engineReads++
+      return legacyPlacement
+    },
+  }
+  for (const response of [
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 }),
+    Response.json({ ...ok, name: "buckets/other/kvOverview" }),
+    Response.json({ ...ok, bindingEtag: "unquoted" }),
+    Response.json({ ...ok, placement: { ...placement, version: 9007199254740992 } }),
+    Response.json({ ...ok, placement: { ...placement, nodes: [] } }),
+    Response.json({ ...overview, sampleState: "UNAVAILABLE", sample: [sampleItem] }),
+    Response.json({
+      ...overview,
+      sampleState: "AVAILABLE",
+      sample: Array.from({ length: 5 }, (_, i) => ({ ...sampleItem, key: String(i) })),
+    }),
+    Response.json({ ...overview, sampleState: "AVAILABLE", sample: [sampleItem, sampleItem] }),
+    Response.json({
+      ...overview,
+      sampleState: "AVAILABLE",
+      sample: [{ ...sampleItem, sizeBytes: "18446744073709551616" }],
+    }),
+    Response.json({ ...overview, sampleState: "AVAILABLE", sample: [{ ...sampleItem, lastModified: "invalid" }] }),
+    Response.json(overview),
+  ]) {
+    const { client, requests } = fixture([Response.json(kvCapabilities), response])
+    await assert.rejects(client.getKvOverview(native, "photos", true))
+    assert.equal(engineReads, 0)
+    assert.deepEqual(requests, [probe, sampleUrl])
+  }
+})
+
+test("KV reads reject unsolicited samples and timeouts without inspecting the engine", async () => {
+  const responses: Array<Response | Promise<Response>> = [
+    Response.json(kvCapabilities),
+    Response.json({ ...overview, sampleState: "AVAILABLE", sample: [] }),
+  ]
+  const { client, requests } = fixture(responses)
+  await assert.rejects(client.getKvOverview(engine, "photos", false), /Unexpected KV sample/)
+  const timeout = Promise.reject<Response>(new DOMException("timeout", "TimeoutError"))
+  responses.push(timeout)
+  await assert.rejects(client.getKvOverview(engine, "photos", true), { name: "TimeoutError" })
+  assert.deepEqual(requests, [probe, kvUrl, sampleUrl])
+})
+
+test("KV cancellation during discovery skips both the overview and the engine fallback", async () => {
+  const gate = Promise.withResolvers<Response>()
+  const { client, requests } = fixture([gate.promise])
+  const controller = new AbortController()
+  const reading = client.getKvOverview(engine, "photos", true, controller.signal)
+  controller.abort()
+  gate.resolve(Response.json(kvCapabilities))
+  await assert.rejects(reading, { name: "AbortError" })
+  assert.deepEqual(requests, [probe])
 })

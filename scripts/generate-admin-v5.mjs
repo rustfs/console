@@ -26,11 +26,26 @@ function typeOf(schema) {
 
 const routes = {}
 const types = []
-for (const name of ["GetApiCapabilities", "GetBucketQuota", "GetAccount", "GetStorageUnits"]) {
+for (const name of [
+  "GetApiCapabilities",
+  "GetBucketQuota",
+  "GetAccount",
+  "GetStorageUnits",
+  "GetKvOverview",
+  "GetBucketQuotaStats",
+  "GetRuntimeCapabilities",
+  "GetReleaseInfo",
+]) {
   const entries = Object.entries(spec.paths).filter(([, item]) => item.get?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous GET for ${name}`)
   const [[path, { get }]] = entries
-  assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], name === "GetBucketQuota" ? ["{bucket}"] : [])
+  const bucket = ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview"].includes(name)
+  assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], bucket ? ["{bucket}"] : [])
+  if (name === "GetKvOverview") {
+    const sample = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "includeSample")
+    assert.equal(sample?.schema.type, "boolean")
+    assert.equal(sample?.schema.default, false)
+  }
   routes[name] = { method: "GET", path: spec.servers[0].url + path }
   const schema = get.responses["200"].content["application/json"].schema
   types.push(`export type ${name}Response = ${typeOf(schema)}`)

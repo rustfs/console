@@ -12,7 +12,7 @@ import type { ApiClient } from "../api-client"
 import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
 import { validEntryKey, validEntryPrefix } from "./entries"
-import { kvErrorCode, validCacheBucket } from "./workspace"
+import { kvErrorCode, validCacheBucket, validatedPlacement } from "./workspace"
 
 export type KvPlacement = {
   version: string
@@ -22,7 +22,7 @@ export type KvPlacement = {
   raw: string
 }
 export type KvQuery = { hits: number; present: boolean[] }
-export type KvEntry = { key: string; size?: number; lastModified?: Date; etag?: string }
+export type KvEntry = { key: string; size?: number | bigint; lastModified?: Date; etag?: string }
 type ListOptions = { prefix?: string; token?: string; limit?: number }
 
 function bucketName(bucket: string) {
@@ -67,25 +67,7 @@ function parsePlacement(raw: string): KvPlacement {
     }
     return value
   })
-  if (
-    typeof data?.version !== "string" ||
-    !/^(0|[1-9]\d{0,19})$/.test(data.version) ||
-    BigInt(data.version) > 18446744073709551615n ||
-    typeof data.hash !== "string" ||
-    !data.hash ||
-    !Number.isInteger(data.replicas) ||
-    data.replicas < 1 ||
-    data.replicas > 255 ||
-    !Array.isArray(data.nodes) ||
-    !data.nodes.length
-  )
-    throw new Error("Invalid KV placement")
-  const nodes = data.nodes.map((item: KvPlacement["nodes"][number]) => {
-    if (typeof item?.node !== "string" || !Number.isInteger(item.drives) || item.drives < 1 || item.drives > 65535)
-      throw new Error("Invalid KV placement node")
-    return { node: item.node, drives: item.drives }
-  })
-  return { version: data.version, hash: data.hash, replicas: data.replicas, nodes, raw }
+  return { ...validatedPlacement(data), raw }
 }
 
 function parseQuery(raw: string, count: number): KvQuery {

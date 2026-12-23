@@ -86,10 +86,7 @@ export default function SettingsPage() {
 
   const loadVersionInfo = useCallback(async () => {
     setVersionLoading(true)
-    const [versionResult, configResult] = await Promise.allSettled([
-      getVersionCheck({ suppress403Redirect: true }),
-      configManager.loadConfig(),
-    ])
+    const [versionResult, configResult] = await Promise.allSettled([getVersionCheck(), configManager.loadConfig()])
 
     if (configResult.status === "fulfilled") {
       setFallbackCurrentVersion(configResult.value.release?.version ?? null)

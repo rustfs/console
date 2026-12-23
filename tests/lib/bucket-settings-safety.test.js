@@ -296,7 +296,7 @@ test("replication creation rereads rules and never removes an uncertain remote t
 })
 
 test("replication controls fail closed on missing capabilities and preserve target identity", () => {
-  assert.match(runtimeCapabilitiesHookSource, /api\.resolveUrl\("\/rustfs\/admin\/v4\/runtime\/capabilities"\)/)
+  assert.match(runtimeCapabilitiesHookSource, /useResource\(getRuntimeCapabilities\)/)
   assert.match(replicationFormSource, /useRuntimeCapabilities/)
   assert.match(replicationFormSource, /credentials: \{[\s\S]{0,100}accessKey,[\s\S]{0,100}secretKey,[\s\S]{0,100}\}/)
   assert.match(replicationFormSource, /listRemoteReplicationTargets/)

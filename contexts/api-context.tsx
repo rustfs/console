@@ -86,6 +86,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
 
       const admin = createAdminClient(client, adminApiClient, {
         mode: process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" ? "auto" : "legacy",
+        methods: process.env.NEXT_PUBLIC_ADMIN_API_METHODS,
         signal: session.signal,
         errorHandler,
       })
@@ -132,8 +133,12 @@ export function useApiOptional() {
   return api
 }
 
+export function useAdminOptional() {
+  return useContext(ApiContext).admin
+}
+
 export function useAdmin() {
-  const { admin } = useContext(ApiContext)
+  const admin = useAdminOptional()
   if (!admin) throw new Error("useAdmin must be used within ApiProvider")
   return admin
 }

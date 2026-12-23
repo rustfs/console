@@ -16,7 +16,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { formatDateTime } from "@/lib/functions"
 import { type KvClient, type KvPlacement } from "@/lib/kv-cache/client"
 import { diagnosisText, type DiagnosisResult } from "@/lib/kv-cache/diagnosis"
-import { kvHref, kvTabs, type KvTab } from "@/lib/kv-cache/workspace"
+import { kvHref, kvTabs, type KvSample, type KvTab } from "@/lib/kv-cache/workspace"
 import { useVerification } from "./verification"
 import { Diagnosis } from "./diagnosis"
 import { Entries } from "./entries"
@@ -36,13 +36,28 @@ type Props = {
   bucket: string
   client: KvClient
   placement: KvPlacement
+  sample?: KvSample
+  reload: () => void
+  onEntriesDeleted: () => void
   updated: number
   tab: KvTab
   result: DiagnosisResult | null
   onResult: (report: DiagnosisResult | null) => void
   onRemoved: () => void
 }
-export function Workspace({ bucket, client, placement, updated, tab, result, onResult, onRemoved }: Props) {
+export function Workspace({
+  bucket,
+  client,
+  placement,
+  sample,
+  reload,
+  onEntriesDeleted,
+  updated,
+  tab,
+  result,
+  onResult,
+  onRemoved,
+}: Props) {
   const { t } = useTranslation()
   const router = useRouter()
   const [focusIndex, setFocusIndex] = useState<number | null>(null)
@@ -104,7 +119,16 @@ export function Workspace({ bucket, client, placement, updated, tab, result, onR
           })}
         </TabsList>
         <TabsContent value="overview">
-          <Overview bucket={bucket} client={client} placement={placement} result={result} onInspect={inspect} go={go} />
+          <Overview
+            bucket={bucket}
+            client={client}
+            placement={placement}
+            sample={sample}
+            reload={reload}
+            result={result}
+            onInspect={inspect}
+            go={go}
+          />
         </TabsContent>
         {/* Placement and prefix-query share bucket GetObject authorization. The service rechecks every query. */}
         <TabsContent value="diagnosis">
@@ -131,6 +155,7 @@ export function Workspace({ bucket, client, placement, updated, tab, result, onR
             initialKey={key}
             verify={verify}
             onDeleted={(keys) => {
+              onEntriesDeleted()
               forget(keys)
               if (result?.keys.some((k) => keys.includes(k))) onResult(null)
             }}

@@ -1,5 +1,7 @@
 "use client"
 
+import type { GetRuntimeCapabilitiesResponse } from "./admin-v5-contract"
+
 type JsonRecord = Record<string, unknown>
 
 export type RuntimeCapabilityFieldState = "supported" | "read_only_historical" | "unsupported"
@@ -15,28 +17,29 @@ export interface RuntimeCapabilityStatus {
 }
 
 export interface RuntimeCapabilityFeature {
-  contractVersion: number
+  contractVersion?: number
   status: RuntimeCapabilityStatus
   fields: RuntimeCapabilityField[]
 }
 
 export interface RuntimeCapabilitiesSnapshot {
   replication: {
-    contractVersion: number
+    contractVersion?: number
     bucketReplication: RuntimeCapabilityFeature
     remoteTargets: RuntimeCapabilityFeature
-    mixedVersionPolicy: string
+    mixedVersionPolicy?: string
   }
   storageClasses: {
-    contractVersion: number
+    contractVersion?: number
     supportedWriteClasses: string[]
-    unsupportedWriteError: string
-    legacyLabelBehavior: string
+    unsupportedWriteError?: string
+    legacyLabelBehavior?: string
   }
 }
 
 export interface RuntimeCapabilitiesNormalization {
   capabilities: RuntimeCapabilitiesSnapshot | null
+  discoveryDenied?: boolean
   error?: string
 }
 
@@ -185,4 +188,51 @@ export function getRuntimeCapabilityFieldState(
 
 export function isRuntimeCapabilitiesSupported(capabilities: RuntimeCapabilitiesSnapshot | null): boolean {
   return Boolean(capabilities)
+}
+
+// v5 describes individual features. Do not synthesize v4 contract versions or enable omitted fields.
+export function readRuntimeFeatures(value: GetRuntimeCapabilitiesResponse): RuntimeCapabilitiesSnapshot {
+  if (value?.name !== "runtimeCapabilities" || !Array.isArray(value.features))
+    throw new Error("Invalid runtime capabilities")
+  const ids = new Set<string>()
+  for (const feature of value.features) {
+    if (
+      typeof feature?.id !== "string" ||
+      !feature.id ||
+      ids.has(feature.id) ||
+      typeof feature.supported !== "boolean" ||
+      (feature.reason !== undefined &&
+        (feature.supported || !["UNKNOWN", "DISABLED", "UNSUPPORTED", "READ_ONLY_HISTORICAL"].includes(feature.reason)))
+    ) {
+      throw new Error("Invalid runtime feature")
+    }
+    ids.add(feature.id)
+  }
+  const group = (id: string): RuntimeCapabilityFeature => {
+    const feature = value.features.find((item) => item.id === id)
+    const prefix = id + ".fields."
+    const fields: RuntimeCapabilityField[] = []
+    for (const item of value.features) {
+      if (!item.id.startsWith(prefix) || item.id === prefix) continue
+      const state = item.supported
+        ? "supported"
+        : item.reason === "READ_ONLY_HISTORICAL"
+          ? "read_only_historical"
+          : "unsupported"
+      fields.push({ name: item.id.slice(prefix.length), state })
+    }
+    return { status: { state: feature?.supported ? "supported" : "unsupported" }, fields }
+  }
+  const writePrefix = "storageClasses.write."
+  return {
+    replication: {
+      bucketReplication: group("replication.bucketReplication"),
+      remoteTargets: group("replication.remoteTargets"),
+    },
+    storageClasses: {
+      supportedWriteClasses: value.features
+        .filter(({ id, supported }) => supported && id.startsWith(writePrefix) && id !== writePrefix)
+        .map(({ id }) => id.slice(writePrefix.length)),
+    },
+  }
 }

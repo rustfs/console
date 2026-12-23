@@ -1,3 +1,5 @@
+import type { GetReleaseInfoResponse } from "./admin-v5-contract"
+
 export interface VersionCheckSnapshot {
   current_version: string
   latest_version: string | null
@@ -59,4 +61,23 @@ export function getUpgradeDocsUrl(language?: string): string {
     return UPGRADE_DOCS_URL_ZH
   }
   return UPGRADE_DOCS_URL_EN
+}
+
+export function readReleaseInfo(value: GetReleaseInfoResponse): VersionCheckSnapshot {
+  const current = normalizeVersionValue(value?.currentVersion)
+  const available = normalizeVersionValue(value?.availableVersion)
+  if (
+    value?.name !== "releaseInfo" ||
+    !current ||
+    (value.availableVersion !== undefined && !available) ||
+    (value.checkTime !== undefined &&
+      (typeof value.checkTime !== "string" || !Number.isFinite(Date.parse(value.checkTime))))
+  ) {
+    throw new Error("Invalid release information")
+  }
+  return {
+    current_version: current,
+    latest_version: available ?? (value.checkTime ? current : null),
+    update_available: available !== null,
+  }
 }

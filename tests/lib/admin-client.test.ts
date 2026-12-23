@@ -115,6 +115,8 @@ test("all generated read routes use the selected management origin and reverse-p
     ListGroups: "/groups",
     GetGroup: "/groups/{group}",
     ListPolicies: "/policies",
+    ListAuditTargets: "/auditTargets",
+    ListNotificationTargets: "/notificationTargets",
     GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
@@ -347,6 +349,8 @@ test("signs the selected management address once with STS and never follows a re
     moduleSwitches,
     groupDetail,
     policyDetail,
+    auditPage,
+    notificationPage,
     runtime,
     release,
     { ...overview, sampleState: "PERMISSION_DENIED" },
@@ -376,6 +380,8 @@ test("signs the selected management address once with STS and never follows a re
   await client.getModuleSwitches()
   await client.getGroupForView(directoryName)
   await client.getPolicyForView(directoryName)
+  await client.listAuditTargets({ pageSize: 50, search: "web +%" })
+  await client.listNotificationTargets({ pageSize: 50, pageToken: "opaque +%/" })
   await client.getRuntimeCapabilities()
   await client.getReleaseInfo()
   await client.getKvOverview(engine, "photos", true)
@@ -392,6 +398,8 @@ test("signs the selected management address once with STS and never follows a re
       modulesUrl,
       groupDetailUrl,
       policyDetailUrl,
+      directoryBase + "auditTargets?pageSize=50&filter=name%20%3A%20%22web%20%2B%25%22&includeModuleState=true",
+      directoryBase + "notificationTargets?pageSize=50&pageToken=opaque%20%2B%25%2F&includeModuleState=true",
       runtimeUrl,
       releaseUrl,
       sampleUrl,
@@ -1811,4 +1819,193 @@ test("missing v5 preflight selects v4 once and never promotes a SESSION policy o
     assert.equal(calls, 1)
     assert.deepEqual(requests, hasSession ? [probe, sessionUrl] : [probe])
   }
+})
+
+const targetMethods = "ListAuditTargets,ListNotificationTargets"
+const targetCapabilities = { ...capabilities, methods: targetMethods.split(",") }
+const auditRow = {
+  name: "auditTargets/webhook:Team +% 中文",
+  state: "UNKNOWN",
+  enabled: true,
+  source: "MIXED",
+  kind: "webhook",
+  settings: {},
+}
+const notificationRow = {
+  ...auditRow,
+  name: "notificationTargets/webhook:primary",
+  source: "ENV",
+  arn: "arn:rustfs:sqs:us-east-1:primary:webhook",
+  state: "DISABLED",
+  enabled: false,
+}
+const auditPage = { auditTargets: [auditRow], moduleStatus: { state: "PERMISSION_DENIED" } }
+const notificationPage = {
+  notificationTargets: [notificationRow],
+  moduleStatus: { state: "AVAILABLE" },
+  moduleEnabled: false,
+}
+const auditUrl = directoryBase + "auditTargets?pageSize=50&includeModuleState=true"
+const notificationUrl = directoryBase + "notificationTargets?pageSize=50&includeModuleState=true"
+const targetQuery = { pageSize: 50 }
+
+test("target lists are independently opt-in, require FULL and defer legacy selection to the page", async () => {
+  for (const [mode, methods] of [
+    ["legacy", targetMethods],
+    ["auto", undefined],
+    ["auto", "GetModuleSwitches"],
+    ["auto", ""],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(targetCapabilities)], mode, baseUrl, methods)
+    assert.equal(await client.listAuditTargets(targetQuery), undefined)
+    assert.equal(await client.listNotificationTargets(targetQuery), undefined)
+    assert.deepEqual(requests, mode === "auto" && methods !== "" ? [probe] : [])
+  }
+  const arnOnly = { ...targetCapabilities, supportedViews: [{ method: "ListNotificationTargets", views: ["ARN"] }] }
+  const { client, requests } = fixture(
+    [Response.json(arnOnly), Response.json(auditPage)],
+    "auto",
+    baseUrl,
+    targetMethods,
+  )
+  assert.equal(await client.listNotificationTargets(targetQuery), undefined)
+  assert.ok(await client.listAuditTargets(targetQuery))
+  assert.deepEqual(requests, [probe, auditUrl])
+  for (const methods of [targetMethods, "ListNotificationTargets"]) {
+    const { client, requests } = fixture(
+      [
+        Response.json({
+          ...capabilities,
+          methods: methods === targetMethods ? ["ListNotificationTargets"] : targetCapabilities.methods,
+        }),
+        Response.json(notificationPage),
+      ],
+      "auto",
+      baseUrl,
+      methods,
+    )
+    assert.equal(await client.listAuditTargets(targetQuery), undefined)
+    assert.ok(await client.listNotificationTargets(targetQuery))
+    assert.deepEqual(requests, [probe, notificationUrl])
+  }
+})
+
+test("target FULL pages carry their own authorized module state but no editable settings or selectable ARNs", async () => {
+  const broken = {
+    ...auditRow,
+    name: "auditTargets/webhook:broken",
+    enabled: false,
+    state: "ERROR",
+    source: "CONFIG",
+    lastError: { field: "enabled", reason: "CONFIGURATION_INVALID", message: "not for display" },
+  }
+  const { client, requests } = fixture(
+    [
+      Response.json(targetCapabilities),
+      Response.json({ ...auditPage, auditTargets: [auditRow, broken], nextPageToken: "opaque+/%" }),
+      Response.json({ auditTargets: [], moduleStatus: { state: "UNAVAILABLE" } }),
+      Response.json(notificationPage),
+      Response.json({ ...notificationPage, notificationTargets: [], moduleEnabled: true }),
+    ],
+    "auto",
+    baseUrl,
+    targetMethods,
+  )
+  const first = await client.listAuditTargets(targetQuery)
+  assert.deepEqual(first, {
+    server: true,
+    metadata: { state: "PERMISSION_DENIED" },
+    nextPageToken: "opaque+/%",
+    rows: [
+      { service: "webhook", account_id: "Team +% 中文", status: "enable", health_state: "unknown", source: "mixed" },
+      {
+        service: "webhook",
+        account_id: "broken",
+        status: "error",
+        health_state: "error",
+        source: "config",
+        health_reason: "configuration_invalid",
+      },
+    ],
+  })
+  const more = await client.listAuditTargets({ ...targetQuery, pageToken: first.nextPageToken })
+  assert.deepEqual(more?.metadata, { state: "UNAVAILABLE" })
+  assert.deepEqual(more?.rows, [])
+  const notify = await client.listNotificationTargets(targetQuery)
+  assert.deepEqual(notify?.metadata, { state: "AVAILABLE", enabled: false })
+  assert.deepEqual(notify?.rows, [
+    { service: "webhook", account_id: "primary", source: "env", status: "disable", health_state: "disabled" },
+  ])
+  const empty = await client.listNotificationTargets({ ...targetQuery, search: 'Team "A"' })
+  assert.deepEqual(empty?.metadata, { state: "AVAILABLE", enabled: true })
+  assert.deepEqual(empty?.rows, [])
+  assert.deepEqual(requests, [
+    probe,
+    auditUrl,
+    directoryBase + "auditTargets?pageSize=50&pageToken=opaque%2B%2F%25&includeModuleState=true",
+    notificationUrl,
+    directoryBase +
+      "notificationTargets?pageSize=50&filter=name%20%3A%20%22Team%20%5C%22A%5C%22%22&includeModuleState=true",
+  ])
+})
+
+test("target refusals and timeouts never replay on a list, switch or ARN endpoint", async (t) => {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  const responses: Array<Response | Promise<Response>> = [Response.json(targetCapabilities)]
+  const { client, requests, session, handled } = fixture(responses, "auto", baseUrl, targetMethods)
+  for (const read of [client.listAuditTargets, client.listNotificationTargets]) {
+    for (const status of [401, 403, 404, 501]) {
+      responses.push(new Response(null, { status }))
+      await assert.rejects(read(targetQuery), { status })
+    }
+    responses.push(Promise.reject(new DOMException("timeout", "TimeoutError")))
+    await assert.rejects(read(targetQuery), { name: "TimeoutError" })
+  }
+  now += 60_000
+  responses.push(Response.json(capabilities))
+  await assert.rejects(client.listNotificationTargets({ ...targetQuery, pageToken: "old" }), /capability changed/)
+  session.abort()
+  await assert.rejects(client.listAuditTargets(targetQuery), { name: "AbortError" })
+  assert.deepEqual(handled, [401, 401])
+  assert.deepEqual(requests, [probe, ...Array(5).fill(auditUrl), ...Array(5).fill(notificationUrl), probe])
+})
+
+test("malformed target identities, settings, states and module claims fail closed", async () => {
+  const responses = [Response.json(targetCapabilities)]
+  const { client, requests } = fixture(responses, "auto", baseUrl, targetMethods)
+  const invalid = [
+    { auditTargets: undefined },
+    { moduleStatus: undefined },
+    { moduleStatus: { state: "AVAILABLE" } },
+    { moduleEnabled: false },
+    { moduleStatus: { state: "UNAVAILABLE" }, moduleEnabled: true },
+    { nextPageToken: "" },
+    { auditTargets: [auditRow, auditRow] },
+    ...["", " ", ".", "..", "a/b", "a\\b", "a:b", "a\nb"].map((id) => ({
+      auditTargets: [{ ...auditRow, name: "auditTargets/webhook:" + id }],
+    })),
+    ...[
+      { kind: "kafka" },
+      { source: "UNKNOWN" },
+      { enabled: false },
+      { settings: undefined },
+      { settings: { token: "must not surface" } },
+      { state: "ONLINE" },
+      { lastError: { field: "enabled", reason: "CONFIGURATION_INVALID" } },
+    ].map((row) => ({ auditTargets: [{ ...auditRow, ...row }] })),
+  ]
+  for (const value of invalid) {
+    responses.push(Response.json({ ...auditPage, ...value }))
+    await assert.rejects(client.listAuditTargets(targetQuery))
+  }
+  for (const value of [
+    { name: notificationRow.name, arn: notificationRow.arn },
+    { ...notificationRow, arn: undefined },
+    { ...notificationRow, arn: "arn:rustfs:sqs:us-east-1:other:webhook" },
+  ]) {
+    responses.push(Response.json({ ...notificationPage, notificationTargets: [value] }))
+    await assert.rejects(client.listNotificationTargets(targetQuery))
+  }
+  assert.deepEqual(requests, [probe, ...Array(invalid.length).fill(auditUrl), ...Array(3).fill(notificationUrl)])
 })

@@ -6,7 +6,9 @@ import { createRoot } from "react-dom/client"
 import { useDirectoryPage } from "@/hooks/use-directory-page"
 import type { DirectoryPage, DirectoryReader } from "@/lib/admin-directory"
 
-async function mount(t: TestContext, reader: DirectoryReader<string>) {
+type Reader = Parameters<typeof useDirectoryPage<string, string>>[0]
+
+async function mount(t: TestContext, reader: Reader, sortByName = true) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -15,11 +17,11 @@ async function mount(t: TestContext, reader: DirectoryReader<string>) {
   const container = browser.document.createElement("div")
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
-  let page!: ReturnType<typeof useDirectoryPage<string>>
+  let page!: ReturnType<typeof useDirectoryPage<string, string>>
   let enabled = true,
     search = ""
   function Probe() {
-    page = useDirectoryPage(reader, { enabled, search, sortByName: true })
+    page = useDirectoryPage(reader, { enabled, search, sortByName })
     return null
   }
   t.after(async () => {
@@ -48,7 +50,7 @@ async function mount(t: TestContext, reader: DirectoryReader<string>) {
       search = value
       await render()
     },
-    async changeIdentity(next: DirectoryReader<string>) {
+    async changeIdentity(next: Reader) {
       reader = next
       await render()
     },
@@ -132,4 +134,35 @@ test("session switches discard late requests, legacy filtering stays local, and 
   await fixture.revoke()
   assert.deepEqual(fixture.page.rows, [])
   assert.equal(next.mock.callCount(), 1)
+})
+
+test("a target module snapshot follows its page and only unsupported first reads select legacy", async (t) => {
+  const fixture = await mount(
+    t,
+    async ({ pageToken }) => {
+      if (pageToken) return undefined
+      return { server: true, rows: ["one"], metadata: "AVAILABLE", nextPageToken: "cursor" }
+    },
+    false,
+  )
+  assert.equal(fixture.page.metadata, "AVAILABLE")
+  assert.equal(fixture.page.legacy, false)
+  await fixture.update(fixture.page.next!)
+  assert.equal(fixture.page.error, true)
+  assert.equal(fixture.page.legacy, false)
+  assert.equal(fixture.page.metadata, undefined)
+  assert.deepEqual(fixture.page.rows, [])
+  await fixture.changeIdentity(async () => {
+    throw new Error("discovery timeout")
+  })
+  assert.equal(fixture.page.error, true)
+  assert.equal(fixture.page.legacy, false)
+  const unsupported = t.mock.fn(async () => undefined)
+  await fixture.changeIdentity(unsupported)
+  assert.equal(fixture.page.error, false)
+  assert.equal(fixture.page.legacy, true)
+  await fixture.filter("local")
+  assert.equal(unsupported.mock.callCount(), 1)
+  await fixture.revoke()
+  assert.equal(fixture.page.legacy, false)
 })

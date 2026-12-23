@@ -40,6 +40,7 @@ import {
 } from "./admin-listings"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
+import { targetPage, type TargetMethod } from "./admin-targets"
 import { accountSnapshot, permissionBody } from "./admin-account"
 import {
   directoryId,
@@ -50,6 +51,7 @@ import {
   groupDirectory,
   policyDirectory,
   type DirectoryPage,
+  type DirectoryQuery,
   type DirectoryReader,
 } from "./admin-directory"
 import { bucketSettings, readQuota, type BucketQuota } from "./admin-bucket-settings"
@@ -85,6 +87,8 @@ const optInMethods = [
   "ListPolicies",
   "GetGroup",
   "GetPolicy",
+  "ListAuditTargets",
+  "ListNotificationTargets",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -316,6 +320,25 @@ export function createAdminClient(
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
+
+  function targetReader(method: TargetMethod) {
+    return async (query: DirectoryQuery, request?: AbortSignal) => {
+      const scope = request ? AbortSignal.any([signal, request]) : signal
+      scope.throwIfAborted()
+      const supported = await supports(method, method === "ListNotificationTargets" ? "FULL" : undefined)
+      scope.throwIfAborted()
+      if (!supported) {
+        if (query.pageToken !== undefined) throw new Error("Target capability changed")
+        return undefined
+      }
+      if (query.orderBy) throw new Error("Invalid target order")
+      const params = directoryQuery(query)
+      params.set("includeModuleState", "true")
+      const page = targetPage(method, await read(adminV5[method], { query: params, scope }))
+      checkPage(query, page.rows.length, page.nextPageToken)
+      return page
+    }
+  }
 
   function directoryReader<Value, Row>(adapter: {
     method: "ListUsers" | "ListGroups" | "ListPolicies"
@@ -590,6 +613,8 @@ export function createAdminClient(
     getAccountSession: enabled.includes("GetAccount") ? getAccountSession : undefined,
     getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
+    listAuditTargets: targetReader("ListAuditTargets"),
+    listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers: directoryReader(userDirectory),
     listGroups: directoryReader(groupDirectory),
     listPolicies: directoryReader(policyDirectory),

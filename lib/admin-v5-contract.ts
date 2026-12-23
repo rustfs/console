@@ -16,6 +16,8 @@ export const adminV5 = {
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
+  ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
+  ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
@@ -183,6 +185,51 @@ export type ListPoliciesResponse = {
 }
 
 export type GetPolicyResponse = { name: string; builtIn: boolean; document?: Record<string, unknown> }
+
+export type ListAuditTargetsResponse = {
+  auditTargets: Array<{
+    name: string
+    kind: string
+    state: "DISABLED" | "UNKNOWN" | "ERROR"
+    enabled: boolean
+    settings: Record<string, never>
+    source: "CONFIG" | "ENV" | "MIXED"
+    lastError?: { field: string; reason: string; message?: string }
+  }>
+  nextPageToken?: string
+  moduleStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  moduleEnabled?: boolean
+}
+
+export type ListNotificationTargetsResponse = {
+  notificationTargets: Array<{
+    name: string
+    arn: string
+    kind?: string
+    state?: "DISABLED" | "UNKNOWN" | "ERROR"
+    enabled?: boolean
+    settings?: Record<string, never>
+    source?: "CONFIG" | "ENV" | "MIXED"
+    lastError?: { field: string; reason: string; message?: string }
+  }>
+  nextPageToken?: string
+  moduleStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  moduleEnabled?: boolean
+}
 
 export type GetKvOverviewResponse = {
   name: string

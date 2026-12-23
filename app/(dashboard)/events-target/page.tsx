@@ -7,11 +7,17 @@ import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiDeleteBin5Line, RiArrowRightSLine, RiArrowDownSLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { useTargetAccess, targetSummaryColumns, type TargetAccess } from "@/components/events-target/target-summary"
+import {
+  useTargetAccess,
+  useTargetPage,
+  targetSummaryColumns,
+  type TargetAccess,
+} from "@/components/events-target/target-summary"
 import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useEventTarget } from "@/hooks/use-event-target"
@@ -43,11 +49,13 @@ function isConfigSource(source: string | undefined) {
 }
 
 export default function EventsTargetPage() {
-  const access = useTargetAccess()
+  const access = useTargetAccess("/events-target")
+  if (access.pending) return <Spinner />
   return <Targets key={JSON.stringify(access)} {...access} />
 }
 
-function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
+function Targets(access: TargetAccess) {
+  const { canRead, canManageAction, canReadModules } = access
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
@@ -58,8 +66,10 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   const [loadState, setLoadState] = useState<EventDestinationsLoadState<RowData>>({
     ...initialEventDestinationsState,
   })
-  const [loading, setLoading] = useState(true)
+  const [legacyLoading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState("")
+  const page = useTargetPage("listNotificationTargets", access, searchTerm)
+  const loading = page.legacy ? legacyLoading : page.pending
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [expandedRowId, setExpandedRowId] = useState<string>()
   const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionData[]>>({})
@@ -68,25 +78,39 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   const loadingRef = React.useRef(false)
   const requestVersionRef = React.useRef(0)
 
-  const { data, loadFailed, notifyEnabled, notifyFailed } = loadState
-  const canManageDestinations = !canRead
-    ? !loading && notifyEnabled !== false
-    : canManageEventDestinations({
-        notifyEnabled,
-        loading,
-        loadFailed,
-        notifyFailed,
-      })
+  const data = page.legacy ? loadState.data : page.rows
+  const loadFailed = page.legacy ? loadState.loadFailed : page.error
+  const notifyEnabled = page.legacy ? loadState.notifyEnabled : page.metadata?.enabled
+  const notifyFailed = page.legacy && loadState.notifyFailed
+  const canManageDestinations =
+    page.legacy &&
+    (!canRead
+      ? !loading && notifyEnabled !== false
+      : canManageEventDestinations({
+          notifyEnabled,
+          loading,
+          loadFailed,
+          notifyFailed,
+        }))
 
-  const loadData = useCallback(async () => {
-    if (loadingRef.current) return
-    loadingRef.current = true
-    const requestVersion = ++requestVersionRef.current
-    setLoading(true)
+  const clearSubscriptions = useCallback(() => {
+    requestVersionRef.current += 1
     setExpandedRowId(undefined)
     setSubscriptions({})
     setSubscriptionLoading({})
     setSubscriptionErrors({})
+  }, [])
+
+  useEffect(() => {
+    if (!page.legacy && page.pending) clearSubscriptions()
+  }, [clearSubscriptions, page.legacy, page.pending])
+
+  const loadLegacy = useCallback(async () => {
+    if (loadingRef.current) return
+    loadingRef.current = true
+    clearSubscriptions()
+    const requestVersion = requestVersionRef.current
+    setLoading(true)
     try {
       const response = canRead ? await getEventsTargetList() : { notification_endpoints: [] }
       if (canRead && !Array.isArray(response.notification_endpoints)) throw new Error()
@@ -117,17 +141,22 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         setLoading(false)
       }
     }
-  }, [canRead, canReadModules, getEventsTargetList, getModuleSwitches])
+  }, [canRead, canReadModules, clearSubscriptions, getEventsTargetList, getModuleSwitches])
 
+  const loadData = page.legacy ? loadLegacy : page.refresh
   useEffect(() => {
-    loadData()
+    if (!page.legacy) return
+    loadLegacy()
     return () => {
       requestVersionRef.current += 1
       loadingRef.current = false
     }
-  }, [loadData])
+  }, [page.legacy, loadLegacy])
 
-  const filteredData = useMemo(() => filterTargets(data, searchTerm), [data, searchTerm])
+  const filteredData = useMemo(
+    () => (page.legacy ? filterTargets(data, searchTerm) : data),
+    [data, page.legacy, searchTerm],
+  )
 
   const deleteItem = useCallback(
     async (row: RowData) => {
@@ -233,7 +262,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         header: () => t("Type"),
         cell: ({ row }) => <span>{row.original.service}</span>,
       },
-      ...targetSummaryColumns(t, notifyEnabled),
+      ...targetSummaryColumns(t, page.legacy ? notifyEnabled : undefined),
       {
         id: "actions",
         header: () => t("Actions"),
@@ -258,12 +287,23 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
           ),
       },
     ],
-    [notifyEnabled, canManageAction, canManageDestinations, confirmDelete, expandedRowId, t, toggleSubscriptions],
+    [
+      page.legacy,
+      notifyEnabled,
+      canManageAction,
+      canManageDestinations,
+      confirmDelete,
+      expandedRowId,
+      t,
+      toggleSubscriptions,
+    ],
   )
 
   const { table } = useDataTable<RowData>({
     data: filteredData,
-    columns,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => `${row.service}-${row.account_id}`,
   })
 
@@ -318,7 +358,8 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   return (
     <Page>
       <PageHeader
-        count={canRead && !loading && !loadFailed ? data.length : undefined}
+        description={page.description}
+        count={canRead && !page.previous && !page.next && !loading && !loadFailed ? data.length : undefined}
         actions={
           <>
             <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction || !canManageDestinations}>
@@ -337,7 +378,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         <h1 className="text-2xl font-bold">{t("Event Destinations")}</h1>
       </PageHeader>
 
-      {notifyEnabled === false ? (
+      {page.legacy && notifyEnabled === false ? (
         <Alert>
           <AlertTitle>{t("Notify is disabled")}</AlertTitle>
           <AlertDescription>{t("Enable notify in Settings before managing event destinations.")}</AlertDescription>
@@ -372,8 +413,8 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
             <SearchInput
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder={t("Search by target name or type")}
-              aria-label={t("Search by target name or type")}
+              placeholder={page.searchLabel}
+              aria-label={page.searchLabel}
               clearable
               className="w-full sm:w-80"
             />
@@ -391,6 +432,8 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
           renderExpandedRow={renderExpandedRow}
         />
       ) : null}
+
+      {page.server && <CursorPagination {...page} />}
 
       <EventsTargetNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadData} />
     </Page>

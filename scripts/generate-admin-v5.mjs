@@ -22,6 +22,7 @@ function typeOf(schema) {
   assert.equal(schema.type, "object")
   if (!schema.properties && schema.additionalProperties)
     return `Record<string, ${schema.additionalProperties === true ? "unknown" : typeOf(schema.additionalProperties)}>`
+  if (!schema.properties && schema.additionalProperties === false) return "Record<string, never>"
   const fields = Object.entries(schema.properties).map(([name, field]) => {
     const optional = schema.required?.includes(name) ? "" : "?"
     return `${JSON.stringify(name)}${optional}: ${typeOf(field)}`
@@ -47,6 +48,8 @@ for (const name of [
   "GetGroup",
   "ListPolicies",
   "GetPolicy",
+  "ListAuditTargets",
+  "ListNotificationTargets",
   "GetKvOverview",
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",
@@ -79,13 +82,21 @@ for (const name of [
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
   }
-  if (["ListUsers", "ListGroups", "ListPolicies"].includes(name)) {
+  if (["ListUsers", "ListGroups", "ListPolicies", "ListAuditTargets", "ListNotificationTargets"].includes(name)) {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     for (const key of ["filter", "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)
     if (name === "ListUsers") assert.deepEqual(parameters.get("orderBy")?.enum, ["name", "name asc", "name desc"])
     else assert.equal(parameters.has("orderBy"), false)
+    if (name === "ListAuditTargets" || name === "ListNotificationTargets") {
+      assert.equal(parameters.get("includeModuleState")?.type, "boolean")
+      assert.equal(parameters.get("includeModuleState").default, false)
+      if (name === "ListNotificationTargets") {
+        assert.deepEqual(parameters.get("view")?.enum, ["FULL", "ARN"])
+        assert.equal(parameters.get("view").default, "FULL")
+      }
+    }
   }
   if (verb === "post") {
     assert.equal(operation.requestBody.required, true)

@@ -1,25 +1,60 @@
 "use client"
 
 import type { ColumnDef } from "@tanstack/react-table"
+import { useTranslation } from "react-i18next"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { Badge } from "@/components/ui/badge"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import type { TargetSummary } from "@/lib/event-target-api"
 
-export function useTargetAccess() {
-  const { canAction } = usePermissions()
-  useActionChecks([
-    { action: "admin:GetBucketTarget" },
-    { action: "admin:SetBucketTarget" },
-    { action: "admin:ServerInfo" },
-  ])
+const checks = [
+  { action: "admin:GetBucketTarget" },
+  { action: "admin:SetBucketTarget" },
+  { action: "admin:ServerInfo" },
+]
+
+export function useTargetAccess(path: "/audit-target" | "/events-target") {
+  const { canAction, hasFetchedPolicy, hasPendingChecks } = usePermissions()
+  useActionChecks(hasFetchedPolicy ? checks : [])
   return {
-    canRead: canAction("admin:GetBucketTarget"),
-    canManageAction: canAction("admin:SetBucketTarget"),
-    canReadModules: canAction("admin:ServerInfo"),
+    canRead: hasFetchedPolicy && canAction("admin:GetBucketTarget"),
+    canManageAction: hasFetchedPolicy && canAction("admin:SetBucketTarget"),
+    canReadModules: hasFetchedPolicy && canAction("admin:ServerInfo"),
+    pending: !hasFetchedPolicy || hasPendingChecks(path) || hasPendingChecks("/settings"),
   }
 }
 
 export type TargetAccess = ReturnType<typeof useTargetAccess>
+
+export function useTargetPage(
+  method: "listAuditTargets" | "listNotificationTargets",
+  access: TargetAccess,
+  search: string,
+) {
+  const { t } = useTranslation()
+  const admin = useAdmin()
+  // Redacted rows cannot back the existing create/reset flow. Select that flow before dispatch.
+  const enabled = access.canRead && !access.canManageAction
+  const page = useDirectoryPage(admin[method], { enabled, search })
+  const legacy = !enabled || page.legacy
+  const moduleLabel = method === "listAuditTargets" ? t("Audit") : t("Notify")
+  const state = page.metadata
+  const label =
+    state?.state === "AVAILABLE"
+      ? state.enabled
+        ? t("Enabled")
+        : t("Disabled")
+      : state?.state === "PERMISSION_DENIED"
+        ? t("Access Denied")
+        : t("Unavailable")
+  return {
+    ...page,
+    legacy,
+    description: state ? [t("Read-only"), moduleLabel, label].join(" · ") : undefined,
+    searchLabel: legacy ? t("Search by target name or type") : t("Search"),
+  }
+}
 
 export function targetSummaryColumns(
   t: (key: string) => string,

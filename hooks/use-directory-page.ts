@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { SortingState } from "@tanstack/react-table"
-import type { DirectoryPage, DirectoryReader, DirectoryQuery } from "@/lib/admin-directory"
+import type { DirectoryPage, DirectoryQuery } from "@/lib/admin-directory"
 
 interface Options {
   enabled: boolean
@@ -10,14 +10,20 @@ interface Options {
   sortByName?: boolean
 }
 
-interface Result<Row> extends DirectoryPage<Row> {
+type Page<Row, Metadata> = DirectoryPage<Row> & { metadata?: Metadata }
+
+interface Result<Row, Metadata> extends Page<Row, Metadata> {
+  legacy?: boolean
   scope: object
   request: DirectoryQuery & { revision: number }
   error?: boolean
 }
 
-export function useDirectoryPage<Row>(read: DirectoryReader<Row>, { enabled, search, sortByName = false }: Options) {
-  const [result, setResult] = useState<Result<Row>>()
+export function useDirectoryPage<Row, Metadata = undefined>(
+  read: (query: DirectoryQuery, request: AbortSignal) => Promise<Page<Row, Metadata> | undefined>,
+  { enabled, search, sortByName = false }: Options,
+) {
+  const [result, setResult] = useState<Result<Row, Metadata>>()
   const [position, setPosition] = useState<{ scope: object; tokens: string[] }>()
   const [sorting, setSorting] = useState<SortingState>([{ id: "accessKey", desc: false }])
   const [revision, setRevision] = useState(0)
@@ -43,6 +49,12 @@ export function useDirectoryPage<Row>(read: DirectoryReader<Row>, { enabled, sea
       try {
         const page = await scope.read(request, signal)
         if (signal.aborted) return
+        // Only a pre-dispatch capability decision may select a separate legacy loader.
+        if (page === undefined) {
+          if (tokens?.length) throw new Error("Directory capability changed")
+          setResult({ scope, request, server: false, rows: [], legacy: true })
+          return
+        }
         if (page.nextPageToken && tokens?.includes(page.nextPageToken)) throw new Error("Repeated directory cursor")
         setResult({ ...page, scope, request })
       } catch {
@@ -69,6 +81,8 @@ export function useDirectoryPage<Row>(read: DirectoryReader<Row>, { enabled, sea
     pending,
     error,
     refresh,
+    metadata: pending ? undefined : active?.metadata,
+    legacy: !!active?.legacy,
     server: !!active?.server,
     sorting: active?.server && sortByName ? { state: sorting, onChange: setSorting } : undefined,
     page: (tokens?.length ?? 0) + 1,

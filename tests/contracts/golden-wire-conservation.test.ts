@@ -12,7 +12,7 @@ import {
 import { getBytes } from "../../lib/functions"
 import { getLifecycleActions, type LifecycleRule } from "../../lib/lifecycle-display"
 import { normalizeDecommissionInfo, normalizePoolsOverview, normalizeRebalanceStatus } from "../../lib/pool-operations"
-import { resyncActivity } from "../../lib/site-replication-operations"
+import { normalizeResyncResponse, resyncActivity } from "../../lib/site-replication-operations"
 import {
   buildFormStateFromStatus,
   getFormSyncDecision,
@@ -21,7 +21,6 @@ import {
 } from "../../lib/sse/config"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { KmsServiceStatusResponse } from "../../types/kms"
-import type { SiteReplicationResyncResponse } from "../../types/site-replication"
 
 const GOLDEN_DIR = fileURLToPath(new URL("./golden", import.meta.url))
 
@@ -510,26 +509,10 @@ test("lib/sse/config hydrates real Rust kms_status.json without inventing redact
 
 test("lib/site-replication-operations evaluates real Rust site_replication_resync.json accurately", () => {
   const raw = loadGolden<GoldenSiteReplicationResync>("site_replication_resync.json")
-  const normalized: SiteReplicationResyncResponse = {
-    opType: raw.op,
-    resyncId: raw.id,
-    status: raw.status,
-    state: raw.state,
-    buckets: raw.buckets.map((bucket) => ({
-      bucket: bucket.bucket,
-      status: bucket.status,
-      errorDetail: bucket.errorDetail ?? "",
-    })),
-    totalBuckets: raw.totalBuckets ?? 0,
-    completedBuckets: raw.completedBuckets ?? 0,
-    canceledBuckets: raw.canceledBuckets ?? 0,
-    failedBuckets: raw.failedBuckets ?? 0,
-    replicatedObjects: raw.replicatedObjects ?? 0,
-    replicatedBytes: raw.replicatedBytes ?? 0,
-    failedObjects: raw.failedObjects ?? 0,
-    updatedAt: raw.updatedAt,
-    errorDetail: raw.errorDetail ?? "",
-  }
+  const normalized = normalizeResyncResponse(raw)
+  assert.equal(normalized.pendingBuckets, 1)
+  assert.equal(normalized.runningBuckets, 1)
+  assert.equal(normalized.failedBytes, 4096)
 
   const activity = resyncActivity(normalized)
   assert.equal(activity.running, true)
@@ -540,6 +523,9 @@ test("lib/site-replication-operations evaluates real Rust site_replication_resyn
       bucket: "failed-bucket",
       status: "failed",
       errorDetail: "peer site-b returned 503 SlowDown",
+      failedBytes: 4096,
+      failedObjects: 2,
+      updatedAt: "2026-01-15T11:12:30Z",
     },
   ])
 })

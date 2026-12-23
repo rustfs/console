@@ -186,6 +186,14 @@ export const fetchVersionConfigFromServer = async (serverHost: string): Promise<
   const configUrl = `${serverHost}${VERSION_PATH}`
 
   try {
+    // A separate management listener can serve Admin without the embedded Console.
+    if (
+      process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" &&
+      isBrowser() &&
+      new URL(serverHost).origin !== window.location.origin
+    ) {
+      return null
+    }
     const credentials = getStoredSigningCredentials()
     if (!credentials) {
       logger.warn("Skip version config fetch: no signing credentials available")

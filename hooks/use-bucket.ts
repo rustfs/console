@@ -37,7 +37,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3"
 import { useS3 } from "@/contexts/s3-context"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
@@ -65,6 +65,7 @@ const ensureBucketsClient = (client: S3Client) => {
 export function useBucket() {
   const client = useS3()
   const api = useApi()
+  const { getBucketQuota } = useAdmin()
 
   const listBuckets = useCallback(
     async (options?: { force?: boolean }) => {
@@ -415,10 +416,6 @@ export function useBucket() {
     [client],
   )
 
-  const getBucketQuota = useCallback(
-    async (bucket: string) => api.get(`/quota/${encodeURIComponent(bucket)}`, { suppress403Redirect: true }),
-    [api],
-  )
   const putBucketQuota = useCallback(
     async (bucket: string, quota: unknown) =>
       api.put(`/quota/${encodeURIComponent(bucket)}`, quota, { suppress403Redirect: true }),

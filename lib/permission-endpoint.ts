@@ -1,11 +1,20 @@
-/** Keep an installation's reverse-proxy prefix when selecting the v4 permissions route. */
-export function permissionEndpoint(apiBase: string): string {
+/** Keep the configured management origin and proxy prefix when selecting another Admin version. */
+export function adminEndpoint(apiBase: string, path: string): string {
   const url = new URL(apiBase)
-  const base = url.pathname.replace(/\/$/, "")
-  url.pathname = base.endsWith("/rustfs/admin/v3")
-    ? `${base.slice(0, -3)}/v4/account/permissions`
-    : "/rustfs/admin/v4/account/permissions"
-  url.search = ""
-  url.hash = ""
-  return url.toString()
+  const legacy = /\/rustfs\/admin\/v3\/?$/
+  if (
+    path.startsWith("/rustfs/admin/v5/") &&
+    (!["https:", "http:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      /[?#]/.test(url.href) ||
+      !legacy.test(url.pathname))
+  )
+    throw new Error("Invalid management endpoint")
+  const prefix = legacy.test(url.pathname) ? url.pathname.replace(legacy, "") : ""
+  return url.origin + prefix + path
+}
+
+export function permissionEndpoint(apiBase: string): string {
+  return adminEndpoint(apiBase, "/rustfs/admin/v4/account/permissions")
 }

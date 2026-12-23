@@ -2,6 +2,7 @@
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { formatQuotaUsageDisplay } from "@/lib/bucket-quota-display"
+import type { BucketQuota } from "@/lib/admin-client"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
 import Link from "next/link"
@@ -49,12 +50,6 @@ interface Tag {
   Value: string
 }
 
-interface QuotaInfo {
-  quota: number | null
-  size: number | null
-  quota_type: string
-}
-
 type BucketSettingKey = "policy" | "encryption" | "cors" | "tagging" | "objectLock" | "versioning" | "quota"
 type BucketMutation = "policy" | "encryption" | "cors" | "tagging" | "versioning" | "quota" | "retention"
 
@@ -100,7 +95,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const supportsChecks = permissionServiceStatus !== "unsupported"
   const canEditTags = canCapability("bucket.tag.edit", bucketContext)
   const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
-  const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
   const canEditObjectLock = canCapability("bucket.objectLock.edit", bucketContext)
 
   const [policy, setPolicy] = React.useState<string | null>(null)
@@ -110,7 +104,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [tags, setTags] = React.useState<Tag[]>([])
   const [objectLock, setObjectLock] = React.useState<boolean | null>(null)
   const [versioning, setVersioning] = React.useState<string | null>(null)
-  const [quotaInfo, setQuotaInfo] = React.useState<QuotaInfo | null>(null)
+  const [quotaInfo, setQuotaInfo] = React.useState<BucketQuota | null>(null)
+  // A versioned read must not feed the unconditional legacy quota form.
+  const canEditQuota = !quotaInfo?.etag && canCapability("bucket.quota.edit", bucketContext)
   const [retentionMode, setRetentionMode] = React.useState<string | null>(null)
   const [retentionPeriod, setRetentionPeriod] = React.useState<number | null>(null)
   const [retentionUnit, setRetentionUnit] = React.useState<string | null>(null)
@@ -223,7 +219,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       )
       const lockResp = readSetting<Record<string, unknown> | null>(results[4], "objectLock", "objectLock", null)
       const verResp = readSetting<{ Status?: string } | null>(results[5], "versioning", null, null)
-      const quotaResp = readSetting<QuotaInfo | null>(results[6], "quota", "quota", null)
+      const quotaResp = readSetting<BucketQuota | null>(results[6], "quota", null, null)
 
       if (p !== UNAVAILABLE) {
         const policyStr = (p as { Policy?: string } | null)?.Policy ?? null
@@ -641,7 +637,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const openQuotaModal = () => {
     if (!canEditQuota || readErrors.quota || loading || mutation) return
     setQuotaFormError("")
-    if (quotaInfo?.quota && quotaInfo.quota > 0) {
+    if (typeof quotaInfo?.quota === "number" && quotaInfo.quota > 0) {
       const bytes = quotaInfo.quota
       const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
       let l = Math.floor(Math.log(bytes) / Math.log(1024)) || 0
@@ -1005,16 +1001,20 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             }
             {...readErrorProps("quota")}
           >
-            {!readErrors.quota && quotaInfo?.quota ? (
+            {!readErrors.quota && quotaInfo && (quotaInfo.quota || quotaInfo.etag) ? (
               <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-muted-foreground">{t("Quota Size")}</dt>
-                  <dd className="tabular-nums">{formatBytes(quotaInfo.quota)}</dd>
+                  <dd className="tabular-nums" title={quotaInfo.quota?.toString()}>
+                    {formatBytes(quotaInfo.quota)}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">{t("Usage")}</dt>
-                  <dd className="tabular-nums">
-                    {formatQuotaUsageDisplay(quotaInfo.size, quotaInfo.quota, formatBytes)}
+                  <dd className="tabular-nums" title={quotaInfo.size?.toString()}>
+                    {quotaInfo.etag && quotaInfo.size === null
+                      ? t("Not measured")
+                      : formatQuotaUsageDisplay(quotaInfo.size, quotaInfo.quota, formatBytes)}
                   </dd>
                 </div>
               </dl>

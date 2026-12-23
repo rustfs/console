@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createByteFormatter } from "../../lib/storage-units"
 import { getBytes } from "../../lib/functions"
+import { formatQuotaUsageDisplay } from "../../lib/bucket-quota-display"
 
 const decimal = createByteFormatter("decimal", "en-US")
 const binary = createByteFormatter("binary", "en-US")
@@ -45,6 +46,18 @@ test("the largest supported units handle values above an exabyte and exbibyte", 
   assert.equal(decimal(10 ** 21), "1,000.0 EB")
   assert.equal(binary(2 ** 70), "1,024.0 EiB")
   assert.ok(binary(Number.MAX_VALUE).endsWith(" EiB"))
+})
+
+test("uint64 quotas retain the unit boundary and exact percentage above Number.MAX_SAFE_INTEGER", () => {
+  assert.equal(decimal(10n ** 18n - 1n), "1,000.0 PB")
+  assert.equal(decimal(10n ** 18n), "1.0 EB")
+  assert.equal(binary(2n ** 60n - 1n), "1,024.0 PiB")
+  assert.equal(binary(2n ** 60n), "1.0 EiB")
+  assert.equal(binary(0n), "0 B")
+  assert.equal(binary(-1n), "--")
+  assert.equal(formatQuotaUsageDisplay(0n, 2n ** 60n, binary), "0 B (0.0%)")
+  assert.equal(formatQuotaUsageDisplay(2n ** 59n, 2n ** 60n, binary), "512.0 PiB (50.0%)")
+  assert.equal(formatQuotaUsageDisplay(9007199254740993n, 1n, binary), "8.0 PiB (900719925474099300.0%)")
 })
 
 test("sizes and byte rates observe locale and one decimal place for scaled values", () => {

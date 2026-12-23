@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { ApiClient } from "@/lib/api-client"
+import { createAdminClient, type AdminClient } from "@/lib/admin-client"
 import { AwsClient } from "@/lib/aws4fetch"
 import { createVectorClient, type VectorClient } from "@/lib/vectors/client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
@@ -13,16 +14,18 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface ApiContextValue {
   api: ApiClient | null
+  admin: AdminClient | null
   vectors: VectorClient | null
   isReady: boolean
 }
 
-const ApiContext = createContext<ApiContextValue>({ api: null, vectors: null, isReady: false })
+const ApiContext = createContext<ApiContextValue>({ api: null, admin: null, vectors: null, isReady: false })
 
 export function ApiProvider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession, isCurrentSession, getIsLoggingOut } = useAuth()
   const [apiClient, setApiClient] = useState<{
     client: ApiClient
+    admin: AdminClient
     vectors: VectorClient
     credentials: SessionCredentials
   } | null>(null)
@@ -45,10 +48,10 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     }
 
     scheduleMicrotask(() => setIsReady(false))
-    let cancelled = false
+    const session = new AbortController()
 
     configManager.loadConfig().then((siteConfig) => {
-      if (cancelled) return
+      if (session.signal.aborted) return
 
       const accessKeyId = credentials?.AccessKeyId || ""
       const secretAccessKey = credentials?.SecretAccessKey || ""
@@ -81,17 +84,22 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         errorHandler,
       })
 
+      const admin = createAdminClient(client, adminApiClient, {
+        mode: process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" ? "auto" : "legacy",
+        signal: session.signal,
+        errorHandler,
+      })
       const vectors = createVectorClient(
         siteConfig.s3.endpoint,
         { accessKeyId, secretAccessKey, sessionToken, region },
         errorHandler,
       )
-      setApiClient({ client, vectors, credentials })
+      setApiClient({ client, admin, vectors, credentials })
       setIsReady(true)
     })
 
     return () => {
-      cancelled = true
+      session.abort()
     }
   }, [isAuthenticated, credentials, expireSession, isCurrentSession, getIsLoggingOut, router])
 
@@ -101,6 +109,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     <ApiContext.Provider
       value={{
         api: currentClient,
+        admin: currentClient && apiClient ? apiClient.admin : null,
         vectors: currentClient && apiClient ? apiClient.vectors : null,
         isReady: isReady && (!isAuthenticated || !!currentClient),
       }}
@@ -121,6 +130,12 @@ export function useApi() {
 export function useApiOptional() {
   const { api } = useContext(ApiContext)
   return api
+}
+
+export function useAdmin() {
+  const { admin } = useContext(ApiContext)
+  if (!admin) throw new Error("useAdmin must be used within ApiProvider")
+  return admin
 }
 
 export function useVectorApi() {

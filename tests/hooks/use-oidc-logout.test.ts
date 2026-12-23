@@ -188,6 +188,7 @@ async function mountDashboard(
   let auth: Auth
   const clientSnapshots: {
     session?: string
+    dataEndpoint: string | null
     apiReady: boolean
     s3Ready: boolean
     apiExists: boolean
@@ -199,6 +200,7 @@ async function mountDashboard(
     const s3 = useS3Ready()
     clientSnapshots.push({
       session: auth.credentials?.AccessKeyId,
+      dataEndpoint: api.dataEndpoint,
       apiReady: api.isReady,
       s3Ready: s3.isReady,
       apiExists: !!api.api,
@@ -815,9 +817,12 @@ test("replacement credentials never expose old clients while new configuration i
   assert.ok(
     snapshots.every((snapshot) => !snapshot.apiExists && !snapshot.s3Exists && !snapshot.apiReady && !snapshot.s3Ready),
   )
-  await act(async () => pending.resolve(config))
+  assert.ok(snapshots.every((snapshot) => snapshot.dataEndpoint === null))
+  const endpoint = "https://data.example.test:9000/tenant"
+  await act(async () => pending.resolve({ ...config, s3: { ...config.s3, endpoint } }))
   const ready = mounted.clientSnapshots.at(-1)!
   assert.equal(ready.session, "replacement")
+  assert.equal(ready.dataEndpoint, endpoint)
   assert.equal(ready.apiReady && ready.s3Ready && ready.apiExists && ready.s3Exists, true)
 })
 

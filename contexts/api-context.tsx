@@ -14,17 +14,25 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface ApiContextValue {
   api: ApiClient | null
+  dataEndpoint: string | null
   admin: AdminClient | null
   vectors: VectorClient | null
   isReady: boolean
 }
 
-const ApiContext = createContext<ApiContextValue>({ api: null, admin: null, vectors: null, isReady: false })
+const ApiContext = createContext<ApiContextValue>({
+  api: null,
+  dataEndpoint: null,
+  admin: null,
+  vectors: null,
+  isReady: false,
+})
 
 export function ApiProvider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession, isCurrentSession, getIsLoggingOut } = useAuth()
   const [apiClient, setApiClient] = useState<{
     client: ApiClient
+    dataEndpoint: string
     admin: AdminClient
     vectors: VectorClient
     credentials: SessionCredentials
@@ -96,7 +104,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         { accessKeyId, secretAccessKey, sessionToken, region },
         errorHandler,
       )
-      setApiClient({ client, admin, vectors, credentials })
+      setApiClient({ client, dataEndpoint: siteConfig.s3.endpoint, admin, vectors, credentials })
       setIsReady(true)
     })
 
@@ -111,6 +119,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     <ApiContext.Provider
       value={{
         api: currentClient,
+        dataEndpoint: currentClient && apiClient ? apiClient.dataEndpoint : null,
         admin: currentClient && apiClient ? apiClient.admin : null,
         vectors: currentClient && apiClient ? apiClient.vectors : null,
         isReady: isReady && (!isAuthenticated || !!currentClient),
@@ -149,6 +158,6 @@ export function useVectorApi() {
 }
 
 export function useApiReady() {
-  const { api, isReady } = useContext(ApiContext)
-  return { api, isReady }
+  const { api, isReady, dataEndpoint } = useContext(ApiContext)
+  return { api, isReady, dataEndpoint }
 }

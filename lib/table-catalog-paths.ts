@@ -1,4 +1,5 @@
 import { isBucketNameValid } from "./bucket-name"
+import { normalizeS3Endpoint } from "./config-helpers"
 
 export const TABLE_CATALOG_PREFIX = "/iceberg/v1"
 export const TABLE_CATALOG_NAMESPACE_SEPARATOR = "\u001f"
@@ -12,12 +13,11 @@ const CATALOG_IDENTIFIER_PATTERN = /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/
  */
 export function normalizeTableCatalogPrefix(value: unknown) {
   if (typeof value !== "string") return TABLE_CATALOG_PREFIX
-  const candidate = value.trim()
-  if (!candidate || candidate.includes("://") || /[\u0000-\u001f\u007f?#]/.test(candidate)) {
+  const segments = value.replace(/^\/|\/$/g, "").split("/")
+  if (segments.some((part) => !/^[a-zA-Z0-9._~-]+$/.test(part) || part === "." || part === "..")) {
     return TABLE_CATALOG_PREFIX
   }
-  const normalized = `/${candidate.replace(/^\/+/, "").replace(/\/+$/, "")}`
-  return normalized === "/" ? TABLE_CATALOG_PREFIX : normalized
+  return "/" + segments.join("/")
 }
 
 /**
@@ -53,6 +53,26 @@ export function buildTableCatalogPath(path = "", catalogPrefix = TABLE_CATALOG_P
   const suffix = path.replace(/^\/+/, "")
   const prefix = normalizeTableCatalogPrefix(catalogPrefix)
   return `${apiPrefix()}${prefix}${suffix ? `/${suffix}` : ""}`
+}
+
+/** The proxy is removed before SigV4 verification. The data endpoint path is part of the signature. */
+export function tableCatalogUrl(endpoint: string, path: string) {
+  const data = new URL(normalizeS3Endpoint(endpoint))
+  const proxy = apiPrefix()
+  const mount = data.pathname.replace(/\/+$/, "")
+  const base = proxy && (mount === proxy || mount.startsWith(proxy + "/")) ? mount : proxy + mount
+  const index = path.indexOf("?")
+  const route = (index === -1 ? path : path.slice(0, index)).slice(proxy.length)
+  if (
+    !path.startsWith(proxy + "/") ||
+    route.startsWith("//") ||
+    /[\u0000-\u001f\u007f\\#]/.test(path) ||
+    /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(route)
+  )
+    throw new Error("Invalid table catalog path")
+  data.pathname = base + route
+  data.search = index === -1 ? "" : path.slice(index)
+  return data.href
 }
 
 export function encodeCatalogSegment(value: string) {

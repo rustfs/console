@@ -119,7 +119,10 @@ test("table catalog page stays within the first-phase CRUD scope", () => {
 test("table bucket disablement requires server support and management permission", () => {
   assert.match(hookSource, /disableSupported: booleanValue\(value, "disable-supported", "disableSupported"\)/)
   assert.match(hookSource, /const disableTableBucket = useCallback/)
-  assert.match(hookSource, /api\.delete\(requestUrl\(tableBucketCatalogPath\(bucket, catalogPrefixRef\.current\)/)
+  assert.match(
+    hookSource,
+    /api\.delete\(\s*requestUrl\(tableBucketCatalogPath\(bucket, catalogPrefixRef\.current\)\),\s*catalogOptions/,
+  )
   assert.match(pageSource, /confirmTableBucketDisable\(/)
 })
 

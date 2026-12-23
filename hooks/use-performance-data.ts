@@ -13,12 +13,13 @@ const checks = PAGE_ANY_ACTION["/status"].map((action) => ({
 
 export function usePerformanceData() {
   const { getRunningStatus } = useSystem()
-  const { canAction, mayReadDataUsage, hasPendingChecks } = usePermissions()
-  useActionChecks(checks)
-  const system = canAction("admin:ServerInfo")
-  const usage = mayReadDataUsage()
-  const storage = canAction("admin:StorageInfo")
-  const resolving = hasPendingChecks("/status")
+  const { canAction, mayReadDataUsage, hasPendingChecks, hasFetchedPolicy } = usePermissions()
+  // Legacy admin discovery can finish first. Its initial policy load invalidates earlier checks.
+  useActionChecks(hasFetchedPolicy ? checks : [])
+  const system = hasFetchedPolicy && canAction("admin:ServerInfo")
+  const usage = hasFetchedPolicy && mayReadDataUsage()
+  const storage = hasFetchedPolicy && canAction("admin:StorageInfo")
+  const resolving = !hasFetchedPolicy || hasPendingChecks("/status")
   // Wait for the permission batch before selecting a single projection. Drop old data on a scope change.
   const scope = useMemo(() => {
     const sections: StatusSection[] = []

@@ -546,8 +546,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const canAccessPath = useCallback(
     (path: string) => {
       const route = routeName(path)
-      // Wait for the selected identity before registering menu and route checks together.
-      if (admin?.getAccountSession && !hasResolvedAdmin) return false
+      // The first legacy policy response clears earlier decisions. Register route checks after it settles.
+      if (!hasResolvedAdmin || (!isAdmin && !hasFetchedPolicy)) return false
       if (isAdmin && route !== "/vectors") return true
 
       const hint = entryCapabilities[route]
@@ -615,7 +615,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       return readable || writable
     },
     [
-      admin,
+      hasFetchedPolicy,
       hasResolvedAdmin,
       isAdmin,
       hasPermission,

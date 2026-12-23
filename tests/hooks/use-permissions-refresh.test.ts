@@ -1048,8 +1048,11 @@ test("ServerInfo alone opens status without granting usage or storage actions", 
     effective: ({ action }) => ({ decision: action === "admin:ServerInfo" ? "allowed" : "denied" }),
   })
   await mounted.navigate("/status")
+  const statusChecks = () => mounted.permissionRequests.filter(({ action }) => action === "admin:ServerInfo")
+  assert.equal(statusChecks().length, 0, "the initial policy has not settled yet")
   await mounted.resolve(0, { policy: "" })
   assert.equal(mounted.permissions.canAccessPath("/status"), true)
+  assert.equal(statusChecks().length, 1)
   assert.equal(mounted.permissions.canAction("admin:DataUsageInfo"), false)
   assert.equal(mounted.permissions.canAction("admin:StorageInfo"), false)
   assert.equal(mounted.router.replace.mock.callCount(), 0)

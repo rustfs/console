@@ -17,8 +17,8 @@ export function ConsoleNotices() {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [viewed, setViewed] = useState(false)
-  const { canAction, canAccessPath } = usePermissions()
-  const info = canAction("admin:ServerInfo") && canAccessPath("/status")
+  const { canAction, canAccessPath, hasFetchedPolicy } = usePermissions()
+  const info = hasFetchedPolicy && canAction("admin:ServerInfo") && canAccessPath("/status")
   const maintenance = canAccessPath("/pool-expand") || canAccessPath("/pool-decommission")
   if (!info && !maintenance) return null
   return (

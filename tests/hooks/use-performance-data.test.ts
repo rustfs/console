@@ -17,6 +17,7 @@ const mocks = dataUrl(`
   export const useAdmin = () => state().admin
   export const useActionChecks = () => {}
   export const usePermissions = () => ({
+    hasFetchedPolicy: state().hasFetchedPolicy,
     canAction: action => state().allowed.has(action),
     hasPendingChecks: () => state().resolving,
     mayReadDataUsage: () => state().allowed.has("admin:DataUsageInfo") || state().usageHint,
@@ -46,7 +47,12 @@ const { usePerformanceData } = (await import(
 )) as typeof import("../../hooks/use-performance-data")
 
 type RequestOptions = { signal: AbortSignal; params?: unknown; suppress403Redirect?: boolean }
-async function mountStatus(t: TestContext, grants: string[], mode: "legacy" | "auto" = "legacy") {
+async function mountStatus(
+  t: TestContext,
+  grants: string[],
+  mode: "legacy" | "auto" = "legacy",
+  hasFetchedPolicy = true,
+) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const original = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -96,7 +102,14 @@ async function mountStatus(t: TestContext, grants: string[], mode: "legacy" | "a
       transport,
       { mode, signal: new AbortController().signal, errorHandler: new ApiErrorHandler() },
     )
-  const state = { api, admin: connect(), allowed: new Set(grants), usageHint: false, resolving: false }
+  const state = {
+    api,
+    admin: connect(),
+    allowed: new Set(grants),
+    usageHint: false,
+    resolving: false,
+    hasFetchedPolicy,
+  }
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: state })
   let current: ReturnType<typeof usePerformanceData>
   function Harness() {
@@ -191,6 +204,19 @@ test("status requests usage alongside server inventory when only global ListBuck
   await render()
   assert.equal(read().capacity, undefined)
   assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
+})
+
+test("an early administrator grant waits for the initial policy and its permission refresh", async (t) => {
+  const { read, state, render, v5Requests } = await mountStatus(t, ["admin:ServerInfo"], "auto", false)
+  assert.equal(read().loading, true)
+  assert.deepEqual(v5Requests, ["/rustfs/admin/v5/apiCapabilities"])
+  state.hasFetchedPolicy = true
+  state.resolving = true
+  await render()
+  assert.equal(v5Requests.length, 1)
+  state.resolving = false
+  await render()
+  assert.deepEqual(v5Requests, ["/rustfs/admin/v5/apiCapabilities", "/rustfs/admin/v5/clusterSnapshot?sections=system"])
 })
 
 test("one v5 status read waits for permission resolution and discards unavailable and revoked sections", async (t) => {

@@ -56,7 +56,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
     try {
       const [response, switches] = await Promise.allSettled([
         canRead ? getAuditTargetList() : Promise.resolve(null),
-        canReadModules ? getModuleSwitches({ suppress403Redirect: true }) : Promise.resolve(null),
+        canReadModules ? getModuleSwitches() : Promise.resolve(null),
       ])
 
       if (current !== requestRef.current) return

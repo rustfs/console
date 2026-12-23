@@ -36,7 +36,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, checkCapability } = usePermissions()
+  const { canCapability, checkCapability, loadAction, canAction } = usePermissions()
   const { listBucketNotifications, putBucketNotifications } = useBucket()
   const { getModuleSwitches } = useModuleSwitches()
   const eventsContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
@@ -66,7 +66,9 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     try {
       const [response, switches] = await Promise.allSettled([
         listBucketNotifications(bucketName),
-        getModuleSwitches({ suppress403Redirect: true }),
+        loadAction({ action: "admin:ServerInfo" }).then(() =>
+          requestGate.isCurrent(requestVersion) && canAction("admin:ServerInfo") ? getModuleSwitches() : undefined,
+        ),
       ])
 
       if (!requestGate.isCurrent(requestVersion)) return
@@ -139,7 +141,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     } finally {
       if (requestGate.isCurrent(requestVersion)) setLoading(false)
     }
-  }, [bucketName, getModuleSwitches, listBucketNotifications, requestGate, t])
+  }, [bucketName, canAction, getModuleSwitches, listBucketNotifications, loadAction, requestGate, t])
 
   React.useEffect(() => {
     loadData()

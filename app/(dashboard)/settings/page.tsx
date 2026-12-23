@@ -17,6 +17,7 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { useStorageUnitSystem } from "@/contexts/storage-unit-context"
 import { useVersionCheck } from "@/hooks/use-version-check"
 import { configManager } from "@/lib/config"
+import { createLatestRequestGate } from "@/lib/bucket-configuration"
 import {
   getModuleSwitchEnvKey,
   isEnvManagedSource,
@@ -39,6 +40,7 @@ import {
 function getSourceLabel(source: ModuleSwitchSource, t: (key: string) => string) {
   if (source === "env") return t("ENV")
   if (source === "console") return t("Console")
+  if (source === "unknown") return t("Unknown")
   return t("Default")
 }
 
@@ -57,10 +59,14 @@ export default function SettingsPage() {
   } = useStorageUnitSystem()
   const { canAction, checkAction } = usePermissions()
   const canReadModuleSwitches = canAction("admin:ServerInfo")
-  const canUpdateModuleSwitches = canReadModuleSwitches && canAction("admin:ConfigUpdate")
   const [convergenceWarning, setConvergenceWarning] = useState(false)
 
   const [snapshot, setSnapshot] = useState<ModuleSwitchSnapshot | null>(null)
+  const [switchRequests] = useState(createLatestRequestGate)
+  const canUpdateModuleSwitches = canReadModuleSwitches && !!snapshot && !snapshot.v5 && canAction("admin:ConfigUpdate")
+  const moduleUpdateDenied = snapshot?.v5
+    ? snapshot.v5.notify.reason === "PERMISSION_DENIED" || snapshot.v5.audit.reason === "PERMISSION_DENIED"
+    : !!snapshot && !canUpdateModuleSwitches
   const [formValues, setFormValues] = useState<ModuleSwitchPayload>({
     notify_enabled: false,
     audit_enabled: false,
@@ -102,6 +108,7 @@ export default function SettingsPage() {
   }, [getVersionCheck])
 
   const loadSwitches = useCallback(async () => {
+    const request = switchRequests.begin()
     if (!canReadModuleSwitches) {
       setSnapshot(null)
       setLoading(false)
@@ -111,15 +118,18 @@ export default function SettingsPage() {
     setLoading(true)
     setLoadError(null)
     try {
-      applySnapshot(await getModuleSwitches({ suppress403Redirect: true }))
+      const next = await getModuleSwitches()
+      if (switchRequests.isCurrent(request)) applySnapshot(next)
     } catch (error) {
+      if (!switchRequests.isCurrent(request)) return
+      setSnapshot(null)
       const description = (error as Error).message || t("Failed to load module switches")
       setLoadError(description)
       message.error(description)
     } finally {
-      setLoading(false)
+      if (switchRequests.isCurrent(request)) setLoading(false)
     }
-  }, [applySnapshot, canReadModuleSwitches, getModuleSwitches, message, t])
+  }, [applySnapshot, canReadModuleSwitches, getModuleSwitches, message, switchRequests, t])
 
   const handleSync = useCallback(async () => {
     await Promise.all([loadSwitches(), loadVersionInfo(), refreshStorageUnits()])
@@ -127,7 +137,8 @@ export default function SettingsPage() {
 
   useEffect(() => {
     void handleSync()
-  }, [handleSync])
+    return switchRequests.invalidate
+  }, [handleSync, switchRequests])
 
   const hasEnvManagedSwitch = snapshot
     ? isEnvManagedSource(snapshot.notify_source) || isEnvManagedSource(snapshot.audit_source)
@@ -146,7 +157,7 @@ export default function SettingsPage() {
   const isSaving = saving || savingStorageUnits
 
   const updateSwitch = (moduleName: ModuleSwitchName, checked: boolean) => {
-    if (!canUpdateModuleSwitches) return
+    if (!snapshot || !canUpdateModuleSwitches || isEnvManagedSource(snapshot[`${moduleName}_source`])) return
 
     setFormValues((current) => ({
       ...current,
@@ -155,12 +166,13 @@ export default function SettingsPage() {
   }
 
   const saveSwitches = async () => {
+    if (!snapshot || !canSaveModuleSwitches) return
     try {
       if (!(await checkAction("admin:ConfigUpdate"))) {
         message.error(t("Access Denied"))
         return
       }
-      applySnapshot(await saveModuleSwitches(formValues))
+      applySnapshot(await saveModuleSwitches(snapshot, formValues))
       setConvergenceWarning(false)
       message.success(t("Module switches saved"))
     } catch (error) {
@@ -207,12 +219,14 @@ export default function SettingsPage() {
               label: t("Notify"),
               checked: formValues.notify_enabled,
               source: snapshot.notify_source,
+              persisted: snapshot.persisted_notify_enabled,
             },
             {
               name: "audit" as const,
               label: t("Audit"),
               checked: formValues.audit_enabled,
               source: snapshot.audit_source,
+              persisted: snapshot.persisted_audit_enabled,
             },
           ]
         : [],
@@ -267,7 +281,7 @@ export default function SettingsPage() {
           </Alert>
         ) : null}
 
-        {!canUpdateModuleSwitches ? (
+        {moduleUpdateDenied ? (
           <Alert>
             {!storageUnitsEditable ? <AlertTitle>{t("Read-only settings")}</AlertTitle> : null}
             <AlertDescription>{t("You do not have permission to update module switches.")}</AlertDescription>
@@ -312,7 +326,18 @@ export default function SettingsPage() {
                         {item.checked ? t("Enabled") : t("Disabled")}
                       </Badge>
                       <Badge variant={isEnvManaged ? "destructive" : "outline"}>{getSourceLabel(item.source, t)}</Badge>
+                      {snapshot?.v5 && <Badge variant="outline">{t("Read-only")}</Badge>}
                     </div>
+                    {snapshot?.v5 && (
+                      <FieldDescription>
+                        {t("Persisted Configuration")} ·{" "}
+                        {item.persisted === undefined
+                          ? t("Not configured")
+                          : item.persisted
+                            ? t("Enabled")
+                            : t("Disabled")}
+                      </FieldDescription>
+                    )}
                     {isEnvManaged ? (
                       <FieldDescription>
                         {t("Controlled by {envKey}", { envKey: getModuleSwitchEnvKey(item.name) })}

@@ -97,8 +97,17 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
   const translation = { t: (key: string) => key }
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const dialog = { warning: () => {} }
-  const permissions = { canCapability: () => true, checkCapability: async () => true }
-  const moduleSwitches = { getModuleSwitches: async () => ({ notify_enabled: true }) }
+  let canReadModules = false
+  const permissionChecks: string[] = []
+  const permissions = {
+    canCapability: () => true,
+    checkCapability: async () => true,
+    loadAction: async ({ action }: { action: string }) => {
+      permissionChecks.push(action)
+    },
+    canAction: (action: string) => action === "admin:ServerInfo" && canReadModules,
+  }
+  const moduleSwitches = { getModuleSwitches: t.mock.fn(async () => ({ notify_enabled: true })) }
   const bucketApi = {
     listBucketNotifications: async () => ({
       QueueConfigurations: [
@@ -147,6 +156,8 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
     root.render(React.createElement(BucketEventsTab, { bucketName: "demo" }))
   })
 
+  assert.deepEqual(permissionChecks, ["admin:ServerInfo"])
+  assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 0)
   assert.equal(capturedRows.length, 1)
   assert.equal(capturedRows[0].prefix, "logs/")
   assert.equal(capturedRows[0].suffix, ".json")
@@ -155,6 +166,11 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
     { Name: "suffix", Value: ".json" },
     { Name: "customRule", Value: "preserve-me" },
   ])
+  canReadModules = true
+  await React.act(async () => {
+    root.render(React.createElement(BucketEventsTab, { bucketName: "other" }))
+  })
+  assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 1)
 })
 
 test("EventsEditForm recovers lowercase prefix/suffix from filterRules and preserves additional FilterRules on save", async (t) => {

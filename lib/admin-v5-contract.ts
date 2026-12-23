@@ -9,6 +9,7 @@ export const adminV5 = {
   GetAccountUsage: { method: "GET", path: "/rustfs/admin/v5/account/usage" },
   CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
+  GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
@@ -128,6 +129,19 @@ export type GetStorageUnitsResponse = {
   name: "storageUnits"
   mode: "BINARY" | "DECIMAL"
   canUpdate: boolean
+  etag: string
+}
+
+export type GetModuleSwitchesResponse = {
+  name: "moduleSwitches"
+  switches: Array<{
+    module: "NOTIFY" | "AUDIT"
+    enabled: boolean
+    persistedEnabled?: boolean
+    source: "ENV" | "CONSOLE" | "DEFAULT" | "UNKNOWN"
+    canUpdate: boolean
+    reason?: "ENVIRONMENT_OVERRIDE" | "INVALID_ENVIRONMENT" | "RUNTIME_MISMATCH" | "PERMISSION_DENIED"
+  }>
   etag: string
 }
 

@@ -40,6 +40,7 @@ for (const name of [
   "GetAccountUsage",
   "CheckAccountPermissions",
   "GetStorageUnits",
+  "GetModuleSwitches",
   "GetKvOverview",
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",

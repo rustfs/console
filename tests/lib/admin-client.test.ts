@@ -109,6 +109,7 @@ test("all generated read routes use the selected management origin and reverse-p
     GetAccountUsage: "/account/usage",
     CheckAccountPermissions: "/account:checkPermissions",
     GetStorageUnits: "/storageUnits",
+    GetModuleSwitches: "/moduleSwitches",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
     GetRuntimeCapabilities: "/runtimeCapabilities",
@@ -337,6 +338,7 @@ test("signs the selected management address once with STS and never follows a re
     { ...capabilities, methods: Object.keys(adminV5) },
     measured,
     units,
+    moduleSwitches,
     runtime,
     release,
     { ...overview, sampleState: "PERMISSION_DENIED" },
@@ -357,11 +359,13 @@ test("signs the selected management address once with STS and never follows a re
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
     mode: "auto",
+    methods: Object.keys(adminV5).join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })
   await client.getBucketQuota("photos")
   await client.getStorageUnits()
+  await client.getModuleSwitches()
   await client.getRuntimeCapabilities()
   await client.getReleaseInfo()
   await client.getKvOverview(engine, "photos", true)
@@ -375,6 +379,7 @@ test("signs the selected management address once with STS and never follows a re
       probe,
       quota,
       unitsUrl,
+      modulesUrl,
       runtimeUrl,
       releaseUrl,
       sampleUrl,
@@ -397,6 +402,159 @@ test("signs the selected management address once with STS and never follows a re
       headers: { Accept: "application/json" },
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
+  }
+})
+
+const modulesUrl = origin + "/rustfs/admin/v5/moduleSwitches"
+const legacyModulesUrl = baseUrl + "/module-switches"
+const modulesCapabilities = { ...capabilities, methods: ["GetModuleSwitches"] }
+const notify = {
+  module: "NOTIFY",
+  source: "ENV",
+  enabled: true,
+  persistedEnabled: false,
+  canUpdate: false,
+  reason: "ENVIRONMENT_OVERRIDE",
+}
+const audit = { module: "AUDIT", source: "CONSOLE", enabled: false, persistedEnabled: false, canUpdate: true }
+const moduleSwitches = { name: "moduleSwitches", etag: '"s1"', switches: [audit, notify] }
+const legacyModules = {
+  notify_enabled: false,
+  audit_enabled: false,
+  persisted_notify_enabled: false,
+  persisted_audit_enabled: false,
+  notify_source: "default",
+  audit_source: "default",
+} as const
+const changes = { notify_enabled: true, audit_enabled: false }
+
+test("v5 switches share only pending reads, retain effective and persisted values and never enable a legacy save", async () => {
+  const defaults = { source: "DEFAULT", enabled: false, canUpdate: false, reason: "PERMISSION_DENIED" }
+  const { client, requests } = fixture(
+    [
+      Response.json(modulesCapabilities),
+      Response.json(moduleSwitches),
+      Response.json({
+        ...moduleSwitches,
+        switches: [
+          { ...defaults, module: "NOTIFY" },
+          { ...defaults, module: "AUDIT", enabled: true, source: "UNKNOWN", reason: "RUNTIME_MISMATCH" },
+        ],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    "GetModuleSwitches",
+  )
+  const [snapshot, shared] = await Promise.all([client.getModuleSwitches(), client.getModuleSwitches()])
+  assert.equal(snapshot, shared)
+  assert.deepEqual(snapshot, {
+    ...legacyModules,
+    notify_enabled: true,
+    notify_source: "env",
+    audit_source: "console",
+    v5: {
+      etag: '"s1"',
+      notify: { canUpdate: false, reason: "ENVIRONMENT_OVERRIDE" },
+      audit: { canUpdate: true, reason: undefined },
+    },
+  })
+  await assert.rejects(client.saveModuleSwitches(snapshot, { notify_enabled: true, audit_enabled: true }))
+  const viewer = await client.getModuleSwitches()
+  assert.equal(viewer.notify_source, "default")
+  assert.equal(viewer.v5?.notify.reason, "PERMISSION_DENIED")
+  assert.equal(viewer.audit_source, "unknown")
+  assert.equal(viewer.audit_enabled, true)
+  assert.equal(viewer.persisted_notify_enabled, undefined)
+  assert.equal(viewer.persisted_audit_enabled, undefined)
+  assert.equal(viewer.v5?.audit.reason, "RUNTIME_MISMATCH")
+  await assert.rejects(client.saveModuleSwitches(viewer, changes))
+  assert.deepEqual(requests, [probe, modulesUrl, modulesUrl])
+})
+
+test("module switch rollout requires explicit inclusion and discovery, otherwise the original read and PUT stay paired", async () => {
+  for (const [mode, methods, discovered] of [
+    ["legacy", "GetModuleSwitches", modulesCapabilities],
+    ["auto", undefined, modulesCapabilities],
+    ["auto", "GetStorageUnits", modulesCapabilities],
+    ["auto", "GetModuleSwitches", capabilities],
+  ] as const) {
+    const responses = [
+      ...(mode === "auto" ? [Response.json(discovered)] : []),
+      Response.json(legacyModules),
+      Response.json({
+        ...legacyModules,
+        notify_enabled: true,
+        persisted_notify_enabled: true,
+        notify_source: "console",
+      }),
+    ]
+    const { client, requests, options } = fixture(responses, mode, baseUrl, methods)
+    await assert.rejects(client.saveModuleSwitches(legacyModules, changes))
+    const current = await client.getModuleSwitches()
+    const next = await client.saveModuleSwitches(current, { ...legacyModules, ...changes })
+    assert.equal(next.notify_enabled, true)
+    await assert.rejects(client.saveModuleSwitches(current, changes))
+    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), legacyModulesUrl, legacyModulesUrl])
+    assert.equal(options.at(-1)?.method, "PUT")
+    assert.equal(options.at(-1)?.body, JSON.stringify(changes))
+  }
+})
+
+test("legacy module saves require a current session, verified values and unchanged environment overrides", async () => {
+  const old = fixture([Response.json({ ...legacyModules, notify_source: "env" })], "legacy")
+  const other = fixture(
+    [Response.json(legacyModules), Response.json({ ...legacyModules, notify_source: "unexpected" })],
+    "legacy",
+  )
+  const prior = await old.client.getModuleSwitches()
+  const active = await other.client.getModuleSwitches()
+  await assert.rejects(old.client.saveModuleSwitches(prior, changes))
+  await assert.rejects(other.client.saveModuleSwitches(prior, changes))
+  await assert.rejects(other.client.getModuleSwitches())
+  await assert.rejects(other.client.saveModuleSwitches(active, changes))
+  old.session.abort()
+  await assert.rejects(old.client.saveModuleSwitches(prior, { notify_enabled: false, audit_enabled: true }), {
+    name: "AbortError",
+  })
+  assert.deepEqual(old.requests, [legacyModulesUrl])
+  assert.deepEqual(other.requests, [legacyModulesUrl, legacyModulesUrl])
+})
+
+test("a denied, timed out or malformed v5 module read cannot reopen an earlier v3 write path", async (t) => {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  for (const failure of [
+    ...[401, 403, 404, 501].map((status) => new Response(null, { status })),
+    new DOMException("timeout", "TimeoutError"),
+    ...[
+      { etag: "weak" },
+      { name: "other" },
+      { reloadState: "COMPLETE" },
+      { switches: [notify, notify] },
+      { switches: [audit] },
+      { switches: [notify, { ...audit, enabled: "false" }] },
+      { switches: [notify, { ...audit, persistedEnabled: null }] },
+      { switches: [notify, { ...audit, source: "OTHER" }] },
+      { switches: [audit, { ...notify, canUpdate: true, reason: undefined }] },
+      { switches: [notify, { ...audit, reason: "PERMISSION_DENIED" }] },
+      { switches: [notify, { ...audit, source: "DEFAULT" }] },
+      { switches: [notify, { ...audit, source: "UNKNOWN", canUpdate: false, reason: "UNRECOGNIZED" }] },
+    ].map((change) => Response.json({ ...moduleSwitches, ...change })),
+  ]) {
+    const responses: Array<Response | Promise<Response>> = [
+      Response.json(capabilities),
+      Response.json(legacyModules),
+      Response.json(modulesCapabilities),
+    ]
+    const { client, requests, handled } = fixture(responses, "auto", baseUrl, "GetModuleSwitches")
+    const baseline = await client.getModuleSwitches()
+    now += 60_000
+    responses.push(failure instanceof Response ? failure : Promise.reject(failure))
+    await assert.rejects(client.getModuleSwitches())
+    await assert.rejects(client.saveModuleSwitches(baseline, changes))
+    assert.deepEqual(handled, failure instanceof Response && failure.status === 401 ? [401] : [])
+    assert.deepEqual(requests, [probe, legacyModulesUrl, probe, modulesUrl])
   }
 })
 

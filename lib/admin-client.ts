@@ -16,6 +16,12 @@ import {
   type RuntimeCapabilitiesNormalization,
 } from "./runtime-capabilities"
 import { replicationDiscoveryDenied } from "./bucket-replication-rules"
+import {
+  readModuleSwitches,
+  readLegacyModuleSwitches,
+  type ModuleSwitchSnapshot,
+  type ModuleSwitchPayload,
+} from "./module-switches"
 import { normalizeVersionCheckSnapshot, readReleaseInfo } from "./version-check"
 import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import type { KvClient } from "./kv-cache/client"
@@ -58,7 +64,11 @@ const autoMethods = [
   "SearchObjectVersions",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
-const optInMethods = ["GetAccount", "CheckAccountPermissions"] as const satisfies readonly (keyof typeof adminV5)[]
+const optInMethods = [
+  "GetAccount",
+  "CheckAccountPermissions",
+  "GetModuleSwitches",
+] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
 interface AdminOptions {
@@ -436,6 +446,36 @@ export function createAdminClient(
     return normalizeVersionCheckSnapshot(response)
   })
 
+  // Only a successful legacy read in this session can authorize the legacy save path.
+  let legacySwitches: ModuleSwitchSnapshot | undefined
+  const getModuleSwitches = shareRead(async () => {
+    legacySwitches = undefined
+    if (await supports("GetModuleSwitches")) return readModuleSwitches(await read(adminV5.GetModuleSwitches))
+    const value = await legacy.get("/module-switches", legacyOptions)
+    signal.throwIfAborted()
+    legacySwitches = readLegacyModuleSwitches(value)
+    return legacySwitches
+  })
+
+  async function saveModuleSwitches(snapshot: ModuleSwitchSnapshot, changes: ModuleSwitchPayload) {
+    signal.throwIfAborted()
+    const { notify_enabled, audit_enabled } = changes
+    if (
+      !legacySwitches ||
+      snapshot !== legacySwitches ||
+      typeof notify_enabled !== "boolean" ||
+      typeof audit_enabled !== "boolean" ||
+      (snapshot.notify_source === "env" && notify_enabled !== snapshot.notify_enabled) ||
+      (snapshot.audit_source === "env" && audit_enabled !== snapshot.audit_enabled)
+    )
+      throw new Error("Module switches are read-only or require a refresh")
+    const value = await legacy.put("/module-switches", { notify_enabled, audit_enabled }, legacyOptions)
+    signal.throwIfAborted()
+    const result = readLegacyModuleSwitches(value)
+    if (legacySwitches === snapshot) legacySwitches = result
+    return result
+  }
+
   async function getStorageUnits() {
     if (!(await supports("GetStorageUnits"))) {
       const value = await legacy.get("/storage-units", { ...legacyOptions, dedupe: false })
@@ -503,6 +543,8 @@ export function createAdminClient(
     getSystemInfo,
     getBucketQuota,
     getKvOverview,
+    getModuleSwitches,
+    saveModuleSwitches,
     getStorageUnits,
     updateStorageUnits,
     getRuntimeCapabilities,

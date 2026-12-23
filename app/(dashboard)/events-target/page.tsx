@@ -91,7 +91,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
       const response = canRead ? await getEventsTargetList() : { notification_endpoints: [] }
       if (canRead && !Array.isArray(response.notification_endpoints)) throw new Error()
       const nextNotifyEnabled = await resolveEventDestinationsNotifyState(response, () =>
-        canReadModules ? getModuleSwitches({ suppress403Redirect: true }) : Promise.resolve(undefined),
+        canReadModules ? getModuleSwitches() : Promise.resolve(undefined),
       )
 
       if (requestVersion !== requestVersionRef.current) return

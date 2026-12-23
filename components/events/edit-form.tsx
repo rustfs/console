@@ -23,7 +23,9 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { useEventTarget } from "@/hooks/use-event-target"
 import { useMessage } from "@/lib/feedback/message"
 import {
+  buildNotificationFilterRules,
   EVENT_OPTIONS,
+  extractNotificationFilterValues,
   getEventSelection,
   toS3Events,
   updateNotificationRule,
@@ -86,9 +88,10 @@ export function EventsEditForm({
   }, [arnReloadVersion, loadArnList, open])
 
   const resetForm = useCallback(() => {
+    const fallbackFilters = extractNotificationFilterValues(subscription?.filterRules)
     setResourceName(subscription?.arn ?? "")
-    setPrefix(subscription?.prefix ?? "")
-    setSuffix(subscription?.suffix ?? "")
+    setPrefix(subscription?.prefix ?? fallbackFilters.prefix ?? "")
+    setSuffix(subscription?.suffix ?? fallbackFilters.suffix ?? "")
     setEvents(subscription ? getEventSelection(subscription.events) : [])
     setResourceNameError("")
     setEventsError("")
@@ -154,10 +157,7 @@ export function EventsEditForm({
         return
       }
 
-      const filterRules = [
-        ...(prefix ? [{ Name: "Prefix", Value: prefix }] : []),
-        ...(suffix ? [{ Name: "Suffix", Value: suffix }] : []),
-      ]
+      const filterRules = buildNotificationFilterRules(subscription.filterRules, prefix, suffix)
 
       const currentResponse = await listBucketNotifications(bucketName)
       const currentNotifications = (currentResponse ?? {}) as unknown as Record<string, unknown>

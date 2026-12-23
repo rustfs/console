@@ -3,12 +3,11 @@
 import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
-import { siteActions } from "@/lib/site-replication-operations"
+import { normalizeResyncResponse, siteActions } from "@/lib/site-replication-operations"
 import { useApi } from "@/contexts/api-context"
 import type {
   SiteReplicationAddResponse,
   SiteReplicationAddSiteInput,
-  SiteReplicationBucketStats,
   SiteReplicationEditResponse,
   SiteReplicationEntityStats,
   SiteReplicationInfo,
@@ -22,7 +21,7 @@ import type {
   SiteReplicationRemoveInput,
   SiteReplicationRemoveResponse,
   SiteReplicationResyncOperation,
-  SiteReplicationResyncResponse,
+  SiteReplicationResyncPagination,
   SiteReplicationRetryStats,
   SiteReplicationSiteSummary,
   SiteReplicationStateInfo,
@@ -31,6 +30,7 @@ import type {
   SiteReplicationTimedErrors,
   SiteReplicationVolume,
   SiteReplicationWorkerStat,
+  SiteReplicationBucketStats,
 } from "@/types/site-replication"
 
 type JsonRecord = Record<string, unknown>
@@ -386,37 +386,6 @@ function normalizeRemoveResponse(value: unknown): SiteReplicationRemoveResponse 
   }
 }
 
-function normalizeResyncResponse(value: unknown): SiteReplicationResyncResponse {
-  const record = asRecord(value)
-  const buckets = Array.isArray(record.buckets)
-    ? record.buckets.map((bucket) => {
-        const item = asRecord(bucket)
-        return {
-          bucket: asString(item.bucket),
-          status: asString(item.status),
-          errorDetail: asString(item.errorDetail),
-        }
-      })
-    : []
-
-  return {
-    opType: asString(record.op),
-    resyncId: asString(record.id),
-    status: asString(record.status),
-    state: asString(record.state),
-    buckets,
-    totalBuckets: asNumber(record.totalBuckets),
-    completedBuckets: asNumber(record.completedBuckets),
-    canceledBuckets: asNumber(record.canceledBuckets),
-    replicatedBytes: asNumber(record.replicatedBytes),
-    failedBuckets: asNumber(record.failedBuckets),
-    replicatedObjects: asNumber(record.replicatedObjects),
-    failedObjects: asNumber(record.failedObjects),
-    updatedAt: asString(record.updatedAt) || undefined,
-    errorDetail: asString(record.errorDetail),
-  }
-}
-
 function buildQuery(query: Record<string, string | undefined>) {
   const params = new URLSearchParams()
 
@@ -533,10 +502,19 @@ export function useSiteReplication() {
   )
 
   const resyncSiteReplication = useCallback(
-    async (operation: SiteReplicationResyncOperation, peer: SiteReplicationPeerInfo) => {
+    async (
+      operation: SiteReplicationResyncOperation,
+      peer: SiteReplicationPeerInfo,
+      pagination?: SiteReplicationResyncPagination,
+    ) => {
       await requireAction("resync")
       const response = await api.put(
-        `/site-replication/resync/op${buildQuery({ operation })}`,
+        `/site-replication/resync/op${buildQuery({
+          operation,
+          offset: pagination?.offset !== undefined ? String(pagination.offset) : undefined,
+          limit: pagination?.limit !== undefined ? String(pagination.limit) : undefined,
+          cursor: pagination?.cursor,
+        })}`,
         buildPeerPayload(peer),
         requestOptions,
       )

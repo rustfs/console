@@ -23,7 +23,13 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { usePolicies } from "@/hooks/use-policies"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime, makeRandomString } from "@/lib/functions"
+import { makeRandomString } from "@/lib/functions"
+import {
+  formatServiceAccountExpiration,
+  isRegularIamSelfAccount,
+  parseServiceAccountExpiration,
+  serializeServiceAccountExpiration,
+} from "@/lib/service-account"
 import { cn } from "@/lib/utils"
 import { isSecretKeyValid } from "@/lib/secret-key"
 import { useTranslation } from "react-i18next"
@@ -56,10 +62,7 @@ interface EditDialogProps extends AccessKeyDialogProps {
 }
 
 function formatExpiration(value?: string | null) {
-  if (!value || value === "9999-01-01T00:00:00Z") return "-"
-  const date = dayjs(value)
-  if (!date.isValid()) return "-"
-  return formatDateTime(value)
+  return formatServiceAccountExpiration(value)
 }
 
 function formatPolicy(value: unknown) {
@@ -445,13 +448,15 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
 function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess }: EditDialogProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { checkAction } = usePermissions()
+  const { checkAction, userInfo } = usePermissions()
   const { getServiceAccount, updateServiceAccount } = useAccessKeys()
   const { getPolicyByUserName } = usePolicies()
 
   const [accessKey, setAccessKey] = React.useState("")
   const [policy, setPolicy] = React.useState("{}")
+  const [initialPolicy, setInitialPolicy] = React.useState("{}")
   const [impliedPolicy, setImpliedPolicy] = React.useState(true)
+  const [initialImpliedPolicy, setInitialImpliedPolicy] = React.useState(true)
   const [expiry, setExpiry] = React.useState<string | null>(null)
   const [name, setName] = React.useState("")
   const [description, setDescription] = React.useState("")
@@ -471,7 +476,9 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
 
     setAccessKey(targetAccessKey)
     setPolicy("{}")
+    setInitialPolicy("{}")
     setImpliedPolicy(true)
+    setInitialImpliedPolicy(true)
     setExpiry(null)
     setName("")
     setDescription("")
@@ -495,14 +502,13 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
         const parentPolicyValue = JSON.stringify(parentUserPolicy ?? {}, null, 2)
         const nextImpliedPolicy =
           typeof response.impliedPolicy === "boolean" ? response.impliedPolicy : response.policy == null
+        const nextPolicyValue = nextImpliedPolicy ? parentPolicyValue : formatPolicy(response.policy)
 
         setImpliedPolicy(nextImpliedPolicy)
-        setPolicy(nextImpliedPolicy ? parentPolicyValue : formatPolicy(response.policy))
-        setExpiry(
-          response.expiration && response.expiration !== "9999-01-01T00:00:00Z"
-            ? dayjs(response.expiration).toISOString()
-            : null,
-        )
+        setInitialImpliedPolicy(nextImpliedPolicy)
+        setPolicy(nextPolicyValue)
+        setInitialPolicy(nextPolicyValue)
+        setExpiry(parseServiceAccountExpiration(response.expiration))
         setName(response.name ?? "")
         setDescription(response.description ?? "")
         setStatus((response.accountStatus as "on" | "off") ?? "on")
@@ -534,6 +540,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
     if (!accessKey || accessKey !== row?.accessKey || loading || loadError || submitting) return
     setPolicyError("")
 
+    const preserveImpliedPolicy = impliedPolicy && (initialImpliedPolicy || policy === initialPolicy)
     let customPolicy: string | null = null
     if (!impliedPolicy) {
       try {
@@ -551,14 +558,18 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
 
     setSubmitting(true)
     try {
-      if (!(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
-      await updateServiceAccount(accessKey, {
-        newPolicy: customPolicy,
+      const isSelf = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
+      if (!isSelf && !(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
+      const payload: Record<string, unknown> = {
         newStatus: status,
         newName: name,
         newDescription: description,
-        newExpiration: expiry ? dayjs(expiry).toISOString() : null,
-      })
+        newExpiration: serializeServiceAccountExpiration(expiry),
+      }
+      if (!preserveImpliedPolicy && !impliedPolicy) {
+        payload.newPolicy = customPolicy
+      }
+      await updateServiceAccount(accessKey, payload)
       message.success(t("Updated successfully"))
       closeModal()
       onSuccess()
@@ -759,10 +770,11 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const { listAllUserServiceAccounts } = useUsers()
   const { deleteServiceAccount } = useAccessKeys()
 
+  const isSelf = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
   const canList = userName === userInfo?.account_name || canAction("admin:ListServiceAccounts")
   const canCreateAccessKey = mayCapability(userKeyCreationCapability(userName, userInfo?.account_name))
-  const canEditAccessKey = canCapability("accessKeys.edit")
-  const canDeleteAccessKey = canCapability("accessKeys.delete")
+  const canEditAccessKey = isSelf || canCapability("accessKeys.edit")
+  const canDeleteAccessKey = isSelf || canCapability("accessKeys.delete")
 
   const [data, setData] = React.useState<AccessKeyRow[]>([])
   const [loading, setLoading] = React.useState(false)
@@ -841,7 +853,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         onPositiveClick: async () => {
           if (activeUserRef.current !== targetUser) return
           try {
-            if (!(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
+            if (!isSelf && !(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
             await deleteServiceAccount(row.accessKey)
             message.success(t("Delete Success"))
             await loadAccounts()
@@ -852,7 +864,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         },
       })
     },
-    [checkAction, deleteServiceAccount, dialog, loadAccounts, message, t, userName],
+    [checkAction, deleteServiceAccount, dialog, isSelf, loadAccounts, message, t, userName],
   )
 
   const columns = React.useMemo<ColumnDef<AccessKeyRow>[]>(

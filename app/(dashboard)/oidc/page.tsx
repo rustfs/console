@@ -13,52 +13,20 @@ import { useOidcConfig } from "@/hooks/use-oidc-config"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import {
+  buildOidcSavePayload,
+  buildOidcValidatePayload,
+  cloneDefaultOidcFormValues,
+  parseOidcList,
+  providerToOidcFormValues,
+  trimOrEmpty,
+} from "@/lib/oidc-wire"
 import type {
   OidcConfigProvider,
   OidcProviderFormErrors,
   OidcProviderFormValues,
-  SaveOidcConfigPayload,
-  ValidateOidcConfigPayload,
   ValidateOidcConfigResponse,
 } from "@/types/oidc"
-import { DEFAULT_OIDC_FORM_VALUES } from "@/types/oidc"
-
-function cloneDefaultFormValues(): OidcProviderFormValues {
-  return { ...DEFAULT_OIDC_FORM_VALUES }
-}
-
-function providerToFormValues(provider: OidcConfigProvider): OidcProviderFormValues {
-  return {
-    provider_id: provider.provider_id,
-    enabled: provider.enabled,
-    display_name: provider.display_name,
-    config_url: provider.config_url,
-    client_id: provider.client_id,
-    client_secret: "",
-    scopes: provider.scopes.join(","),
-    other_audiences: provider.other_audiences.join(","),
-    redirect_uri: provider.redirect_uri ?? "",
-    redirect_uri_dynamic: provider.redirect_uri_dynamic,
-    claim_name: provider.claim_name,
-    claim_prefix: provider.claim_prefix,
-    role_policy: provider.role_policy,
-    groups_claim: provider.groups_claim,
-    roles_claim: provider.roles_claim ?? "",
-    email_claim: provider.email_claim,
-    username_claim: provider.username_claim,
-  }
-}
-
-function trimOrEmpty(value: string) {
-  return value.trim()
-}
-
-function parseList(values: string) {
-  return values
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
 
 function isAbsoluteHttpUrl(value: string) {
   try {
@@ -83,7 +51,7 @@ function validateForm(
   const clientId = trimOrEmpty(values.client_id)
   const clientSecret = trimOrEmpty(values.client_secret)
   const redirectUri = trimOrEmpty(values.redirect_uri)
-  const scopes = parseList(values.scopes)
+  const scopes = parseOidcList(values.scopes)
 
   if (options.requireProviderId) {
     if (!providerId) {
@@ -122,46 +90,6 @@ function validateForm(
   return errors
 }
 
-function buildSavePayload(values: OidcProviderFormValues): SaveOidcConfigPayload {
-  const payload: SaveOidcConfigPayload = {
-    enabled: values.enabled,
-    display_name: trimOrEmpty(values.display_name),
-    config_url: trimOrEmpty(values.config_url),
-    client_id: trimOrEmpty(values.client_id),
-    scopes: parseList(values.scopes),
-    other_audiences: parseList(values.other_audiences),
-    redirect_uri: trimOrEmpty(values.redirect_uri),
-    redirect_uri_dynamic: values.redirect_uri_dynamic,
-    claim_name: trimOrEmpty(values.claim_name),
-    claim_prefix: trimOrEmpty(values.claim_prefix),
-    role_policy: trimOrEmpty(values.role_policy),
-    groups_claim: trimOrEmpty(values.groups_claim),
-    roles_claim: trimOrEmpty(values.roles_claim),
-    email_claim: trimOrEmpty(values.email_claim),
-    username_claim: trimOrEmpty(values.username_claim),
-  }
-
-  const clientSecret = trimOrEmpty(values.client_secret)
-  if (clientSecret) {
-    payload.client_secret = clientSecret
-  }
-
-  return payload
-}
-
-function buildValidatePayload(values: OidcProviderFormValues): ValidateOidcConfigPayload {
-  return {
-    provider_id: trimOrEmpty(values.provider_id),
-    config_url: trimOrEmpty(values.config_url),
-    client_id: trimOrEmpty(values.client_id),
-    client_secret: trimOrEmpty(values.client_secret),
-    scopes: parseList(values.scopes),
-    other_audiences: parseList(values.other_audiences),
-    redirect_uri: trimOrEmpty(values.redirect_uri),
-    redirect_uri_dynamic: values.redirect_uri_dynamic,
-  }
-}
-
 export default function OidcPage() {
   const { t } = useTranslation()
   const message = useMessage()
@@ -177,8 +105,8 @@ export default function OidcPage() {
 
   const [providers, setProviders] = useState<OidcConfigProvider[]>([])
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null)
-  const [formValues, setFormValues] = useState<OidcProviderFormValues>(cloneDefaultFormValues)
-  const [baselineValues, setBaselineValues] = useState<OidcProviderFormValues>(cloneDefaultFormValues)
+  const [formValues, setFormValues] = useState<OidcProviderFormValues>(cloneDefaultOidcFormValues)
+  const [baselineValues, setBaselineValues] = useState<OidcProviderFormValues>(cloneDefaultOidcFormValues)
   const [formErrors, setFormErrors] = useState<OidcProviderFormErrors>({})
   const [validateResult, setValidateResult] = useState<ValidateOidcConfigResponse | null>(null)
   const [loadError, setLoadError] = useState(false)
@@ -201,7 +129,7 @@ export default function OidcPage() {
     const nextProvider = providerId
       ? (nextProviders.find((provider) => provider.provider_id === providerId) ?? null)
       : null
-    const nextFormValues = nextProvider ? providerToFormValues(nextProvider) : cloneDefaultFormValues()
+    const nextFormValues = nextProvider ? providerToOidcFormValues(nextProvider) : cloneDefaultOidcFormValues()
     const nextProviderId = nextProvider?.provider_id ?? null
 
     selectedProviderIdRef.current = nextProviderId
@@ -341,7 +269,7 @@ export default function OidcPage() {
       setSaving(true)
       if (!(await checkWrite())) throw new Error(t("Access Denied"))
       const providerId = trimOrEmpty(formValues.provider_id)
-      const response = await saveOidcConfig(providerId, buildSavePayload(formValues))
+      const response = await saveOidcConfig(providerId, buildOidcSavePayload(formValues))
 
       message.success(response?.message || t("OIDC provider saved"), {
         description: t("Changes will take effect after RustFS restarts"),
@@ -390,7 +318,7 @@ export default function OidcPage() {
 
     setValidating(true)
     try {
-      const response = await validateOidcConfig(buildValidatePayload(formValues))
+      const response = await validateOidcConfig(buildOidcValidatePayload(formValues))
       setValidateResult(response)
 
       if (response.valid) {

@@ -19,7 +19,7 @@ import { UserNotice } from "@/components/user/notice"
 import { useAccessKeys } from "@/hooks/use-access-keys"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { formatDateTime } from "@/lib/functions"
+import { formatServiceAccountExpiration, isRegularIamSelfAccount } from "@/lib/service-account"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface RowData {
@@ -50,10 +50,11 @@ export default function AccessKeysPage() {
     url?: string
   } | null>(null)
 
+  const canManageOwnAccessKeys = isRegularIamSelfAccount(userInfo)
   const canCreateAccessKey = mayCapability("accessKeys.create")
-  const canEditAccessKey = canCapability("accessKeys.edit")
-  const canDeleteAccessKey = canCapability("accessKeys.delete")
-  const canBulkDeleteAccessKeys = canCapability("accessKeys.bulkDelete")
+  const canEditAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.edit")
+  const canDeleteAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.delete")
+  const canBulkDeleteAccessKeys = canManageOwnAccessKeys || canCapability("accessKeys.bulkDelete")
 
   const listUserAccounts = async () => {
     setLoading(true)
@@ -92,10 +93,7 @@ export default function AccessKeysPage() {
     {
       accessorKey: "expiration",
       header: () => t("Expiration"),
-      cell: ({ row }) =>
-        row.original.expiration && row.original.expiration !== "9999-01-01T00:00:00Z"
-          ? formatDateTime(row.original.expiration)
-          : "-",
+      cell: ({ row }) => formatServiceAccountExpiration(row.original.expiration),
     },
     {
       accessorKey: "accountStatus",
@@ -167,7 +165,8 @@ export default function AccessKeysPage() {
 
   const deleteItem = async (accessKey: string) => {
     try {
-      if (!(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
+      if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount")))
+        throw new Error(t("Access Denied"))
       await deleteServiceAccount(accessKey)
       message.success(t("Delete Success"))
       await listUserAccounts()
@@ -190,7 +189,7 @@ export default function AccessKeysPage() {
       positiveText: t("Confirm"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
-        if (!(await checkAction("admin:RemoveServiceAccount"))) {
+        if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount"))) {
           message.error(t("Access Denied"))
           return
         }

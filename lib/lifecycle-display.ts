@@ -18,12 +18,17 @@ export interface LifecycleRule {
   }
   Transitions?: Array<{ Days?: number; Date?: string | Date; StorageClass?: string }>
   NoncurrentVersionTransitions?: Array<{ NoncurrentDays?: number; StorageClass?: string }>
-  AbortIncompleteMultipartUpload?: { DaysAfterInitiation?: number }
+  AbortIncompleteMultipartUpload?: {
+    DaysAfterInitiation?: number
+  }
+  DelMarkerExpiration?: {
+    Days?: number
+  }
 }
 
 export interface LifecycleAction {
   type: "Expire" | "Transition" | "Abort Incomplete Multipart Upload"
-  version: "Current Version" | "Non-current Version"
+  version: "Current Version" | "Non-current Version" | "Multipart Upload" | "Delete Marker"
   days?: number
   hours?: number
   date?: string | Date
@@ -92,8 +97,16 @@ export function getLifecycleActions(rule: LifecycleRule): LifecycleAction[] {
   if (rule.AbortIncompleteMultipartUpload?.DaysAfterInitiation !== undefined) {
     actions.push({
       type: "Abort Incomplete Multipart Upload",
-      version: "Current Version",
+      version: "Multipart Upload",
       days: rule.AbortIncompleteMultipartUpload.DaysAfterInitiation,
+    })
+  }
+  if (rule.DelMarkerExpiration?.Days !== undefined) {
+    actions.push({
+      type: "Expire",
+      version: "Delete Marker",
+      days: rule.DelMarkerExpiration.Days,
+      deleteMarker: true,
     })
   }
   return actions

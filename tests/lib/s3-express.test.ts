@@ -567,7 +567,7 @@ test("navigation, lifecycle display, and IAM policy templates support S3 Express
   assert.deepEqual(actions, [
     {
       type: "Abort Incomplete Multipart Upload",
-      version: "Current Version",
+      version: "Multipart Upload",
       days: 7,
     },
   ])

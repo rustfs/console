@@ -61,6 +61,7 @@ import type {
   SiteReplicationInfo,
   SiteReplicationPeerInfo,
   SiteReplicationResyncOperation,
+  SiteReplicationResyncPagination,
   SiteReplicationResyncResponse,
   SiteReplicationStatus,
   SiteReplicationVolume,
@@ -270,8 +271,8 @@ export default function SiteReplicationPage() {
   } | null>(null)
   const [jobOpen, setJobOpen] = useState(false)
   const [operationNotice, setOperationNotice] = useState("")
-  const jobVersion = useRef(0)
-  const loadVersion = useRef(0)
+  const resyncRequestIdRef = useRef(0)
+  const requestIdRef = useRef(0)
   const [pendingRemoveDeploymentId, setPendingRemoveDeploymentId] = useState("")
   const [pendingIlmToggle, setPendingIlmToggle] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
@@ -283,7 +284,7 @@ export default function SiteReplicationPage() {
   const loadData = useCallback(
     async ({ quiet = false }: { quiet?: boolean } = {}) => {
       if (!canReadSites || (quiet && loadingRef.current)) return
-      const request = ++loadVersion.current
+      const request = ++requestIdRef.current
       loadingRef.current = true
       if (!quiet) setLoading(true)
       // Resolving the local peer does not require server inventory access.
@@ -294,11 +295,11 @@ export default function SiteReplicationPage() {
         : Promise.resolve("")
       try {
         const nextInfo = await getSiteReplicationInfo()
-        if (request !== loadVersion.current) return
+        if (request !== requestIdRef.current) return
         setFeatureUnavailable(false)
         const result = nextInfo.enabled ? await Promise.allSettled([getSiteReplicationStatus(STATUS_QUERY)]) : []
         const deploymentId = await identity
-        if (request !== loadVersion.current) return
+        if (request !== requestIdRef.current) return
         const details = result[0]
         setInfo(nextInfo)
         setServerDeploymentId(deploymentId)
@@ -311,14 +312,14 @@ export default function SiteReplicationPage() {
         )
         setUpdatedAt(new Date())
       } catch (loadError) {
-        if (request !== loadVersion.current) return
+        if (request !== requestIdRef.current) return
         setInfo(null)
         setStatus(null)
         setServerDeploymentId("")
         setFeatureUnavailable(isNotImplementedError(loadError))
         setError((loadError as Error).message || t("Load Failed"))
       } finally {
-        if (request === loadVersion.current) {
+        if (request === requestIdRef.current) {
           loadingRef.current = false
           setLoading(false)
         }
@@ -330,10 +331,16 @@ export default function SiteReplicationPage() {
   useEffect(() => {
     void loadData()
     return () => {
-      loadVersion.current += 1
+      requestIdRef.current += 1
       loadingRef.current = false
     }
   }, [loadData])
+
+  useEffect(() => {
+    return () => {
+      resyncRequestIdRef.current += 1
+    }
+  }, [])
 
   const replicationEnabled = canReadSites && !!(info?.enabled || info?.pendingOperation)
   useEffect(() => {
@@ -378,15 +385,20 @@ export default function SiteReplicationPage() {
       : null
 
   const handleResync = useCallback(
-    async (peer: SiteReplicationPeerInfo, operation: SiteReplicationResyncOperation, quiet = false) => {
+    async (
+      peer: SiteReplicationPeerInfo,
+      operation: SiteReplicationResyncOperation,
+      quiet = false,
+      pagination?: SiteReplicationResyncPagination,
+    ) => {
       if (!canResyncSites || !localDeploymentId || !peer.deploymentId || peer.deploymentId === localDeploymentId) return
-      const request = ++jobVersion.current
+      const request = ++resyncRequestIdRef.current
       setPendingResyncDeploymentId(peer.deploymentId)
       try {
         // A cancel request targets the current job, so check its identity again.
         if (operation === "cancel" && job?.deploymentId === peer.deploymentId) {
           const current = await resyncSiteReplication("status", peer)
-          if (request !== jobVersion.current) return
+          if (request !== resyncRequestIdRef.current) return
           if (
             current.resyncId !== job.result.resyncId ||
             !resyncActivity(current).running ||
@@ -398,22 +410,28 @@ export default function SiteReplicationPage() {
             return
           }
         }
-        const result = await resyncSiteReplication(operation, peer)
-        if (request !== jobVersion.current) return
+        const result = await resyncSiteReplication(operation, peer, pagination)
+        if (request !== resyncRequestIdRef.current) return
         setJob({ deploymentId: peer.deploymentId, result })
         if (!quiet) setJobOpen(true)
         if (operation !== "status" || !resyncActivity(result).running) void loadData({ quiet: true })
       } catch (resyncError) {
-        if (request !== jobVersion.current) return
+        if (request !== resyncRequestIdRef.current) return
         const error = (resyncError as Error).message || t("Operation Failed")
         setJob((previous) => (previous?.deploymentId === peer.deploymentId ? { ...previous, error } : previous))
         if (!quiet) message.error(error)
       } finally {
-        if (request === jobVersion.current) setPendingResyncDeploymentId("")
+        if (request === resyncRequestIdRef.current) setPendingResyncDeploymentId("")
       }
     },
     [canResyncSites, job, localDeploymentId, loadData, message, resyncSiteReplication, t],
   )
+
+  useEffect(() => {
+    if (!jobPeer) {
+      resyncRequestIdRef.current += 1
+    }
+  }, [jobPeer])
 
   useEffect(() => {
     if (!jobPeer || !job || pendingResyncDeploymentId || !resyncActivity(job.result).running) return
@@ -1240,6 +1258,7 @@ export default function SiteReplicationPage() {
           onClose={() => setJobOpen(false)}
           onRefresh={() => void handleResync(jobPeer, "status")}
           onCancel={() => confirmResync(jobPeer, "cancel")}
+          onLoadPage={(pagination) => void handleResync(jobPeer, "status", false, pagination)}
         />
       ) : null}
 

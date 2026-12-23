@@ -18,7 +18,13 @@ import { canManageNotifyBackedFeature } from "@/lib/notify-module-access"
 import { createLatestRequestGate } from "@/lib/bucket-configuration"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { getDisplayEvents, getNotificationConfigKey, TYPE_BADGE_CLASSES, type NotificationItem } from "@/lib/events"
+import {
+  extractNotificationFilterValues,
+  getDisplayEvents,
+  getNotificationConfigKey,
+  TYPE_BADGE_CLASSES,
+  type NotificationItem,
+} from "@/lib/events"
 
 interface BucketEventsTabProps {
   bucketName: string
@@ -98,8 +104,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
             Filter?: { Key?: { FilterRules?: Array<{ Name: string; Value: string }> } }
             Events?: string[]
           }) => {
-            const prefix = config.Filter?.Key?.FilterRules?.find((r) => r.Name === "Prefix")?.Value
-            const suffix = config.Filter?.Key?.FilterRules?.find((r) => r.Name === "Suffix")?.Value
+            const { prefix, suffix } = extractNotificationFilterValues(config.Filter?.Key?.FilterRules)
             const arn = (config as Record<string, string>)[arnKey]
             const sourceId = config.Id?.trim() || undefined
             notifications.push({

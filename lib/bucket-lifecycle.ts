@@ -42,20 +42,38 @@ export function buildLifecycleFilter(prefix: string, tags: LifecycleFilterTag[])
   return { Prefix: prefix }
 }
 
+export function isValidLifecycleDays(params: {
+  tab: "expire" | "transition" | "abort-mpu"
+  versionType: string
+  days: number | ""
+  expiredDeleteMark: boolean
+}): boolean {
+  const { tab, versionType, days, expiredDeleteMark } = params
+  if (tab === "transition") {
+    return typeof days === "number" && Number.isInteger(days) && days >= 0
+  }
+  if (tab === "expire" && versionType === "current" && expiredDeleteMark && (days === "" || days === 0)) {
+    return true
+  }
+  return typeof days === "number" && Number.isInteger(days) && days >= 1
+}
+
 export function buildCurrentVersionExpirationRules(
   baseId: string,
   days: number,
   filter: Record<string, unknown>,
   cleanupExpiredDeleteMarkers: boolean,
 ): Record<string, unknown>[] {
-  const rules: Record<string, unknown>[] = [
-    {
+  const rules: Record<string, unknown>[] = []
+
+  if (days >= 1) {
+    rules.push({
       ID: `${baseId}-expiration`,
       Status: "Enabled",
       Filter: filter,
       Expiration: { Days: days },
-    },
-  ]
+    })
+  }
 
   if (cleanupExpiredDeleteMarkers) {
     rules.push({

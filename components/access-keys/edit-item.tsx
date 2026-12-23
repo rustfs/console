@@ -15,6 +15,11 @@ import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useAccessKeys } from "@/hooks/use-access-keys"
+import {
+  isRegularIamSelfAccount,
+  parseServiceAccountExpiration,
+  serializeServiceAccountExpiration,
+} from "@/lib/service-account"
 
 interface RowData {
   accessKey: string
@@ -34,11 +39,13 @@ interface AccessKeysEditItemProps {
 export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: AccessKeysEditItemProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { checkAction } = usePermissions()
+  const { checkAction, userInfo } = usePermissions()
   const { getServiceAccount, updateServiceAccount } = useAccessKeys()
 
   const [accesskey, setAccesskey] = React.useState("")
   const [policy, setPolicy] = React.useState("")
+  const [initialPolicy, setInitialPolicy] = React.useState("")
+  const [initialImpliedPolicy, setInitialImpliedPolicy] = React.useState(false)
   const [expiry, setExpiry] = React.useState<string | null>(null)
   const [name, setName] = React.useState("")
   const [description, setDescription] = React.useState("")
@@ -61,6 +68,8 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
 
     setAccesskey(currentAccessKey)
     setPolicy("")
+    setInitialPolicy("")
+    setInitialImpliedPolicy(false)
     setExpiry(null)
     setName("")
     setDescription("")
@@ -74,6 +83,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     getServiceAccount(currentAccessKey)
       .then(
         (res: {
+          impliedPolicy?: boolean
           policy?: unknown
           expiration?: string
           name?: string
@@ -91,10 +101,11 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
           } else {
             policyValue = JSON.stringify(res.policy ?? {}, null, 2)
           }
+          const isImpliedPolicy = typeof res.impliedPolicy === "boolean" ? res.impliedPolicy : res.policy == null
           setPolicy(policyValue)
-          setExpiry(
-            res.expiration && res.expiration !== "9999-01-01T00:00:00Z" ? dayjs(res.expiration).toISOString() : null,
-          )
+          setInitialPolicy(policyValue)
+          setInitialImpliedPolicy(isImpliedPolicy)
+          setExpiry(parseServiceAccountExpiration(res.expiration))
           const initialNameValue = res.name ?? ""
           const initialDescriptionValue = res.description ?? ""
           setName(initialNameValue)
@@ -134,8 +145,10 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     if (submitting) return
     setPolicyError("")
 
-    // Validate policy JSON format before submitting
-    if (policy) {
+    const preserveImpliedPolicy = initialImpliedPolicy && policy === initialPolicy
+
+    // Validate policy JSON format before submitting when sending an explicit policy
+    if (!preserveImpliedPolicy && policy) {
       try {
         const parsed = JSON.parse(policy)
         // Basic structure validation
@@ -156,9 +169,11 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     setSubmitting(true)
     try {
       const payload: Record<string, unknown> = {
-        newPolicy: policy || "{}",
         newStatus: status,
-        newExpiration: expiry ? dayjs(expiry).toISOString() : "9999-01-01T00:00:00Z",
+        newExpiration: serializeServiceAccountExpiration(expiry),
+      }
+      if (!preserveImpliedPolicy) {
+        payload.newPolicy = policy || "{}"
       }
       // Only send newName if it has changed to avoid validation errors on unchanged invalid names
       if (name !== initialName) {
@@ -168,7 +183,9 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
       if (description !== initialDescription) {
         payload.newDescription = description
       }
-      if (!(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
+      const canManageOwnAccessKeys = isRegularIamSelfAccount(userInfo)
+      if (!canManageOwnAccessKeys && !(await checkAction("admin:UpdateServiceAccount")))
+        throw new Error(t("Access Denied"))
       await updateServiceAccount(accesskey, payload)
       message.success(t("Updated successfully"))
       closeModal()

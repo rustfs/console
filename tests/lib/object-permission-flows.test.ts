@@ -240,12 +240,19 @@ async function mount(
     ObjectPathLinks: () => null,
     ObjectInfo: () => null,
     ObjectUploadPicker: () => null,
-    ObjectList: ({ onPreview }: { onPreview: (value: unknown) => Promise<void> }) =>
-      React.createElement(
-        "button",
-        { onClick: () => onPreview({ key: "file.txt", data: options.previewData }) },
-        "Open preview",
-      ),
+    ObjectList: t.mock.fn(
+      ({
+        onPreview,
+      }: {
+        onPreview: (value: unknown) => Promise<void>
+        onOpenInfo: (bucket: string, key: string) => void
+      }) =>
+        React.createElement(
+          "button",
+          { onClick: () => onPreview({ key: "file.txt", data: options.previewData }) },
+          "Open preview",
+        ),
+    ),
     ObjectPreviewModal: ({ show, onDownload }: { show?: boolean; onDownload?: () => unknown }) =>
       show && onDownload ? React.createElement("button", { onClick: onDownload }, "Preview download") : null,
     getSignedUrl: async () => "https://example.test/download",
@@ -273,7 +280,8 @@ async function mount(
   const container = browser.document.createElement("div")
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
-  await React.act(async () => root.render(React.createElement(component, props)))
+  const render = () => React.act(async () => root.render(React.createElement(component, props)))
+  await render()
   t.after(async () => {
     await React.act(async () => root.unmount())
     await browser.happyDOM.close()
@@ -285,6 +293,8 @@ async function mount(
   })
   return {
     container,
+    render,
+    objectList: mocks.ObjectList.mock,
     checks,
     mutations,
     downloads,
@@ -390,6 +400,16 @@ test("the object details page offers a signed download independently of metadata
   await ui.click(ui.findButton("Download"))
   assert.equal(ui.urlRequests.length, 1)
   assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("refreshing permissions preserves the object list callback used by the open row menu", async (t) => {
+  const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, { directoryMode: "admin" })
+  const before = ui.objectList.calls.at(-1)?.arguments[0].onOpenInfo
+  assert.equal(typeof before, "function")
+  const count = ui.objectList.callCount()
+  await ui.render()
+  assert.ok(ui.objectList.callCount() > count)
+  assert.equal(ui.objectList.calls.at(-1)?.arguments[0].onOpenInfo, before)
 })
 
 test("a version preview rechecks both read types and its download retains the selected version", async (t) => {

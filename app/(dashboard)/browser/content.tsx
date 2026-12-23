@@ -105,10 +105,10 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     router.push(bucketPath(path))
   }
 
-  const handleOpenInfo = (_bucket: string, key: string) => {
+  const handleOpenInfo = React.useCallback((_bucket: string, key: string) => {
     setInfoKey(key)
     setInfoOpen(true)
-  }
+  }, [])
 
   const handleInfoOpenChange = (open: boolean) => {
     setInfoOpen(open)

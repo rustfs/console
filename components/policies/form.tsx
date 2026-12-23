@@ -16,6 +16,7 @@ import { usePolicies } from "@/hooks/use-policies"
 export interface PolicyItem {
   name: string
   content: string | object
+  readOnly?: boolean
 }
 
 interface PolicyFormProps {
@@ -37,7 +38,7 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
   const [submitting, setSubmitting] = React.useState(false)
   const isEditing = Boolean(policy?.name)
   const editTitle = isEditing ? t("Edit Policy") : t("New Policy")
-  const readOnly = !canAction("admin:CreatePolicy") || isBuiltInPolicy(policy?.name ?? "")
+  const readOnly = policy?.readOnly || !canAction("admin:CreatePolicy") || isBuiltInPolicy(policy?.name ?? "")
 
   React.useEffect(() => {
     if (show && policy) {

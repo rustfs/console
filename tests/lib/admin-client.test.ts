@@ -110,6 +110,12 @@ test("all generated read routes use the selected management origin and reverse-p
     CheckAccountPermissions: "/account:checkPermissions",
     GetStorageUnits: "/storageUnits",
     GetModuleSwitches: "/moduleSwitches",
+    ListUsers: "/users",
+    GetUser: "/users/{user}",
+    ListGroups: "/groups",
+    GetGroup: "/groups/{group}",
+    ListPolicies: "/policies",
+    GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
     GetRuntimeCapabilities: "/runtimeCapabilities",
@@ -339,6 +345,8 @@ test("signs the selected management address once with STS and never follows a re
     measured,
     units,
     moduleSwitches,
+    groupDetail,
+    policyDetail,
     runtime,
     release,
     { ...overview, sampleState: "PERMISSION_DENIED" },
@@ -366,6 +374,8 @@ test("signs the selected management address once with STS and never follows a re
   await client.getBucketQuota("photos")
   await client.getStorageUnits()
   await client.getModuleSwitches()
+  await client.getGroupForView(directoryName)
+  await client.getPolicyForView(directoryName)
   await client.getRuntimeCapabilities()
   await client.getReleaseInfo()
   await client.getKvOverview(engine, "photos", true)
@@ -380,6 +390,8 @@ test("signs the selected management address once with STS and never follows a re
       quota,
       unitsUrl,
       modulesUrl,
+      groupDetailUrl,
+      policyDetailUrl,
       runtimeUrl,
       releaseUrl,
       sampleUrl,
@@ -403,6 +415,247 @@ test("signs the selected management address once with STS and never follows a re
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
+})
+
+const directoryBase = origin + "/rustfs/admin/v5/"
+const directoryName = "Team +%2F#?中文"
+const directoryMethods = "ListUsers,ListGroups,ListPolicies,GetGroup,GetPolicy"
+const directoryCapabilities = { ...capabilities, methods: directoryMethods.split(",") }
+const groupDetailUrl = directoryBase + "groups/" + encodeURIComponent(directoryName)
+const policyDetailUrl = directoryBase + "policies/" + encodeURIComponent(directoryName)
+const groupDetail = {
+  name: "groups/" + directoryName,
+  status: "DISABLED",
+  members: ["users/alice"],
+  memberCount: "1",
+  policies: ["policies/a,b", "policies/" + directoryName],
+}
+const policyDetail = {
+  name: "policies/" + directoryName,
+  builtIn: true,
+  document: {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: "s3:GetObject", Resource: "arn:aws:s3:::reports/*" }],
+  },
+}
+const userSummary = { name: "users/alice", accessKey: "alice", status: "ENABLED" }
+
+test("IAM pages require explicit rollout and discovery, preserving complete legacy rows and local search", async () => {
+  for (const [mode, methods, advertised] of [
+    ["legacy", directoryMethods, directoryCapabilities],
+    ["auto", undefined, directoryCapabilities],
+    ["auto", directoryMethods, capabilities],
+  ] as const) {
+    const alice = { status: "enabled", policyName: "test", memberOf: ["sales"] }
+    const { client, requests } = fixture(
+      [
+        ...(mode === "auto" ? [Response.json(advertised)] : []),
+        Response.json({ alice }),
+        Response.json(["sales"]),
+        Response.json({ readonly: policyDetail.document }),
+      ],
+      mode,
+      baseUrl,
+      methods,
+    )
+    const query = { pageSize: 50, search: "sales" }
+    assert.deepEqual(await client.listUsers(query), { rows: [{ ...alice, accessKey: "alice" }], server: false })
+    assert.deepEqual(await client.listGroups(query), { rows: [{ name: "sales" }], server: false })
+    assert.deepEqual(await client.listPolicies(query), {
+      rows: [{ name: "readonly", content: policyDetail.document, builtIn: true }],
+      server: false,
+    })
+    assert.equal(await client.getGroupForView(directoryName), undefined)
+    assert.equal(await client.getPolicyForView(directoryName), undefined)
+    assert.deepEqual(requests, [
+      ...(mode === "auto" ? [probe] : []),
+      baseUrl + "/list-users",
+      baseUrl + "/groups",
+      baseUrl + "/list-canned-policies",
+    ])
+  }
+})
+
+test("IAM lists page by opaque cursor, filter by literal name and never expand a list row", async () => {
+  const pageToken = "opaque+/=&% 中"
+  const { client, requests } = fixture(
+    [
+      Response.json(directoryCapabilities),
+      Response.json({ users: [userSummary], nextPageToken: pageToken }),
+      Response.json({ users: [] }),
+      Response.json({ groups: [groupDetail] }),
+      Response.json({
+        policies: [
+          policyDetail,
+          { name: "policies/readonly", builtIn: false },
+          { name: "policies/custom", builtIn: false },
+        ],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    directoryMethods,
+  )
+  const search = 'a" +\\%#?中'
+  const query = { pageSize: 50, search }
+  const first = await client.listUsers({ ...query, orderBy: "name desc" })
+  assert.deepEqual(first, { server: true, rows: [{ accessKey: "alice", status: "enabled" }], nextPageToken: pageToken })
+  assert.equal(requests.length, 2)
+  const next = await client.listUsers({ ...query, orderBy: "name desc", pageToken: first.nextPageToken })
+  assert.deepEqual(next.rows, [])
+  assert.deepEqual((await client.listGroups(query)).rows, [{ name: directoryName, status: "disabled" }])
+  assert.deepEqual((await client.listPolicies(query)).rows, [
+    { name: directoryName, builtIn: true },
+    { name: "readonly", builtIn: true },
+    { name: "custom", builtIn: false },
+  ])
+  assert.deepEqual(
+    requests.map((url) => url.split("?")[0]),
+    [probe, ...["users", "users", "groups", "policies"].map((id) => directoryBase + id)],
+  )
+  for (const [index, url] of requests.slice(1).entries()) {
+    const query = new URL(url).searchParams
+    assert.equal(query.get("filter"), "name : " + JSON.stringify(search))
+    assert.equal(query.get("pageSize"), "50")
+    assert.equal(query.get("orderBy"), index < 2 ? "name desc" : null)
+    assert.equal(query.get("pageToken"), index === 1 ? pageToken : null)
+  }
+})
+
+test("directory view reads bind the exact raw ID and retain full group and policy data", async () => {
+  const { client, requests } = fixture(
+    [Response.json(directoryCapabilities), Response.json(groupDetail), Response.json(policyDetail)],
+    "auto",
+    baseUrl,
+    directoryMethods,
+  )
+  assert.deepEqual(await client.getGroupForView(directoryName), {
+    name: directoryName,
+    status: "disabled",
+    members: ["alice"],
+    policies: ["a,b", directoryName],
+  })
+  assert.deepEqual(await client.getPolicyForView(directoryName), {
+    name: directoryName,
+    builtIn: true,
+    policy: policyDetail.document,
+  })
+  for (const id of ["", ".", "..", " /", "a/b", "a\\b", " bad", "bad ", "x\0y", "x\u0085y"]) {
+    await assert.rejects(client.getGroupForView(id), /directory ID/)
+    await assert.rejects(client.getPolicyForView(id), /directory ID/)
+  }
+  assert.deepEqual(requests, [probe, groupDetailUrl, policyDetailUrl])
+})
+
+test("each directory operation rolls back independently before dispatch, never between cursor pages", async (t) => {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  const { client, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods: ["ListUsers", "GetGroup"] }),
+      Response.json({ users: [], nextPageToken: "next" }),
+      Response.json(["sales"]),
+      Response.json(groupDetail),
+      Response.json(capabilities),
+    ],
+    "auto",
+    baseUrl,
+    directoryMethods,
+  )
+  const first = await client.listUsers({ pageSize: 50 })
+  assert.deepEqual((await client.listGroups({ pageSize: 50 })).rows, [{ name: "sales" }])
+  assert.equal((await client.getGroupForView(directoryName))?.members[0], "alice")
+  assert.equal(await client.getPolicyForView(directoryName), undefined)
+  now += 60_000
+  await assert.rejects(client.listUsers({ pageSize: 50, pageToken: first.nextPageToken }), /capability changed/)
+  assert.deepEqual(requests, [probe, directoryBase + "users?pageSize=50", baseUrl + "/groups", groupDetailUrl, probe])
+})
+
+test("access errors, protocol failures and timeouts do not replay directory reads or cross sessions", async () => {
+  for (const status of [401, 403, 404, 501]) {
+    const { client, handled, requests } = fixture(
+      [Response.json(directoryCapabilities), ...Array.from({ length: 5 }, () => new Response(null, { status }))],
+      "auto",
+      baseUrl,
+      directoryMethods,
+    )
+    const query = { pageSize: 50 }
+    for (const read of [client.listUsers, client.listGroups, client.listPolicies])
+      await assert.rejects(read(query), { status })
+    for (const detail of [client.getGroupForView, client.getPolicyForView])
+      await assert.rejects(detail(directoryName), { status })
+    assert.deepEqual(handled, status === 401 ? [401, 401, 401, 401, 401] : [])
+    assert.deepEqual(requests, [
+      probe,
+      ...["users", "groups", "policies"].map((id) => directoryBase + id + "?pageSize=50"),
+      groupDetailUrl,
+      policyDetailUrl,
+    ])
+  }
+  const responses: Array<Response | Promise<Response>> = [Response.json(directoryCapabilities)]
+  const { client, requests, session } = fixture(responses, "auto", baseUrl, directoryMethods)
+  responses.push(Promise.reject(new DOMException("timeout", "TimeoutError")))
+  await assert.rejects(client.listGroups({ pageSize: 50 }), { name: "TimeoutError" })
+  session.abort()
+  await assert.rejects(client.listUsers({ pageSize: 50 }), { name: "AbortError" })
+  await assert.rejects(client.getPolicyForView(directoryName), { name: "AbortError" })
+  assert.deepEqual(requests, [probe, directoryBase + "groups?pageSize=50"])
+})
+
+test("missing, contradictory or repeated directory values are not empty pages or empty bindings", async () => {
+  const responses: Array<Response> = [Response.json(directoryCapabilities)]
+  const { client, requests } = fixture(responses, "auto", baseUrl, directoryMethods)
+  const page = { pageSize: 1, pageToken: "token" }
+  const cases: [unknown[], () => Promise<unknown>][] = [
+    [
+      [
+        {},
+        { users: null },
+        { users: [{ ...userSummary, accessKey: "bob" }] },
+        { users: [{ ...userSummary, status: "enabled" }] },
+        { users: [userSummary, userSummary] },
+        { users: [], nextPageToken: "token" },
+      ],
+      () => client.listUsers(page),
+    ],
+    [
+      [
+        { groups: [{ name: "policies/team", status: "ENABLED" }] },
+        { groups: [], nextPageToken: "" },
+        { groups: [{ name: "groups/team" }] },
+      ],
+      () => client.listGroups(page),
+    ],
+    [
+      [{ policies: [{ name: "policies/a" }] }, { policies: [{ name: "policies/a/b", builtIn: true }] }],
+      () => client.listPolicies(page),
+    ],
+    [
+      [
+        { ...groupDetail, members: undefined },
+        { ...groupDetail, policies: undefined },
+        { ...groupDetail, policies: ["groups/a"] },
+        { ...groupDetail, memberCount: "0" },
+        { ...groupDetail, name: "groups/wrong" },
+      ],
+      () => client.getGroupForView(directoryName),
+    ],
+    [
+      [
+        { ...policyDetail, document: undefined },
+        { ...policyDetail, document: { Statement: [null] } },
+        { ...policyDetail, name: "policies/wrong" },
+      ],
+      () => client.getPolicyForView(directoryName),
+    ],
+  ]
+  for (const [values, read] of cases)
+    for (const value of values) {
+      responses.push(Response.json(value))
+      await assert.rejects(read())
+    }
+  assert.equal(requests.length, 1 + cases.reduce((count, [values]) => count + values.length, 0))
+  assert.ok(requests.every((url) => url.startsWith(directoryBase)))
 })
 
 const modulesUrl = origin + "/rustfs/admin/v5/moduleSwitches"

@@ -29,6 +29,7 @@ import type { StorageUnitSystem } from "./storage-units"
 import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
 import {
+  checkPage,
   bucketPage,
   bucketQuery,
   objectPage,
@@ -40,6 +41,17 @@ import {
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
 import { accountSnapshot, permissionBody } from "./admin-account"
+import {
+  directoryId,
+  directoryQuery,
+  groupDetails,
+  policyDetails,
+  userDirectory,
+  groupDirectory,
+  policyDirectory,
+  type DirectoryPage,
+  type DirectoryReader,
+} from "./admin-directory"
 import { bucketSettings, readQuota, type BucketQuota } from "./admin-bucket-settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
@@ -68,6 +80,11 @@ const optInMethods = [
   "GetAccount",
   "CheckAccountPermissions",
   "GetModuleSwitches",
+  "ListUsers",
+  "ListGroups",
+  "ListPolicies",
+  "GetGroup",
+  "GetPolicy",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -182,14 +199,17 @@ export function createAdminClient(
     route: (typeof adminV5)[keyof typeof adminV5],
     {
       bucket,
+      id,
       query,
       scope = signal,
       body,
-    }: { bucket?: string; query?: URLSearchParams; scope?: AbortSignal; body?: string } = {},
+    }: { bucket?: string; id?: string; query?: URLSearchParams; scope?: AbortSignal; body?: string } = {},
   ) {
     scope.throwIfAborted()
     if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
-    const path = route.path.replace("{bucket}", encodeURIComponent(bucket ?? ""))
+    const path = route.path
+      .replace("{bucket}", encodeURIComponent(bucket ?? ""))
+      .replace(/\{(?:group|policy)\}/, () => encodeURIComponent(directoryId(id ?? "")))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
     const response = await transport.fetch(url, {
@@ -296,6 +316,42 @@ export function createAdminClient(
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
+
+  function directoryReader<Value, Row>(adapter: {
+    method: "ListUsers" | "ListGroups" | "ListPolicies"
+    path: string
+    page: (value: Value) => DirectoryPage<Row>
+    legacy: (value: unknown) => Row[]
+  }): DirectoryReader<Row> {
+    return async (query, request) => {
+      const scope = request ? AbortSignal.any([signal, request]) : signal
+      scope.throwIfAborted()
+      const supported = await supports(adapter.method)
+      scope.throwIfAborted()
+      if (!supported) {
+        if (query.pageToken !== undefined) throw new Error("Directory capability changed")
+        const value = await legacy.get(adapter.path, { ...legacyOptions, signal: scope })
+        scope.throwIfAborted()
+        return { server: false, rows: adapter.legacy(value) }
+      }
+      if (query.orderBy && (adapter.method !== "ListUsers" || !["name", "name desc"].includes(query.orderBy)))
+        throw new Error("Invalid directory order")
+      const page = adapter.page(await read(adminV5[adapter.method], { query: directoryQuery(query), scope }))
+      checkPage(query, page.rows.length, page.nextPageToken)
+      return page
+    }
+  }
+
+  // These projections have no binding revision. Editors keep their complete legacy reads.
+  async function getGroupForView(name: string) {
+    if (!(await supports("GetGroup"))) return undefined
+    return groupDetails(name, await read(adminV5.GetGroup, { id: name }))
+  }
+
+  async function getPolicyForView(name: string) {
+    if (!(await supports("GetPolicy"))) return undefined
+    return policyDetails(name, await read(adminV5.GetPolicy, { id: name }))
+  }
 
   // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
   async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
@@ -534,6 +590,11 @@ export function createAdminClient(
     getAccountSession: enabled.includes("GetAccount") ? getAccountSession : undefined,
     getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
+    listUsers: directoryReader(userDirectory),
+    listGroups: directoryReader(groupDirectory),
+    listPolicies: directoryReader(policyDirectory),
+    getGroupForView,
+    getPolicyForView,
     listBucketSummaries,
     selectObjectEntries,
     getBucketSettings,

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line, RiGroup2Fill } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,6 +10,9 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -25,14 +28,7 @@ import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface UserRow {
-  accessKey: string
-  policyName?: string
-  status: string
-  memberOf?: string[]
-  updatedAt?: string
-  [key: string]: unknown
-}
+import type { DirectoryUser as UserRow } from "@/lib/admin-directory"
 
 function formatDate(dateStr?: string) {
   if (!dateStr) return "-"
@@ -53,7 +49,7 @@ export default function UsersPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listUsers, deleteUser } = useUsers()
+  const { deleteUser } = useUsers()
   const { canCapability, mayCapability, canAction, checkAction, userInfo } = usePermissions()
   const canList = canAction("admin:ListUsers")
   const canView = canAction("admin:GetUser")
@@ -73,46 +69,23 @@ export default function UsersPage() {
   const canAssignGroups = canCapability("users.assignGroups") && canAction("admin:ListGroups")
 
   const [detailsName, setDetailsName] = useState("")
-  const [data, setData] = useState<UserRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const admin = useAdmin()
+  const page = useDirectoryPage(admin.listUsers, { enabled: canList, search: searchTerm, sortByName: true })
+  const { rows: data, pending: loading, error: loadError, refresh: getDataList } = page
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [editFormOpen, setEditFormOpen] = useState(false)
   const [groupTargets, setGroupTargets] = useState<string[]>([])
   const [addToGroupOpen, setAddToGroupOpen] = useState(false)
   const [editRow, setEditRow] = useState<UserRow | null>(null)
 
-  const getDataList = React.useCallback(async () => {
-    if (!canList) return
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listUsers()) as Record<string, Record<string, unknown>>
-      const users: UserRow[] = Object.entries(res ?? {}).map(([username, info]) => ({
-        ...(typeof info === "object" ? info : {}),
-        accessKey: username,
-      })) as UserRow[]
-      setData(users)
-    } catch {
-      setLoadError(true)
-      message.error(t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [canList, listUsers, message, t])
-
-  useEffect(() => {
-    getDataList()
-  }, [getDataList])
-
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) =>
       [row.accessKey, row.policyName, ...(row.memberOf ?? [])].some((value) => value?.toLowerCase().includes(term)),
     )
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const columns: ColumnDef<UserRow>[] = [
     {
@@ -139,10 +112,15 @@ export default function UsersPage() {
     },
     {
       accessorKey: "status",
+      enableSorting: !page.server,
       header: () => t("Status"),
       cell: ({ row }) => (
         <Badge variant={row.original.status === "enabled" ? "secondary" : "outline"}>
-          {row.original.status === "enabled" ? t("Enabled") : row.original.status}
+          {row.original.status === "enabled"
+            ? t("Enabled")
+            : row.original.status === "disabled"
+              ? t("Disabled")
+              : row.original.status}
         </Badge>
       ),
     },
@@ -183,7 +161,14 @@ export default function UsersPage() {
 
   const { table, selectedRowIds } = useDataTable<UserRow>({
     data: filteredData,
-    columns,
+    columns: page.server
+      ? columns.filter(
+          (column) =>
+            !("accessorKey" in column) || column.accessorKey === "accessKey" || column.accessorKey === "status",
+        )
+      : columns,
+    manualPagination: page.server,
+    serverSorting: page.sorting,
     getRowId: (row) => row.accessKey,
     enableRowSelection: true,
     initialSorting: [{ id: "updatedAt", desc: true }],
@@ -216,7 +201,7 @@ export default function UsersPage() {
       await deleteUser(row.accessKey)
       message.success(t("Delete Success"))
       table.resetRowSelection()
-      await getDataList()
+      getDataList()
     } catch (error) {
       console.error(error)
       const msg = (error as Error)?.message || t("Delete Failed")
@@ -248,7 +233,7 @@ export default function UsersPage() {
           console.error(error)
           message.error((error as Error)?.message || t("Delete Failed"))
         }
-        await getDataList()
+        getDataList()
       },
     })
   }
@@ -261,7 +246,7 @@ export default function UsersPage() {
   return (
     <Page>
       <PageHeader
-        count={canList && !loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             {canCreateUser ? (
@@ -322,7 +307,7 @@ export default function UsersPage() {
               emptyDescription={t("Create a user to get started")}
               tableClass="min-w-full"
             />
-            <DataTablePagination table={table} />
+            {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} />}
           </>
         )}
 

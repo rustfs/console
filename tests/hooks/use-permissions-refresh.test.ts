@@ -68,7 +68,9 @@ const overrides = {
   "@/hooks/use-permissions": permissionsUrl,
   "@/hooks/use-bucket-page": moduleUrl("hooks/use-bucket-page.ts", { "@/hooks/use-permissions": permissionsUrl }),
   "@/components/buckets/name-cell": moduleUrl("components/buckets/name-cell.tsx"),
-  "@/components/buckets/pages": moduleUrl("components/buckets/pages.tsx"),
+  "@/components/buckets/pages": moduleUrl("components/buckets/pages.tsx", {
+    "@/components/data-table/cursor-pagination": moduleUrl("components/data-table/cursor-pagination.tsx"),
+  }),
 }
 const { PermissionsProvider, usePermissions } = (await import(
   permissionsUrl

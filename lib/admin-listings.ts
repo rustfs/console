@@ -4,7 +4,7 @@ import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-
 export type BucketView = "BASIC" | "FULL" | "CATALOG"
 export type BucketOrder = "name" | "name desc" | "createTime" | "createTime desc"
 
-interface PageRequest {
+export interface PageRequest {
   pageSize: number
   pageToken?: string
   search?: string
@@ -50,7 +50,7 @@ export function checkPage(query: PageRequest, size: number, next?: string) {
     throw new Error("Invalid listing page")
 }
 
-function pageQuery({ pageSize, pageToken }: PageRequest) {
+export function pageQuery({ pageSize, pageToken }: PageRequest) {
   if (!Number.isSafeInteger(pageSize) || pageSize <= 0 || (pageToken !== undefined && !pageToken))
     throw new Error("Invalid listing parameters")
   const params = new URLSearchParams({ pageSize: String(Math.min(pageSize, 500)) })

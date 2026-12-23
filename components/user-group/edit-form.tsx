@@ -19,12 +19,13 @@ interface GroupInfo {
   members: string[]
   status: string
   policy?: string
+  policies?: string[]
 }
 
 interface UserGroupEditFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  row: { name: string } | null
+  row: { name: string; readOnly: boolean } | null
   onSuccess: () => void
 }
 
@@ -33,14 +34,17 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:EnableGroup" }, { action: "admin:DisableGroup" }])
-  const { getGroup, updateGroupStatus } = useGroups()
+  const { getGroup, viewGroup, updateGroupStatus } = useGroups()
+  const readOnly = !!row?.readOnly
+  const loadGroup = readOnly ? viewGroup : getGroup
 
   const [group, setGroup] = React.useState<GroupInfo>({
     name: "",
     members: [],
     status: "enabled",
   })
-  const canChangeStatus = canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
+  const canChangeStatus =
+    !readOnly && canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
   const [activeTab, setActiveTab] = React.useState("users")
   const [statusBoolean, setStatusBoolean] = React.useState(true)
   const [loadedName, setLoadedName] = React.useState("")
@@ -64,7 +68,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     setLoadError("")
     setLoading(true)
 
-    getGroup(targetName)
+    loadGroup(targetName)
       .then((data) => {
         if (cancelled || activeNameRef.current !== targetName) return
         const nextGroup = data as GroupInfo
@@ -83,7 +87,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     return () => {
       cancelled = true
     }
-  }, [getGroup, loadVersion, open, row?.name, t])
+  }, [loadGroup, loadVersion, open, row?.name, t])
 
   const handleStatusToggle = async (checked: boolean) => {
     if (!canChangeStatus || !isCurrentGroup || loading || loadError || statusUpdating) return
@@ -168,10 +172,10 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
                 </TabsList>
 
                 <TabsContent value="users" className="mt-0">
-                  <UserGroupMembers group={group} onSearch={refreshGroup} />
+                  <UserGroupMembers group={group} readOnly={readOnly} onSearch={refreshGroup} />
                 </TabsContent>
                 <TabsContent value="policy" className="mt-0">
-                  <UserGroupPolicies group={group} onSearch={refreshGroup} />
+                  <UserGroupPolicies group={group} readOnly={readOnly} onSearch={refreshGroup} />
                 </TabsContent>
               </Tabs>
             </div>

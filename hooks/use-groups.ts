@@ -1,16 +1,22 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useApi, useAdmin } from "@/contexts/api-context"
 
 export function useGroups() {
   const api = useApi()
+  const admin = useAdmin()
 
   const listGroup = useCallback(async () => api.get("/groups", { suppress403Redirect: true }), [api])
 
   const getGroup = useCallback(
     async (name: string) => api.get(`/group?group=${encodeURIComponent(name)}`, { suppress403Redirect: true }),
     [api],
+  )
+
+  const viewGroup = useCallback(
+    async (name: string) => (await admin.getGroupForView(name)) ?? getGroup(name),
+    [admin, getGroup],
   )
 
   const createGroup = useCallback(async (data: Record<string, unknown>) => api.post("/groups", data), [api])
@@ -42,6 +48,7 @@ export function useGroups() {
   return {
     listGroup,
     getGroup,
+    viewGroup,
     createGroup,
     removeGroup,
     updateGroup,

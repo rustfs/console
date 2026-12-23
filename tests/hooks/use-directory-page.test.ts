@@ -1,0 +1,135 @@
+import assert from "node:assert/strict"
+import test, { type TestContext } from "node:test"
+import { Window } from "happy-dom"
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import type { DirectoryPage, DirectoryReader } from "@/lib/admin-directory"
+
+async function mount(t: TestContext, reader: DirectoryReader<string>) {
+  const browser = new Window()
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  for (const [key, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  const container = browser.document.createElement("div")
+  browser.document.body.appendChild(container)
+  const root = createRoot(container as unknown as Element)
+  let page!: ReturnType<typeof useDirectoryPage<string>>
+  let enabled = true,
+    search = ""
+  function Probe() {
+    page = useDirectoryPage(reader, { enabled, search, sortByName: true })
+    return null
+  }
+  t.after(async () => {
+    await act(async () => root.unmount())
+    await browser.happyDOM.close()
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+  const settle = async () => act(async () => browser.happyDOM.waitUntilComplete())
+  const render = async () => {
+    await act(async () => root.render(createElement(Probe)))
+    await settle()
+  }
+  await render()
+  return {
+    get page() {
+      return page
+    },
+    async update(action: () => void) {
+      await act(action)
+      await settle()
+    },
+    async filter(value: string) {
+      search = value
+      await render()
+    },
+    async changeIdentity(next: DirectoryReader<string>) {
+      reader = next
+      await render()
+    },
+    async revoke() {
+      enabled = false
+      await render()
+    },
+  }
+}
+
+test("a directory cursor belongs to the active page, filter and order, never the full directory", async (t) => {
+  const calls: unknown[] = []
+  const fixture = await mount(t, async ({ pageSize, pageToken, search, orderBy }) => {
+    calls.push([pageSize, pageToken, search, orderBy])
+    return { server: true, rows: pageToken ? ["second"] : ["first"], nextPageToken: pageToken ? undefined : "next" }
+  })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(fixture.page.rows, ["first"])
+  await fixture.update(fixture.page.next!)
+  assert.deepEqual(fixture.page.rows, ["second"])
+  assert.equal(fixture.page.page, 2)
+  await fixture.update(fixture.page.previous!)
+  assert.equal(fixture.page.page, 1)
+  await fixture.update(fixture.page.next!)
+  await fixture.filter(" Team ")
+  assert.equal(fixture.page.page, 1)
+  await fixture.update(fixture.page.next!)
+  await fixture.update(() => fixture.page.sorting!.onChange([{ id: "accessKey", desc: true }]))
+  assert.deepEqual(calls, [
+    [50, undefined, "", "name"],
+    [50, "next", "", "name"],
+    [50, undefined, "", "name"],
+    [50, "next", "", "name"],
+    [50, undefined, "Team", "name"],
+    [50, "next", "Team", "name"],
+    [50, undefined, "Team", "name desc"],
+  ])
+})
+
+test("a repeated directory cursor stops without replay and an explicit retry starts a new first page", async (t) => {
+  const calls: (string | undefined)[] = []
+  const fixture = await mount(t, async ({ pageToken }) => {
+    calls.push(pageToken)
+    return { server: true, rows: [], nextPageToken: pageToken === "one" ? "two" : "one" }
+  })
+  await fixture.update(fixture.page.next!)
+  await fixture.update(fixture.page.next!)
+  assert.equal(fixture.page.error, true)
+  assert.equal(fixture.page.next, undefined)
+  assert.equal(fixture.page.previous, undefined)
+  assert.deepEqual(calls, [undefined, "one", "two"])
+  await fixture.update(fixture.page.refresh)
+  assert.deepEqual(calls, [undefined, "one", "two", undefined])
+  assert.equal(fixture.page.error, false)
+})
+
+test("session switches discard late requests, legacy filtering stays local, and denial hides all rows", async (t) => {
+  const pending = Promise.withResolvers<DirectoryPage<string>>()
+  let prior: AbortSignal | undefined
+  const fixture = await mount(t, async ({ pageToken }, signal) => {
+    if (pageToken) {
+      prior = signal
+      return pending.promise
+    }
+    return { server: true, rows: ["old"], nextPageToken: "old-token" }
+  })
+  await fixture.update(fixture.page.next!)
+  assert.deepEqual(fixture.page.rows, [])
+  const next = t.mock.fn<DirectoryReader<string>>(async ({ pageToken }) => {
+    assert.equal(pageToken, undefined)
+    return { server: false, rows: ["active"] }
+  })
+  await fixture.changeIdentity(next)
+  assert.equal(prior?.aborted, true)
+  await fixture.update(() => pending.resolve({ server: true, rows: ["stale"] }))
+  await fixture.filter("active")
+  assert.deepEqual(fixture.page.rows, ["active"])
+  assert.equal(fixture.page.server, false)
+  assert.equal(fixture.page.next, undefined)
+  assert.equal(next.mock.callCount(), 1)
+  await fixture.revoke()
+  assert.deepEqual(fixture.page.rows, [])
+  assert.equal(next.mock.callCount(), 1)
+})

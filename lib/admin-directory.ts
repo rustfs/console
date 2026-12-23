@@ -1,0 +1,160 @@
+import type {
+  ListUsersResponse,
+  ListGroupsResponse,
+  ListPoliciesResponse,
+  GetGroupResponse,
+  GetPolicyResponse,
+} from "./admin-v5-contract"
+import { pageQuery, type PageRequest } from "./admin-listings"
+import { isBuiltInPolicy } from "./user-policy"
+
+export interface DirectoryQuery extends PageRequest {
+  orderBy?: "name" | "name desc"
+}
+
+export interface DirectoryPage<Row> {
+  rows: Row[]
+  server: boolean
+  nextPageToken?: string
+}
+
+export type DirectoryReader<Row> = (query: DirectoryQuery, request?: AbortSignal) => Promise<DirectoryPage<Row>>
+
+export interface DirectoryUser {
+  accessKey: string
+  status: string
+  policyName?: string
+  memberOf?: string[]
+  updatedAt?: string
+  [key: string]: unknown
+}
+
+export interface DirectoryGroup {
+  name: string
+  status?: string
+}
+
+export interface DirectoryPolicy {
+  name: string
+  builtIn: boolean
+  content?: string | object
+}
+
+export function directoryQuery(query: DirectoryQuery) {
+  const params = pageQuery(query)
+  if (query.search) params.set("filter", "name : " + JSON.stringify(query.search))
+  if (query.orderBy) params.set("orderBy", query.orderBy)
+  return params
+}
+
+// Names in resource bodies are literal. Encode only when inserting an ID into a path.
+export function directoryId(id: string) {
+  if (typeof id !== "string" || !id || id !== id.trim() || id === "." || id === ".." || /[\\/\p{Cc}]/u.test(id))
+    throw new Error("Invalid directory ID")
+  return id
+}
+
+function resourceId(name: string, prefix: string) {
+  if (typeof name !== "string" || !name.startsWith(prefix)) throw new Error("Invalid directory resource")
+  return directoryId(name.slice(prefix.length))
+}
+
+function ids(names: string[] | undefined, prefix: string) {
+  if (!Array.isArray(names) || new Set(names).size !== names.length) throw new Error("Invalid directory entries")
+  return names.map((name) => resourceId(name, prefix))
+}
+
+function status(value: string) {
+  if (value !== "ENABLED" && value !== "DISABLED") throw new Error("Invalid directory status")
+  return value === "ENABLED" ? "enabled" : "disabled"
+}
+
+function entries<T>(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid legacy directory")
+  return Object.entries(value as Record<string, T>)
+}
+
+export const userDirectory = {
+  method: "ListUsers",
+  path: "/list-users",
+  page(value: ListUsersResponse): DirectoryPage<DirectoryUser> {
+    if (!Array.isArray(value?.users)) throw new Error("Invalid user list")
+    const keys = ids(
+      value.users.map((row) => row?.name),
+      "users/",
+    )
+    const rows = value.users.map(({ accessKey, status: state }, index) => {
+      if (accessKey !== keys[index]) throw new Error("Mismatched user identity")
+      return { accessKey, status: status(state) }
+    })
+    return { server: true, rows, nextPageToken: value.nextPageToken }
+  },
+  legacy(value: unknown): DirectoryUser[] {
+    return entries<DirectoryUser>(value).map(([accessKey, info]) => ({ ...info, accessKey }))
+  },
+} as const
+
+export const groupDirectory = {
+  method: "ListGroups",
+  path: "/groups",
+  page(value: ListGroupsResponse): DirectoryPage<DirectoryGroup> {
+    if (!Array.isArray(value?.groups)) throw new Error("Invalid group list")
+    const names = ids(
+      value.groups.map((row) => row?.name),
+      "groups/",
+    )
+    const rows = value.groups.map((row, index) => ({ name: names[index], status: status(row.status) }))
+    return { server: true, rows, nextPageToken: value.nextPageToken }
+  },
+  legacy(value: unknown): DirectoryGroup[] {
+    if (!Array.isArray(value) || value.some((name) => typeof name !== "string"))
+      throw new Error("Invalid legacy group list")
+    return value.map((name) => ({ name }))
+  },
+} as const
+
+function policySummary(name: string, builtIn: boolean) {
+  if (typeof builtIn !== "boolean") throw new Error("Invalid built-in policy marker")
+  return { name, builtIn: builtIn || isBuiltInPolicy(name) }
+}
+
+export const policyDirectory = {
+  method: "ListPolicies",
+  path: "/list-canned-policies",
+  page(value: ListPoliciesResponse): DirectoryPage<DirectoryPolicy> {
+    if (!Array.isArray(value?.policies)) throw new Error("Invalid policy list")
+    const names = ids(
+      value.policies.map((row) => row?.name),
+      "policies/",
+    )
+    const rows = value.policies.map((row, index) => policySummary(names[index], row.builtIn))
+    return { server: true, rows, nextPageToken: value.nextPageToken }
+  },
+  legacy(value: unknown): DirectoryPolicy[] {
+    return entries<string | object>(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, content]) => ({ name, builtIn: isBuiltInPolicy(name), content }))
+  },
+} as const
+
+export function groupDetails(name: string, value: GetGroupResponse) {
+  if (resourceId(value?.name, "groups/") !== name) throw new Error("Mismatched group identity")
+  const members = ids(value.members, "users/")
+  const policies = ids(value.policies, "policies/")
+  if (value.memberCount !== String(members.length)) throw new Error("Incomplete group membership")
+  return { name, status: status(value.status), members, policies }
+}
+
+export function policyDetails(name: string, value: GetPolicyResponse) {
+  if (resourceId(value?.name, "policies/") !== name) throw new Error("Mismatched policy identity")
+  const document = value.document
+  if (
+    !document ||
+    typeof document !== "object" ||
+    Array.isArray(document) ||
+    !Array.isArray(document.Statement) ||
+    document.Statement.some((item) => !item || typeof item !== "object" || Array.isArray(item))
+  )
+    throw new Error("Invalid policy document")
+  return { ...policySummary(name, value.builtIn), policy: document }
+}

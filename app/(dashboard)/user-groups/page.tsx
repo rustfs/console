@@ -2,7 +2,7 @@
 
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line, RiGroup2Fill } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,6 +10,9 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { ResourceLookup } from "@/components/resource-lookup"
@@ -21,15 +24,13 @@ import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface GroupRow {
-  name: string
-}
+import type { DirectoryGroup as GroupRow } from "@/lib/admin-directory"
 
 export default function UserGroupsPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listGroup, getGroup, removeGroup } = useGroups()
+  const { getGroup, removeGroup } = useGroups()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([
     { action: "admin:GetGroup" },
@@ -51,51 +52,28 @@ export default function UserGroupsPage() {
   const canDeleteGroup = canAction("admin:GetGroup") && canAction("admin:RemoveUserFromGroup")
   const canAssignPolicies = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
 
-  const [data, setData] = useState<GroupRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const admin = useAdmin()
+  const page = useDirectoryPage(admin.listGroups, { enabled: canList, search: searchTerm })
+  const { rows: data, pending: loading, error: loadError, refresh: getDataList } = page
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [editFormOpen, setEditFormOpen] = useState(false)
-  const [editRow, setEditRow] = useState<GroupRow | null>(null)
+  const [editRow, setEditRow] = useState<(GroupRow & { readOnly: boolean }) | null>(null)
   const [policiesDialogOpen, setPoliciesDialogOpen] = useState(false)
 
-  const getDataList = React.useCallback(async () => {
-    if (!canList) return
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listGroup()) as string[] | undefined
-      setData(
-        (res ?? []).map((name) => ({
-          name,
-        })),
-      )
-    } catch {
-      setLoadError(true)
-      message.error(t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [canList, listGroup, message, t])
-
-  useEffect(() => {
-    getDataList()
-  }, [getDataList])
-
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) => row.name.toLowerCase().includes(term))
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const openEditItem = React.useCallback(
     (row: GroupRow) => {
       if (!canViewGroup) return
-      setEditRow(row)
+      setEditRow({ ...row, readOnly: !canEditGroup })
       setEditFormOpen(true)
     },
-    [canViewGroup],
+    [canViewGroup, canEditGroup],
   )
 
   const deleteItem = React.useCallback(
@@ -110,7 +88,7 @@ export default function UserGroupsPage() {
         }
         await removeGroup(row.name)
         message.success(t("Delete Success"))
-        await getDataList()
+        getDataList()
       } catch (error) {
         console.error(error)
         const msg = (error as Error)?.message || t("Delete Failed")
@@ -138,10 +116,21 @@ export default function UserGroupsPage() {
     () => [
       {
         accessorKey: "name",
+        enableSorting: !page.server,
         header: () => t("Name"),
         cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
         filterFn: "includesString",
       },
+      ...(page.server
+        ? [
+            {
+              accessorKey: "status",
+              enableSorting: false,
+              header: () => t("Status"),
+              cell: ({ row }) => (row.original.status === "enabled" ? t("Enabled") : t("Disabled")),
+            } satisfies ColumnDef<GroupRow>,
+          ]
+        : []),
       {
         id: "actions",
         header: () => t("Actions"),
@@ -174,12 +163,14 @@ export default function UserGroupsPage() {
         ),
       },
     ],
-    [canViewGroup, canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete],
+    [canViewGroup, canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete, page.server],
   )
 
   const { table, selectedRowIds } = useDataTable<GroupRow>({
     data: filteredData,
     columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => row.name,
     enableRowSelection: true,
   })
@@ -193,7 +184,7 @@ export default function UserGroupsPage() {
   return (
     <Page>
       <PageHeader
-        count={canList && !loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             <Button type="button" onClick={() => setNewFormOpen(true)} disabled={!canCreateGroup}>
@@ -245,7 +236,7 @@ export default function UserGroupsPage() {
               emptyDescription={t("Create user groups to organize permissions")}
               tableClass="min-w-full"
             />
-            <DataTablePagination table={table} />
+            {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} />}
           </>
         )}
 

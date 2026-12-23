@@ -41,6 +41,12 @@ for (const name of [
   "CheckAccountPermissions",
   "GetStorageUnits",
   "GetModuleSwitches",
+  "ListUsers",
+  "GetUser",
+  "ListGroups",
+  "GetGroup",
+  "ListPolicies",
+  "GetPolicy",
   "GetKvOverview",
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",
@@ -65,7 +71,22 @@ for (const name of [
   const bucket =
     objectPost ||
     ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
-  assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], bucket ? ["{bucket}"] : [])
+  const resource = { GetUser: "user", GetGroup: "group", GetPolicy: "policy" }[name]
+  const parameter = bucket ? "bucket" : resource
+  assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], parameter ? ["{" + parameter + "}"] : [])
+  if (resource) {
+    const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
+    assert.equal(key?.required, true)
+    assert.equal(key.schema.type, "string")
+  }
+  if (["ListUsers", "ListGroups", "ListPolicies"].includes(name)) {
+    const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    for (const key of ["filter", "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
+    assert.equal(parameters.get("pageSize")?.type, "integer")
+    assert.equal(parameters.get("pageSize").default, 50)
+    if (name === "ListUsers") assert.deepEqual(parameters.get("orderBy")?.enum, ["name", "name asc", "name desc"])
+    else assert.equal(parameters.has("orderBy"), false)
+  }
   if (verb === "post") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema

@@ -10,6 +10,12 @@ export const adminV5 = {
   CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
+  ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
+  GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
+  ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
+  GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
+  ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
+  GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
@@ -144,6 +150,39 @@ export type GetModuleSwitchesResponse = {
   }>
   etag: string
 }
+
+export type ListUsersResponse = {
+  users: Array<{ name: string; accessKey: string; status: "ENABLED" | "DISABLED" }>
+  nextPageToken?: string
+}
+
+export type GetUserResponse = { name: string; accessKey: string; status: "ENABLED" | "DISABLED" }
+
+export type ListGroupsResponse = {
+  groups: Array<{
+    name: string
+    status: "ENABLED" | "DISABLED"
+    members?: Array<string>
+    memberCount?: string
+    policies?: Array<string>
+  }>
+  nextPageToken?: string
+}
+
+export type GetGroupResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
+}
+
+export type ListPoliciesResponse = {
+  policies: Array<{ name: string; builtIn: boolean; document?: Record<string, unknown> }>
+  nextPageToken?: string
+}
+
+export type GetPolicyResponse = { name: string; builtIn: boolean; document?: Record<string, unknown> }
 
 export type GetKvOverviewResponse = {
   name: string

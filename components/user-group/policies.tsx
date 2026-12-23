@@ -24,16 +24,17 @@ interface PolicyItem {
 }
 
 interface UserGroupPoliciesProps {
-  group: { name: string; policy?: string }
+  group: { name: string; policy?: string; policies?: string[] }
+  readOnly: boolean
   onSearch: () => void
 }
 
-export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
+export function UserGroupPolicies({ group, readOnly, onSearch }: UserGroupPoliciesProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:AttachUserOrGroupPolicy" }])
-  const canManageAction = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const canManageAction = !readOnly && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const { listPolicies, setUserOrGroupPolicy } = usePolicies()
 
   const [searchTerm, setSearchTerm] = React.useState("")
@@ -52,12 +53,13 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
 
   const policyStr = group?.policy
   const currentPolicies = React.useMemo(() => {
+    if (group.policies) return group.policies
     if (!policyStr) return []
     return policyStr
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean)
-  }, [policyStr])
+  }, [group.policies, policyStr])
 
   const policiesData = React.useMemo<PolicyItem[]>(() => currentPolicies.map((name) => ({ name })), [currentPolicies])
 
@@ -164,7 +166,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
   }
 
   const changePolicies = async () => {
-    if (loading || loadError || submitting || !group.name) return
+    if (!canManageAction || loading || loadError || submitting || !group.name) return
     const targetName = group.name
     setSubmitting(true)
     try {

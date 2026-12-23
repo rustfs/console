@@ -21,16 +21,17 @@ interface MemberItem {
 
 interface UserGroupMembersProps {
   group: { name: string; members?: string[] }
+  readOnly: boolean
   onSearch: () => void
 }
 
-export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
+export function UserGroupMembers({ group, readOnly, onSearch }: UserGroupMembersProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:AddUserToGroup" }, { action: "admin:RemoveUserFromGroup" }])
-  const canAdd = canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
-  const canRemove = canAction("admin:RemoveUserFromGroup")
+  const canAdd = !readOnly && canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
+  const canRemove = !readOnly && canAction("admin:RemoveUserFromGroup")
   const canManageAction = canAdd || canRemove
   const { updateGroupMembers } = useGroups()
 
@@ -102,7 +103,7 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
   }
 
   const changeMembers = async () => {
-    if (submitting) return
+    if (!canManageAction || submitting) return
     const targetName = group.name
     const currentMembers = group?.members ?? []
     const addedMembers = members.filter((item) => !currentMembers.includes(item))

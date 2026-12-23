@@ -1,11 +1,12 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useApi, useAdmin } from "@/contexts/api-context"
 import { normalizePolicyStatements } from "@/lib/user-policy"
 
 export function usePolicies() {
   const api = useApi()
+  const admin = useAdmin()
 
   const listPolicies = useCallback(async () => api.get("/list-canned-policies", { suppress403Redirect: true }), [api])
 
@@ -22,6 +23,11 @@ export function usePolicies() {
     async (policyName: string) =>
       api.get(`/info-canned-policy?name=${encodeURIComponent(policyName)}`, { suppress403Redirect: true }),
     [api],
+  )
+
+  const viewPolicy = useCallback(
+    async (name: string) => (await admin.getPolicyForView(name)) ?? getPolicy(name),
+    [admin, getPolicy],
   )
 
   const removePolicy = useCallback(
@@ -110,6 +116,7 @@ export function usePolicies() {
   return {
     listPolicies,
     getPolicy,
+    viewPolicy,
     addPolicy,
     removePolicy,
     listUsersForPolicy,

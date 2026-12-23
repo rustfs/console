@@ -7,7 +7,10 @@ import { Window } from "happy-dom"
 import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
-import type { AdminClient } from "../../lib/admin-client"
+import { createAdminClient, type AdminClient } from "../../lib/admin-client"
+import { ApiClient, type ApiTransport } from "../../lib/api-client"
+import { ApiErrorHandler } from "../../lib/api-error-handler"
+import { vectorAccess } from "../../lib/vectors/access"
 import { accountSnapshot } from "../../lib/admin-account"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
@@ -1332,6 +1335,69 @@ test("v5 bootstrap shares the account across routes and only preflight decisions
   await act(async () => mounted.profile.load())
   assert.equal(getAccountSession.mock.callCount(), 2)
   assert.equal(getAccountInfo.mock.callCount(), 3)
+})
+
+test("mixed vector and SESSION opt-ins preserve scoped non-owner controls without carrying grants across identities", async (t) => {
+  const requests: string[] = []
+  const methods = ["GetAccount", "CheckVectorKeys", "QueryVectorsByKey"]
+  const transport: ApiTransport = {
+    async fetch(url) {
+      requests.push(String(url))
+      return Response.json({
+        name: "apiCapabilities",
+        apiVersion: "v5",
+        methods,
+        supportedViews: [{ method: "GetAccount", views: ["BASIC", "SESSION"] }],
+      })
+    },
+  }
+  const client = (accessKeyId: string) =>
+    createAdminClient(new ApiClient(transport, { baseUrl: "https://console.test/rustfs/admin/v3" }), transport, {
+      accessKeyId,
+      mode: "auto",
+      methods: methods.join(","),
+      signal: new AbortController().signal,
+      errorHandler: new ApiErrorHandler(),
+    })
+  const arn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
+  const path = "/vectors/?bucket=docs&index=titles&tab=data"
+  const grant = JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3vectors:GetVectors", "s3vectors:PutVectors", "s3vectors:QueryVectors"],
+        Resource: [arn],
+      },
+    ],
+  })
+  const mounted = await mountBrowser(t, { admin: client("first"), effective: () => ({ decision: "denied" }) })
+  await mounted.resolve(0, { policy: grant })
+  const access = () => vectorAccess(mounted.permissions.isOwner, mounted.permissions.userPolicy)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.sessionIdentity, false)
+  assert.equal(mounted.permissions.canAccessPath("/vectors"), true)
+  assert.equal(mounted.permissions.canAccessPath(path), true)
+  const index = access().index(arn, "data")
+  assert.equal(index.read && index.write && index.query, true)
+  assert.equal(index.list, false)
+  assert.equal(access().index(arn + "-other", "data").open, false)
+  await mounted.navigate(path)
+  assert.equal(mounted.requests.length, 1)
+  assert.equal(mounted.ownerRequests.length, 1)
+  const next = makeApi(false, () => ({ decision: "denied" }))
+  await mounted.changeIdentity(
+    { AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" },
+    next.api,
+    client("second"),
+  )
+  assert.equal(mounted.permissions.userPolicy, null)
+  await act(async () => next.requests[0].resolve({ policy: "" }))
+  assert.equal(mounted.permissions.canAccessPath("/vectors"), false)
+  assert.equal(mounted.permissions.canAccessPath(path), false)
+  const restricted = access().index(arn, "data")
+  assert.equal(restricted.read || restricted.write || restricted.list || restricted.query, false)
+  assert.deepEqual(requests, Array(2).fill("https://console.test/rustfs/admin/v5/apiCapabilities"))
 })
 
 test("a late v5 snapshot or authorization cannot repopulate a different identity", async (t) => {

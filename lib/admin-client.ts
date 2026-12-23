@@ -294,6 +294,10 @@ export function createAdminClient(
       : configured
         ? [...autoMethods, ...optInMethods].filter((method) => configured.includes(method))
         : autoMethods
+  // Vector controls still need the original identity flow for scoped ARN hints.
+  // Select it before bootstrap, even if the vector calls later use native reads.
+  const useAccount =
+    enabled.includes("GetAccount") && !enabled.includes("CheckVectorKeys") && !enabled.includes("QueryVectorsByKey")
   let discovery = enabled.length ? discover() : undefined
 
   async function capabilities() {
@@ -698,8 +702,8 @@ export function createAdminClient(
   }
 
   return {
-    getAccountSession: enabled.includes("GetAccount") ? getAccountSession : undefined,
-    getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
+    getAccountSession: useAccount ? getAccountSession : undefined,
+    getAccountInfo: useAccount ? getAccountInfo : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
     checkVectorKeys,
     queryVectorsByKey,

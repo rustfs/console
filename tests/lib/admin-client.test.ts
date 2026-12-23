@@ -1577,6 +1577,44 @@ test("identity and preflight require explicit opt-in and independent server capa
   assert.deepEqual(account.requests, [probe])
 })
 
+test("mixed vector rollouts keep identity on its original channel before any account dispatch", async () => {
+  const vectorMethods = ["CheckVectorKeys", "QueryVectorsByKey"]
+  for (const enabled of [[vectorMethods[0]], [vectorMethods[1]], vectorMethods]) {
+    for (const advertised of [enabled, []]) {
+      const available = { ...accountCapabilities, methods: [...accountCapabilities.methods, ...advertised] }
+      const responses = [Response.json(available), Response.json({ results: [{ id: "0", decision: "DENIED" }] })]
+      const methods = [accountMethods, ...enabled].join(", ")
+      const { client, requests } = fixture(responses, "auto", baseUrl, methods)
+      assert.equal(client.getAccountSession, undefined)
+      assert.equal(client.getAccountInfo, undefined)
+      const result = await client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }])
+      assert.equal(result?.results[0].decision, "DENIED")
+      const expected = [probe, accountUrl + ":checkPermissions"]
+      if (advertised.includes("CheckVectorKeys")) {
+        responses.push(Response.json({ present: [true] }))
+        expected.push(vectorCheckUrl)
+      }
+      const preview = await client.checkVectorKeys(vectorScope, ["key"])
+      assert.deepEqual(preview, advertised.includes("CheckVectorKeys") ? [true] : undefined)
+      const query = await client.queryVectorsByKey(vectorScope, keyRequest)
+      assert.equal(!!query, advertised.includes("QueryVectorsByKey"))
+      if (query) {
+        responses.push(Response.json(keyPage))
+        await query.load()
+        expected.push(vectorQueryUrl)
+      }
+      assert.deepEqual(requests, expected)
+    }
+  }
+  const legacy = fixture([], "legacy", baseUrl, [accountMethods, ...vectorMethods].join(","))
+  assert.equal(legacy.client.getAccountSession, undefined)
+  assert.equal(legacy.client.getAccountInfo, undefined)
+  assert.equal(legacy.client.checkAccountPermissions, undefined)
+  assert.equal(await legacy.client.checkVectorKeys(vectorScope, ["key"]), undefined)
+  assert.equal(await legacy.client.queryVectorsByKey(vectorScope, keyRequest), undefined)
+  assert.deepEqual(legacy.requests, [])
+})
+
 test("session bootstrap, profile and MFA reuse one signed identity without reading usage or parent credentials", async () => {
   const restricted = {
     ...basicAccount,

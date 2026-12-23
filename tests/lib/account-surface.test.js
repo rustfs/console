@@ -24,7 +24,8 @@ test("the profile page distinguishes a failed read from an empty profile", () =>
 
   // Rendering a read failure as an empty profile would tell the user their
   // account has no policies or groups, which is a different and false claim.
-  assert.match(source, /setLoadError/)
+  assert.match(source, /useAccountProfile\(\)/)
+  assert.match(read("hooks/use-account.ts"), /setLoadError/)
   assert.match(source, /t\("Retry"\)/)
   assert.match(source, /Skeleton/)
   // Passive metadata as a definition list, not a grid of bordered cards.

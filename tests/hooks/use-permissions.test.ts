@@ -23,7 +23,7 @@ const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) 
         ? "useApiOptional"
         : null
   const stub = hook
-    ? `export function ${hook}() { return globalThis[Symbol.for("force-cleanup-permission-contexts")].${hook}() }`
+    ? `export const useAdminOptional = () => null; export function ${hook}() { return globalThis[Symbol.for("force-cleanup-permission-contexts")].${hook}() }`
     : null
   const url = stub
     ? `data:text/javascript,${encodeURIComponent(stub)}`

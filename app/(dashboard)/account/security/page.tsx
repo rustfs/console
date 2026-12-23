@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiArrowLeftLine, RiRefreshLine } from "@remixicon/react"
 import Link from "next/link"
@@ -14,44 +14,19 @@ import { ChangePasswordDialog } from "@/components/account/change-password-dialo
 import { MfaDisableDialog } from "@/components/account/mfa-disable-dialog"
 import { MfaRecoveryCodesDialog } from "@/components/account/mfa-recovery-codes-dialog"
 import { MfaSetupDialog } from "@/components/account/mfa-setup-dialog"
-import { useAccount, type AccountInfo } from "@/hooks/use-account"
+import { useAccountProfile } from "@/hooks/use-account"
 import { recoveryCodesRunningLow } from "@/lib/mfa"
 import { buildRoute } from "@/lib/routes"
 import { formatDateTime } from "@/lib/functions"
 
 export default function AccountSecurityPage() {
   const { t } = useTranslation()
-  const { getAccountInfo } = useAccount()
-
-  const [info, setInfo] = useState<AccountInfo | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { info, loading, loadError, load } = useAccountProfile()
 
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [disableOpen, setDisableOpen] = useState(false)
   const [recoveryOpen, setRecoveryOpen] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const result = await getAccountInfo()
-      if (!result) {
-        setLoadError(t("API not ready"))
-        return
-      }
-      setInfo(result)
-    } catch (error) {
-      setLoadError((error as Error)?.message || t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [getAccountInfo, t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const mfa = info?.mfa
   const canManagePassword = info?.mutable.password ?? false
@@ -164,7 +139,7 @@ export default function AccountSecurityPage() {
                       </>
                     )}
                     <dt className="text-muted-foreground">{t("Recovery codes remaining")}</dt>
-                    <dd>{mfa.recovery_codes_remaining}</dd>
+                    <dd>{mfa.recovery_codes_remaining ?? "—"}</dd>
                   </dl>
 
                   {mfa.recovery_codes_remaining === 0 && (
@@ -176,13 +151,14 @@ export default function AccountSecurityPage() {
                       </AlertDescription>
                     </Alert>
                   )}
-                  {recoveryCodesRunningLow(mfa.recovery_codes_remaining) && (
-                    <Alert>
-                      <AlertDescription>
-                        {t("You are running low on recovery codes. Generate a new set to be safe.")}
-                      </AlertDescription>
-                    </Alert>
-                  )}
+                  {mfa.recovery_codes_remaining !== undefined &&
+                    recoveryCodesRunningLow(mfa.recovery_codes_remaining) && (
+                      <Alert>
+                        <AlertDescription>
+                          {t("You are running low on recovery codes. Generate a new set to be safe.")}
+                        </AlertDescription>
+                      </Alert>
+                    )}
 
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setRecoveryOpen(true)} disabled={!canManageMfa}>

@@ -3,6 +3,8 @@ import type { IApiErrorHandler } from "@/types/api"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
+  type CheckAccountPermissionsRequest,
+  type CheckAccountPermissionsResponse,
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
@@ -31,6 +33,7 @@ import {
 } from "./admin-listings"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
+import { accountSnapshot, permissionBody } from "./admin-account"
 import { bucketSettings, readQuota, type BucketQuota } from "./admin-bucket-settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
@@ -55,9 +58,13 @@ const autoMethods = [
   "SearchObjectVersions",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
+const optInMethods = ["GetAccount", "CheckAccountPermissions"] as const satisfies readonly (keyof typeof adminV5)[]
+type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
+
 interface AdminOptions {
   mode: "legacy" | "auto"
   methods?: string
+  accessKeyId?: string
   signal: AbortSignal
   errorHandler: IApiErrorHandler
 }
@@ -157,7 +164,7 @@ function shareRead<T>(load: () => Promise<T>) {
 export function createAdminClient(
   legacy: ApiClient,
   transport: ApiTransport,
-  { mode, methods, signal, errorHandler }: AdminOptions,
+  { mode, methods, signal, errorHandler, accessKeyId }: AdminOptions,
 ) {
   const pending = new Map<string, Promise<BucketQuota | null>>()
 
@@ -219,7 +226,12 @@ export function createAdminClient(
     }
   }
   const configured = methods?.split(",").map((name) => name.trim())
-  const enabled = mode === "auto" ? autoMethods.filter((method) => !configured || configured.includes(method)) : []
+  const enabled: readonly ReadMethod[] =
+    mode !== "auto"
+      ? []
+      : configured
+        ? [...autoMethods, ...optInMethods].filter((method) => configured.includes(method))
+        : autoMethods
   let discovery = enabled.length ? discover() : undefined
 
   async function capabilities() {
@@ -235,12 +247,42 @@ export function createAdminClient(
     return outcome.capabilities
   }
 
-  async function supports(method: (typeof autoMethods)[number], view?: string) {
+  async function supports(method: ReadMethod, view?: string) {
     signal.throwIfAborted()
     if (!enabled.includes(method)) return false
     const { methods, supportedViews } = await capabilities()
     const views = supportedViews?.find((item) => item.method === method)
-    return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === "FULL"))
+    const defaultView = method === "GetAccount" ? "BASIC" : "FULL"
+    return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
+  }
+
+  async function loadAccount(view: "BASIC" | "SESSION") {
+    if (!(await supports("GetAccount", view))) return undefined
+    const query = new URLSearchParams({ view })
+    return accountSnapshot(await read(adminV5.GetAccount, { query }), view, accessKeyId)
+  }
+
+  // Keep one result (including an error) for bootstrap, navigation and the profile.
+  // Only an explicit refresh can reissue a selected session read.
+  let session: ReturnType<typeof loadAccount> | undefined
+  async function getAccountSession(refresh = false) {
+    signal.throwIfAborted()
+    if (!session || refresh) session = loadAccount("SESSION")
+    const result = await session
+    signal.throwIfAborted()
+    return result
+  }
+
+  async function getAccountInfo(refresh = false) {
+    const snapshot = (await getAccountSession(refresh)) ?? (await loadAccount("BASIC"))
+    return snapshot?.profile
+  }
+
+  async function checkAccountPermissions(
+    checks: CheckAccountPermissionsRequest["checks"],
+  ): Promise<CheckAccountPermissionsResponse | undefined> {
+    if (!(await supports("CheckAccountPermissions"))) return undefined
+    return read(adminV5.CheckAccountPermissions, { body: permissionBody(checks) })
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
@@ -449,6 +491,9 @@ export function createAdminClient(
   }
 
   return {
+    getAccountSession: enabled.includes("GetAccount") ? getAccountSession : undefined,
+    getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
+    checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
     listBucketSummaries,
     selectObjectEntries,
     getBucketSettings,

@@ -11,6 +11,9 @@ assert.equal(spec.servers[0].url, "/rustfs/admin/v5")
 // Only generate the read pilot's request and response types. Cross-field validation stays in the adapter.
 function typeOf(schema) {
   if (schema.$ref) return typeOf(spec.components.schemas[schema.$ref.split("/").at(-1)])
+  if (!schema.type && schema.anyOf) return schema.anyOf.map(typeOf).join(" | ")
+  if (Array.isArray(schema.type)) return schema.type.map((type) => typeOf({ type })).join(" | ")
+  if (schema.type === "null") return "null"
   if ("const" in schema) return JSON.stringify(schema.const)
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(" | ")
   if (schema.type === "string" || schema.type === "boolean") return schema.type
@@ -32,6 +35,10 @@ for (const name of [
   "GetApiCapabilities",
   "GetBucketQuota",
   "GetAccount",
+  "GetAccountAdminStatus",
+  "GetAccountMfa",
+  "GetAccountUsage",
+  "CheckAccountPermissions",
   "GetStorageUnits",
   "GetKvOverview",
   "GetBucketQuotaStats",
@@ -48,13 +55,14 @@ for (const name of [
   "InspectObject",
   "SearchObjectVersions",
 ]) {
-  const verb = name === "InspectObject" || name === "SearchObjectVersions" ? "post" : "get"
+  const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
+  const verb = objectPost || name === "CheckAccountPermissions" ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
   const operation = entry[verb]
   const bucket =
-    verb === "post" ||
+    objectPost ||
     ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
   assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], bucket ? ["{bucket}"] : [])
   if (verb === "post") {
@@ -62,11 +70,30 @@ for (const name of [
     const request = operation.requestBody.content["application/json"].schema
     assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
     const schema = spec.components.schemas[name + "Request"]
-    assert.deepEqual(schema.required, ["object"])
-    assert.equal(schema.properties.object.type, "string")
-    assert.equal(schema.properties.object.maxLength, 1024)
-    if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    if (objectPost) {
+      assert.deepEqual(schema.required, ["object"])
+      assert.equal(schema.properties.object.type, "string")
+      assert.equal(schema.properties.object.maxLength, 1024)
+      if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else {
+      assert.deepEqual(schema.required, ["checks"])
+      assert.equal(schema.properties.checks.minItems, 1)
+      assert.equal(schema.properties.checks.maxItems, 128)
+      const fields = spec.components.schemas.PermissionCheck.properties
+      for (const key of ["ifMatch", "ifNoneMatch"]) assert.deepEqual(fields[key].type, ["string", "null"])
+      assert.ok(fields.copySource.anyOf.some((part) => part.type === "null"))
+      assert.deepEqual(spec.components.schemas.PermissionDecision.properties.decision.enum, [
+        "ALLOWED",
+        "DENIED",
+        "UNKNOWN",
+      ])
+    }
     types.push(`export type ${name}Request = ${typeOf(request)}`)
+  }
+  if (name === "GetAccount") {
+    const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
+    assert.deepEqual(view?.schema.enum, ["BASIC", "SESSION"])
+    assert.equal(view.schema.default, "BASIC")
   }
   if (name === "GetBucketSettings") {
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")

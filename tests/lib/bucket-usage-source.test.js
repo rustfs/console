@@ -10,7 +10,7 @@ for (const file of bucketPages) {
 
     assert.match(source, /getAccountBucketDisplayUsage\(userInfo\)/)
     const hook = await readFile("hooks/use-bucket-page.ts", "utf8")
-    assert.match(hook, /if\s*\(force\)\s*await fetchUserPolicy\(\)/)
+    assert.match(hook, /if\s*\(force && !sessionIdentity\)\s*await fetchUserPolicy\(\)/)
     assert.match(source, /useBucketPage\(\{\s*view:\s*"FULL"/)
     if (file.includes("app/(dashboard)/browser/page.tsx")) {
       assert.match(source, /forceOnMount:\s*true/)

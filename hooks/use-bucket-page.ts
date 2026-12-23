@@ -30,7 +30,8 @@ interface Result {
 
 export function useBucketPage({ view, search = "", enabled = true, forceOnMount = false, pageSize = 50 }: Options) {
   const { listBuckets, listBucketSummaries, getBucketPolicyStatus } = useBucket()
-  const { checkAction, permissionServiceStatus, hasFetchedPolicy, fetchUserPolicy, userPolicy } = usePermissions()
+  const { checkAction, permissionServiceStatus, hasFetchedPolicy, fetchUserPolicy, userPolicy, sessionIdentity } =
+    usePermissions()
   const checks = permissionServiceStatus !== "unsupported"
   const ready = enabled && (!checks || hasFetchedPolicy)
   const [result, setResult] = useState<Result>()
@@ -108,7 +109,8 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
       const loadPolicies = scope.view === "FULL" && rows.length > 0
       setResult({ ...native, policyLoading: loadPolicies })
       if (scope.view !== "FULL") return
-      if (force) await fetchUserPolicy()
+      // SESSION intentionally has no bucket usage. Never poll or refresh it for row sizes.
+      if (force && !sessionIdentity) await fetchUserPolicy()
       if (signal.aborted || !loadPolicies) return
       const policyMap = await loadBucketPolicyStatuses(
         rows.map((row) => row.Name),
@@ -138,10 +140,10 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request, forceOnMount, fetchUserPolicy, getBucketPolicyStatus])
+  }, [scope, request, forceOnMount, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
 
   const rows = active?.rows
-  const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy
+  const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy && !sessionIdentity
   useEffect(() => {
     if (!polling) return
     const timer = window.setInterval(() => {

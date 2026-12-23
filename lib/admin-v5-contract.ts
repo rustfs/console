@@ -4,6 +4,10 @@ export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
+  GetAccountAdminStatus: { method: "GET", path: "/rustfs/admin/v5/account/adminStatus" },
+  GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
+  GetAccountUsage: { method: "GET", path: "/rustfs/admin/v5/account/usage" },
+  CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
@@ -60,6 +64,64 @@ export type GetAccountResponse = {
     remainingCodes?: number
     enrollmentAvailable?: boolean
   }
+  policies?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policy?: Record<string, unknown>
+}
+
+export type GetAccountAdminStatusResponse = { name: "account/adminStatus"; isAdmin: boolean }
+
+export type GetAccountMfaResponse = {
+  name: "account/mfa"
+  enabled: boolean
+  activatedAt?: string
+  remainingCodes?: number
+}
+
+export type GetAccountUsageResponse = {
+  name: "account/usage"
+  sampleTime?: string
+  usedBytes?: string
+  bucketCount: string
+  entries: Array<{ prefix: string; sizeBytes?: string; objects?: string }>
+}
+
+export type CheckAccountPermissionsRequest = {
+  checks: Array<{
+    id: string
+    action: string
+    bucket?: string
+    object?: string
+    versionId?: string
+    keyId?: string
+    prefix?: string
+    retainUntilDate?: string
+    retentionMode?: "GOVERNANCE" | "COMPLIANCE"
+    legalHoldStatus?: "ON" | "OFF"
+    requestTags?: Record<string, string>
+    authType?: "REST-HEADER" | "REST-QUERY-STRING"
+    copySource?: { bucket: string; object: string; versionId?: string } | null
+    ifMatch?: string | null
+    ifNoneMatch?: string | null
+    operation?:
+      | "PutObject"
+      | "CopyObject"
+      | "CreateMultipartUpload"
+      | "UploadPart"
+      | "UploadPartCopy"
+      | "CompleteMultipartUpload"
+  }>
+}
+
+export type CheckAccountPermissionsResponse = {
+  results: Array<{ id: string; decision: "ALLOWED" | "DENIED" | "UNKNOWN"; potential?: boolean }>
 }
 
 export type GetStorageUnitsResponse = {

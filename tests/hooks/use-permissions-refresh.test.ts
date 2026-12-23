@@ -8,13 +8,14 @@ import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { AdminClient } from "../../lib/admin-client"
+import { accountSnapshot } from "../../lib/admin-account"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
 
 const mocksKey = Symbol.for("browser-permission-refresh")
 const mockExports: Record<string, string[]> = {
   "@/contexts/auth-context": ["useAuth"],
-  "@/contexts/api-context": ["useApiOptional", "useApiReady"],
+  "@/contexts/api-context": ["useApiOptional", "useAdminOptional", "useApiReady"],
   "@/contexts/s3-context": ["useS3Ready"],
   "next/navigation": ["useRouter", "usePathname", "useSearchParams"],
   "react-i18next": ["useTranslation"],
@@ -72,6 +73,9 @@ const overrides = {
 const { PermissionsProvider, usePermissions } = (await import(
   permissionsUrl
 )) as typeof import("../../hooks/use-permissions")
+const { useAccountProfile } = (await import(
+  moduleUrl("hooks/use-account.ts", overrides)
+)) as typeof import("../../hooks/use-account")
 const { DashboardAuthGuard } = (await import(
   moduleUrl("components/dashboard-auth-guard.tsx", overrides)
 )) as typeof import("../../components/dashboard-auth-guard")
@@ -96,6 +100,8 @@ const temporaryFailures = [
   ["HTTP 503", () => Object.assign(new Error("Service unavailable"), { status: 503 })],
 ] as const
 type Credentials = { AccessKeyId: string; SecretAccessKey: string; SessionToken: string }
+type IdentityClient = Pick<AdminClient, "getAccountSession" | "checkAccountPermissions"> &
+  Partial<Pick<AdminClient, "getAccountInfo">>
 type Api = {
   get: (path: string) => Promise<unknown>
   post?: (path: string, body: unknown) => Promise<unknown>
@@ -160,6 +166,7 @@ async function mountBrowser(
     usesDefaultS3Endpoint?: boolean
     listBucketsError?: Error
     readPage?: AdminClient["listBucketSummaries"]
+    admin?: IdentityClient
   } = {},
 ) {
   const browser = new Window()
@@ -188,6 +195,7 @@ async function mountBrowser(
     clearInterval(timer)
   })
   let api = initial.api
+  let admin = options.admin
   let credentials: Credentials | undefined = { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" }
   let isAdmin = false
   let pathname = "/browser"
@@ -212,6 +220,8 @@ async function mountBrowser(
     if (options.deniedPolicyStatus) throw new Error("AccessDenied")
     return { PolicyStatus: { IsPublic: false } }
   })
+  const translate = (key: string, values: Record<string, unknown> = {}) =>
+    Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key)
   const mocks = {
     ...Object.fromEntries(
       Object.values(mockExports)
@@ -220,16 +230,14 @@ async function mountBrowser(
     ),
     useAuth: () => ({ isAuthenticated: !!credentials, credentials, isAdmin, setIsAdmin, getIsLoggingOut }),
     useApiOptional: () => api,
+    useAdminOptional: () => admin,
     useApiReady: () => ({ isReady: apiReady }),
     useS3Ready: () => ({ isReady: s3Ready, usesDefaultEndpoint: options.usesDefaultS3Endpoint ?? false }),
     useRouter: () => router,
     usePathname: () => pathname,
     useSearchParams: () => searchParams,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
-    useTranslation: () => ({
-      t: (key: string, values: Record<string, unknown> = {}) =>
-        Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
-    }),
+    useTranslation: () => ({ t: translate }),
     useBucket: () => ({ listBuckets, listBucketSummaries, getBucketPolicyStatus }),
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
@@ -285,6 +293,11 @@ async function mountBrowser(
     },
   }
   Reflect.set(globalThis, mocksKey, mocks)
+  let profile: ReturnType<typeof useAccountProfile>
+  function ProfileProbe() {
+    profile = useAccountProfile()
+    return null
+  }
   function Probe() {
     permissions = usePermissions()
     firstRoute = useFirstAccessibleDashboardRoute()
@@ -311,7 +324,9 @@ async function mountBrowser(
                     getBucketHref: (name) => `/custom-buckets/${encodeURIComponent(name)}`,
                   })
                 : createElement(BrowserPage)
-              : createElement("div", null, "Other page"),
+              : pathname === "/account"
+                ? createElement(ProfileProbe)
+                : createElement("div", null, "Other page"),
           ),
         ),
       ),
@@ -343,6 +358,9 @@ async function mountBrowser(
     },
     get unmounts() {
       return unmounts
+    },
+    get profile() {
+      return profile
     },
     get permissions() {
       return permissions!
@@ -378,7 +396,8 @@ async function mountBrowser(
       searchParams = url.searchParams
       await render()
     },
-    async changeIdentity(next: Credentials | undefined, nextApi: Api = api) {
+    async changeIdentity(next: Credentials | undefined, nextApi: Api = api, nextAdmin?: IdentityClient) {
+      admin = nextAdmin
       credentials = next
       api = nextApi
       await render()
@@ -1237,4 +1256,122 @@ test("an expired bucket cursor is discarded before a manual refresh, without rep
   assert.deepEqual(tokens(), [undefined, "expired", undefined])
   assert.equal(mount.getBucketPolicyStatus.mock.callCount(), 0)
   assert.equal(mount.listBuckets.mock.callCount(), 0)
+})
+
+function accountSession(key: string, isAdmin = false) {
+  return accountSnapshot(
+    {
+      name: "account",
+      accessKey: key,
+      identityType: "IAM",
+      credentialsSource: "IAM",
+      status: "ENABLED",
+      isAdmin,
+      isOwner: false,
+      memberOf: [],
+      mutable: { password: true, username: false },
+      mfa: { enabled: false },
+      policies: ["display"],
+      policyStatus: { state: "AVAILABLE" },
+      policy: { Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }] },
+    },
+    "SESSION",
+    key,
+  )
+}
+
+test("v5 bootstrap shares the account across routes and only preflight decisions authorize actions", async (t) => {
+  const batch: PermissionRequest[][] = []
+  const getAccountSession = t.mock.fn(async () => accountSession("first"))
+  const getAccountInfo = t.mock.fn(async () => accountSession("first").profile)
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: {
+      getAccountSession,
+      getAccountInfo,
+      async checkAccountPermissions(checks) {
+        batch.push(checks)
+        return {
+          results: checks.map(({ action, id }) => ({
+            id,
+            ...(action === "s3:ListAllMyBuckets"
+              ? { decision: "ALLOWED" as const }
+              : action === "s3:CreateBucket"
+                ? { decision: "UNKNOWN" as const, potential: true }
+                : { decision: "DENIED" as const }),
+          })),
+        }
+      },
+    },
+  })
+  assert.equal(mounted.permissions.userInfo?.account_name, "first")
+  assert.equal(mounted.permissions.userPolicy, null)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.canAccessPath("/browser"), true)
+  assert.equal(mounted.pollTimers.size, 0, "SESSION does not contain bucket usage to poll")
+  assert.equal(mounted.permissions.mayCapability("bucket.create"), true)
+  assert.equal(mounted.permissions.canCapability("bucket.create"), false)
+  await act(async () => {
+    assert.equal(await mounted.permissions.checkAction("s3:CreateBucket"), false)
+    assert.equal(await mounted.permissions.checkAction("admin:CreateUser"), false)
+  })
+  await mounted.navigate("/account")
+  assert.equal(mounted.profile.info?.access_key, "first")
+  assert.equal(getAccountInfo.mock.callCount(), 1)
+  await mounted.navigate("/account/security")
+  assert.equal(getAccountSession.mock.callCount(), 1)
+  assert.equal(mounted.requests.length + mounted.ownerRequests.length + mounted.permissionRequests.length, 0)
+  assert.ok(batch.some((items) => items.length > 1))
+  assert.ok(batch.every((items) => new Set(items.map(({ id }) => id)).size === items.length))
+  await mounted.navigate("/account")
+  await act(async () => mounted.profile.load())
+  assert.equal(getAccountSession.mock.callCount(), 2)
+  assert.equal(getAccountInfo.mock.callCount(), 3)
+})
+
+test("a late v5 snapshot or authorization cannot repopulate a different identity", async (t) => {
+  const stale = Promise.withResolvers<ReturnType<typeof accountSession>>()
+  const oldChecks = Promise.withResolvers<{ results: { id: string; decision: "ALLOWED" }[] }>()
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: { getAccountSession: () => stale.promise, checkAccountPermissions: () => oldChecks.promise },
+  })
+  const previous = mounted.permissions
+  const action = previous.checkAction("admin:GetUser")
+  const next = makeApi(false, () => ({ decision: "allowed" }))
+  await mounted.changeIdentity(
+    { AccessKeyId: "second", SecretAccessKey: "second-secret", SessionToken: "second-token" },
+    next.api,
+    {
+      getAccountSession: async () => accountSession("second"),
+      checkAccountPermissions: async (checks) => ({ results: checks.map(({ id }) => ({ id, decision: "DENIED" })) }),
+    },
+  )
+  await act(async () => {
+    stale.resolve(accountSession("first", true))
+    oldChecks.resolve({ results: [{ id: "0", decision: "ALLOWED" }] })
+    assert.equal(await action, false)
+    assert.equal(await previous.checkAction("admin:GetUser"), false)
+    assert.equal(await mounted.permissions.checkAction("admin:GetUser"), false)
+  })
+  assert.equal(mounted.permissions.userInfo?.account_name, "second")
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(next.requests.length + next.ownerRequests.length + next.permissionRequests.length, 0)
+})
+
+test("a failed session cannot fall through to old account reads or grant from a cached policy", async (t) => {
+  const getAccountSession = t.mock.fn(async () => {
+    throw Object.assign(new Error("Access denied"), { status: 403 })
+  })
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "denied" }),
+    admin: { getAccountSession, checkAccountPermissions: undefined },
+  })
+  assert.equal(getAccountSession.mock.callCount(), 1)
+  assert.equal(mounted.requests.length + mounted.ownerRequests.length, 0)
+  assert.equal(mounted.permissions.userInfo, null)
+  assert.equal(mounted.permissions.userPolicy, null)
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.hasFetchedPolicy, true)
 })

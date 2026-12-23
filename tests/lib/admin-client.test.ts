@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createAdminClient } from "@/lib/admin-client"
+import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
@@ -59,7 +60,13 @@ function fixture(
     },
   })
   const api = new ApiClient(transport, { baseUrl: endpoint, errorHandler })
-  const client = createAdminClient(api, transport, { mode, methods, signal: session.signal, errorHandler })
+  const client = createAdminClient(api, transport, {
+    mode,
+    methods,
+    accessKeyId: "alice",
+    signal: session.signal,
+    errorHandler,
+  })
   return { client, requests, handled, session, options }
 }
 
@@ -97,6 +104,10 @@ test("all generated read routes use the selected management origin and reverse-p
     GetApiCapabilities: "/apiCapabilities",
     GetBucketQuota: "/buckets/{bucket}/quota",
     GetAccount: "/account",
+    GetAccountAdminStatus: "/account/adminStatus",
+    GetAccountMfa: "/account/mfa",
+    GetAccountUsage: "/account/usage",
+    CheckAccountPermissions: "/account:checkPermissions",
     GetStorageUnits: "/storageUnits",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
@@ -121,7 +132,10 @@ test("all generated read routes use the selected management origin and reverse-p
       },
     )
     for (const [name, { method, path }] of Object.entries(adminV5)) {
-      assert.equal(method, ["InspectObject", "SearchObjectVersions"].includes(name) ? "POST" : "GET")
+      assert.equal(
+        method,
+        ["InspectObject", "SearchObjectVersions", "CheckAccountPermissions"].includes(name) ? "POST" : "GET",
+      )
       assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name as keyof typeof routes]}`)
     }
     assert.equal(
@@ -405,7 +419,7 @@ test("an operator can roll back one method before dispatch without changing othe
 test("empty and unknown rollout lists do not enable v5, and legacy mode always wins", async () => {
   for (const [mode, methods] of [
     ["auto", ""],
-    ["auto", "GetAccount,GetOther"],
+    ["auto", "GetAccountUsage,GetOther"],
     ["legacy", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)
@@ -1052,4 +1066,338 @@ test("cancelled inspections cannot populate another session or trigger a native 
   const next = fixture([Response.json(detailsProbe), Response.json({ ...detailBody, revision: "other" })])
   assert.equal((await next.client.inspectObject("photos", target))?.revision, "other")
   assert.equal(next.requests.length, 2)
+})
+
+const accountMethods = "GetAccount,CheckAccountPermissions"
+const accountCapabilities = {
+  ...capabilities,
+  methods: accountMethods.split(","),
+  supportedViews: [{ method: "GetAccount", views: ["BASIC", "SESSION"] }],
+}
+const basicAccount = {
+  name: "account",
+  accessKey: "parent",
+  sessionAccessKey: "alice",
+  identityType: "STS",
+  credentialsSource: "IAM",
+  displayName: "Account name",
+  status: "ENABLED",
+  isAdmin: true,
+  isOwner: false,
+  memberOf: ["team"],
+  mutable: { username: false, password: false },
+  mfa: { enabled: true, enrollmentAvailable: false },
+}
+const currentAccount = {
+  ...basicAccount,
+  policyStatus: { state: "AVAILABLE" },
+  policies: ["read"],
+  policy: { Statement: [{ Effect: "Allow", Action: "s3:GetObject", Resource: "*" }] },
+}
+const accountUrl = origin + "/rustfs/admin/v5/account"
+const sessionUrl = accountUrl + "?view=SESSION"
+
+test("identity and preflight require explicit opt-in and independent server capabilities", async () => {
+  for (const [mode, methods] of [
+    ["legacy", accountMethods],
+    ["auto", undefined],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(accountCapabilities)], mode, baseUrl, methods)
+    assert.equal(client.getAccountSession, undefined)
+    assert.equal(client.getAccountInfo, undefined)
+    assert.equal(client.checkAccountPermissions, undefined)
+    assert.deepEqual(requests, mode === "legacy" ? [] : [probe])
+  }
+  const checks = fixture([Response.json(capabilities)], "auto", baseUrl, "CheckAccountPermissions")
+  assert.equal(checks.client.getAccountSession, undefined)
+  assert.equal(await checks.client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }]), undefined)
+  assert.deepEqual(checks.requests, [probe])
+  const account = fixture([Response.json(capabilities)], "auto", baseUrl, "GetAccount")
+  assert.equal(account.client.checkAccountPermissions, undefined)
+  assert.equal(await account.client.getAccountSession!(), undefined)
+  assert.equal(await account.client.getAccountInfo!(), undefined)
+  assert.deepEqual(account.requests, [probe])
+})
+
+test("session bootstrap, profile and MFA reuse one signed identity without reading usage or parent credentials", async () => {
+  const restricted = {
+    ...basicAccount,
+    isAdmin: false,
+    policyStatus: { state: "PERMISSION_DENIED" },
+    mfa: { enabled: true, remainingCodes: 0 },
+  }
+  const { client, requests, session } = fixture(
+    [accountCapabilities, currentAccount, restricted].map((value) => Response.json(value)),
+    "auto",
+    baseUrl,
+    "GetAccount",
+  )
+  const [snapshot, profile] = await Promise.all([client.getAccountSession!(), client.getAccountInfo!()])
+  assert.equal(profile, snapshot?.profile)
+  assert.equal(profile?.is_admin, true)
+  assert.equal(snapshot?.isOwner, false)
+  assert.equal(snapshot?.info.account_name, "parent")
+  assert.deepEqual(snapshot?.info.policy, currentAccount.policy)
+  assert.equal(Object.hasOwn(snapshot!.info, "buckets"), false)
+  assert.equal(profile?.identity_type, "sts")
+  assert.equal(profile?.status, "enabled")
+  assert.equal(profile?.mfa.recovery_codes_remaining, undefined)
+  assert.equal(await client.getAccountInfo!(), profile)
+  assert.deepEqual(requests, [probe, sessionUrl])
+  const next = await client.getAccountInfo!(true)
+  assert.equal(next?.is_admin, false)
+  assert.equal(next?.mfa.recovery_codes_remaining, 0)
+  assert.equal(next?.policies, undefined)
+  assert.equal((await client.getAccountSession!())?.info.policy, undefined)
+  assert.deepEqual(requests, [probe, sessionUrl, sessionUrl])
+  session.abort()
+  await assert.rejects(client.getAccountInfo!(), { name: "AbortError" })
+})
+
+test("BASIC-only servers select legacy bootstrap before dispatch and expose just the profile", async () => {
+  for (const supportedViews of [undefined, [{ method: "GetAccount", views: ["BASIC"] }]]) {
+    const { client, requests } = fixture(
+      [Response.json({ ...accountCapabilities, supportedViews }), Response.json(basicAccount)],
+      "auto",
+      baseUrl,
+      "GetAccount",
+    )
+    assert.equal(await client.getAccountSession!(), undefined)
+    assert.deepEqual(requests, [probe])
+    assert.equal((await client.getAccountInfo!())?.access_key, "parent")
+    assert.deepEqual(requests, [probe, accountUrl + "?view=BASIC"])
+  }
+})
+
+test("invalid identities, leaked policy sections and errors never trigger a BASIC or v3 retry", async () => {
+  for (const reason of [
+    { ...currentAccount, sessionAccessKey: "other" },
+    { ...currentAccount, isOwner: "true" },
+    { ...currentAccount, mfa: { enabled: false, remainingCodes: -1 } },
+    { ...currentAccount, policyStatus: { state: "PERMISSION_DENIED" } },
+    { ...currentAccount, policy: null },
+    { ...currentAccount, policyStatus: undefined },
+    401,
+    403,
+    404,
+    501,
+    503,
+  ]) {
+    const response = typeof reason === "number" ? new Response(null, { status: reason }) : Response.json(reason)
+    const { client, requests, handled } = fixture(
+      [Response.json(accountCapabilities), response],
+      "auto",
+      baseUrl,
+      accountMethods,
+    )
+    await assert.rejects(client.getAccountSession!())
+    await assert.rejects(client.getAccountInfo!())
+    assert.deepEqual(requests, [probe, sessionUrl])
+    assert.deepEqual(handled, reason === 401 ? [401] : [])
+  }
+})
+
+test("permission preflight signs the exact UTF-8 body and retains distinct absent, null and supplied facts", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const requests: Request[] = []
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request)
+    if (requests.length === 1) return Response.json(accountCapabilities)
+    return Response.json({
+      results: [
+        { id: "2", decision: "ALLOWED" },
+        { id: "0", decision: "UNKNOWN", potential: true },
+        { id: "1", decision: "DENIED" },
+      ],
+    })
+  })
+  const credentials = {
+    accessKeyId: "alice",
+    secretAccessKey: "sample",
+    sessionToken: "token",
+    service: "s3",
+    region: "us-east-1",
+  }
+  const signer = new AwsClient(credentials)
+  const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
+    mode: "auto",
+    methods: "CheckAccountPermissions",
+    signal: new AbortController().signal,
+    errorHandler: new ApiErrorHandler(),
+  })
+  const effective = new EffectivePermissionClient(
+    async () => assert.fail("unexpected v4 preflight"),
+    () => {},
+    client,
+  )
+  const context = { bucket: "photos", objectKey: "目录 +%/item", authType: "REST-QUERY-STRING" as const }
+  const load = (extra = {}) => effective.load({ action: "s3:PutObject", context: { ...context, ...extra } })
+  const none = { ifMatch: null, ifNoneMatch: null, copySource: null }
+  const supplied = {
+    ifMatch: '"old"',
+    ifNoneMatch: "*",
+    copySource: { bucket: "source", objectKey: "path", versionId: "null" },
+  }
+  assert.deepEqual(await Promise.all([load(), load(none), load(supplied), load()]), [
+    { decision: "unknown", potential: true },
+    { decision: "denied" },
+    { decision: "allowed" },
+    { decision: "unknown", potential: true },
+  ])
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    [probe, accountUrl + ":checkPermissions"],
+  )
+  const request = requests[1]
+  const bytes = Buffer.from(await request.arrayBuffer())
+  const digest = createHash("sha256").update(bytes).digest("hex")
+  assert.equal(request.method, "POST")
+  assert.equal(request.headers.get("Content-Type"), "application/json")
+  assert.equal(request.headers.get("X-Amz-Security-Token"), "token")
+  assert.equal(request.headers.get("X-Amz-Content-Sha256"), digest)
+  const base = { action: "s3:PutObject", bucket: "photos", object: context.objectKey, authType: context.authType }
+  assert.deepEqual(JSON.parse(bytes.toString()), {
+    checks: [
+      { ...base, id: "0" },
+      { ...base, id: "1", ...none },
+      { ...base, id: "2", ...supplied, copySource: { bucket: "source", object: "path", versionId: "null" } },
+    ],
+  })
+  const upstream = new AwsV4Signer({
+    ...credentials,
+    method: "POST",
+    url: request.url.replace(origin, new URL(origin).origin),
+    datetime: request.headers.get("X-Amz-Date")!,
+    headers: { Accept: "application/json", "Content-Type": "application/json", "X-Amz-Content-Sha256": digest },
+  })
+  assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
+})
+
+test("v5 splits at 128 checks and 64 KiB and does not dispatch invalid batches", async () => {
+  const invalid = fixture([Response.json(accountCapabilities)], "auto", baseUrl, accountMethods)
+  const check = { id: "0", action: "s3:GetObject", object: "a" }
+  for (const checks of [
+    [],
+    [check, check],
+    [{ ...check, action: "s3:*" }],
+    [{ ...check, object: "界".repeat(22000) }],
+    Array.from({ length: 129 }, (_, id) => ({ ...check, id: String(id) })),
+  ]) {
+    await assert.rejects(invalid.client.checkAccountPermissions!(checks))
+  }
+  assert.deepEqual(invalid.requests, [probe])
+  for (const key of ["a", "界".repeat(335)]) {
+    const batches: string[] = []
+    const admin = {
+      getAccountSession: undefined,
+      async checkAccountPermissions(checks: Parameters<NonNullable<typeof invalid.client.checkAccountPermissions>>[0]) {
+        batches.push(JSON.stringify({ checks }))
+        return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" as const })) }
+      },
+    }
+    const effective = new EffectivePermissionClient(
+      async () => assert.fail("unexpected v4"),
+      () => {},
+      admin,
+    )
+    const results = await Promise.all(
+      Array.from({ length: 129 }, (_, index) =>
+        effective.load({ action: "s3:GetObject", context: { bucket: "photos", objectKey: key + index } }),
+      ),
+    )
+    assert.ok(results.every((value) => value.decision === "allowed"))
+    assert.ok(batches.every((body) => Buffer.byteLength(body) <= 65536))
+    if (key === "a")
+      assert.deepEqual(
+        batches.map((body) => JSON.parse(body).checks.length),
+        [128, 1],
+      )
+    else assert.ok(batches.length > 2)
+  }
+})
+
+test("selected preflight errors, invalid responses and incomplete decisions stay unknown without retries or v4", async () => {
+  for (const value of [
+    401,
+    403,
+    404,
+    405,
+    426,
+    501,
+    503,
+    "timeout",
+    { results: [] },
+    { results: [{ id: "0", decision: "allowed" }] },
+    { results: [{ id: "0", decision: "ALLOWED", potential: false }] },
+    { results: [{ id: "other", decision: "ALLOWED" }] },
+    {
+      results: [
+        { id: "0", decision: "ALLOWED" },
+        { id: "0", decision: "DENIED" },
+      ],
+    },
+  ]) {
+    const response =
+      typeof value === "number"
+        ? new Response(null, { status: value })
+        : value === "timeout"
+          ? new Promise<Response>((_, reject) =>
+              queueMicrotask(() => reject(new DOMException("Timed out", "TimeoutError"))),
+            )
+          : Response.json(value)
+    const { client, requests, handled } = fixture(
+      [Response.json(accountCapabilities), response],
+      "auto",
+      baseUrl,
+      accountMethods,
+    )
+    let v4 = 0
+    const effective = new EffectivePermissionClient(
+      async () => {
+        v4++
+        return {}
+      },
+      () => {},
+      client,
+    )
+    assert.deepEqual(await effective.load({ action: "s3:ListBucket" }), { decision: "unknown" })
+    assert.equal(effective.status, "unavailable")
+    assert.equal(effective.hasPending(), false)
+    assert.equal(v4, 0)
+    assert.deepEqual(requests, [probe, accountUrl + ":checkPermissions"])
+    assert.deepEqual(handled, value === 401 ? [401] : [])
+  }
+})
+
+test("missing v5 preflight selects v4 once and never promotes a SESSION policy on v4 404", async () => {
+  for (const hasSession of [true, false]) {
+    const { client, requests } = fixture(
+      [
+        Response.json({ ...accountCapabilities, methods: hasSession ? ["GetAccount"] : [] }),
+        Response.json(currentAccount),
+      ],
+      "auto",
+      baseUrl,
+      accountMethods,
+    )
+    await client.getAccountSession!()
+    let calls = 0
+    const effective = new EffectivePermissionClient(
+      async () => {
+        calls++
+        throw Object.assign(new Error("missing"), { status: 404 })
+      },
+      () => {},
+      client,
+    )
+    assert.deepEqual(await effective.load({ action: "s3:GetObject" }), { decision: "unknown" })
+    assert.equal(effective.status, hasSession ? "unavailable" : "unsupported")
+    assert.equal(calls, 1)
+    assert.deepEqual(requests, hasSession ? [probe, sessionUrl] : [probe])
+  }
 })

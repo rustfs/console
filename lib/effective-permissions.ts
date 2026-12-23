@@ -1,3 +1,6 @@
+import type { AdminClient } from "./admin-client"
+import type { CheckAccountPermissionsRequest } from "./admin-v5-contract"
+import { permissionLimits } from "./admin-account"
 import type { PermissionResourceContext } from "./permission-resources"
 import { scheduleMicrotask } from "./schedule-microtask"
 
@@ -15,24 +18,7 @@ export interface PermissionResult {
   potential?: boolean
 }
 
-export interface PermissionRequest {
-  id: string
-  action: string
-  bucket?: string
-  object?: string
-  versionId?: string
-  keyId?: string
-  prefix?: string
-  retainUntilDate?: string
-  retentionMode?: "GOVERNANCE" | "COMPLIANCE"
-  legalHoldStatus?: "ON" | "OFF"
-  requestTags?: Record<string, string>
-  authType?: "REST-HEADER" | "REST-QUERY-STRING"
-  operation?: PermissionResourceContext["operation"]
-  copySource?: { bucket: string; object: string; versionId?: string } | null
-  ifMatch?: string | null
-  ifNoneMatch?: string | null
-}
+export type PermissionRequest = CheckAccountPermissionsRequest["checks"][number]
 
 export function permissionCheckKey({ action, context = {} }: ActionPermissionCheck): string {
   return JSON.stringify([
@@ -92,23 +78,30 @@ export function permissionRequest(check: ActionPermissionCheck, id: string): Per
   }
 }
 
-function parseResults(response: unknown, requests: PermissionRequest[]): PermissionResult[] {
+const v5Decisions = new Map<string, PermissionDecision>([
+  ["ALLOWED", "allowed"],
+  ["DENIED", "denied"],
+  ["UNKNOWN", "unknown"],
+])
+
+function parseResults(response: unknown, requests: PermissionRequest[], v5: boolean): PermissionResult[] {
   if (!response || typeof response !== "object" || !("results" in response) || !Array.isArray(response.results)) {
     throw new Error("Invalid permission response")
   }
   const results = new Map<string, PermissionResult>()
   for (const item of response.results) {
+    const decision = v5 ? v5Decisions.get(item?.decision) : item?.decision
     if (
       !item ||
       typeof item.id !== "string" ||
       results.has(item.id) ||
-      !["allowed", "denied", "unknown"].includes(item.decision) ||
-      (item.potential !== undefined && (typeof item.potential !== "boolean" || item.decision !== "unknown"))
+      !["allowed", "denied", "unknown"].includes(decision) ||
+      (item.potential !== undefined && (typeof item.potential !== "boolean" || decision !== "unknown"))
     ) {
       throw new Error("Invalid permission response")
     }
     results.set(item.id, {
-      decision: item.decision,
+      decision,
       ...(item.potential !== undefined && { potential: item.potential }),
     })
   }
@@ -126,8 +119,8 @@ interface PendingCheck {
 }
 
 const UNKNOWN: PermissionResult = { decision: "unknown" }
-const MAX_BATCH_SIZE = 64
-const MAX_BATCH_BYTES = 60 * 1024
+const legacyLimits = { count: 64, bytes: 60 * 1024 }
+type Preflight = Pick<AdminClient, "getAccountSession" | "checkAccountPermissions">
 const MAX_CACHE_SIZE = 2048
 
 /** A cache belongs to one authenticated API client and is discarded on identity changes. */
@@ -143,12 +136,19 @@ export class EffectivePermissionClient {
   private inFlight = new Map<string, Promise<PermissionResult>>()
   private readonly transport: PermissionTransport | null
   private readonly notify: () => void
+  private readonly admin?: Preflight | null
   private supportedEndpoint = false
+  private preflightV5 = false
+
+  get usesV5() {
+    return this.preflightV5
+  }
   private failedKeys = new Set<string>()
   private retryTimer?: ReturnType<typeof setTimeout>
   private retryAttempt = 0
 
-  constructor(transport: PermissionTransport | null, notify: () => void) {
+  constructor(transport: PermissionTransport | null, notify: () => void, admin?: Preflight | null) {
+    this.admin = admin
     this.transport = transport
     this.notify = notify
     this.status = transport ? "pending" : "unsupported"
@@ -292,12 +292,13 @@ export class EffectivePermissionClient {
     }
     const batch: Array<[string, PendingCheck]> = []
     const encoder = new TextEncoder()
+    const limits = this.admin?.checkAccountPermissions ? permissionLimits : legacyLimits
     const envelopeBytes = encoder.encode(JSON.stringify({ checks: [] })).length
     let bytes = envelopeBytes
     let rejected = false
     for (const entry of this.pending.entries()) {
       const encoded = encoder.encode(JSON.stringify(permissionRequest(entry[1].check, String(batch.length)))).length
-      if (encoded + envelopeBytes > MAX_BATCH_BYTES) {
+      if (encoded + envelopeBytes > limits.bytes) {
         this.pending.delete(entry[0])
         this.inFlight.delete(entry[0])
         this.cache.set(entry[0], UNKNOWN)
@@ -307,7 +308,7 @@ export class EffectivePermissionClient {
         rejected = true
         continue
       }
-      if (batch.length === MAX_BATCH_SIZE || bytes + encoded + (batch.length ? 1 : 0) > MAX_BATCH_BYTES) break
+      if (batch.length === limits.count || bytes + encoded + (batch.length ? 1 : 0) > limits.bytes) break
       bytes += encoded + (batch.length ? 1 : 0)
       batch.push(entry)
     }
@@ -319,19 +320,32 @@ export class EffectivePermissionClient {
     const requests = batch.map(([, { check }], index) => permissionRequest(check, String(index)))
     const generation = this.generation
     let results: PermissionResult[]
-    let failed = false
+    let retry = false
+    let legacy = !this.admin?.checkAccountPermissions
     try {
-      results = parseResults(await this.transport(requests), requests)
+      const response = legacy ? undefined : await this.admin?.checkAccountPermissions?.(requests)
+      legacy = response === undefined
+      if (!this.active || generation !== this.generation) throw new Error("Permission scope changed")
+      results = parseResults(legacy ? await this.transport(requests) : response, requests, !legacy)
       if (this.active && generation === this.generation) {
         this.status = "supported"
         this.supportedEndpoint = true
+        this.preflightV5 = !legacy
       }
     } catch (error) {
       const status = error && typeof error === "object" && "status" in error ? error.status : undefined
-      if (this.active && generation === this.generation)
-        this.status =
-          !this.supportedEndpoint && [404, 405, 426, 501].includes(Number(status)) ? "unsupported" : "unavailable"
-      failed = true
+      let unsupported = legacy && !this.supportedEndpoint && [404, 405, 426, 501].includes(Number(status))
+      // A v5 identity snapshot is display-only, even when the v4 preflight is missing.
+      if (unsupported && this.admin?.getAccountSession) {
+        try {
+          unsupported = (await this.admin.getAccountSession()) === undefined
+        } catch {
+          unsupported = false
+        }
+        legacy = unsupported
+      }
+      if (this.active && generation === this.generation) this.status = unsupported ? "unsupported" : "unavailable"
+      retry = legacy && !unsupported
       results = requests.map(() => UNKNOWN)
     }
     for (const [index, [key, { resolve, promise }]] of batch.entries()) {
@@ -342,7 +356,7 @@ export class EffectivePermissionClient {
         this.idleKeys.delete(key)
         if (!this.pins.has(key)) this.idleKeys.add(key)
         this.pruneIdle()
-        if (failed && this.status !== "unsupported") this.failedKeys.add(key)
+        if (retry) this.failedKeys.add(key)
         else this.failedKeys.delete(key)
       }
       if (this.inFlight.get(key) === promise) this.inFlight.delete(key)

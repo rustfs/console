@@ -21,7 +21,7 @@ const source = ts
           ? "useApiOptional"
           : null
     const stub = hook
-      ? `export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
+      ? `export const useAdminOptional = () => null; export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
       : null
     const url = stub
       ? `data:text/javascript,${encodeURIComponent(stub)}`

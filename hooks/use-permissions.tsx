@@ -27,7 +27,7 @@ import { validCacheBucket } from "@/lib/kv-cache/workspace"
 import { CONSOLE_SCOPES, dashboardActions, PAGE_PERMISSIONS } from "@/lib/console-permissions"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import { useAuth } from "@/contexts/auth-context"
-import { useApiOptional } from "@/contexts/api-context"
+import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 
 interface PermissionsContextValue {
   userPolicy: ConsolePolicy | null
@@ -35,6 +35,7 @@ interface PermissionsContextValue {
   isLoading: boolean
   hasResolvedAdmin: boolean
   hasFetchedPolicy: boolean
+  sessionIdentity: boolean
   fetchUserPolicy: () => Promise<void>
   hasPermission: (action: string | string[], matchAll?: boolean) => boolean
   canCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
@@ -111,6 +112,24 @@ const bucketSettingReads = [
   "s3:GetBucketQuota",
 ]
 
+// Unscoped navigation only. Named targets and submissions still need exact checks.
+const sessionEntryActions: Record<string, readonly string[]> = {
+  "/browser": ["s3:ListAllMyBuckets"],
+  "/buckets": ["s3:ListAllMyBuckets", ...bucketSettingReads],
+  "/events": ["s3:GetBucketNotification"],
+  "/replication": ["s3:GetReplicationConfiguration"],
+  "/lifecycle": ["s3:GetLifecycleConfiguration", "s3:GetBucketLifecycle"],
+  "/table-catalog": ["admin:GetTableCatalog", "admin:GetTableBucket"],
+  "/access-keys": ["admin:ListServiceAccounts"],
+  "/policies": ["admin:ListUserPolicies", "admin:CreatePolicy"],
+  "/users": ["admin:ListUsers", "admin:CreateUser"],
+  "/user-groups": ["admin:ListGroups", "admin:AddUserToGroup"],
+  "/import-export": ["admin:ExportIAM", "admin:ImportIAM"],
+  "/oidc": ["admin:ServerInfo"],
+  "/settings": ["admin:ServerInfo"],
+  "/license": ["admin:ServerInfo"],
+}
+
 const entryCapabilities: Record<string, ConsoleCapability> = {
   "/browser": "bucket.create",
   "/kv-cache": "kv.discover",
@@ -125,6 +144,7 @@ function routeName(path: string) {
 
 export function PermissionsProvider({ children }: { children: React.ReactNode }) {
   const api = useApiOptional()
+  const admin = useAdminOptional()
   const { isAdmin, isAuthenticated, credentials, setIsAdmin } = useAuth()
 
   const [userPolicy, setUserPolicy] = useState<ConsolePolicy | null>(null)
@@ -135,6 +155,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const [isLoading, setIsLoading] = useState(false)
   const [hasResolvedAdmin, setHasResolvedAdmin] = useState(false)
   const [hasFetchedPolicy, setHasFetchedPolicy] = useState(false)
+  const [sessionIdentity, setSessionIdentity] = useState(false)
   const requestEpochRef = useRef(0)
   const userPolicyRequestRef = useRef(0)
   const [permissionRevision, setPermissionRevision] = useState(0)
@@ -155,8 +176,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
               { suppress403Redirect: true, suppressBodyLogging: true },
             )
         : null
-    return new EffectivePermissionClient(transport, () => setPermissionRevision((revision) => revision + 1))
-  }, [api, identityKey])
+    return new EffectivePermissionClient(transport, () => setPermissionRevision((revision) => revision + 1), admin)
+  }, [admin, api, identityKey])
   const activePermissionClient = useRef<EffectivePermissionClient | null>(permissionClient)
   const legacyPolicy = useRef({ client: permissionClient, userPolicy, isAdmin, isOwner })
   useLayoutEffect(() => {
@@ -171,7 +192,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     legacyPolicy.current = { client: permissionClient, userPolicy, isAdmin, isOwner }
   }, [permissionClient, userPolicy, isAdmin, isOwner])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     requestEpochRef.current += 1
     setUserInfo(null)
     setUserPolicy(null)
@@ -180,10 +201,12 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     setIsLoading(false)
     setHasResolvedAdmin(false)
     setHasFetchedPolicy(false)
+    setSessionIdentity(false)
     if (isAuthenticated) {
       setIsAdmin(false)
     }
   }, [
+    admin,
     api,
     credentials?.AccessKeyId,
     credentials?.SecretAccessKey,
@@ -192,10 +215,54 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     setIsAdmin,
   ])
 
+  const readSession = useCallback(
+    async (refresh: boolean, current: () => boolean) => {
+      if (!admin?.getAccountSession) return false
+      try {
+        const account = await admin.getAccountSession(refresh)
+        if (!current()) return true
+        if (!account) {
+          setSessionIdentity(false)
+          return false
+        }
+        setIsOwner(account.isOwner)
+        setIsAdmin(account.profile.is_admin)
+        setUserInfo(account.info)
+        setPolicyUnavailable(false)
+      } catch {
+        if (!current()) return true
+        setIsOwner(null)
+        setIsAdmin(false)
+        setUserInfo(null)
+        setPolicyUnavailable(true)
+      }
+      setSessionIdentity(true)
+      // Never pass a v5 display snapshot to legacy policy-based action checks.
+      setUserPolicy(null)
+      setHasResolvedAdmin(true)
+      setHasFetchedPolicy(true)
+      setIsLoading(false)
+      if (refresh) permissionClient.invalidate()
+      return true
+    },
+    [admin, permissionClient, setIsAdmin],
+  )
+
   const fetchAdminStatus = useCallback(async () => {
     if (!api) return
     const requestEpoch = requestEpochRef.current
-
+    const requestId = userPolicyRequestRef.current
+    if (
+      admin?.getAccountSession &&
+      (await readSession(
+        false,
+        () =>
+          activePermissionClient.current === permissionClient &&
+          requestEpoch === requestEpochRef.current &&
+          requestId === userPolicyRequestRef.current,
+      ))
+    )
+      return
     try {
       const info = (await api.get("/is-admin")) as { is_admin?: boolean }
       if (requestEpoch !== requestEpochRef.current) return
@@ -207,7 +274,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     } finally {
       if (requestEpoch === requestEpochRef.current) setHasResolvedAdmin(true)
     }
-  }, [api, setIsAdmin])
+  }, [admin, api, permissionClient, readSession, setIsAdmin])
 
   const fetchUserPolicy = useCallback(async () => {
     // A mutation started by a previous identity can invoke its refresh after an account switch.
@@ -222,6 +289,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       requestId === userPolicyRequestRef.current
 
     setIsLoading(true)
+    if (admin?.getAccountSession && (await readSession(true, isCurrentRequest))) return
     // /is-admin includes IAM administrators; /account/info reports caller.is_owner.
     const ownerRequest = api.get("/account/info", { suppress403Redirect: true }).then(
       (info) => {
@@ -267,7 +335,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       }
     }
     await ownerRequest
-  }, [api, permissionClient])
+  }, [admin, api, permissionClient, readSession])
 
   const loadAction = useCallback(
     async (check: ActionPermissionCheck) => {
@@ -304,6 +372,12 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       if (check?.action === "s3:GetBucketLocation")
         return bucketSettingReads.some((action) => permissionClient.hasPending({ action, context: check.context }))
       const hint = entryCapabilities[routeName(path)]
+      if (
+        !check &&
+        sessionIdentity &&
+        sessionEntryActions[routeName(path)]?.some((action) => permissionClient.hasPending({ action }))
+      )
+        return true
       if (!check)
         return (
           !!hint &&
@@ -315,7 +389,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           : null
       return permissionClient.hasPending(check) || Boolean(upload && permissionClient.hasPending(upload))
     },
-    [permissionClient, hasFetchedPolicy, isOwner],
+    [permissionClient, hasFetchedPolicy, isOwner, sessionIdentity],
   )
   const accountUnavailable = policyUnavailable || isOwner === null
   const hasUnavailableChecks = useCallback(
@@ -459,6 +533,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     if (permissionClient.status === "unsupported")
       return hasConsolePermission(userPolicy ?? undefined, action, resource)
     if (allowed) return true
+    if (permissionClient.usesV5) return false
     // A targetless v4 hint can also describe a grant on just one bucket.
     const result = permissionClient.peek({ action })
     return (
@@ -471,6 +546,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const canAccessPath = useCallback(
     (path: string) => {
       const route = routeName(path)
+      // Wait for the selected identity before registering menu and route checks together.
+      if (admin?.getAccountSession && !hasResolvedAdmin) return false
       if (isAdmin && route !== "/vectors") return true
 
       const hint = entryCapabilities[route]
@@ -506,6 +583,15 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           (permissionClient.status === "unsupported" && hasPermission(requiredScopes))
         )
       }
+      if (!check && sessionIdentity && sessionEntryActions[route]) {
+        const entries = sessionEntryActions[route].map((action) => {
+          const allowed = canAction(action)
+          const result = permissionClient.peek({ action })
+          return allowed || (result?.decision === "unknown" && result.potential === true)
+        })
+        const hinted = hint && mayCapability(hint)
+        return entries.includes(true) || !!hinted
+      }
       if (!check && hint && mayCapability(hint)) return true
       if (
         !check &&
@@ -529,12 +615,15 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       return readable || writable
     },
     [
+      admin,
+      hasResolvedAdmin,
       isAdmin,
       hasPermission,
       permissionClient,
       canAction,
       mayCapability,
       mayReadDataUsage,
+      sessionIdentity,
       userPolicy,
       isAuthenticated,
       accountUnavailable,
@@ -567,6 +656,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     () => ({
       userPolicy,
       userInfo,
+      sessionIdentity,
       isLoading,
       hasResolvedAdmin,
       hasFetchedPolicy,
@@ -593,6 +683,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     [
       userPolicy,
       userInfo,
+      sessionIdentity,
       isLoading,
       hasResolvedAdmin,
       hasFetchedPolicy,

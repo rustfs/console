@@ -52,6 +52,7 @@ import {
 import { ObjectVersions } from "@/components/object/versions"
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
+import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
 import { useS3 } from "@/contexts/s3-context"
 import { CopyButton } from "@/components/copy-button"
 
@@ -357,7 +358,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
             VersionId: version,
           }),
           { expiresIn: 3600 },
-        ),
+        ).then((url) => prefixPresignedUrl(client, url, bucketName)),
       ])
       const data = createObjectPreviewInfo(key, { ...head, SignedUrl: signed }, version)
       setShowVersions(false)

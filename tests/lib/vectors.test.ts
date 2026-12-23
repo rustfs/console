@@ -503,3 +503,20 @@ test("listing keys preserves service errors and never retries a keys-only denial
   await assert.rejects(listVectorPage(client, index, undefined, false, signal), (e) => e === failure)
   assert.equal(call.mock.callCount(), 2)
 })
+
+test("standalone vector endpoints keep their own base path without the Console prefix", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/console-api"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://data.example.test/s3/ListVectorBuckets")
+    return Response.json({ vectorBuckets: [] })
+  })
+  await createVectorClient("https://data.example.test/s3", creds, undefined, "https://console.example.test").call(
+    "ListVectorBuckets",
+    {},
+  )
+})

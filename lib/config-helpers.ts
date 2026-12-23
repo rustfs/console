@@ -1,5 +1,6 @@
 import type { SiteConfig } from "@/types/config"
 import { AwsClient } from "@/lib/aws4fetch"
+import { consoleApiBase } from "./api-prefix"
 import { logger } from "./logger"
 
 type ConfigSource = "browser" | "localStorage" | "server" | "default"
@@ -39,8 +40,6 @@ const VERSION_PATH = `${CONSOLE_BASE_PATH}/version`
 const REQUEST_TIMEOUT = 5000
 const HEALTH_REQUEST_TIMEOUT = 5000
 const HEALTH_PATHS = [`${CONSOLE_BASE_PATH}/health`, "/health"] as const
-
-const getApiPrefix = (): string => (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
 
 const isBrowser = (): boolean => typeof window !== "undefined"
 
@@ -83,12 +82,11 @@ export const setStoredS3Endpoint = (serverHost: string, value: string): void => 
 }
 
 export const createDefaultConfig = (serverHost: string): SiteConfig => {
-  const apiPrefix = getApiPrefix()
   return {
     serverHost,
     stsEndpoint: serverHost,
     api: {
-      baseURL: `${serverHost}${apiPrefix}${API_PATH}`,
+      baseURL: `${consoleApiBase(serverHost)}${API_PATH}`,
     },
     s3: {
       endpoint: process.env.NEXT_PUBLIC_S3_ENDPOINT || getStoredS3Endpoint(serverHost) || serverHost,

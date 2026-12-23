@@ -74,3 +74,12 @@ test("AwsV4Signer: normalizes a trailing slash on the prefix", () => {
     assert.equal(s.encodedPath, "/mybucket")
   })
 })
+
+test("AwsV4Signer keeps similarly named paths and independent endpoint paths intact", () => {
+  withEnv("/proxy", () => {
+    const other = new AwsV4Signer({ ...baseOpts, url: "https://example.com/proxy-old/key" })
+    assert.equal(other.encodedPath, "/proxy-old/key")
+    const direct = new AwsV4Signer({ ...baseOpts, url: "https://data.example.test/proxy/key", apiPrefix: "" })
+    assert.equal(direct.encodedPath, "/proxy/key")
+  })
+})

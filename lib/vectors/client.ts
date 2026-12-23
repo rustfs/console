@@ -1,4 +1,5 @@
 import forge from "node-forge"
+import { resolveAwsEndpoint } from "../api-prefix"
 import { ApiClient } from "../api-client"
 import { AwsClient } from "../aws4fetch"
 import type { IApiErrorHandler } from "@/types/api"
@@ -76,13 +77,13 @@ export function createVectorClient(
   endpoint: string,
   credentials: ConstructorParameters<typeof AwsClient>[0],
   errorHandler?: IApiErrorHandler,
+  serverHost = endpoint,
 ) {
-  const configured = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-  const prefix = configured.startsWith("/") ? configured : ""
-  const baseUrl = endpoint.replace(/\/$/, "")
+  const route = resolveAwsEndpoint(serverHost, endpoint)
+  const baseUrl = route.endpoint.replace(/\/$/, "")
   const signer = new AwsClient({ ...credentials, service: "s3vectors" })
   const api = new ApiClient(signer, {
-    baseUrl: prefix && !baseUrl.endsWith(prefix) ? baseUrl + prefix : baseUrl,
+    baseUrl: baseUrl + route.prefix,
     errorHandler,
   })
   async function request<T>(method: string, path: string, body?: object, signal?: AbortSignal): Promise<T> {
@@ -90,6 +91,7 @@ export function createVectorClient(
     const digest = forge.md.sha256.create().update(json, "utf8").digest().toHex()
     return api.request(path, {
       method,
+      aws: { apiPrefix: route.prefix },
       body: body ? new TextEncoder().encode(json) : undefined,
       signal,
       suppress403Redirect: true,

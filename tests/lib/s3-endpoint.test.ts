@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 import { Window } from "happy-dom"
+import { resolveAwsEndpoint } from "../../lib/api-prefix"
 import { configManager } from "../../lib/config"
 import { getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "../../lib/config-helpers"
 
@@ -37,6 +38,23 @@ test("a standalone build-time S3 endpoint overrides the saved S3 address while S
   assert.equal(config.s3.endpoint, dataHost)
   assert.equal(config.stsEndpoint, consoleHost)
   assert.equal(config.api.baseURL, consoleHost + "/rustfs/admin/v3")
+})
+
+test("a saved S3 endpoint bypasses the proxy while STS keeps the Console route", async (t) => {
+  setupBrowser(t)
+  const env = process.env
+  t.after(() => {
+    process.env = env
+  })
+  process.env = { ...env, NEXT_PUBLIC_API_PREFIX: "/proxy", NEXT_PUBLIC_S3_ENDPOINT: "" }
+  setStoredS3Endpoint(consoleHost, dataHost + "/s3")
+  const config = await configManager.loadConfig()
+  assert.deepEqual(resolveAwsEndpoint(config.serverHost, config.s3.endpoint), {
+    endpoint: dataHost + "/s3",
+    prefix: "",
+  })
+  assert.equal(config.stsEndpoint, consoleHost)
+  assert.equal(resolveAwsEndpoint(config.serverHost, config.stsEndpoint).prefix, "/proxy")
 })
 
 test("a saved data endpoint applies only to its server and can be reset", async (t) => {

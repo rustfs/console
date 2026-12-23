@@ -1,7 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { resolveAwsEndpoint } from "../../lib/api-prefix"
+import { AwsV4Signer } from "../../lib/aws4fetch"
 import { configManager } from "../../lib/config"
 import { createDefaultConfig } from "../../lib/config-helpers"
+import { buildOidcLoginUrl, buildOidcLogoutUrl } from "../../lib/oidc"
 
 const PREFIX_ENV = "NEXT_PUBLIC_API_PREFIX"
 const HOST_ENV = "NEXT_PUBLIC_SERVER_HOST"
@@ -51,6 +54,29 @@ test("config: createDefaultConfig adds the prefix to api.baseURL only (browser-f
   })
 })
 
+test("inferred Console hosts keep one proxy path for OIDC, admin signing and SDK requests", () => {
+  const host = "https://console.example.test:9001"
+  for (const path of ["/proxy", "/cluster/proxy"]) {
+    const base = `${host}${path}/rustfs/admin/v3`
+    withEnv({ [HOST_ENV]: undefined, [PREFIX_ENV]: "/proxy", NEXT_PUBLIC_API_BASE_URL: base }, () => {
+      const cfg = configManager.loadRuntimeConfig()
+      assert.ok(cfg)
+      assert.equal(cfg.api.baseURL, base)
+      assert.equal(buildOidcLoginUrl(cfg.serverHost, "corp"), `${base}/oidc/authorize/corp`)
+      assert.equal(buildOidcLogoutUrl(cfg.serverHost, "token"), `${base}/oidc/logout?logout_token=token`)
+      assert.deepEqual(resolveAwsEndpoint(cfg.serverHost, cfg.s3.endpoint), { endpoint: host, prefix: path })
+      const signer = new AwsV4Signer({
+        url: `${base}/mfa/challenge`,
+        service: "s3",
+        region: "us-east-1",
+        accessKeyId: "fixture",
+        secretAccessKey: "fixture",
+      })
+      assert.equal(signer.encodedPath, "/rustfs/admin/v3/mfa/challenge")
+    })
+  }
+})
+
 test("existing explicit server and S3 build settings preserve the configured STS endpoint", () => {
   withEnv({ [HOST_ENV]: "https://admin.example.com", NEXT_PUBLIC_S3_ENDPOINT: "https://data.example.com" }, () => {
     const cfg = configManager.loadRuntimeConfig()
@@ -68,9 +94,11 @@ test("config: createDefaultConfig with empty prefix yields the original URLs", (
   })
 })
 
-test("config: trailing slash on the prefix is normalized away", () => {
-  withEnv({ [PREFIX_ENV]: "/rustfs/api/" }, () => {
-    const cfg = createDefaultConfig("https://app.example.com")
-    assert.equal(cfg.api.baseURL, "https://app.example.com/rustfs/api/rustfs/admin/v3")
-  })
+test("config: trailing slashes on the prefix are normalized away", () => {
+  for (const prefix of ["/rustfs/api/", "/rustfs/api///"]) {
+    withEnv({ [PREFIX_ENV]: prefix }, () => {
+      const cfg = createDefaultConfig("https://app.example.com")
+      assert.equal(cfg.api.baseURL, "https://app.example.com/rustfs/api/rustfs/admin/v3")
+    })
+  }
 })

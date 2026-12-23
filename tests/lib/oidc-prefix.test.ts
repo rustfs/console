@@ -27,6 +27,43 @@ test("OIDC login and logout URLs keep the configured API prefix", () => {
   })
 })
 
+test("OIDC preserves an existing deployment path when no API prefix is configured", () => {
+  for (const prefix of [undefined, ""]) {
+    withApiPrefix(prefix, () => {
+      const host = "https://console.example.test/proxy"
+      assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/rustfs/admin/v3/oidc/authorize/corp`)
+    })
+  }
+})
+
+test("OIDC matches complete path segments and normalizes trailing prefix slashes", () => {
+  withApiPrefix("/proxy///", () => {
+    const host = "https://console.example.test/proxy-old"
+    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/v3/oidc/authorize/corp`)
+  })
+})
+
+test("OIDC rejects malformed API prefixes before constructing login or logout URLs", () => {
+  const host = "https://console.example.test"
+  for (const prefix of [
+    "proxy",
+    "//proxy",
+    "/one//two",
+    "/a b",
+    "/a@b",
+    "/a?b",
+    "/a#b",
+    "/a/../b",
+    "/a\\b",
+    "/a%2Fb",
+  ]) {
+    withApiPrefix(prefix, () => {
+      assert.throws(() => buildOidcLoginUrl(host, "corp"), prefix)
+      assert.throws(() => buildOidcLogoutUrl(host, "token"), prefix)
+    })
+  }
+})
+
 test("OIDC provider discovery requests the prefixed admin path", async () => {
   const originalFetch = globalThis.fetch
   const requested: string[] = []
@@ -36,7 +73,10 @@ test("OIDC provider discovery requests the prefixed admin path", async () => {
   }) as typeof fetch
   try {
     await withApiPrefix("/tools/rustfs/api", () => fetchOidcProviders("https://console.example.test"))
-    assert.deepEqual(requested, ["https://console.example.test/tools/rustfs/api/rustfs/admin/v3/oidc/providers"])
+    const host = "https://console.example.test/tools/rustfs/api"
+    await withApiPrefix("/tools/rustfs/api", () => fetchOidcProviders(`${host}/`))
+    const expected = `${host}/rustfs/admin/v3/oidc/providers`
+    assert.deepEqual(requested, [expected, expected])
   } finally {
     globalThis.fetch = originalFetch
   }

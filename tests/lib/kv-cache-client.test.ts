@@ -4,6 +4,7 @@ import { Readable } from "node:stream"
 import { createHash } from "node:crypto"
 import { S3Client } from "@aws-sdk/client-s3"
 import { ApiClient } from "../../lib/api-client"
+import { resolveAwsEndpoint } from "../../lib/api-prefix"
 import { addApiPrefixMiddleware } from "../../lib/api-prefix-middleware"
 import { AwsClient } from "../../lib/aws4fetch"
 import { createKvClient, isKvMissing, kvEndpoint } from "../../lib/kv-cache/client"
@@ -52,7 +53,7 @@ function harness(t: TestContext, ...results: Reply[]) {
     },
   })
   t.after(() => s3.destroy())
-  addApiPrefixMiddleware(s3)
+  addApiPrefixMiddleware(s3, resolveAwsEndpoint(endpoint, endpoint))
   addS3ErrorMiddleware(s3, () => {})
   const expired = t.mock.fn(async () => {})
   const forbidden = t.mock.fn(async () => {})

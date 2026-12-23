@@ -329,7 +329,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
             VersionId: version,
           }),
           { expiresIn: 3600 },
-        ).then(prefixPresignedUrl),
+        ).then((url) => prefixPresignedUrl(client, url, bucketName)),
       ])
       const data = createObjectPreviewInfo(key, { ...head, SignedUrl: signed }, version)
       setShowVersions(false)

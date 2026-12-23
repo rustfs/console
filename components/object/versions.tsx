@@ -121,7 +121,7 @@ export function ObjectVersions({
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
         ResponseContentDisposition: responseContentDisposition,
       })
-      return prefixPresignedUrl(await getSignedUrl(client, command, { expiresIn }))
+      return prefixPresignedUrl(client, await getSignedUrl(client, command, { expiresIn }), bucketName)
     },
     [bucketName, client],
   )

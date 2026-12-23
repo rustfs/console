@@ -9,25 +9,33 @@
 // our custom AwsClient (lib/aws4fetch.ts) we instead patch the signer
 // directly to strip the prefix before computing the canonical string.
 
-const getApiPrefix = (): string => (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
+import type { resolveAwsEndpoint } from "./api-prefix"
 
-export function addApiPrefixToPath(path: string): string {
-  const apiPrefix = getApiPrefix()
-  if (!apiPrefix || path === apiPrefix || path.startsWith(`${apiPrefix}/`)) return path
-  return apiPrefix + (path === "/" ? "/" : path)
+type AwsEndpoint = ReturnType<typeof resolveAwsEndpoint>
+
+// The SDK presigner bypasses the signing middleware. Bind its routing decision
+// to the same client so changing a saved endpoint cannot affect an old request.
+const routes = new WeakMap<MiddlewareClient, AwsEndpoint>()
+
+export function clientApiPrefix(client: MiddlewareClient): string {
+  return routes.get(client)?.prefix ?? ""
 }
 
-// Presigned URLs are signed for the unprefixed path. Add the wire prefix after signing, matching
-// the request middleware, so reverse proxies can route them to the same origin as the console API.
-export function prefixPresignedUrl(url: string): string {
-  if (!getApiPrefix()) return url
-  try {
-    const parsed = new URL(url)
-    parsed.pathname = addApiPrefixToPath(parsed.pathname)
-    return parsed.toString()
-  } catch {
-    return url
-  }
+export function addApiPrefixToPath(path: string, prefix: string, bucket?: string): string {
+  // In a path-style SDK request the first segment can be a bucket named
+  // exactly like the proxy mount. It must survive the proxy rewrite.
+  const startsWithBucket = bucket && (path === `/${bucket}` || path.startsWith(`/${bucket}/`))
+  if (!startsWithBucket && (path === prefix || path.startsWith(`${prefix}/`))) return path
+  return prefix + path
+}
+
+export function prefixPresignedUrl(client: MiddlewareClient, url: string, bucket?: string): string {
+  const route = routes.get(client)
+  if (!route) return url
+  const parsed = new URL(url)
+  if (parsed.origin !== new URL(route.endpoint).origin) return url
+  parsed.pathname = addApiPrefixToPath(parsed.pathname, route.prefix, bucket)
+  return parsed.toString()
 }
 
 // AWS SDK middleware types are generic over per-client Input/Output unions, so
@@ -43,17 +51,17 @@ interface MiddlewareClient {
   }
 }
 
-type FinalizeArgs = { request?: { path?: string } & Record<string, unknown> }
+type FinalizeArgs = { input?: { Bucket?: string }; request?: { path?: string } & Record<string, unknown> }
 
-export function addApiPrefixMiddleware(client: MiddlewareClient): void {
-  const apiPrefix = getApiPrefix()
-  if (!apiPrefix) return
+export function addApiPrefixMiddleware(client: MiddlewareClient, route: AwsEndpoint): void {
+  if (!route.prefix) return
+  routes.set(client, route)
 
   client.middlewareStack.addRelativeTo(
     (next: (args: FinalizeArgs) => Promise<unknown>) => async (args: FinalizeArgs) => {
       const request = args?.request
       if (request && typeof request.path === "string") {
-        request.path = addApiPrefixToPath(request.path)
+        request.path = addApiPrefixToPath(request.path, route.prefix, args.input?.Bucket)
       }
       return next(args)
     },

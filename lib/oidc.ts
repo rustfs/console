@@ -1,4 +1,5 @@
 import type { OidcProvider } from "@/types/config"
+import { consoleApiBase } from "./api-prefix"
 import { isSafeRedirectPath } from "@/lib/routes"
 
 export interface OidcLogoutSession {
@@ -6,9 +7,7 @@ export interface OidcLogoutSession {
 }
 
 function oidcAdminBase(serverHost: string): string {
-  const base = serverHost.replace(/\/$/, "")
-  const apiPrefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-  return `${base}${apiPrefix}/rustfs/admin/v3/oidc`
+  return `${consoleApiBase(serverHost)}/rustfs/admin/v3/oidc`
 }
 
 /**

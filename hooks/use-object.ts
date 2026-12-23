@@ -58,7 +58,7 @@ export function useObject(bucket: string) {
         ResponseContentDisposition: responseContentDisposition,
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
       })
-      return prefixPresignedUrl(await getSignedUrl(client, command, { expiresIn }))
+      return prefixPresignedUrl(client, await getSignedUrl(client, command, { expiresIn }), bucket)
     },
     [client, bucket],
   )

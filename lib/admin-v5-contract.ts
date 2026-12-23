@@ -39,6 +39,10 @@ export const adminV5 = {
     method: "POST",
     path: "/rustfs/admin/v5/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
   },
+  QueryVectorsByKey: {
+    method: "POST",
+    path: "/rustfs/admin/v5/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:queryByKey",
+  },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -731,3 +735,25 @@ export type SearchObjectVersionsResponse = {
 export type CheckVectorKeysRequest = { keys: Array<string> }
 
 export type CheckVectorKeysResponse = { present: Array<boolean> }
+
+export type QueryVectorsByKeyRequest = {
+  key: string
+  topK: number
+  filter?: Record<string, unknown>
+  text?: { metadataKey: string; text: string }
+  returnMetadata?: boolean
+  pageSize?: number
+  pageToken?: string
+}
+
+export type QueryVectorsByKeyResponse = {
+  matches: Array<{
+    key: string
+    distance?: number | "Infinity"
+    metadata?: Record<string, unknown>
+    bm25?: number
+    fused?: number
+  }>
+  distanceMetric: "cosine" | "euclidean"
+  nextPageToken?: string
+}

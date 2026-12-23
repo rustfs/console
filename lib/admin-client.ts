@@ -51,7 +51,8 @@ import {
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
 import type { Scope as VectorScope } from "./vectors/client"
-import { checkName, validVectorKey } from "./vectors/model"
+import { checkName, indexScope, validVectorKey } from "./vectors/model"
+import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
 import { accountSnapshot, permissionBody } from "./admin-account"
 import {
   directoryId,
@@ -105,6 +106,7 @@ const optInMethods = [
   "ListAuditTargets",
   "ListNotificationTargets",
   "CheckVectorKeys",
+  "QueryVectorsByKey",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -365,6 +367,21 @@ export function createAdminClient(
     )
       throw new Error("Invalid vector key check")
     return result.present
+  }
+
+  async function queryVectorsByKey(index: VectorScope, input: KeyQueryInput, request?: AbortSignal) {
+    const context = request ? AbortSignal.any([signal, request]) : signal
+    context.throwIfAborted()
+    const supported = await supports("QueryVectorsByKey")
+    context.throwIfAborted()
+    if (!supported) return undefined
+    const vector = indexScope(index)
+    return prepareKeyQuery(input, async (body, page) => {
+      const scope = page ? AbortSignal.any([context, page]) : context
+      scope.throwIfAborted()
+      if (!(await supports("QueryVectorsByKey"))) throw new Error("Vector query capability changed")
+      return read(adminV5.QueryVectorsByKey, { vector, body, scope })
+    })
   }
 
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
@@ -685,6 +702,7 @@ export function createAdminClient(
     getAccountInfo: enabled.includes("GetAccount") ? getAccountInfo : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
     checkVectorKeys,
+    queryVectorsByKey,
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers: directoryReader(userDirectory),

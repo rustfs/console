@@ -1,3 +1,4 @@
+import type { KeyQuery, PrepareKeyQuery } from "../admin-vector-query"
 import type { IndexInfo, InputVector, Metadata, Query, Scope, Vector, VectorClient } from "./client"
 
 export type Mode = "vector" | "text" | "hybrid"
@@ -209,12 +210,26 @@ export type QueryForm = {
   filter: string
   returnMetadata: boolean
 }
+export function makeQuery(
+  client: VectorClient,
+  index: QueryTarget,
+  form: QueryForm,
+  signal?: AbortSignal,
+): Promise<Query>
+export function makeQuery(
+  client: VectorClient,
+  index: QueryTarget,
+  form: QueryForm,
+  signal: AbortSignal | undefined,
+  byKey: PrepareKeyQuery,
+): Promise<Query | KeyQuery>
 export async function makeQuery(
   client: VectorClient,
   index: QueryTarget,
   form: QueryForm,
   signal?: AbortSignal,
-): Promise<Query> {
+  byKey?: PrepareKeyQuery,
+): Promise<Query | KeyQuery> {
   const payload: Query = { ...indexScope(index), topK: form.topK, returnMetadata: form.returnMetadata }
   if (!Number.isInteger(form.topK) || form.topK < 1 || form.topK > 10000)
     throw new VectorInputError("Top K must be between 1 and 10000.")
@@ -230,6 +245,21 @@ export async function makeQuery(
     let values: unknown
     if (form.key !== undefined) {
       if (!form.key) throw new VectorInputError("Enter a vector key.")
+      if (byKey) {
+        const query = await byKey(
+          indexScope(index),
+          {
+            key: form.key,
+            topK: payload.topK,
+            returnMetadata: payload.returnMetadata,
+            ...(payload.filter && { filter: payload.filter }),
+            ...(payload.queryTexts && { text: payload.queryTexts[0] }),
+          },
+          signal,
+        )
+        signal?.throwIfAborted()
+        if (query) return query
+      }
       const result = await client.call(
         "GetVectors",
         { ...indexScope(index), keys: [form.key], returnData: true },

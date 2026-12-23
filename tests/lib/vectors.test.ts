@@ -573,3 +573,59 @@ test("a preview without a negotiated check uses the original 100-key native batc
     rows.map((v) => v.key),
   )
 })
+
+test("only an existing vector key negotiates a server query; hybrid input omits numeric values", async (t) => {
+  const native = t.mock.method(client, "call", async () => assert.fail("unexpected source read"))
+  const load = t.mock.fn(async () => ({ items: [] }))
+  const byKey = t.mock.fn(async (_scope: typeof scope, body: { key: string; topK: number }) => ({ body, load }))
+  for (const mode of ["vector", "text", "hybrid"] as const) {
+    const numeric = { ...form, mode, ...(mode === "text" && { key: "ignored" }) }
+    assert.deepEqual(await makeQuery(client, index, numeric, undefined, byKey), await makeQuery(client, index, numeric))
+  }
+  assert.equal(byKey.mock.callCount(), 0)
+  const keyed = { ...form, key: sample.key, mode: "hybrid" as const, filter: '{"lang":"zh"}' }
+  await assert.rejects(makeQuery(client, index, { ...keyed, field: "body" }, undefined, byKey), VectorInputError)
+  assert.equal(byKey.mock.callCount(), 0)
+  const result = await makeQuery(client, index, keyed, undefined, byKey)
+  assert.ok("load" in result)
+  assert.deepEqual(result.body, {
+    key: sample.key,
+    topK: form.topK,
+    text: { metadataKey: "title", text: form.text },
+    filter: { lang: "zh" },
+    returnMetadata: false,
+  })
+  assert.equal(byKey.mock.callCount(), 1)
+  assert.deepEqual(byKey.mock.calls[0].arguments[0], scope)
+  await result.load()
+  assert.equal(load.mock.callCount(), 1)
+  assert.equal(native.mock.callCount(), 0)
+})
+
+test("a missing key-query capability keeps the native route, while denial and cancellation never trigger it", async (t) => {
+  const native = t.mock.method(client, "call", async () => ({ vectors: [sample] }))
+  const input = { ...form, key: sample.key }
+  for (const status of [401, 403, 404, 503]) {
+    const denied = async () => {
+      throw Object.assign(new Error("failed"), { status })
+    }
+    await assert.rejects(makeQuery(client, index, input, undefined, denied), { status })
+  }
+  const controller = new AbortController()
+  await assert.rejects(
+    makeQuery(client, index, input, controller.signal, async () => {
+      controller.abort()
+      return undefined
+    }),
+    { name: "AbortError" },
+  )
+  assert.equal(native.mock.callCount(), 0)
+  const query = await makeQuery(client, index, input, undefined, async () => undefined)
+  assert.ok("queryVector" in query)
+  assert.deepEqual(query.queryVector, sample.data)
+  assert.deepEqual(native.mock.calls[0].arguments, [
+    "GetVectors",
+    { ...scope, keys: [sample.key], returnData: true },
+    undefined,
+  ])
+})

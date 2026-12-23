@@ -320,6 +320,7 @@ function indexMocks(...actions: string[]) {
     ...vectorShared,
     IndexSettings,
     VectorQuery,
+    useAdmin: () => ({}),
     usePermissions: () => ({ isOwner: false, userPolicy, canAccessPath: () => true }),
     useRouter: () => ({}),
     useDelete: () => () => {},
@@ -403,6 +404,60 @@ test("looking up another vector preserves the submitted default query key", asyn
   assert.doesNotMatch(container.textContent, /Inputs changed/)
   await submit(keyInput)
   assert.deepEqual(reads, [draft.key, "doc-2", draft.key])
+})
+
+test("a stale by-key page retains existing rows and retries only the submitted continuation", async (t) => {
+  const native = t.mock.fn(async () => assert.fail("no native lookup or query"))
+  const pages: Array<string | undefined> = []
+  const queryVectorsByKey = t.mock.fn(async (_scope: typeof vectorScope, body: { key: string; topK: number }) => ({
+    body,
+    load: async (token?: string) => {
+      pages.push(token)
+      if (token !== undefined) throw Object.assign(new Error("Invalid page token"), { status: 400 })
+      return { items: [{ key: "first" }], nextToken: "bound-to-doc-1" }
+    },
+  }))
+  let keyChange: (event: { target: { value: string } }) => void
+  const { container } = await mount(
+    t,
+    React.createElement(VectorQuery, {
+      index: { ...vectorScope, indexArn },
+      client: { call: native },
+      access: { read: true },
+      keys: [],
+      source: draft.key,
+    }),
+    {
+      ...vectorShared,
+      useAdmin: () => ({ queryVectorsByKey }),
+      Input: (props: { list?: string; onChange: typeof keyChange }) => {
+        if (props.list) keyChange = props.onChange
+        return null
+      },
+      Button: ({ children, onClick }: Props & { onClick?: () => void }) =>
+        React.createElement("button", { onClick }, children),
+      VectorRows: ({ items }: { items: { key: string }[] }) =>
+        React.createElement("div", null, items.map((item) => item.key).join(",")),
+    },
+  )
+  const click = (label: string) =>
+    React.act(async () => {
+      const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label)
+      assert.ok(button)
+      button.click()
+    })
+  assert.deepEqual(pages, [undefined])
+  assert.match(container.textContent, /first/)
+  await React.act(() => keyChange({ target: { value: "another" } }))
+  assert.match(container.textContent, /Inputs changed/)
+  await click("Load more")
+  assert.match(container.textContent, /Invalid page token/)
+  assert.match(container.textContent, /first/)
+  await click("Retry")
+  assert.deepEqual(pages, [undefined, "bound-to-doc-1", "bound-to-doc-1"])
+  assert.equal(queryVectorsByKey.mock.callCount(), 1)
+  assert.equal(queryVectorsByKey.mock.calls[0].arguments[1].key, draft.key)
+  assert.equal(native.mock.callCount(), 0)
 })
 
 const formDefaults: LoginFormProps = {

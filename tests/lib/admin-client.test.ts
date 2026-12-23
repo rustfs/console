@@ -137,6 +137,7 @@ test("all generated read routes use the selected management origin and reverse-p
     InspectObject: "/buckets/{bucket}/objects:inspect",
     SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
     CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
+    QueryVectorsByKey: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:queryByKey",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(
@@ -148,7 +149,13 @@ test("all generated read routes use the selected management origin and reverse-p
     for (const [name, { method, path }] of Object.entries(adminV5)) {
       assert.equal(
         method,
-        ["InspectObject", "SearchObjectVersions", "CheckAccountPermissions", "CheckVectorKeys"].includes(name)
+        [
+          "InspectObject",
+          "SearchObjectVersions",
+          "CheckAccountPermissions",
+          "CheckVectorKeys",
+          "QueryVectorsByKey",
+        ].includes(name)
           ? "POST"
           : "GET",
       )
@@ -1386,11 +1393,12 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const requests: Request[] = []
   const vectorKeys = ["单键 +%/🗝", "key\u0000", "Key"]
   const bodies = [
-    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys"] },
+    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey"] },
     kvSettings,
     { ...detailBody, versionId: "null" },
     { objectVersions: [] },
     { present: [true, false, true] },
+    { matches: [], distanceMetric: "cosine" },
   ]
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     requests.push(request)
@@ -1406,7 +1414,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
     mode: "auto",
-    methods: [...detailMethods, "CheckVectorKeys"].join(","),
+    methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey"].join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -1417,6 +1425,10 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   assert.equal((await client.inspectObject("photos", inspect))?.metadata.ContentLength, 0n)
   assert.deepEqual((await client.searchObjectVersions("photos", history))?.rows, [])
   assert.deepEqual(await client.checkVectorKeys(vectorScope, vectorKeys), [true, false, true])
+  const byKey = { key: vectorKeys[0], topK: 7, text: { metadataKey: "标题", text: "相似项 🚀" } }
+  const search = await client.queryVectorsByKey(vectorScope, byKey)
+  assert.ok(search)
+  assert.deepEqual((await search.load()).items, [])
   const prefix = origin + "/rustfs/admin/v5/buckets/photos/"
   assert.deepEqual(
     requests.map((r) => r.url),
@@ -1426,10 +1438,11 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       prefix + "objects:inspect",
       prefix + "objectVersions:search",
       vectorCheckUrl,
+      vectorQueryUrl,
     ],
   )
   for (const [index, request] of requests.entries()) {
-    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }][index]
+    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }, byKey][index]
     const headers = new Headers({ Accept: "application/json" })
     assert.equal(request.method, json ? "POST" : "GET")
     assert.equal(request.redirect, "error")
@@ -1451,7 +1464,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       headers,
       signAllQueryValues: true,
     })
-    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search|checkKeys)$/)
+    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search|checkKeys|queryByKey)$/)
     if (index === 1) assert.equal(upstream.encodedSearch, "sections=policy&sections=tags")
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
@@ -2420,4 +2433,166 @@ test("vector checks reject extra data, missing flags, stale sessions and post-di
   await assert.rejects(run(), { name: "AbortError" })
   assert.deepEqual(handled, [401])
   assert.deepEqual(requests, [probe, ...Array(invalid.length + 6).fill(vectorCheckUrl)])
+})
+
+const vectorQueryUrl = directoryBase + "vectorBuckets/vector-data/indexes/docs.v1/vectors:queryByKey"
+const queryCapabilities = { ...capabilities, methods: ["QueryVectorsByKey"] }
+const keyRequest = { key: "文档/ +%🗝", topK: 51 }
+const keyPage = { matches: [{ key: "result", distance: "Infinity" }], distanceMetric: "euclidean" }
+
+test("by-key and preview rollouts are independent and require a discovered method", async () => {
+  for (const [mode, methods, available] of [
+    ["legacy", "QueryVectorsByKey", queryCapabilities],
+    ["auto", undefined, queryCapabilities],
+    ["auto", "CheckVectorKeys", queryCapabilities],
+    ["auto", "QueryVectorsByKey", vectorCapabilities],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(available)], mode, baseUrl, methods)
+    assert.equal(await client.queryVectorsByKey(vectorScope, keyRequest), undefined)
+    assert.deepEqual(requests, mode === "legacy" ? [] : [probe])
+  }
+})
+
+test("hybrid pages preserve the submitted query, index and scores while allowing page size changes", async () => {
+  const token = "opaque +%/令牌"
+  const match = { key: "first", distance: 0, metadata: { title: "hello" }, bm25: 0, fused: 0.25 }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(queryCapabilities),
+      Response.json({ ...keyPage, matches: [match], nextPageToken: token }),
+      Response.json(keyPage),
+    ],
+    "auto",
+    baseUrl,
+    "QueryVectorsByKey",
+  )
+  const index = { ...vectorScope }
+  const input = {
+    ...keyRequest,
+    filter: { lang: { $eq: "zh" } },
+    text: { metadataKey: "title", text: "文档" },
+    returnMetadata: true,
+  }
+  const original = structuredClone(input)
+  const query = await client.queryVectorsByKey(index, input)
+  assert.ok(query)
+  assert.deepEqual(requests, [probe])
+  const first = await query.load(undefined, undefined, 1)
+  assert.deepEqual(first, {
+    items: [
+      {
+        key: "first",
+        distance: 0,
+        metadata: match.metadata,
+        scores: { fused: 0.25, bm25Scores: [{ metadataKey: "title", score: 0 }] },
+      },
+    ],
+    nextToken: token,
+  })
+  index.indexName = "different"
+  input.key = "new"
+  input.text.text = "changed"
+  input.filter.lang.$eq = "en"
+  const second = await query.load(first.nextToken, undefined, 100)
+  assert.deepEqual(second.items, keyPage.matches)
+  assert.equal(second.nextToken, undefined)
+  assert.deepEqual(requests, [probe, vectorQueryUrl, vectorQueryUrl])
+  assert.deepEqual(
+    options.slice(1).map((o) => JSON.parse(o!.body as string)),
+    [
+      { ...original, pageSize: 1 },
+      { ...original, pageSize: 100, pageToken: token },
+    ],
+  )
+})
+
+test("a by-key request rejects invalid selectors, text, pagination and bodies exceeding 1 MiB before dispatch", async () => {
+  const { client, requests, options } = fixture(
+    [Response.json(queryCapabilities), Response.json(keyPage)],
+    "auto",
+    baseUrl,
+    "QueryVectorsByKey",
+  )
+  for (const patch of [
+    { key: "" },
+    { key: "\uD800" },
+    { key: "🚀".repeat(1025) },
+    { topK: 0 },
+    { topK: 10001 },
+    { topK: 0.5 },
+    { filter: {} },
+    { text: { metadataKey: "", text: "valid" } },
+    { text: { metadataKey: "x", text: "  " } },
+    { text: { metadataKey: "x".repeat(64), text: "x" } },
+    { text: { metadataKey: "x", text: "x".repeat(1025) } },
+    { queryVector: { float32: [1] } },
+    { pageToken: "detached" },
+  ])
+    await assert.rejects(client.queryVectorsByKey(vectorScope, { ...keyRequest, ...patch }), /Invalid vector query/)
+  const input = { ...keyRequest, filter: { title: "" } }
+  input.filter.title = "x".repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(input)))
+  const query = await client.queryVectorsByKey(vectorScope, input)
+  assert.ok(query)
+  for (const token of ["", "t".repeat(16385)]) await assert.rejects(query.load(token), /pagination/)
+  for (const size of [-1, 0.1, 2 ** 32]) await assert.rejects(query.load(undefined, undefined, size), /pagination/)
+  await assert.rejects(query.load("a"), /1 MiB/)
+  await query.load()
+  assert.equal(Buffer.byteLength(options[1]?.body as string), 1024 * 1024)
+  assert.deepEqual(requests, [probe, vectorQueryUrl])
+})
+
+test("by-key results reject raw vectors, unsolicited metadata, invalid scores and repeated tokens", async () => {
+  const responses = [Response.json(queryCapabilities)]
+  const { client, requests } = fixture(responses, "auto", baseUrl, "QueryVectorsByKey")
+  const query = await client.queryVectorsByKey(vectorScope, keyRequest)
+  assert.ok(query)
+  const invalid = [
+    null,
+    {},
+    { ...keyPage, distanceMetric: "other" },
+    { ...keyPage, queryVector: [1] },
+    { ...keyPage, nextPageToken: "" },
+    { ...keyPage, nextPageToken: "same" },
+    { ...keyPage, matches: [{ key: "a" }, { key: "a" }] },
+    ...[
+      null,
+      { key: "" },
+      { key: "a", data: { float32: [1] } },
+      { key: "a", metadata: {} },
+      { key: "a", distance: "-Infinity" },
+      { key: "a", distance: null },
+      { key: "a", bm25: "Infinity" },
+      { key: "a", fused: false },
+    ].map((row) => ({ ...keyPage, matches: [row] })),
+  ]
+  for (const body of invalid) {
+    responses.push(Response.json(body))
+    await assert.rejects(query.load("same"), /Invalid vector/)
+  }
+  for (const distance of ["1e500", "Infinity"]) {
+    responses.push(
+      new Response('{"distanceMetric":"cosine","matches":[{"key":"x","distance":' + distance + "}]}", {
+        headers: { "content-type": "application/json" },
+      }),
+    )
+    await assert.rejects(query.load())
+  }
+  assert.deepEqual(requests, [probe, ...Array(invalid.length + 2).fill(vectorQueryUrl)])
+})
+
+test("failed and expired by-key pages never retry from the beginning or outlive their session", async () => {
+  const responses = [Response.json(queryCapabilities)]
+  const { client, requests, options, session } = fixture(responses, "auto", baseUrl, "QueryVectorsByKey")
+  const query = await client.queryVectorsByKey(vectorScope, keyRequest)
+  assert.ok(query)
+  const statuses = [400, 401, 403, 404, 501, 503]
+  for (const status of statuses) {
+    responses.push(new Response(null, { status }))
+    await assert.rejects(query.load("old"), { status })
+    assert.equal(JSON.parse(options.at(-1)!.body as string).pageToken, "old")
+  }
+  await assert.rejects(query.load("old", AbortSignal.abort()), { name: "AbortError" })
+  session.abort()
+  await assert.rejects(query.load("old"), { name: "AbortError" })
+  assert.deepEqual(requests, [probe, ...statuses.map(() => vectorQueryUrl)])
 })

@@ -11,13 +11,14 @@ assert.equal(spec.servers[0].url, "/rustfs/admin/v5")
 // Only generate the read pilot's request and response types. Cross-field validation stays in the adapter.
 function typeOf(schema) {
   if (schema.$ref) return typeOf(spec.components.schemas[schema.$ref.split("/").at(-1)])
-  if (!schema.type && schema.anyOf) return schema.anyOf.map(typeOf).join(" | ")
+  const options = schema.anyOf ?? schema.oneOf
+  if (!schema.type && options) return options.map(typeOf).join(" | ")
   if (Array.isArray(schema.type)) return schema.type.map((type) => typeOf({ type })).join(" | ")
   if (schema.type === "null") return "null"
   if ("const" in schema) return JSON.stringify(schema.const)
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(" | ")
   if (schema.type === "string" || schema.type === "boolean") return schema.type
-  if (schema.type === "integer") return "number"
+  if (schema.type === "integer" || schema.type === "number") return "number"
   if (schema.type === "array") return `Array<${typeOf(schema.items)}>`
   assert.equal(schema.type, "object")
   if (!schema.properties && schema.additionalProperties)
@@ -68,9 +69,10 @@ for (const name of [
   "InspectObject",
   "SearchObjectVersions",
   "CheckVectorKeys",
+  "QueryVectorsByKey",
 ]) {
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
-  const vectorPost = name === "CheckVectorKeys"
+  const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const verb = objectPost || vectorPost || name === "CheckAccountPermissions" ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
@@ -88,7 +90,8 @@ for (const name of [
   }[name]
   const parameter = bucket ? "bucket" : resource
   if (vectorPost) {
-    assert.equal(path, "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys")
+    const action = name === "CheckVectorKeys" ? "checkKeys" : "queryByKey"
+    assert.equal(path, "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:" + action)
     for (const id of ["vectorBucket", "index"]) {
       const segment = operation.parameters.find((p) => p.in === "path" && p.name === id)
       assert.equal(segment?.required, true)
@@ -140,6 +143,28 @@ for (const name of [
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)
       if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else if (name === "QueryVectorsByKey") {
+      assert.deepEqual(schema.required, ["key", "topK"])
+      assert.equal(schema.additionalProperties, false)
+      const { key, topK, filter, text, pageSize, pageToken } = schema.properties
+      assert.equal(key.minLength, 1)
+      assert.equal(key.maxLength, 1024)
+      assert.equal(topK.minimum, 1)
+      assert.equal(topK.maximum, 10000)
+      assert.equal(filter.minProperties, 1)
+      assert.equal(text.$ref, "#/components/schemas/TextClause")
+      assert.equal(pageSize.default, 50)
+      assert.equal(pageToken.maxLength, 16384)
+      const response = operation.responses["200"].content["application/json"].schema
+      assert.equal(response.$ref, "#/components/schemas/VectorMatches")
+      const results = spec.components.schemas.VectorMatches
+      assert.deepEqual(results.required, ["matches", "distanceMetric"])
+      assert.equal(results.properties.matches.maxItems, 500)
+      assert.equal(results.properties.matches.items.$ref, "#/components/schemas/VectorMatch")
+      const match = spec.components.schemas.VectorMatch
+      assert.deepEqual(match.required, ["key"])
+      assert.equal(match.additionalProperties, false)
+      assert.deepEqual(match.properties.distance.oneOf, [{ type: "number" }, { type: "string", enum: ["Infinity"] }])
     } else if (vectorPost) {
       assert.deepEqual(schema.required, ["keys"])
       assert.equal(schema.additionalProperties, false)

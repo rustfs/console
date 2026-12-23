@@ -34,6 +34,7 @@ const icons = {
 }
 type Props = {
   bucket: string
+  bindingEtag?: string
   client: KvClient
   placement: KvPlacement
   sample?: KvSample
@@ -47,6 +48,7 @@ type Props = {
 }
 export function Workspace({
   bucket,
+  bindingEtag,
   client,
   placement,
   sample,
@@ -63,7 +65,7 @@ export function Workspace({
   const [focusIndex, setFocusIndex] = useState<number | null>(null)
   const [key, setKey] = useState<string | null>(null)
   const [draft, setDraft] = useState(() => diagnosisText(result?.keys ?? []))
-  const { verify, confirmation, forget } = useVerification(client, bucket)
+  const { verify, confirmation, forget } = useVerification(client, bucket, bindingEtag)
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const current = list.current?.querySelector<HTMLElement>('[aria-selected="true"]')

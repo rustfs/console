@@ -123,6 +123,7 @@ test("all generated read routes use the selected management origin and reverse-p
     ListNotificationTargets: "/notificationTargets",
     GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
+    VerifyKvEntryRead: "/buckets/{bucket}/kvEntries:verifyRead",
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
     GetRuntimeCapabilities: "/runtimeCapabilities",
     GetReleaseInfo: "/releaseInfo",
@@ -155,6 +156,7 @@ test("all generated read routes use the selected management origin and reverse-p
           "CheckAccountPermissions",
           "CheckVectorKeys",
           "QueryVectorsByKey",
+          "VerifyKvEntryRead",
         ].includes(name)
           ? "POST"
           : "GET",
@@ -1073,6 +1075,127 @@ const sampleItem = {
   lastModified: "2026-02-03T04:05:06Z",
 }
 const engine: Pick<KvClient, "placement"> = { placement: async () => assert.fail("unexpected engine probe") }
+const noNativeRead = { ...engine, verify: async () => assert.fail("unexpected native value read") }
+const verifyUrl = origin + "/rustfs/admin/v5/buckets/photos/kvEntries:verifyRead"
+const verifyMethods = "GetKvOverview,VerifyKvEntryRead"
+const verifyCapabilities = { ...capabilities, methods: verifyMethods.split(",") }
+
+test("KV verification reuses the displayed binding and keeps zero bytes distinct from a confirmed miss", async () => {
+  const { client, requests, options } = fixture(
+    [
+      verifyCapabilities,
+      overview,
+      { state: "READABLE", bytesVerified: "0" },
+      { state: "READABLE", bytesVerified: "9007199254740993" },
+      { state: "MISSING" },
+    ].map((value) => Response.json(value)),
+    "auto",
+    baseUrl,
+    verifyMethods,
+  )
+  const { bindingEtag } = await client.getKvOverview(engine, "photos", false)
+  const bound = bindKvClient(noNativeRead, "photos", bindingEtag, client)
+  const run = (key: string) => client.verifyKvEntryRead(bound, "photos", key, bindingEtag)
+  assert.deepEqual(await run("a/ +%"), { state: "readable", bytesVerified: 0n })
+  assert.deepEqual(await run("🚀".repeat(256)), { state: "readable", bytesVerified: 9007199254740993n })
+  assert.deepEqual(await run("absent"), { state: "missing" })
+  assert.deepEqual(requests, [probe, kvUrl, verifyUrl, verifyUrl, verifyUrl])
+  assert.deepEqual(JSON.parse(options[2]?.body as string), { key: "a/ +%", bindingEtag: overview.bindingEtag })
+})
+
+test("native explicit reads still check placement when a verified binding or the method is unavailable", async () => {
+  for (const [mode, methods, available, binding] of [
+    ["legacy", verifyMethods, verifyCapabilities, undefined],
+    ["auto", "VerifyKvEntryRead", verifyCapabilities, undefined],
+    ["auto", undefined, verifyCapabilities, overview.bindingEtag],
+    ["auto", "GetKvOverview", verifyCapabilities, overview.bindingEtag],
+    ["auto", verifyMethods, kvCapabilities, overview.bindingEtag],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(available), Response.json(overview)], mode, baseUrl, methods)
+    const native: string[] = []
+    const bound = bindKvClient(
+      {
+        placement: async (name: string) => {
+          native.push("placement:" + name)
+          return { ...placement, raw: "{}" }
+        },
+        verify: async (name: string, key: string) => {
+          native.push("read:" + name + "/" + key)
+          return "missing" as const
+        },
+      },
+      "photos",
+      binding,
+      client,
+    )
+    assert.deepEqual(await client.verifyKvEntryRead(bound, "photos", "entry", binding), { state: "missing" })
+    assert.deepEqual(native, binding ? ["read:photos/entry"] : ["placement:photos", "read:photos/entry"])
+    assert.deepEqual(requests, mode === "legacy" ? [] : binding ? [probe, kvUrl] : [probe])
+  }
+  const { client, requests } = fixture(
+    [Response.json(kvCapabilities), Response.json({ ...overview, bindingEtag: '"changed"' })],
+    "auto",
+    baseUrl,
+    verifyMethods,
+  )
+  const old = bindKvClient(noNativeRead, "photos", overview.bindingEtag, client)
+  await assert.rejects(client.verifyKvEntryRead(old, "photos", "entry", overview.bindingEtag), /binding changed/)
+  assert.deepEqual(requests, [probe, kvUrl])
+})
+
+test("invalid KV targets and unquoted or oversized bindings never reach either read protocol", async () => {
+  const { client, requests } = fixture([Response.json(verifyCapabilities)], "auto", baseUrl, verifyMethods)
+  const run = (key: string, etag = overview.bindingEtag, bucket = "photos") =>
+    client.verifyKvEntryRead(noNativeRead, bucket, key, etag)
+  for (const key of ["", "bad\u0000key", "bad/../key", "🚀".repeat(257), "\uD800"])
+    await assert.rejects(run(key), /Invalid KV target/)
+  for (const etag of ["", "binding", 'W/"weak"', '""', '"x"y"'])
+    await assert.rejects(run("ok", etag), /Invalid KV binding/)
+  await assert.rejects(run("ok", overview.bindingEtag, "../photos"), /Invalid KV target/)
+  await assert.rejects(run("ok", '"' + "中".repeat(6000) + '"'), /16 KiB/)
+  assert.deepEqual(requests, [probe])
+})
+
+test("KV verification errors never turn into misses or trigger a native replay", async () => {
+  const responses: Array<Response | Promise<Response>> = [Response.json(verifyCapabilities)]
+  const { client, session, requests } = fixture(responses, "auto", baseUrl, verifyMethods)
+  const run = (signal?: AbortSignal) =>
+    client.verifyKvEntryRead(noNativeRead, "photos", "key", overview.bindingEtag, signal)
+  const invalid = [
+    null,
+    {},
+    { state: "UNKNOWN" },
+    { state: "missing" },
+    { state: "MISSING", bytesVerified: "0" },
+    { state: "MISSING", data: "bad" },
+    { state: "READABLE" },
+    { state: "READABLE", bytesVerified: "0", metadata: {} },
+    ...[0, null, "", "00", "-1", "1.5", "18446744073709551616"].map((bytesVerified) => ({
+      state: "READABLE",
+      bytesVerified,
+    })),
+  ]
+  for (const body of invalid) {
+    responses.push(Response.json(body))
+    await assert.rejects(run(), /KV read verification|uint64|Uint64/)
+  }
+  const statuses = [401, 403, 404, 409, 413, 429, 500, 503, 504]
+  for (const status of statuses) {
+    responses.push(Response.json({ error: { status: status === 409 ? "ABORTED" : "OTHER" } }, { status }))
+    await assert.rejects(run(), { status })
+  }
+  responses.push(Promise.reject(new DOMException("Timeout", "TimeoutError")))
+  await assert.rejects(run(), { name: "TimeoutError" })
+  await assert.rejects(run(AbortSignal.abort()), { name: "AbortError" })
+  const late = Promise.withResolvers<Response>()
+  responses.push(late.promise)
+  const task = run()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  session.abort()
+  late.resolve(Response.json({ state: "MISSING" }))
+  await assert.rejects(task, { name: "AbortError" })
+  assert.deepEqual(requests, [probe, ...Array(invalid.length + statuses.length + 2).fill(verifyUrl)])
+})
 
 test("one overview returns exact placement and up to four samples, copying only authorized placement fields", async () => {
   const { client, requests } = fixture([
@@ -1393,12 +1516,13 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const requests: Request[] = []
   const vectorKeys = ["单键 +%/🗝", "key\u0000", "Key"]
   const bodies = [
-    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey"] },
+    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"] },
     kvSettings,
     { ...detailBody, versionId: "null" },
     { objectVersions: [] },
     { present: [true, false, true] },
     { matches: [], distanceMetric: "cosine" },
+    { state: "READABLE", bytesVerified: "0" },
   ]
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     requests.push(request)
@@ -1414,7 +1538,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
     mode: "auto",
-    methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey"].join(","),
+    methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"].join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -1429,6 +1553,11 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const search = await client.queryVectorsByKey(vectorScope, byKey)
   assert.ok(search)
   assert.deepEqual((await search.load()).items, [])
+  const verify = { key: " 目录/键+%🗝 ", bindingEtag: overview.bindingEtag }
+  assert.deepEqual(await client.verifyKvEntryRead(noNativeRead, "photos", verify.key, verify.bindingEtag), {
+    state: "readable",
+    bytesVerified: 0n,
+  })
   const prefix = origin + "/rustfs/admin/v5/buckets/photos/"
   assert.deepEqual(
     requests.map((r) => r.url),
@@ -1439,10 +1568,11 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       prefix + "objectVersions:search",
       vectorCheckUrl,
       vectorQueryUrl,
+      verifyUrl,
     ],
   )
   for (const [index, request] of requests.entries()) {
-    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }, byKey][index]
+    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }, byKey, verify][index]
     const headers = new Headers({ Accept: "application/json" })
     assert.equal(request.method, json ? "POST" : "GET")
     assert.equal(request.redirect, "error")
@@ -1464,7 +1594,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
       headers,
       signAllQueryValues: true,
     })
-    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search|checkKeys|queryByKey)$/)
+    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search|checkKeys|queryByKey|verifyRead)$/)
     if (index === 1) assert.equal(upstream.encodedSearch, "sections=policy&sections=tags")
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }

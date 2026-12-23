@@ -25,7 +25,12 @@ async function load(file: string) {
       if (specifier === "react" || specifier === "react/jsx-runtime") {
         return `import ${bindings} from "${import.meta.resolve(specifier)}";`
       }
-      if (specifier === "@/hooks/use-resource" || specifier === "@/lib/mfa" || specifier.startsWith("@/lib/vectors/"))
+      if (
+        specifier === "@/hooks/use-resource" ||
+        specifier === "@/lib/mfa" ||
+        specifier === "@/lib/kv-cache/entries" ||
+        specifier.startsWith("@/lib/vectors/")
+      )
         return `import ${bindings} from "${new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href}";`
       const names = bindings.startsWith("{")
         ? bindings
@@ -90,6 +95,98 @@ async function mount(t: TestContext, component: React.ReactElement, overrides: R
   await React.act(async () => root.render(component))
   return { container, browser }
 }
+
+const { useVerification } = await load("../../components/kv-cache/verification.tsx")
+const { EntryReadStatus } = await load("../../components/kv-cache/entry-dialogs.tsx")
+const cacheKey = "nested/entry +%"
+const cacheBinding = '"verified"'
+
+async function mountVerification(t: TestContext, verifyKvEntryRead: Mock, grant = true) {
+  const engine = {}
+  const checkAction = t.mock.fn(async () => grant)
+  let state: ReturnType<typeof import("../../components/kv-cache/verification").useVerification>
+  function Panel() {
+    state = useVerification(engine, "photos", cacheBinding)
+    return React.createElement(
+      React.Fragment,
+      null,
+      state.confirmation,
+      React.createElement(EntryReadStatus, { entryKey: cacheKey, verify: state.verify }),
+    )
+  }
+  const { container } = await mount(t, React.createElement(Panel), {
+    useAdmin: () => ({ verifyKvEntryRead }),
+    usePermissions: () => ({ canAction: () => true, checkAction }),
+    useFormatBytes: () => (bytes: bigint) => String(bytes) + " B",
+    formatDateTime: () => "now",
+    Dialog: ({ open, children }: Props) => (open ? children : null),
+    Button: (props: React.ComponentProps<"button">) => React.createElement("button", props),
+  })
+  return {
+    engine,
+    container,
+    checkAction,
+    open: () => React.act(() => state.verify.request(cacheKey)),
+    click: (text: string) =>
+      React.act(async () => {
+        const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === text)
+        assert.ok(button)
+        button.click()
+      }),
+    forget: () => React.act(() => state.forget([cacheKey])),
+  }
+}
+
+test("KV confirmation rechecks the exact key on click and reports zero verified bytes without a second lookup", async (t) => {
+  const read = t.mock.fn(async () => ({ state: "readable", bytesVerified: 0n }))
+  const panel = await mountVerification(t, read)
+  await panel.open()
+  await panel.click("Cancel")
+  await panel.open()
+  assert.equal(read.mock.callCount(), 0)
+  assert.equal(panel.checkAction.mock.callCount(), 0)
+  await panel.click("kvCache.verify")
+  assert.deepEqual(
+    panel.checkAction.mock.calls.map((c) => c.arguments),
+    [["s3:GetObject", { bucket: "photos", objectKey: cacheKey, authType: "REST-HEADER" }]],
+  )
+  assert.equal(read.mock.callCount(), 1)
+  const args: unknown[] = read.mock.calls[0].arguments
+  assert.deepEqual(args.slice(0, 4), [panel.engine, "photos", cacheKey, cacheBinding])
+  assert.ok(args[4] instanceof AbortSignal)
+  assert.match(panel.container.textContent, /kvCache.entries.read.readable0 B/)
+})
+
+test("revoking GetObject before confirmation prevents both native and bound KV reads", async (t) => {
+  const read = t.mock.fn(async () => assert.fail("unexpected read"))
+  const panel = await mountVerification(t, read, false)
+  await panel.open()
+  await panel.click("kvCache.verify")
+  assert.equal(read.mock.callCount(), 0)
+  assert.match(panel.container.textContent, /kvCache.entries.read.failed/)
+  assert.doesNotMatch(panel.container.textContent, /kvCache.entries.read.missing/)
+})
+
+test("an aborted KV read cannot publish a late miss, and an unclassified 404 stays a failure", async (t) => {
+  const pending = Promise.withResolvers<{ state: "missing" }>()
+  const read = t.mock.fn(async (): Promise<{ state: "missing" }> => {
+    throw Object.assign(new Error("Not found"), { status: 404 })
+  })
+  read.mock.mockImplementationOnce(() => pending.promise)
+  const panel = await mountVerification(t, read)
+  await panel.open()
+  await panel.click("kvCache.verify")
+  assert.match(panel.container.textContent, /kvCache.entries.read.reading/)
+  await panel.forget()
+  const args: unknown[] = read.mock.calls[0].arguments
+  assert.equal((args[4] as AbortSignal).aborted, true)
+  await React.act(async () => pending.resolve({ state: "missing" }))
+  assert.doesNotMatch(panel.container.textContent, /kvCache.entries.read.missing/)
+  await panel.open()
+  await panel.click("kvCache.verify")
+  assert.match(panel.container.textContent, /kvCache.entries.read.failed/)
+  assert.equal(read.mock.callCount(), 2)
+})
 
 const { WriteDialog } = await load("../../components/vectors/write-dialog.tsx")
 const vectorScope = { vectorBucketName: "docs", indexName: "titles" }

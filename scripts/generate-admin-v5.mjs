@@ -55,6 +55,7 @@ for (const name of [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetKvOverview",
+  "VerifyKvEntryRead",
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",
   "GetReleaseInfo",
@@ -73,12 +74,14 @@ for (const name of [
 ]) {
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
-  const verb = objectPost || vectorPost || name === "CheckAccountPermissions" ? "post" : "get"
+  const kvPost = name === "VerifyKvEntryRead"
+  const verb = objectPost || vectorPost || kvPost || name === "CheckAccountPermissions" ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
   const operation = entry[verb]
   const bucket =
+    kvPost ||
     objectPost ||
     ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
   const resource = {
@@ -143,6 +146,26 @@ for (const name of [
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)
       if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else if (kvPost) {
+      assert.equal(path, "/buckets/{bucket}/kvEntries:verifyRead")
+      assert.deepEqual(schema.required, ["key", "bindingEtag"])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.bindingEtag.$ref, "#/components/schemas/Etag")
+      assert.equal(schema.properties.key.minLength, 1)
+      assert.equal(schema.properties.key.maxLength, 1024)
+      const response = operation.responses["200"].content["application/json"].schema
+      assert.equal(response.$ref, "#/components/schemas/KvReadResult")
+      const results = spec.components.schemas.KvReadResult.oneOf
+      assert.deepEqual(
+        results.map((result) => result.properties.state.enum),
+        [["READABLE"], ["MISSING"]],
+      )
+      assert.deepEqual(
+        results.map((result) => result.required),
+        [["state", "bytesVerified"], ["state"]],
+      )
+      assert.ok(results.every((result) => result.additionalProperties === false))
+      assert.equal(results[0].properties.bytesVerified.type, "string")
     } else if (name === "QueryVectorsByKey") {
       assert.deepEqual(schema.required, ["key", "topK"])
       assert.equal(schema.additionalProperties, false)

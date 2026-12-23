@@ -206,8 +206,9 @@ function Catalog() {
             </div>
           ) : binding.data ? (
             <Workspace
-              key={bucket}
+              key={JSON.stringify([bucket, bindingEtag])}
               bucket={bucket}
+              bindingEtag={bindingEtag}
               client={boundClient}
               placement={binding.data.placement}
               sample={binding.data.sample}

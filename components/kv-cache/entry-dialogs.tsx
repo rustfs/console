@@ -34,6 +34,7 @@ type Scope = {
 
 export function EntryReadStatus({ entryKey, verify }: { entryKey: string; verify: VerificationControls }) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const result = verify.results.get(entryKey)
   if (!result || !verify.canRead(entryKey)) return null
   return (
@@ -41,6 +42,7 @@ export function EntryReadStatus({ entryKey, verify }: { entryKey: string; verify
       <span className={result.state === "failed" ? "text-destructive" : undefined}>
         {t(`kvCache.entries.read.${result.state}`)}
       </span>
+      {result.bytesVerified !== undefined && <span className="tabular-nums">{formatBytes(result.bytesVerified)}</span>}
       <time dir="ltr" dateTime={new Date(result.time).toISOString()}>
         {formatDateTime(result.time)}
       </time>

@@ -11,6 +11,8 @@ import {
   type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
   type GetKvOverviewResponse,
+  type VerifyKvEntryReadRequest,
+  type VerifyKvEntryReadResponse,
 } from "./admin-v5-contract"
 import {
   normalizeRuntimeCapabilities,
@@ -27,6 +29,7 @@ import {
 import { normalizeVersionCheckSnapshot, readReleaseInfo } from "./version-check"
 import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import type { KvClient } from "./kv-cache/client"
+import { validEntryKey } from "./kv-cache/entries"
 import type { StorageUnitSystem } from "./storage-units"
 import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
@@ -107,6 +110,7 @@ const optInMethods = [
   "ListNotificationTargets",
   "CheckVectorKeys",
   "QueryVectorsByKey",
+  "VerifyKvEntryRead",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -243,7 +247,9 @@ export function createAdminClient(
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(/\{(?:user|group|policy|provider)\}/, () => encodeURIComponent(directoryId(id ?? "")))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
-    const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
+    // The owning KV node has up to 30 seconds to verify the complete entry.
+    const timeout = route === adminV5.VerifyKvEntryRead ? 35_000 : 10_000
+    const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(timeout)])
     const response = await transport.fetch(url, {
       method: route.method,
       ...((route === adminV5.GetClusterSnapshot || route === adminV5.GetBucketSettings) && {
@@ -594,6 +600,38 @@ export function createAdminClient(
     return { placement }
   }
 
+  async function verifyKvEntryRead(
+    engine: Pick<KvClient, "placement" | "verify">,
+    bucket: string,
+    key: string,
+    bindingEtag: string | undefined,
+    request?: AbortSignal,
+  ): Promise<{ state: "readable" | "missing"; bytesVerified?: bigint }> {
+    if (!validCacheBucket(bucket) || typeof key !== "string" || !validEntryKey(key))
+      throw new Error("Invalid KV target")
+    if (bindingEtag !== undefined && !validEtag(bindingEtag)) throw new Error("Invalid KV binding")
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (bindingEtag !== undefined && (await supports("VerifyKvEntryRead"))) {
+      const input: VerifyKvEntryReadRequest = { key, bindingEtag }
+      const body = JSON.stringify(input)
+      if (new TextEncoder().encode(body).length > 16 * 1024) throw new Error("KV verification exceeds 16 KiB")
+      const result: VerifyKvEntryReadResponse = await read(adminV5.VerifyKvEntryRead, { bucket, body, scope })
+      if (result?.state === "MISSING" && Object.keys(result).length === 1) return { state: "missing" }
+      if (result?.state === "READABLE" && Object.keys(result).length === 2)
+        return { state: "readable", bytesVerified: parseUint64(result.bytesVerified) }
+      throw new Error("Invalid KV read verification")
+    }
+
+    // Only the native flow needs a separate binding check. The v5 read checks it atomically.
+    scope.throwIfAborted()
+    await assertKvBinding(engine, bucket, scope)
+    scope.throwIfAborted()
+    const state = await engine.verify(bucket, key, scope)
+    scope.throwIfAborted()
+    return { state }
+  }
+
   const getRuntimeCapabilities = shareRead(async (): Promise<RuntimeCapabilitiesNormalization> => {
     if (await supports("GetRuntimeCapabilities")) {
       return { capabilities: readRuntimeFeatures(await read(adminV5.GetRuntimeCapabilities)) }
@@ -726,6 +764,7 @@ export function createAdminClient(
     getSystemInfo,
     getBucketQuota,
     getKvOverview,
+    verifyKvEntryRead,
     getModuleSwitches,
     saveModuleSwitches,
     getStorageUnits,

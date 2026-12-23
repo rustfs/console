@@ -22,6 +22,7 @@ export const adminV5 = {
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
+  VerifyKvEntryRead: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
   GetReleaseInfo: { method: "GET", path: "/rustfs/admin/v5/releaseInfo" },
@@ -350,6 +351,10 @@ export type GetKvOverviewResponse = {
   sampleState?: "AVAILABLE" | "PERMISSION_DENIED" | "UNAVAILABLE"
   sample?: Array<{ key: string; sizeBytes: string; etag: string; lastModified: string }>
 }
+
+export type VerifyKvEntryReadRequest = { key: string; bindingEtag: string }
+
+export type VerifyKvEntryReadResponse = { state: "READABLE"; bytesVerified: string } | { state: "MISSING" }
 
 export type GetBucketQuotaStatsResponse = {
   name: string

@@ -14,16 +14,17 @@ import {
 import { Button } from "@/components/ui/button"
 import type { KvClient } from "@/lib/kv-cache/client"
 import { validEntryKey } from "@/lib/kv-cache/entries"
-import { assertKvBinding } from "@/lib/kv-cache/workspace"
+import { useAdmin } from "@/contexts/api-context"
 
-type Verification = { state: "reading" | "readable" | "missing" | "failed"; time: number }
+type Verification = { state: "reading" | "readable" | "missing" | "failed"; time: number; bytesVerified?: bigint }
 export type VerificationControls = {
   canRead: (key: string) => boolean
   request: (key: string) => void
   results: ReadonlyMap<string, Verification>
 }
 
-export function useVerification(client: KvClient, bucket: string) {
+export function useVerification(client: KvClient, bucket: string, bindingEtag?: string) {
+  const admin = useAdmin()
   const { t } = useTranslation()
   const { canAction, checkAction } = usePermissions()
   const [target, setTarget] = useState<string | null>(null)
@@ -52,10 +53,10 @@ export function useVerification(client: KvClient, bucket: string) {
     const controller = new AbortController()
     active.current = { key, controller }
     const { signal } = controller
-    const record = (state: Verification["state"]) => {
+    const record = (state: Verification["state"], bytesVerified?: bigint) => {
       if (signal.aborted) return
       const time = Date.now()
-      setResults((previous) => new Map(previous).set(key, { state, time }))
+      setResults((previous) => new Map(previous).set(key, { state, time, bytesVerified }))
     }
     record("reading")
     try {
@@ -63,8 +64,8 @@ export function useVerification(client: KvClient, bucket: string) {
         record("failed")
         return
       }
-      await assertKvBinding(client, bucket, signal)
-      record(await client.verify(bucket, key, signal))
+      const result = await admin.verifyKvEntryRead(client, bucket, key, bindingEtag, signal)
+      record(result.state, result.bytesVerified)
     } catch {
       record("failed")
     } finally {

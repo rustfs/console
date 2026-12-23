@@ -19,6 +19,7 @@ import { buildBucketPath } from "@/lib/bucket-path"
 import { useTasks } from "@/contexts/task-context"
 import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { isMissingBucketError } from "@/lib/bucket-access"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
@@ -52,11 +53,13 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const [previewBucketName, setPreviewBucketName] = React.useState("")
   const previewRequestIdRef = React.useRef(0)
   const { getObjectInfo, getSignedUrl } = useObject(bucketName)
-  const canUploadObjects = mayCapability("objects.upload", { bucket: bucketName, prefix })
+  const { inspectObject } = useAdmin()
+  const canUploadObjects = isObjectList && mayCapability("objects.upload", { bucket: bucketName, prefix })
 
   const [plan, setPlan] = React.useState<{ source: typeof selectObjectEntries; reader?: ObjectReader | "failed" }>()
   const [retryPlan, setRetryPlan] = React.useState(0)
   React.useEffect(() => {
+    if (!isObjectList) return
     let active = true
     void selectObjectEntries().then(
       (reader) => {
@@ -69,9 +72,10 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     return () => {
       active = false
     }
-  }, [selectObjectEntries, retryPlan])
+  }, [selectObjectEntries, retryPlan, isObjectList])
   const reader = plan?.source === selectObjectEntries ? plan.reader : null
-  const canCheckBucket = reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
+  const canCheckBucket =
+    isObjectList && reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
   React.useEffect(() => {
     if (!bucketName || !canCheckBucket) return
     let current = true
@@ -137,13 +141,16 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         return
       }
       if (requestId !== previewRequestIdRef.current) return
-      const info = data ?? (await getObjectInfo(key))
+      const projection = data ? undefined : await inspectObject(bucketName, { object: key })
+      if (requestId !== previewRequestIdRef.current) return
+      const info =
+        data ?? (projection ? { ...projection.metadata, SignedUrl: await getSignedUrl(key) } : await getObjectInfo(key))
       if (requestId !== previewRequestIdRef.current) return
       setPreviewObject(createObjectPreviewInfo(key, info))
       setPreviewBucketName(bucketName)
       setShowPreview(true)
     },
-    [getObjectInfo, bucketName, checkCapability, message, t],
+    [getObjectInfo, inspectObject, getSignedUrl, bucketName, checkCapability, message, t],
   )
 
   const previewObjectKey = typeof previewObject?.Key === "string" ? previewObject.Key : ""

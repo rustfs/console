@@ -3,7 +3,8 @@ import type { IApiErrorHandler } from "@/types/api"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
-  type GetBucketQuotaResponse,
+  type InspectObjectRequest,
+  type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
   type GetKvOverviewResponse,
 } from "./admin-v5-contract"
@@ -30,11 +31,11 @@ import {
 } from "./admin-listings"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
-export interface BucketQuota {
-  quota: number | bigint | null
-  size: number | bigint | null
-  etag?: string
-}
+import { bucketSettings, readQuota, type BucketQuota } from "./admin-bucket-settings"
+import { inspection, versionPage, objectRequestBody } from "./admin-objects"
+import forge from "node-forge"
+
+export type { BucketQuota } from "./admin-bucket-settings"
 
 // Generated routes alone do not opt new operations into the Console rollout.
 const autoMethods = [
@@ -49,6 +50,9 @@ const autoMethods = [
   "GetDataUsage",
   "ListBucketSummaries",
   "ListObjectEntries",
+  "GetBucketSettings",
+  "InspectObject",
+  "SearchObjectVersions",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 interface AdminOptions {
@@ -122,24 +126,6 @@ function readKvOverview(bucket: string, includeSample: boolean, value: GetKvOver
   return { ...overview, sample: { state: "AVAILABLE", items } }
 }
 
-function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota {
-  if (
-    value?.name !== `buckets/${bucket}/quota` ||
-    !validEtag(value.etag) ||
-    (value.mode !== "HARD" && value.mode !== "UNLIMITED") ||
-    (value.mode === "UNLIMITED" && value.limitBytes !== undefined) ||
-    (value.usageState !== "MEASURED" && value.usageState !== "UNKNOWN") ||
-    (value.usageState === "UNKNOWN" && value.usedBytes !== undefined) ||
-    (value.reservationProtocol !== undefined && ![1, 2].includes(value.reservationProtocol))
-  )
-    throw new Error("Invalid bucket quota")
-  return {
-    quota: value.mode === "HARD" ? parseUint64(value.limitBytes, true) : null,
-    size: value.usageState === "MEASURED" ? parseUint64(value.usedBytes, false) : null,
-    etag: value.etag,
-  }
-}
-
 async function adminError(response: Response) {
   const payload = await response.json().catch(() => null)
   const error = payload?.error
@@ -175,22 +161,37 @@ export function createAdminClient(
 ) {
   const pending = new Map<string, Promise<BucketQuota | null>>()
 
-  async function get(
+  async function read(
     route: (typeof adminV5)[keyof typeof adminV5],
-    { bucket, query, scope = signal }: { bucket?: string; query?: URLSearchParams; scope?: AbortSignal } = {},
+    {
+      bucket,
+      query,
+      scope = signal,
+      body,
+    }: { bucket?: string; query?: URLSearchParams; scope?: AbortSignal; body?: string } = {},
   ) {
     scope.throwIfAborted()
+    if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
     const path = route.path.replace("{bucket}", encodeURIComponent(bucket ?? ""))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(10_000)])
     const response = await transport.fetch(url, {
       method: route.method,
-      ...(route === adminV5.GetClusterSnapshot && { aws: { signAllQueryValues: true } }),
+      ...((route === adminV5.GetClusterSnapshot || route === adminV5.GetBucketSettings) && {
+        aws: { signAllQueryValues: true },
+      }),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
       signal: requestSignal,
-      headers: { Accept: "application/json" },
+      ...(body !== undefined && { body }),
+      headers: {
+        Accept: "application/json",
+        ...(body !== undefined && {
+          "Content-Type": "application/json",
+          "X-Amz-Content-Sha256": forge.md.sha256.create().update(body, "utf8").digest().toHex(),
+        }),
+      },
     })
     requestSignal.throwIfAborted()
     if (!response.ok) {
@@ -209,7 +210,7 @@ export function createAdminClient(
     // Preserve a failed background probe for the first reader, then allow an explicit refresh.
     return {
       expires: Date.now() + 60_000,
-      result: get(adminV5.GetApiCapabilities)
+      result: read(adminV5.GetApiCapabilities)
         .then(readCapabilities)
         .then(
           (capabilities) => ({ capabilities }),
@@ -254,7 +255,7 @@ export function createAdminClient(
       if (query.pageToken) throw new Error("Bucket listing capability changed")
       return undefined
     }
-    return bucketPage(query, await get(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
+    return bucketPage(query, await read(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
   }
 
   const listObjectEntries: ObjectReader = async (query, request) => {
@@ -263,12 +264,50 @@ export function createAdminClient(
     if (!(await supports("ListObjectEntries"))) throw new Error("Object listing capability changed")
     return objectPage(
       query,
-      await get(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
+      await read(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
     )
   }
 
   async function selectObjectEntries() {
     return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+  }
+
+  async function getBucketSettings(bucket: string, view: "all" | "kv", request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("GetBucketSettings"))) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid settings bucket")
+    const query =
+      view === "kv"
+        ? new URLSearchParams([
+            ["sections", "policy"],
+            ["sections", "tags"],
+          ])
+        : undefined
+    return bucketSettings(bucket, view, await read(adminV5.GetBucketSettings, { bucket, query, scope }))
+  }
+
+  async function inspectObject(bucket: string, input: InspectObjectRequest, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("InspectObject"))) return undefined
+    const body = objectRequestBody(bucket, { object: input.object, versionId: input.versionId })
+    return inspection(input, await read(adminV5.InspectObject, { bucket, body, scope }))
+  }
+
+  async function searchObjectVersions(bucket: string, input: SearchObjectVersionsRequest, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("SearchObjectVersions"))) {
+      if (input.pageToken !== undefined) throw new Error("Version listing capability changed")
+      return undefined
+    }
+    const body = objectRequestBody(bucket, {
+      object: input.object,
+      pageSize: input.pageSize,
+      pageToken: input.pageToken,
+    })
+    return versionPage(input, await read(adminV5.SearchObjectVersions, { bucket, body, scope }))
   }
 
   async function getRunningStatus(sections: StatusSection[], request: AbortSignal, includeInventory = true) {
@@ -285,7 +324,7 @@ export function createAdminClient(
       advertised:
         advertised && selected.every((method) => advertised.methods.includes(method)) ? advertised : undefined,
       snapshotEnabled,
-      read: (route, query) => get(route, { query, scope }),
+      read: (route, query) => read(route, { query, scope }),
       legacy: (url, options) => legacy.get(url, { ...legacyOptions, ...(includeInventory && options), signal: scope }),
     })
     scope.throwIfAborted()
@@ -300,7 +339,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     // Site replication only needs the deployment ID. The quick navigator and alerts need node inventory.
     if (options?.includeInventory === false) {
-      if (await supports("GetCluster")) return clusterIdentity(await get(adminV5.GetCluster, { scope }))
+      if (await supports("GetCluster")) return clusterIdentity(await read(adminV5.GetCluster, { scope }))
       scope.throwIfAborted()
       const value = await legacy.get("/info", { ...legacyOptions, signal: scope })
       scope.throwIfAborted()
@@ -325,7 +364,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (supported) {
       const query = includeSample ? new URLSearchParams({ includeSample: "true" }) : undefined
-      return readKvOverview(bucket, includeSample, await get(adminV5.GetKvOverview, { bucket, query, scope }))
+      return readKvOverview(bucket, includeSample, await read(adminV5.GetKvOverview, { bucket, query, scope }))
     }
     const placement = await assertKvBinding(engine, bucket, scope)
     scope.throwIfAborted()
@@ -334,7 +373,7 @@ export function createAdminClient(
 
   const getRuntimeCapabilities = shareRead(async (): Promise<RuntimeCapabilitiesNormalization> => {
     if (await supports("GetRuntimeCapabilities")) {
-      return { capabilities: readRuntimeFeatures(await get(adminV5.GetRuntimeCapabilities)) }
+      return { capabilities: readRuntimeFeatures(await read(adminV5.GetRuntimeCapabilities)) }
     }
     try {
       const response = await legacy.get(legacy.resolveUrl("/rustfs/admin/v4/runtime/capabilities"), legacyOptions)
@@ -349,7 +388,7 @@ export function createAdminClient(
   })
 
   const getReleaseInfo = shareRead(async () => {
-    if (await supports("GetReleaseInfo")) return readReleaseInfo(await get(adminV5.GetReleaseInfo))
+    if (await supports("GetReleaseInfo")) return readReleaseInfo(await read(adminV5.GetReleaseInfo))
     const response = await legacy.get("/version-check", legacyOptions)
     signal.throwIfAborted()
     return normalizeVersionCheckSnapshot(response)
@@ -361,7 +400,7 @@ export function createAdminClient(
       signal.throwIfAborted()
       return value
     }
-    const value: GetStorageUnitsResponse = await get(adminV5.GetStorageUnits)
+    const value: GetStorageUnitsResponse = await read(adminV5.GetStorageUnits)
     if (
       value?.name !== "storageUnits" ||
       (value.mode !== "BINARY" && value.mode !== "DECIMAL") ||
@@ -385,7 +424,7 @@ export function createAdminClient(
     signal.throwIfAborted()
     if (!validBucket(bucket)) throw new Error("Invalid quota bucket")
     if (await supports("GetBucketQuota", "FULL"))
-      return readQuota(bucket, await get(adminV5.GetBucketQuota, { bucket }))
+      return readQuota(bucket, await read(adminV5.GetBucketQuota, { bucket }))
     try {
       const value = await legacy.get(`/quota/${encodeURIComponent(bucket)}`, legacyOptions)
       signal.throwIfAborted()
@@ -412,6 +451,9 @@ export function createAdminClient(
   return {
     listBucketSummaries,
     selectObjectEntries,
+    getBucketSettings,
+    inspectObject,
+    searchObjectVersions,
     getRunningStatus,
     getSystemInfo,
     getBucketQuota,

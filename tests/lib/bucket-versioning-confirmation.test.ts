@@ -7,6 +7,8 @@ import { Window } from "happy-dom"
 import { createInstance } from "i18next"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import type { AdminClient } from "../../lib/admin-client"
+import { bucketSettings } from "../../lib/admin-bucket-settings"
 
 const mocksKey = Symbol.for("bucket-versioning-confirmation")
 const mockExports: Record<string, string[]> = {
@@ -107,6 +109,7 @@ async function mountBucket(
     canEdit?: boolean
     readError?: "versioning" | "objectLock"
     pendingRead?: Promise<unknown>
+    readSettings?: AdminClient["getBucketSettings"]
   } = {},
 ) {
   const browser = new Window()
@@ -122,7 +125,8 @@ async function mountBucket(
   let bucketName = "test-bucket"
   const writes: { bucket: string; status: string; result: ReturnType<typeof Promise.withResolvers<void>> }[] = []
   const api = {
-    getBucketPolicy: async () => null,
+    getBucketSettings: t.mock.fn<AdminClient["getBucketSettings"]>(options.readSettings ?? (async () => undefined)),
+    getBucketPolicy: t.mock.fn(async () => null),
     getBucketEncryption: async () => null,
     getBucketCors: async () => null,
     getBucketTagging: async () => ({ TagSet: [] }),
@@ -247,7 +251,7 @@ async function mountBucket(
     assert.ok(element, "missing click target")
     await act(async () => element.click())
   }
-  return { container, dialog, versionSwitch, button, click, render, unmount, writes, message }
+  return { container, dialog, versionSwitch, button, click, render, unmount, writes, message, api }
 }
 
 test("versioning only opens confirmation, and cancelling leaves an unconfigured bucket untouched", async (t) => {
@@ -376,4 +380,43 @@ test("changing bucket or unmounting discards the previous confirmation without a
   await view.unmount()
   assert.equal(view.dialog(), null)
   assert.equal(view.writes.length, 0)
+})
+
+test("a read-only settings snapshot preserves readable values while denying unsafe legacy writes", async (t) => {
+  const view = await mountBucket(t, {
+    canEdit: true,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          versioning: { state: "AVAILABLE", etag: '"v"' },
+          tags: { state: "AVAILABLE", etag: '"tags"' },
+          policy: { state: "NOT_CONFIGURED", etag: '"p"' },
+          objectLock: { state: "PERMISSION_DENIED" },
+          quota: { state: "UNAVAILABLE" },
+        },
+        versioning: "ENABLED",
+        tags: [{ key: "fixture", value: "shown" }],
+      }),
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.match(view.container.textContent, /Read-only settings/)
+  assert.match(view.container.textContent, /fixture:shown/)
+  assert.match(view.container.textContent, /Access Denied/)
+  assert.match(view.container.querySelector('[data-setting="Versioning"]')?.textContent ?? "", /Enabled/)
+  assert.equal(view.versionSwitch(), null)
+  assert.deepEqual(view.writes, [])
+})
+
+test("a failed settings projection never loads seven native defaults or enables a versioning write", async (t) => {
+  const view = await mountBucket(t, {
+    readSettings: async () => {
+      throw Object.assign(new Error("denied"), { status: 403 })
+    },
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.versionSwitch(), null)
+  assert.match(view.container.textContent, /Access Denied/)
 })

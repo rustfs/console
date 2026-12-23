@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { createAdminClient } from "@/lib/admin-client"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
@@ -108,6 +109,9 @@ test("all generated read routes use the selected management origin and reverse-p
     GetHealthReport: "/healthReport",
     ListBucketSummaries: "/bucketSummaries",
     ListObjectEntries: "/buckets/{bucket}/objectEntries",
+    GetBucketSettings: "/buckets/{bucket}/settings",
+    InspectObject: "/buckets/{bucket}/objects:inspect",
+    SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
   }
   for (const management of [origin, "https://management.example.test"]) {
     const api = new ApiClient(
@@ -117,7 +121,7 @@ test("all generated read routes use the selected management origin and reverse-p
       },
     )
     for (const [name, { method, path }] of Object.entries(adminV5)) {
-      assert.equal(method, "GET")
+      assert.equal(method, ["InspectObject", "SearchObjectVersions"].includes(name) ? "POST" : "GET")
       assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name as keyof typeof routes]}`)
     }
     assert.equal(
@@ -901,4 +905,151 @@ test("directory access failures, timeouts and ambiguous bucket segments cannot s
   session.session.abort()
   await assert.rejects(stale(directory), { name: "AbortError" })
   assert.deepEqual(session.requests, [probe])
+})
+
+const detailMethods = ["GetBucketSettings", "InspectObject", "SearchObjectVersions"]
+const detailsProbe = { ...capabilities, methods: detailMethods }
+const target = { object: "目录 +%/item\n☃?#" }
+const kvSettings = {
+  name: "buckets/photos/settings",
+  sections: { tags: { state: "AVAILABLE", etag: '"tags"' }, policy: { state: "PERMISSION_DENIED" } },
+  tags: [{ key: "team", value: "ice" }],
+  bindingEtag: '"binding"',
+}
+const detailBody = {
+  ...target,
+  revision: "generation",
+  metadata: { state: "AVAILABLE" },
+  info: { sizeBytes: "0" },
+  tags: { state: "AVAILABLE", canEdit: false },
+  tagSet: [],
+  retention: { state: "PERMISSION_DENIED" },
+  legalHold: { state: "NOT_CONFIGURED" },
+}
+
+test("signs raw UTF-8 JSON once on literal action paths and signs both settings sections through a proxy", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const requests: Request[] = []
+  const bodies = [detailsProbe, kvSettings, { ...detailBody, versionId: "null" }, { objectVersions: [] }]
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request)
+    return Response.json(bodies.shift())
+  })
+  const credentials = {
+    accessKeyId: "example",
+    secretAccessKey: "sample",
+    sessionToken: "session",
+    region: "us-east-1",
+    service: "s3",
+  }
+  const signer = new AwsClient(credentials)
+  const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
+    mode: "auto",
+    signal: new AbortController().signal,
+    errorHandler: new ApiErrorHandler(),
+  })
+  const inspect = { ...target, versionId: "null" }
+  const history = { ...target, pageSize: 50, pageToken: "opaque +%/" }
+  const settings = await client.getBucketSettings("photos", "kv")
+  assert.equal(settings?.bindingEtag, '"binding"')
+  assert.equal((await client.inspectObject("photos", inspect))?.metadata.ContentLength, 0n)
+  assert.deepEqual((await client.searchObjectVersions("photos", history))?.rows, [])
+  const prefix = origin + "/rustfs/admin/v5/buckets/photos/"
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    [
+      probe,
+      prefix + "settings?sections=policy&sections=tags",
+      prefix + "objects:inspect",
+      prefix + "objectVersions:search",
+    ],
+  )
+  for (const [index, request] of requests.entries()) {
+    const json = [undefined, undefined, inspect, history][index]
+    const headers = new Headers({ Accept: "application/json" })
+    assert.equal(request.method, json ? "POST" : "GET")
+    assert.equal(request.redirect, "error")
+    assert.equal(request.headers.get("X-Amz-Security-Token"), "session")
+    if (json) {
+      const bytes = Buffer.from(await request.arrayBuffer())
+      assert.deepEqual(bytes, Buffer.from(JSON.stringify(json), "utf8"))
+      assert.equal(request.headers.get("Content-Type"), "application/json")
+      const digest = createHash("sha256").update(bytes).digest("hex")
+      assert.equal(request.headers.get("X-Amz-Content-Sha256"), digest)
+      headers.set("X-Amz-Content-Sha256", digest)
+      headers.set("Content-Type", "application/json")
+    }
+    const upstream = new AwsV4Signer({
+      ...credentials,
+      method: request.method,
+      url: request.url.replace(origin, new URL(origin).origin),
+      datetime: request.headers.get("X-Amz-Date")!,
+      headers,
+      signAllQueryValues: true,
+    })
+    if (json) assert.match(upstream.encodedPath, /%3A(inspect|search)$/)
+    if (index === 1) assert.equal(upstream.encodedSearch, "sections=policy&sections=tags")
+    assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
+  }
+})
+
+test("each read-only details method can be switched off before dispatch, never mid-cursor", async () => {
+  const ops = [
+    (client: ReturnType<typeof fixture>["client"]) => client.getBucketSettings("photos", "kv"),
+    (client: ReturnType<typeof fixture>["client"]) => client.inspectObject("photos", target),
+    (client: ReturnType<typeof fixture>["client"]) => client.searchObjectVersions("photos", target),
+  ]
+  const payloads = [kvSettings, detailBody, { objectVersions: [] }]
+  for (const [index, method] of detailMethods.entries()) {
+    for (const turnOff of ["client", "server"]) {
+      const enabled = detailMethods.filter((name) => name !== method)
+      const discovery = turnOff === "server" ? { ...capabilities, methods: enabled } : detailsProbe
+      const { client, requests } = fixture(
+        [Response.json(discovery), ...payloads.filter((_, i) => i !== index).map((value) => Response.json(value))],
+        "auto",
+        baseUrl,
+        turnOff === "client" ? enabled.join(",") : undefined,
+      )
+      for (const [i, op] of ops.entries()) assert.equal((await op(client)) === undefined, index === i)
+      if (method === "SearchObjectVersions")
+        await assert.rejects(client.searchObjectVersions("photos", { ...target, pageToken: "v5-cursor" }))
+      assert.equal(requests.length, 3)
+    }
+  }
+  const old = fixture([], "legacy")
+  for (const op of ops) assert.equal(await op(old.client), undefined)
+  assert.deepEqual(old.requests, [])
+})
+
+test("settings, inspection and version errors never issue fallback reads, redirects or writes", async () => {
+  for (const status of [401, 403, 404, 409, 429, 500, 503]) {
+    const { client, requests, handled } = fixture([
+      Response.json(detailsProbe),
+      ...detailMethods.map(() => new Response(null, { status })),
+    ])
+    await assert.rejects(client.getBucketSettings("photos", "all"), { status })
+    await assert.rejects(client.inspectObject("photos", target), { status })
+    await assert.rejects(client.searchObjectVersions("photos", { ...target, pageToken: "old" }), { status })
+    assert.equal(requests.length, 4)
+    assert.deepEqual(handled, status === 401 ? [401, 401, 401] : [])
+  }
+})
+
+test("cancelled inspections cannot populate another session or trigger a native read", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const first = fixture([Response.json(detailsProbe), pending.promise])
+  const task = first.client.inspectObject("photos", target)
+  await new Promise<void>((done) => setImmediate(done))
+  assert.equal(first.requests.length, 2)
+  first.session.abort()
+  pending.resolve(Response.json(detailBody))
+  await assert.rejects(task, { name: "AbortError" })
+  const next = fixture([Response.json(detailsProbe), Response.json({ ...detailBody, revision: "other" })])
+  assert.equal((await next.client.inspectObject("photos", target))?.revision, "other")
+  assert.equal(next.requests.length, 2)
 })

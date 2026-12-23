@@ -8,7 +8,7 @@ const output = new URL("../lib/admin-v5-contract.ts", import.meta.url)
 assert.equal(spec.openapi, "3.1.0")
 assert.equal(spec.servers[0].url, "/rustfs/admin/v5")
 
-// Only generate the read pilot's response types. Cross-field validation stays in the adapter.
+// Only generate the read pilot's request and response types. Cross-field validation stays in the adapter.
 function typeOf(schema) {
   if (schema.$ref) return typeOf(spec.components.schemas[schema.$ref.split("/").at(-1)])
   if ("const" in schema) return JSON.stringify(schema.const)
@@ -17,6 +17,8 @@ function typeOf(schema) {
   if (schema.type === "integer") return "number"
   if (schema.type === "array") return `Array<${typeOf(schema.items)}>`
   assert.equal(schema.type, "object")
+  if (!schema.properties && schema.additionalProperties)
+    return `Record<string, ${schema.additionalProperties === true ? "unknown" : typeOf(schema.additionalProperties)}>`
   const fields = Object.entries(schema.properties).map(([name, field]) => {
     const optional = schema.required?.includes(name) ? "" : "?"
     return `${JSON.stringify(name)}${optional}: ${typeOf(field)}`
@@ -42,19 +44,54 @@ for (const name of [
   "GetHealthReport",
   "ListBucketSummaries",
   "ListObjectEntries",
+  "GetBucketSettings",
+  "InspectObject",
+  "SearchObjectVersions",
 ]) {
-  const entries = Object.entries(spec.paths).filter(([, item]) => item.get?.operationId === name)
-  assert.equal(entries.length, 1, `Missing or ambiguous GET for ${name}`)
-  const [[path, { get }]] = entries
-  const bucket = ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries"].includes(name)
+  const verb = name === "InspectObject" || name === "SearchObjectVersions" ? "post" : "get"
+  const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
+  assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
+  const [[path, entry]] = entries
+  const operation = entry[verb]
+  const bucket =
+    verb === "post" ||
+    ["GetBucketQuota", "GetBucketQuotaStats", "GetKvOverview", "ListObjectEntries", "GetBucketSettings"].includes(name)
   assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], bucket ? ["{bucket}"] : [])
+  if (verb === "post") {
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+    const schema = spec.components.schemas[name + "Request"]
+    assert.deepEqual(schema.required, ["object"])
+    assert.equal(schema.properties.object.type, "string")
+    assert.equal(schema.properties.object.maxLength, 1024)
+    if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
+  }
+  if (name === "GetBucketSettings") {
+    const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")
+    assert.equal(sections?.style, "form")
+    assert.equal(sections.explode, true)
+    assert.equal(sections.schema.uniqueItems, true)
+    assert.deepEqual(sections.schema.items.enum, [
+      "policy",
+      "encryption",
+      "cors",
+      "tags",
+      "objectLock",
+      "versioning",
+      "quota",
+    ])
+  }
   if (name === "GetKvOverview") {
-    const sample = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "includeSample")
+    const sample = operation.parameters.find(
+      (parameter) => parameter.in === "query" && parameter.name === "includeSample",
+    )
     assert.equal(sample?.schema.type, "boolean")
     assert.equal(sample?.schema.default, false)
   }
   if (name === "GetClusterSnapshot") {
-    const sections = get.parameters.find((parameter) => parameter.in === "query" && parameter.name === "sections")
+    const sections = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "sections")
     assert.equal(sections?.style, "form")
     assert.equal(sections.explode, true)
     assert.equal(sections.schema.type, "array")
@@ -62,7 +99,7 @@ for (const name of [
     assert.deepEqual(sections.schema.default, ["system"])
   }
   if (name === "ListBucketSummaries" || name === "ListObjectEntries") {
-    const parameters = new Map(get.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     const listings = name === "ListBucketSummaries"
     const queryNames = listings ? ["view", "filter", "orderBy"] : ["prefix", "delimiter", "deletedView", "search"]
     for (const key of [...queryNames, "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
@@ -72,8 +109,8 @@ for (const name of [
     assert.deepEqual(view.enum, listings ? ["BASIC", "FULL", "CATALOG"] : ["HIDE", "SHOW", "ONLY"])
     assert.equal(view.default, listings ? "FULL" : "HIDE")
   }
-  routes[name] = { method: "GET", path: spec.servers[0].url + path }
-  const schema = get.responses["200"].content["application/json"].schema
+  routes[name] = { method: verb.toUpperCase(), path: spec.servers[0].url + path }
+  const schema = operation.responses["200"].content["application/json"].schema
   types.push(`export type ${name}Response = ${typeOf(schema)}`)
 }
 const source = [

@@ -117,6 +117,7 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
   const s3Client = {}
   const permissions = { canCapability: () => true, mayCapability: () => true, checkCapability: async () => true }
   const objectApi = {
+    inspectObject: async () => undefined,
     getObjectInfo: (key: string) => {
       const d = Promise.withResolvers<Record<string, unknown>>()
       pendingInfo.set(key, d)
@@ -136,7 +137,7 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
       if (name === "useS3") return s3Client
       if (name === "useCapabilityChecks") return
       if (name === "usePermissions") return permissions
-      if (name === "useObject") return objectApi
+      if (name === "useObject" || name === "useAdmin") return objectApi
       const props = (args[0] ?? {}) as Props
       if (name === "Drawer") return props.open ? passthrough(props) : null
       if (name === "Dialog") return props.open ? passthrough(props) : null
@@ -214,6 +215,7 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
     retryPermissions: () => {},
   }
   const objectApi = {
+    inspectObject: async () => undefined,
     getObjectInfo: (key: string) => {
       const d = Promise.withResolvers<Record<string, unknown>>()
       pendingPreview.set(key, d)
@@ -231,7 +233,7 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
       if (name === "useTasks") return emptyTasks
       if (name === "useBucket") return bucketApi
       if (name === "usePermissions") return permissions
-      if (name === "useObject") return objectApi
+      if (name === "useObject" || name === "useAdmin") return objectApi
       const props = (args[0] ?? {}) as Props
       if (name === "ObjectList") {
         triggerPreview = props.onPreview as typeof triggerPreview

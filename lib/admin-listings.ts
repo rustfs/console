@@ -1,6 +1,5 @@
 import type { ListBucketSummariesResponse, ListObjectEntriesResponse } from "./admin-v5-contract"
-import { parseUint64, validEtag } from "./admin-values"
-import { normalizeDateToIso } from "./safe-date"
+import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
 
 export type BucketView = "BASIC" | "FULL" | "CATALOG"
 export type BucketOrder = "name" | "name desc" | "createTime" | "createTime desc"
@@ -43,26 +42,7 @@ export function validBucket(bucket: string) {
   return typeof bucket === "string" && !!bucket && bucket !== "." && bucket !== ".." && !/[\\/%]/.test(bucket)
 }
 
-function timestamp(value?: string) {
-  if (value === undefined) return ""
-  const date = typeof value === "string" && normalizeDateToIso(value)
-  if (!date) throw new Error("Invalid listing timestamp")
-  return date
-}
-
-function state(section: Section) {
-  if (
-    !["AVAILABLE", "NOT_CONFIGURED", "PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED", "UNKNOWN"].includes(
-      section?.state,
-    ) ||
-    (section.stale !== undefined && typeof section.stale !== "boolean")
-  )
-    throw new Error("Invalid listing section")
-  timestamp(section.sampleTime)
-  return section.state
-}
-
-function checkPage(query: PageRequest, size: number, next?: string) {
+export function checkPage(query: PageRequest, size: number, next?: string) {
   if (
     size > Math.min(query.pageSize, 500) ||
     (next !== undefined && (typeof next !== "string" || !next || next === query.pageToken))
@@ -109,14 +89,14 @@ export function bucketPage(query: BucketQuery, value: ListBucketSummariesRespons
     )
       throw new Error("Invalid bucket identity")
     names.add(item.bucket)
-    const row: BucketRow = { Name: item.bucket, CreationDate: timestamp(item.createTime) }
+    const row: BucketRow = { Name: item.bucket, CreationDate: listingTimestamp(item.createTime) }
     if (query.view === "FULL") {
-      if (item.policyStatus !== undefined) row.PolicyState = state(item.policyStatus)
+      if (item.policyStatus !== undefined) row.PolicyState = sectionState(item.policyStatus)
       if (row.PolicyState === "AVAILABLE") {
         if (typeof item.isPublic !== "boolean") throw new Error("Missing bucket policy status")
         row.IsPublic = item.isPublic
       }
-      if (item.usage !== undefined) row.UsageState = state(item.usage)
+      if (item.usage !== undefined) row.UsageState = sectionState(item.usage)
       if (row.UsageState === "AVAILABLE") {
         row.Count = parseUint64(item.objectCount)
         row.SizeBytes = parseUint64(item.usedBytes)
@@ -125,7 +105,7 @@ export function bucketPage(query: BucketQuery, value: ListBucketSummariesRespons
       }
     }
     if (query.view === "CATALOG" && item.catalogStatus !== undefined) {
-      row.CatalogState = state(item.catalogStatus)
+      row.CatalogState = sectionState(item.catalogStatus)
       if (row.CatalogState === "AVAILABLE") {
         if (typeof item.catalog?.enabled !== "boolean" || typeof item.catalog.disableSupported !== "boolean")
           throw new Error("Invalid catalog binding")
@@ -141,7 +121,7 @@ export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse)
   if (!Array.isArray(value?.objectEntries) || !Array.isArray(value.commonPrefixes))
     throw new Error("Invalid object list")
   checkPage(query, value.objectEntries.length + value.commonPrefixes.length, value.nextPageToken)
-  const versioning = state(value.versioning)
+  const versioning = sectionState(value.versioning)
   if (versioning === "AVAILABLE" && value.versioningMode !== "ENABLED" && value.versioningMode !== "SUSPENDED")
     throw new Error("Invalid bucket versioning")
   const prefixes = value.commonPrefixes.map((prefix) => {
@@ -168,7 +148,7 @@ export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse)
     return {
       Key: item.object,
       Size: item.sizeBytes === undefined ? undefined : parseUint64(item.sizeBytes),
-      LastModified: timestamp(item.lastModified),
+      LastModified: listingTimestamp(item.lastModified),
       Deleted: item.deleteMarker === true,
     }
   })

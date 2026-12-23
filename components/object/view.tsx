@@ -7,6 +7,7 @@ import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import { downloadUrl } from "@/lib/export-file"
@@ -24,6 +25,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const { headObject, getSignedUrl } = useObject(bucketName)
+  const { inspectObject } = useAdmin()
   const { canCapability, checkCapability } = usePermissions()
   const context = { bucket: bucketName, objectKey }
   const canRead = canCapability("objects.view", context)
@@ -36,26 +38,34 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         ]
       : [],
   )
-  const [result, setResult] = React.useState<Record<string, unknown> | null>()
+  const [result, setResult] = React.useState<{
+    scope: object
+    data: Record<string, unknown> | null
+    denied?: boolean
+  }>()
   const [attempt, setAttempt] = React.useState(0)
-  const object = canRead ? result : undefined
+  const scope = React.useMemo(
+    () => ({ bucketName, objectKey, inspectObject, canRead, attempt }),
+    [bucketName, objectKey, inspectObject, canRead, attempt],
+  )
+  const object = canRead && result?.scope === scope ? result.data : undefined
 
   React.useEffect(() => {
-    let current = true
+    const controller = new AbortController()
+    const { signal } = controller
     if (objectKey && canRead) {
-      void headObject(objectKey).then(
-        (meta) => {
-          if (current) setResult({ ...meta, Key: objectKey })
-        },
-        () => {
-          if (current) setResult(null)
-        },
-      )
+      const read = async () => {
+        const projection = await inspectObject(bucketName, { object: objectKey }, signal)
+        if (signal.aborted) return
+        const meta = projection ? projection.metadata : await headObject(objectKey)
+        if (!signal.aborted) setResult({ scope, data: { ...meta, Key: objectKey } })
+      }
+      void read().catch((error) => {
+        if (!signal.aborted) setResult({ scope, data: null, denied: error?.status === 403 })
+      })
     }
-    return () => {
-      current = false
-    }
-  }, [objectKey, canRead, headObject, attempt])
+    return () => controller.abort()
+  }, [bucketName, objectKey, canRead, headObject, inspectObject, scope])
 
   const download = async () => {
     if (!canDownload || !objectKey) return
@@ -73,7 +83,10 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     }
   }
 
-  const objectSize = typeof object?.ContentLength === "number" ? object.ContentLength : undefined
+  const objectSize =
+    typeof object?.ContentLength === "number" || typeof object?.ContentLength === "bigint"
+      ? object.ContentLength
+      : undefined
   const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
 
   return (
@@ -93,7 +106,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         <p role="status">{t("Loading…")}</p>
       ) : object === null ? (
         <div className="flex items-center gap-3" role="alert">
-          {t("Object details unavailable")}
+          {result?.denied ? t("Access Denied") : t("Object details unavailable")}
           <Button
             size="sm"
             variant="outline"

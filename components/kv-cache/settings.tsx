@@ -84,6 +84,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const message = useMessage()
   const getSignal = useOperationSignal()
   const {
+    getBucketSettings,
     getBucketPolicy,
     putBucketPolicy,
     deleteBucketPolicy,
@@ -123,11 +124,36 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
       ),
     [getBucketPolicy, bucket],
   )
-  const tags = useResource(can("s3:GetBucketTagging") ? readTags : null)
-  const policy = useResource(can("s3:GetBucketPolicy") ? readPolicy : null)
-  const canWriteTags = can("s3:PutBucketTagging")
-  const canWritePolicy = can("s3:PutBucketPolicy")
-  const canRemovePolicy = can("s3:DeleteBucketPolicy")
+  const loadSettings = useCallback(
+    async (signal: AbortSignal) => (await getBucketSettings(bucket, "kv", signal)) ?? null,
+    [bucket, getBucketSettings],
+  )
+  const settings = useResource(loadSettings)
+  const projected = settings.data
+  const legacy = projected === null
+  const nativeTags = useResource(legacy && can("s3:GetBucketTagging") ? readTags : null)
+  const nativePolicy = useResource(legacy && can("s3:GetBucketPolicy") ? readPolicy : null)
+  const fieldError = (result?: PromiseSettledResult<unknown>) => {
+    const error = settings.error ?? (result?.status === "rejected" ? result.reason : undefined)
+    return error?.status === 403 ? undefined : error
+  }
+  const tags = legacy
+    ? nativeTags
+    : {
+        ...settings,
+        error: fieldError(projected?.tags),
+        data: projected?.tags.status === "fulfilled" ? (projected.tags.value?.TagSet ?? []) : undefined,
+      }
+  const policy = legacy
+    ? nativePolicy
+    : {
+        ...settings,
+        error: fieldError(projected?.policy),
+        data: projected?.policy.status === "fulfilled" ? (projected.policy.value?.Policy ?? "") : undefined,
+      }
+  const canWriteTags = legacy && can("s3:PutBucketTagging")
+  const canWritePolicy = legacy && can("s3:PutBucketPolicy")
+  const canRemovePolicy = legacy && can("s3:DeleteBucketPolicy")
   const canRemove = can("s3:DeleteBucket")
   const canForce = can("s3:ForceDeleteBucket")
   const [editor, setEditor] = useState<Editor | null>(null)
@@ -156,6 +182,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
         if (!signal.aborted) onRemoved()
         return
       }
+      if (!legacy) return
       let result
       if (editor.kind === "tags") {
         const next = editor.tags
@@ -252,6 +279,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           <dd>{placement.replicas}</dd>
         </dl>
         <p className="text-xs leading-relaxed text-muted-foreground">{t("kvCache.createHint")}</p>
+        {projected && <p className="text-muted-foreground">{t("Read-only settings")}</p>}
       </section>
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -73,6 +73,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const message = useMessage()
   const bucketApi = useBucket()
   const {
+    getBucketSettings,
     getBucketPolicy,
     getBucketEncryption,
     getBucketCors,
@@ -85,17 +86,18 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     usePermissions()
   const { getKeyList } = useSSE()
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const canPutBucketPolicy = canCapability("bucket.policy.put", bucketContext)
-  const canDeleteBucketPolicy = canCapability("bucket.policy.delete", bucketContext)
+  const [legacy, setLegacy] = React.useState<boolean>()
+  const canPutBucketPolicy = legacy === true && canCapability("bucket.policy.put", bucketContext)
+  const canDeleteBucketPolicy = legacy === true && canCapability("bucket.policy.delete", bucketContext)
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
-  const canEditEncryption = canCapability("bucket.encryption.edit", bucketContext)
-  const canPutCors = canCapability("bucket.cors.edit", bucketContext)
-  const canDeleteCors = canAction("s3:DeleteBucketCors", bucketContext)
+  const canEditEncryption = legacy === true && canCapability("bucket.encryption.edit", bucketContext)
+  const canPutCors = legacy === true && canCapability("bucket.cors.edit", bucketContext)
+  const canDeleteCors = legacy === true && canAction("s3:DeleteBucketCors", bucketContext)
   const canEditCors = canPutCors || canDeleteCors
   const supportsChecks = permissionServiceStatus !== "unsupported"
-  const canEditTags = canCapability("bucket.tag.edit", bucketContext)
-  const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
-  const canEditObjectLock = canCapability("bucket.objectLock.edit", bucketContext)
+  const canEditTags = legacy === true && canCapability("bucket.tag.edit", bucketContext)
+  const canEditVersioning = legacy === true && canCapability("bucket.versioning.edit", bucketContext)
+  const canEditObjectLock = legacy === true && canCapability("bucket.objectLock.edit", bucketContext)
 
   const [policy, setPolicy] = React.useState<string | null>(null)
   const [policyType, setPolicyType] = React.useState<BucketPolicyType | "custom">("private")
@@ -106,26 +108,29 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [versioning, setVersioning] = React.useState<string | null>(null)
   const [quotaInfo, setQuotaInfo] = React.useState<BucketQuota | null>(null)
   // A versioned read must not feed the unconditional legacy quota form.
-  const canEditQuota = !quotaInfo?.etag && canCapability("bucket.quota.edit", bucketContext)
+  const canEditQuota = legacy === true && !quotaInfo?.etag && canCapability("bucket.quota.edit", bucketContext)
   const [retentionMode, setRetentionMode] = React.useState<string | null>(null)
   const [retentionPeriod, setRetentionPeriod] = React.useState<number | null>(null)
   const [retentionUnit, setRetentionUnit] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
-  const [loadedBucket, setLoadedBucket] = React.useState<string | null>(null)
+  const [loaded, setLoaded] = React.useState<{ bucket: string; reader: typeof getBucketSettings }>()
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
   const [pendingVersioning, setPendingVersioning] = React.useState<boolean | null>(null)
   const [versioningError, setVersioningError] = React.useState("")
   const versioningSwitchRef = React.useRef<HTMLButtonElement | null>(null)
   const [mutation, setMutation] = React.useState<BucketMutation | null>(null)
   const requestVersionRef = React.useRef(0)
+  const requestRef = React.useRef<AbortController | null>(null)
   const mutationRef = React.useRef<BucketMutation | null>(null)
 
-  const beginMutation = React.useCallback((next: BucketMutation) => {
-    if (mutationRef.current) return false
+  const beginMutation = (next: BucketMutation) => {
+    if (legacy !== true || loading || mutationRef.current || readErrors[next === "retention" ? "objectLock" : next])
+      return false
+    if (next === "quota" && quotaInfo?.etag) return false
     mutationRef.current = next
     setMutation(next)
     return true
-  }, [])
+  }
 
   const finishMutation = React.useCallback(() => {
     mutationRef.current = null
@@ -175,6 +180,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const fetchData = React.useCallback(async () => {
     if (!bucketName) return
     const requestVersion = ++requestVersionRef.current
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
     const read = async <T,>(action: string, fetchSetting: (bucket: string) => Promise<T>) => {
       if (supportsChecks && !(await checkAction(action, { bucket: bucketName }))) throw new Error("Access denied")
       if (requestVersion !== requestVersionRef.current) return
@@ -182,15 +190,29 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
     setLoading(true)
     try {
-      const results = await Promise.allSettled([
-        read("s3:GetBucketPolicy", getBucketPolicy),
-        read("s3:GetBucketEncryption", getBucketEncryption),
-        read("s3:GetBucketCors", getBucketCors),
-        read("s3:GetBucketTagging", getBucketTagging),
-        read("s3:GetBucketObjectLockConfiguration", getObjectLockConfiguration),
-        read("s3:GetBucketVersioning", getBucketVersioning),
-        read("s3:GetBucketQuota", getBucketQuota),
-      ])
+      const settings = await getBucketSettings(bucketName, "all", controller.signal)
+      if (requestVersion !== requestVersionRef.current) return
+      setLegacy(settings === undefined)
+      if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
+      const results = settings
+        ? [
+            settings.policy,
+            settings.encryption,
+            settings.cors,
+            settings.tags,
+            settings.objectLock,
+            settings.versioning,
+            settings.quota,
+          ]
+        : await Promise.allSettled([
+            read("s3:GetBucketPolicy", getBucketPolicy),
+            read("s3:GetBucketEncryption", getBucketEncryption),
+            read("s3:GetBucketCors", getBucketCors),
+            read("s3:GetBucketTagging", getBucketTagging),
+            read("s3:GetBucketObjectLockConfiguration", getObjectLockConfiguration),
+            read("s3:GetBucketVersioning", getBucketVersioning),
+            read("s3:GetBucketQuota", getBucketQuota),
+          ])
       if (requestVersion !== requestVersionRef.current) return
 
       const nextErrors: Partial<Record<BucketSettingKey, string>> = {}
@@ -204,7 +226,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         if (result.status === "rejected" && kind && isMissingBucketConfiguration(result.reason, kind)) {
           return missingValue
         }
-        nextErrors[key] = t("Unable to load this setting. Refresh before making changes.")
+        nextErrors[key] =
+          result.status === "rejected" && result.reason?.status === 403
+            ? t("Access Denied")
+            : t("Unable to load this setting. Refresh before making changes.")
         return UNAVAILABLE
       }
 
@@ -286,7 +311,24 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (verResp !== UNAVAILABLE) setVersioning(verResp?.Status ?? null)
       if (quotaResp !== UNAVAILABLE) setQuotaInfo(quotaResp)
       setReadErrors(nextErrors)
-      setLoadedBucket(bucketName)
+      setLoaded({ bucket: bucketName, reader: getBucketSettings })
+    } catch (error) {
+      if (requestVersion !== requestVersionRef.current) return
+      setLegacy(false)
+      const reason =
+        (error as { status?: number })?.status === 403
+          ? t("Access Denied")
+          : t("Unable to load this setting. Refresh before making changes.")
+      setReadErrors({
+        policy: reason,
+        encryption: reason,
+        cors: reason,
+        tagging: reason,
+        objectLock: reason,
+        versioning: reason,
+        quota: reason,
+      })
+      setLoaded({ bucket: bucketName, reader: getBucketSettings })
     } finally {
       if (requestVersion === requestVersionRef.current) setLoading(false)
     }
@@ -294,6 +336,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     bucketName,
     supportsChecks,
     checkAction,
+    getBucketSettings,
     getBucketCors,
     getBucketEncryption,
     getBucketPolicy,
@@ -319,6 +362,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     fetchData()
     return () => {
       requestVersionRef.current += 1
+      requestRef.current?.abort()
     }
   }, [fetchData])
 
@@ -747,7 +791,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const corsRules = corsConfig?.CORSRules ?? []
   const corsMethods = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedMethods ?? [])))
   const corsOrigins = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedOrigins ?? [])))
-  const initialLoading = loading && loadedBucket !== bucketName
+  const initialLoading = loaded?.bucket !== bucketName || loaded.reader !== getBucketSettings
   const readErrorProps = (key: BucketSettingKey) =>
     readErrors[key]
       ? {
@@ -788,6 +832,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
+        {legacy === false && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
         <BucketSettingsSection
           id="access-sharing"
           title={t("Access & Sharing")}
@@ -1044,24 +1089,32 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               <ul className="flex flex-wrap gap-2 pt-1" aria-label={t("Tags")}>
                 {tags.map((tag, index) => (
                   <li key={`${tag.Key}-${index}`} className="flex max-w-full items-center border bg-muted/40 text-xs">
-                    <button
-                      type="button"
-                      className="min-h-10 min-w-0 break-all px-3 text-start text-sm max-sm:min-h-11 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:no-underline"
-                      onClick={() => openTagModal(index)}
-                      disabled={!canEditTags || mutation !== null}
-                      aria-label={`${t("Edit")} ${t("Tag")}: ${tag.Key}:${tag.Value}`}
-                    >
-                      {tag.Key}:{tag.Value}
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setDeleteTagIndex(index)}
-                      disabled={!canEditTags || mutation !== null}
-                      aria-label={`${t("Delete Tag")}: ${tag.Key}:${tag.Value}`}
-                    >
-                      <RiCloseLine className="size-4" aria-hidden />
-                    </Button>
+                    {!legacy ? (
+                      <span className="break-all px-3 py-2 text-sm">
+                        {tag.Key}:{tag.Value}
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="min-h-10 min-w-0 break-all px-3 text-start text-sm max-sm:min-h-11 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:no-underline"
+                          onClick={() => openTagModal(index)}
+                          disabled={!canEditTags || mutation !== null}
+                          aria-label={`${t("Edit")} ${t("Tag")}: ${tag.Key}:${tag.Value}`}
+                        >
+                          {tag.Key}:{tag.Value}
+                        </button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setDeleteTagIndex(index)}
+                          disabled={!canEditTags || mutation !== null}
+                          aria-label={`${t("Delete Tag")}: ${tag.Key}:${tag.Value}`}
+                        >
+                          <RiCloseLine className="size-4" aria-hidden />
+                        </Button>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>

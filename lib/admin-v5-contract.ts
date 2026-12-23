@@ -16,6 +16,9 @@ export const adminV5 = {
   GetHealthReport: { method: "GET", path: "/rustfs/admin/v5/healthReport" },
   ListBucketSummaries: { method: "GET", path: "/rustfs/admin/v5/bucketSummaries" },
   ListObjectEntries: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/objectEntries" },
+  GetBucketSettings: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
+  InspectObject: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:inspect" },
+  SearchObjectVersions: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search" },
 } as const
 
 export type GetApiCapabilitiesResponse = {
@@ -284,5 +287,173 @@ export type ListObjectEntriesResponse = {
     canEdit?: boolean
   }
   versioningMode?: "ENABLED" | "SUSPENDED"
+  nextPageToken?: string
+}
+
+export type GetBucketSettingsResponse = {
+  name: string
+  sections: {
+    policy?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    encryption?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    cors?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    tags?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    objectLock?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    versioning?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    quota?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+  }
+  policy?: Record<string, unknown>
+  encryption?: {
+    rules: Array<{
+      sseAlgorithm?: "AES256" | "aws:kms" | "aws:kms:dsse"
+      kmsMasterKeyId?: string
+      bucketKeyEnabled?: boolean
+      blockedEncryptionTypes?: Array<string>
+    }>
+  }
+  cors?: {
+    rules: Array<{
+      id?: string
+      allowedOrigins: Array<string>
+      allowedMethods: Array<string>
+      allowedHeaders?: Array<string>
+      exposeHeaders?: Array<string>
+      maxAgeSeconds?: number
+    }>
+  }
+  tags?: Array<{ key: string; value: string }>
+  objectLock?: {
+    enabled: true
+    defaultRetention?: { mode: "GOVERNANCE" | "COMPLIANCE"; days?: number; years?: number }
+  }
+  versioning?: "ENABLED" | "SUSPENDED"
+  quota?: {
+    name: string
+    etag: string
+    mode: "HARD" | "UNLIMITED"
+    limitBytes?: string
+    reservationProtocol?: 1 | 2
+    usageState: "MEASURED" | "UNKNOWN"
+    usedBytes?: string
+  }
+  bindingEtag?: string
+}
+
+export type InspectObjectRequest = { object: string; versionId?: string }
+
+export type InspectObjectResponse = {
+  object: string
+  versionId?: string
+  revision: string
+  metadata: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  tags: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  retention: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  legalHold: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  info?: {
+    sizeBytes: string
+    contentType?: string
+    contentEtag?: string
+    lastModified?: string
+    userMetadata?: Record<string, string>
+    storageClass?: string
+    cacheControl?: string
+    contentDisposition?: string
+    contentEncoding?: string
+    contentLanguage?: string
+    expiresAt?: string
+  }
+  tagSet?: Array<{ key: string; value: string }>
+  retentionValue?: { mode: "GOVERNANCE" | "COMPLIANCE"; retainUntilTime: string }
+  legalHoldEnabled?: boolean
+}
+
+export type SearchObjectVersionsRequest = { object: string; pageSize?: number; pageToken?: string }
+
+export type SearchObjectVersionsResponse = {
+  objectVersions: Array<{
+    object: string
+    versionId: string
+    latest: boolean
+    deleteMarker: boolean
+    lastModified: string
+    sizeBytes?: string
+    contentEtag?: string
+  }>
   nextPageToken?: string
 }

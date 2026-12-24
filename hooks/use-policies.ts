@@ -113,6 +113,12 @@ export function usePolicies() {
     [api, getPolicy],
   )
 
+  const getUserPolicyPreview = useCallback(
+    async (name: string, signal: AbortSignal) =>
+      (await admin.getUserPolicyPreview(name, signal)) ?? getPolicyByUserName(name),
+    [admin, getPolicyByUserName],
+  )
+
   return {
     listPolicies,
     getPolicy,
@@ -124,5 +130,6 @@ export function usePolicies() {
     setPolicyMultiple,
     setUserOrGroupPolicy,
     getPolicyByUserName,
+    getUserPolicyPreview,
   }
 }

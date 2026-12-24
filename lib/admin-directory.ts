@@ -156,6 +156,41 @@ function userSection<T, Result>(
   return { state } as const
 }
 
+function policyPreviewDocument(section: GetUserResponse["policyStatus"], preview: GetUserResponse["policyPreview"]) {
+  const result = userSection(section, preview, (value) => {
+    ids(value?.direct, "policies/")
+    if (!Array.isArray(value.inherited)) throw new Error("Invalid inherited policies")
+    ids(
+      value.inherited.map((source) => source?.group),
+      "groups/",
+    )
+    for (const source of value.inherited) {
+      if (!ids(source?.policies, "policies/").length) throw new Error("Invalid inherited policies")
+    }
+    const document = value.document
+    if (
+      typeof value.revision !== "string" ||
+      !/^[0-9a-f]{64}$/.test(value.revision) ||
+      !document ||
+      typeof document !== "object" ||
+      Array.isArray(document) ||
+      typeof document.Version !== "string" ||
+      !Array.isArray(document.Statement) ||
+      document.Statement.some((statement) => !statement || typeof statement !== "object" || Array.isArray(statement)) ||
+      section?.stale
+    )
+      throw new Error("Invalid policy preview")
+    return document
+  })
+  if (result.state !== "AVAILABLE") throw new Error("Parent policy preview unavailable")
+  return result.value
+}
+
+export function userPolicyPreview(id: string, value: GetUserResponse) {
+  if (resourceId(value?.name, "users/") !== id || value.accessKey !== id) throw new Error("Mismatched user identity")
+  return policyPreviewDocument(value.policyStatus, value.policyPreview)
+}
+
 // A display-only projection. Keep unknown and denied sections separate from confirmed empty values.
 export function userDetails(name: string, value: GetUserResponse) {
   if (resourceId(value?.name, "users/") !== name || value.accessKey !== name)
@@ -263,4 +298,10 @@ export function serviceAccountDetails(id: string, value: GetServiceAccountRespon
   )
     throw new Error("Invalid service account detail")
   return { ...row, impliedPolicy: value.impliedPolicy, policy: value.policy }
+}
+
+export function managedServiceAccount(id: string, user: string, value: GetServiceAccountResponse) {
+  const account = serviceAccountDetails(id, value)
+  if (value.parent !== `users/${user}`) throw new Error("Mismatched service account parent")
+  return { account, parentPolicy: policyPreviewDocument(value.parentPolicyStatus, value.parentPolicy) }
 }

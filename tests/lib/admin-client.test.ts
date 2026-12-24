@@ -3351,3 +3351,73 @@ test("managed access keys bind v5 pages and any v3 fallback to the selected user
   assert.equal(new URL(old.requests[1]).searchParams.get("user"), user)
   assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v3/list-service-accounts")
 })
+
+test("key editors only use an advertised policy preview and bind it to the expected user", async () => {
+  const method = "GetUser,GetServiceAccount"
+  const discovered = {
+    ...capabilities,
+    methods: method.split(","),
+    supportedViews: [
+      { method: "GetUser", views: ["BASIC", "DETAIL", "ACCESS"] },
+      { method: "GetServiceAccount", views: ["BASIC", "WITH_PARENT_POLICY"] },
+    ],
+  }
+  const document = { Version: "2012-10-17", Statement: [] }
+  const preview = { document, direct: [], inherited: [], revision: "a".repeat(64) }
+  const available = { state: "AVAILABLE" }
+  const denied = { state: "PERMISSION_DENIED" }
+  const user = { name: "users/alice", accessKey: "alice", status: "ENABLED" }
+  const key = {
+    name: "serviceAccounts/key",
+    accessKey: "key",
+    parent: user.name,
+    enabled: true,
+    impliedPolicy: true,
+    etag: '"rev"',
+  }
+  const { client, requests } = fixture(
+    [
+      Response.json(discovered),
+      Response.json({ ...user, policyStatus: available, policyPreview: preview }),
+      Response.json({ ...key, parentPolicyStatus: available, parentPolicy: preview }),
+      Response.json({ ...user, policyStatus: denied }),
+      Response.json({ ...key, parent: "users/bob", parentPolicyStatus: available, parentPolicy: preview }),
+      Response.json({ ...key, parentPolicyStatus: denied, parentPolicy: preview }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  const signal = new AbortController().signal
+  assert.deepEqual(await client.getUserPolicyPreview("alice", signal), document)
+  assert.deepEqual((await client.getManagedServiceAccount("key", "alice", signal))?.parentPolicy, document)
+  await assert.rejects(client.getUserPolicyPreview("alice", signal), /preview unavailable/)
+  await assert.rejects(client.getManagedServiceAccount("key", "alice", signal), /Mismatched service account parent/)
+  await assert.rejects(client.getManagedServiceAccount("key", "alice", signal), /Unexpected user section data/)
+  assert.deepEqual(requests, [
+    probe,
+    directoryBase + "users/alice?view=ACCESS",
+    directoryBase + "serviceAccounts/key?view=WITH_PARENT_POLICY",
+    directoryBase + "users/alice?view=ACCESS",
+    directoryBase + "serviceAccounts/key?view=WITH_PARENT_POLICY",
+    directoryBase + "serviceAccounts/key?view=WITH_PARENT_POLICY",
+  ])
+
+  const old = fixture(
+    [
+      Response.json({
+        ...discovered,
+        supportedViews: [
+          { method: "GetUser", views: ["BASIC", "DETAIL"] },
+          { method: "GetServiceAccount", views: ["BASIC"] },
+        ],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  assert.equal(await old.client.getUserPolicyPreview("alice", signal), undefined)
+  assert.equal(await old.client.getManagedServiceAccount("key", "alice", signal), undefined)
+  assert.deepEqual(old.requests, [probe])
+})

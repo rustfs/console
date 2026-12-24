@@ -271,6 +271,7 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
         })
       return { server: true, rows: [{ ...rows[0], accessKey: "KEY_CHARLIE" }] }
     },
+    getManagedServiceAccount: async () => undefined,
     getServiceAccount: async () => ({
       impliedPolicy: true,
       policy: null,

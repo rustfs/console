@@ -85,7 +85,7 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
   const message = useMessage()
   const { checkCapability, userInfo } = usePermissions()
   const { createAUserServiceAccount } = useUsers()
-  const { getPolicyByUserName } = usePolicies()
+  const { getUserPolicyPreview } = usePolicies()
 
   const [accessKey, setAccessKey] = React.useState("")
   const [secretKey, setSecretKey] = React.useState("")
@@ -135,29 +135,29 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
 
   React.useEffect(() => {
     if (!open) return
-    let cancelled = false
+    const controller = new AbortController()
     const targetUser = userName
     setParentPolicyError("")
     setParentPolicyLoading(true)
 
-    getPolicyByUserName(targetUser)
+    getUserPolicyPreview(targetUser, controller.signal)
       .then((result) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const value = JSON.stringify(result ?? {}, null, 2)
         setPolicy(value)
       })
       .catch((error) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setParentPolicyError((error as Error)?.message || t("Failed to get data"))
       })
       .finally(() => {
-        if (!cancelled) setParentPolicyLoading(false)
+        if (!controller.signal.aborted) setParentPolicyLoading(false)
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [getPolicyByUserName, open, parentPolicyVersion, t, userName])
+  }, [getUserPolicyPreview, open, parentPolicyVersion, t, userName])
 
   const closeModal = () => {
     onOpenChange(false)
@@ -452,7 +452,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
   const { t } = useTranslation()
   const message = useMessage()
   const { checkAction, userInfo } = usePermissions()
-  const { getServiceAccount, updateServiceAccount } = useAccessKeys()
+  const { getServiceAccount, getManagedServiceAccount, updateServiceAccount } = useAccessKeys()
   const { getPolicyByUserName } = usePolicies()
 
   const [accessKey, setAccessKey] = React.useState("")
@@ -474,7 +474,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
 
   React.useEffect(() => {
     if (!open || !row?.accessKey) return
-    let cancelled = false
+    const controller = new AbortController()
     const targetAccessKey = row.accessKey
 
     setAccessKey(targetAccessKey)
@@ -490,9 +490,15 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
     setLoadError("")
     setLoading(true)
 
-    Promise.all([getServiceAccount(targetAccessKey), getPolicyByUserName(userName)])
+    const load = async () => {
+      const managed = await getManagedServiceAccount(targetAccessKey, userName, controller.signal)
+      if (managed) return [managed.account, managed.parentPolicy] as const
+      controller.signal.throwIfAborted()
+      return Promise.all([getServiceAccount(targetAccessKey), getPolicyByUserName(userName)])
+    }
+    load()
       .then(([result, parentUserPolicy]) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const response = result as {
           impliedPolicy?: boolean
           policy?: unknown
@@ -517,19 +523,29 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
         setStatus((response.accountStatus as "on" | "off") ?? "on")
       })
       .catch((error) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const reason = (error as Error)?.message || t("Failed to get data")
         setLoadError(reason)
         message.error(reason)
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [getPolicyByUserName, getServiceAccount, loadVersion, message, open, row?.accessKey, t, userName])
+  }, [
+    getManagedServiceAccount,
+    getPolicyByUserName,
+    getServiceAccount,
+    loadVersion,
+    message,
+    open,
+    row?.accessKey,
+    t,
+    userName,
+  ])
 
   const closeModal = () => {
     onOpenChange(false)

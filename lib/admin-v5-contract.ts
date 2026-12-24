@@ -359,6 +359,12 @@ export type ListUsersResponse = {
       reason?: string
       canEdit?: boolean
     }
+    policyPreview?: {
+      direct: Array<string>
+      inherited: Array<{ group: string; policies: Array<string> }>
+      document: Record<string, unknown>
+      revision: string
+    }
     policies?: Array<string>
   }>
   nextPageToken?: string
@@ -403,6 +409,12 @@ export type GetUserResponse = {
     reason?: string
     canEdit?: boolean
   }
+  policyPreview?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
   policies?: Array<string>
 }
 
@@ -432,6 +444,20 @@ export type GetServiceAccountResponse = {
   description?: string
   expireTime?: string
   etag: string
+  parentPolicyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  parentPolicy?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
   policy?: Record<string, unknown>
 }
 

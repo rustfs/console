@@ -77,6 +77,8 @@ import {
   directoryId,
   directoryQuery,
   userDetails,
+  userPolicyPreview,
+  managedServiceAccount,
   groupDetails,
   policyDetails,
   userDirectory,
@@ -494,6 +496,26 @@ export function createAdminClient(
     return serviceAccountDetails(name, await read(adminV5.GetServiceAccount, { id: name, query }))
   }
 
+  async function getUserPolicyPreview(name: string, request: AbortSignal) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const supported = await supports("GetUser", "ACCESS")
+    scope.throwIfAborted()
+    if (!supported) return undefined
+    const query = new URLSearchParams({ view: "ACCESS" })
+    return userPolicyPreview(name, await read(adminV5.GetUser, { id: name, query, scope }))
+  }
+
+  async function getManagedServiceAccount(name: string, user: string, request: AbortSignal) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const supported = await supports("GetServiceAccount", "WITH_PARENT_POLICY")
+    scope.throwIfAborted()
+    if (!supported) return undefined
+    const query = new URLSearchParams({ view: "WITH_PARENT_POLICY" })
+    return managedServiceAccount(name, user, await read(adminV5.GetServiceAccount, { id: name, query, scope }))
+  }
+
   // These projections have no binding revision. Editors keep their complete legacy reads.
   async function getUserForView(name: string, request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
@@ -881,6 +903,8 @@ export function createAdminClient(
     listServiceAccounts: directoryReader(serviceAccountDirectory),
     listUserServiceAccounts,
     getServiceAccountForEdit,
+    getManagedServiceAccount,
+    getUserPolicyPreview,
     listGroups: directoryReader(groupDirectory),
     listPolicies: directoryReader(policyDirectory),
     getUserForView,

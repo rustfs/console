@@ -55,5 +55,6 @@ export function useAccessKeys() {
     createServiceAccountCreds,
     updateServiceAccount,
     getServiceAccount,
+    getManagedServiceAccount: admin.getManagedServiceAccount,
   }
 }

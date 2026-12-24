@@ -138,7 +138,10 @@ for (const name of [
   }
   if (name === "GetUser" || name === "GetServiceAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
-    assert.deepEqual(view?.schema.enum, name === "GetUser" ? ["BASIC", "DETAIL"] : ["BASIC"])
+    assert.deepEqual(
+      view?.schema.enum,
+      name === "GetUser" ? ["BASIC", "DETAIL", "ACCESS"] : ["BASIC", "WITH_PARENT_POLICY"],
+    )
     assert.equal(view.schema.default, "BASIC")
   }
   if (name === "ListIdentityProviders") {

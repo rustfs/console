@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,9 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
 import { AccessKeysNewItem } from "@/components/access-keys/new-item"
@@ -22,25 +24,18 @@ import { useMessage } from "@/lib/feedback/message"
 import { formatServiceAccountExpiration, isRegularIamSelfAccount } from "@/lib/service-account"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface RowData {
-  accessKey: string
-  expiration: string | null
-  name: string
-  description: string
-  accountStatus: string
-}
+import type { DirectoryServiceAccount as RowData } from "@/lib/admin-directory"
 
 export default function AccessKeysPage() {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
-  const { listUserServiceAccounts, deleteServiceAccount } = useAccessKeys()
+  const { listServiceAccounts, deleteServiceAccount } = useAccessKeys()
   const { canCapability, mayCapability, checkAction, userInfo } = usePermissions()
 
-  const [data, setData] = useState<RowData[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const page = useDirectoryPage(listServiceAccounts, { enabled: true, search: searchTerm })
+  const { rows: data, pending: loading, error: loadError, refresh: listUserAccounts } = page
   const [newItemVisible, setNewItemVisible] = useState(false)
   const [editItemOpen, setEditItemOpen] = useState(false)
   const [editItemRow, setEditItemRow] = useState<RowData | null>(null)
@@ -56,33 +51,13 @@ export default function AccessKeysPage() {
   const canDeleteAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.delete")
   const canBulkDeleteAccessKeys = canManageOwnAccessKeys || canCapability("accessKeys.bulkDelete")
 
-  const listUserAccounts = async () => {
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listUserServiceAccounts({})) as { accounts?: RowData[] }
-      setData(res?.accounts ?? [])
-    } catch (error) {
-      setLoadError(true)
-      console.error(error)
-      message.error(t("Get Data Failed"))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    listUserAccounts()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
-  }, [])
-
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) =>
       [row.accessKey, row.name, row.description].some((value) => value?.toLowerCase().includes(term)),
     )
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const columns: ColumnDef<RowData>[] = [
     {
@@ -141,10 +116,15 @@ export default function AccessKeysPage() {
 
   const { table, selectedRowIds } = useDataTable<RowData>({
     data: filteredData,
-    columns,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
     getRowId: (row) => row.accessKey,
     enableRowSelection: true,
   })
+
+  React.useEffect(() => {
+    table.resetRowSelection()
+  }, [data, table])
 
   const selectedKeys = selectedRowIds
 
@@ -169,7 +149,7 @@ export default function AccessKeysPage() {
         throw new Error(t("Access Denied"))
       await deleteServiceAccount(accessKey)
       message.success(t("Delete Success"))
-      await listUserAccounts()
+      listUserAccounts()
     } catch (error) {
       console.error(error)
       const msg = (error as Error)?.message || t("Delete Failed")
@@ -205,7 +185,7 @@ export default function AccessKeysPage() {
           console.error(error)
           message.error((error as Error)?.message || t("Delete Failed"))
         }
-        await listUserAccounts()
+        listUserAccounts()
       },
     })
   }
@@ -228,7 +208,7 @@ export default function AccessKeysPage() {
             ? t("Access keys for {name}", { name: userInfo.account_name })
             : undefined
         }
-        count={!loading && !loadError ? data.length : undefined}
+        count={!loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             {canCreateAccessKey ? (
@@ -264,7 +244,7 @@ export default function AccessKeysPage() {
               </div>
             </>
           }
-          keepPreviousData
+          keepPreviousData={!page.server}
           caption={t("Access Keys")}
           errorTitle={loadError ? t("Failed to get data") : undefined}
           onRetry={() => void listUserAccounts()}
@@ -275,7 +255,7 @@ export default function AccessKeysPage() {
           className="overflow-hidden"
           tableClass="min-w-full"
         />
-        <DataTablePagination table={table} className="px-2 py-3" />
+        {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} className="px-2 py-3" />}
       </div>
 
       <AccessKeysNewItem

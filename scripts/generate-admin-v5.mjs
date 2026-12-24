@@ -51,6 +51,8 @@ for (const name of [
   "ListUsers",
   "GetUser",
   "GetUserMfa",
+  "ListServiceAccounts",
+  "GetServiceAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
@@ -101,6 +103,7 @@ for (const name of [
     GetPool: "pool",
     GetUser: "user",
     GetUserMfa: "user",
+    GetServiceAccount: "serviceAccount",
     GetGroup: "group",
     GetPolicy: "policy",
     GetIdentityProvider: "provider",
@@ -133,9 +136,9 @@ for (const name of [
       assert.equal(parameters.get("filter")?.type, "string")
     } else assert.equal(parameters.get("pool")?.type, "string")
   }
-  if (name === "GetUser") {
+  if (name === "GetUser" || name === "GetServiceAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
-    assert.deepEqual(view?.schema.enum, ["BASIC", "DETAIL"])
+    assert.deepEqual(view?.schema.enum, name === "GetUser" ? ["BASIC", "DETAIL"] : ["BASIC"])
     assert.equal(view.schema.default, "BASIC")
   }
   if (name === "ListIdentityProviders") {
@@ -145,11 +148,21 @@ for (const name of [
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)
   }
-  if (["ListUsers", "ListGroups", "ListPolicies", "ListAuditTargets", "ListNotificationTargets"].includes(name)) {
+  if (
+    [
+      "ListUsers",
+      "ListGroups",
+      "ListPolicies",
+      "ListAuditTargets",
+      "ListNotificationTargets",
+      "ListServiceAccounts",
+    ].includes(name)
+  ) {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     for (const key of ["filter", "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)
+    if (name === "ListServiceAccounts") assert.equal(parameters.get("parent")?.type, "string")
     if (name === "ListUsers") assert.deepEqual(parameters.get("orderBy")?.enum, ["name", "name asc", "name desc"])
     else assert.equal(parameters.has("orderBy"), false)
     if (name === "ListAuditTargets" || name === "ListNotificationTargets") {

@@ -79,6 +79,8 @@ import {
   policyDetails,
   userDirectory,
   groupDirectory,
+  serviceAccountDirectory,
+  serviceAccountDetails,
   policyDirectory,
   type DirectoryPage,
   type DirectoryQuery,
@@ -114,6 +116,8 @@ const optInMethods = [
   "GetModuleSwitches",
   "ListUsers",
   "GetUser",
+  "ListServiceAccounts",
+  "GetServiceAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
@@ -266,7 +270,7 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider)\}/, () => encodeURIComponent(directoryId(id ?? "")))
+      .replace(/\{(?:user|group|policy|provider|serviceAccount)\}/, () => encodeURIComponent(directoryId(id ?? "")))
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // The owning KV node has up to 30 seconds to verify the complete entry.
     const timeout = route === adminV5.VerifyKvEntryRead ? 35_000 : 10_000
@@ -439,7 +443,7 @@ export function createAdminClient(
   }
 
   function directoryReader<Value, Row>(adapter: {
-    method: "ListUsers" | "ListGroups" | "ListPolicies"
+    method: "ListUsers" | "ListGroups" | "ListPolicies" | "ListServiceAccounts"
     path: string
     page: (value: Value) => DirectoryPage<Row>
     legacy: (value: unknown) => Row[]
@@ -461,6 +465,12 @@ export function createAdminClient(
       checkPage(query, page.rows.length, page.nextPageToken)
       return page
     }
+  }
+
+  async function getServiceAccountForEdit(name: string) {
+    if (!(await supports("GetServiceAccount", "BASIC"))) return undefined
+    const query = new URLSearchParams({ view: "BASIC" })
+    return serviceAccountDetails(name, await read(adminV5.GetServiceAccount, { id: name, query }))
   }
 
   // These projections have no binding revision. Editors keep their complete legacy reads.
@@ -847,6 +857,8 @@ export function createAdminClient(
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers: directoryReader(userDirectory),
+    listServiceAccounts: directoryReader(serviceAccountDirectory),
+    getServiceAccountForEdit,
     listGroups: directoryReader(groupDirectory),
     listPolicies: directoryReader(policyDirectory),
     getUserForView,

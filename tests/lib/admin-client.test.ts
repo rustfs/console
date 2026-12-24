@@ -119,6 +119,8 @@ test("all generated read routes use the selected management origin and reverse-p
     ListUsers: "/users",
     GetUser: "/users/{user}",
     GetUserMfa: "/users/{user}/mfa",
+    ListServiceAccounts: "/serviceAccounts",
+    GetServiceAccount: "/serviceAccounts/{serviceAccount}",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     ListGroups: "/groups",
@@ -3244,4 +3246,51 @@ test("pool readers abort with the session and reject malformed propagation count
   await assert.rejects(read!.getPool!(poolName, signal), { name: "AbortError" })
   await assert.rejects(read!.listPools!({ pageSize: 5 }, signal), { name: "AbortError" })
   assert.equal(requests.length, bad.length + 1)
+})
+
+test("service account pages and detail stay on their discovered read paths", async () => {
+  const id = "svc +%2F"
+  const summary = {
+    name: `serviceAccounts/${id}`,
+    accessKey: id,
+    parent: "users/alice",
+    enabled: false,
+    impliedPolicy: true,
+  }
+  const view = { ...summary, etag: '"revision-1"' }
+  const method = "ListServiceAccounts,GetServiceAccount"
+  const discovered = {
+    ...capabilities,
+    methods: method.split(","),
+    supportedViews: [{ method: "GetServiceAccount", views: ["BASIC"] }],
+  }
+  const { client, requests } = fixture(
+    [
+      Response.json(discovered),
+      Response.json({ serviceAccounts: [summary], nextPageToken: "next" }),
+      Response.json(view),
+      new Response(null, { status: 403 }),
+      new Response(null, { status: 403 }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  const listUrl = directoryBase + "serviceAccounts?pageSize=1"
+  const detailUrl = directoryBase + "serviceAccounts/" + encodeURIComponent(id) + "?view=BASIC"
+  const row = { accessKey: id, expiration: null, name: "", description: "", accountStatus: "off" }
+  assert.deepEqual(await client.listServiceAccounts({ pageSize: 1 }), {
+    rows: [row],
+    nextPageToken: "next",
+    server: true,
+  })
+  assert.deepEqual(await client.getServiceAccountForEdit(id), { ...row, impliedPolicy: true, policy: undefined })
+  await assert.rejects(client.listServiceAccounts({ pageSize: 1, pageToken: "next" }), { status: 403 })
+  await assert.rejects(client.getServiceAccountForEdit(id), { status: 403 })
+  assert.deepEqual(requests, [probe, listUrl, detailUrl, listUrl + "&pageToken=next", detailUrl])
+
+  const old = fixture([Response.json({ accounts: [row] })], "legacy", baseUrl, method)
+  assert.deepEqual(await old.client.listServiceAccounts({ pageSize: 50 }), { rows: [row], server: false })
+  assert.equal(await old.client.getServiceAccountForEdit(id), undefined)
+  assert.deepEqual(old.requests, [baseUrl + "/list-service-accounts"])
 })

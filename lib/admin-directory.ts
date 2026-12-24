@@ -1,5 +1,7 @@
 import type {
   ListUsersResponse,
+  ListServiceAccountsResponse,
+  GetServiceAccountResponse,
   ListGroupsResponse,
   ListPoliciesResponse,
   GetGroupResponse,
@@ -7,7 +9,7 @@ import type {
   GetPolicyResponse,
 } from "./admin-v5-contract"
 import { pageQuery, type PageRequest } from "./admin-listings"
-import { listingTimestamp, sectionState } from "./admin-values"
+import { listingTimestamp, sectionState, validEtag } from "./admin-values"
 import { isBuiltInPolicy } from "./user-policy"
 
 export interface DirectoryQuery extends PageRequest {
@@ -201,4 +203,60 @@ export function policyDetails(name: string, value: GetPolicyResponse) {
   )
     throw new Error("Invalid policy document")
   return { ...policySummary(name, value.builtIn), policy: document }
+}
+
+export interface DirectoryServiceAccount {
+  accessKey: string
+  expiration: string | null
+  name: string
+  description: string
+  accountStatus: string
+}
+
+function serviceAccountSummary(row: ListServiceAccountsResponse["serviceAccounts"][number]): DirectoryServiceAccount {
+  const key = resourceId(row?.name, "serviceAccounts/")
+  resourceId(row.parent, "users/")
+  if (
+    row.accessKey !== key ||
+    typeof row.enabled !== "boolean" ||
+    typeof row.impliedPolicy !== "boolean" ||
+    (row.displayName !== undefined && typeof row.displayName !== "string") ||
+    (row.description !== undefined && typeof row.description !== "string")
+  )
+    throw new Error("Invalid service account")
+  return {
+    accessKey: key,
+    accountStatus: row.enabled ? "on" : "off",
+    expiration: row.expireTime === undefined ? null : listingTimestamp(row.expireTime),
+    name: row.displayName ?? "",
+    description: row.description ?? "",
+  }
+}
+
+export const serviceAccountDirectory = {
+  method: "ListServiceAccounts",
+  path: "/list-service-accounts",
+  page(value: ListServiceAccountsResponse): DirectoryPage<DirectoryServiceAccount> {
+    if (!Array.isArray(value?.serviceAccounts)) throw new Error("Invalid service account list")
+    const rows = value.serviceAccounts.map(serviceAccountSummary)
+    if (new Set(rows.map((row) => row.accessKey)).size !== rows.length) throw new Error("Repeated service account")
+    return { server: true, rows, nextPageToken: value.nextPageToken }
+  },
+  legacy(value: unknown): DirectoryServiceAccount[] {
+    const accounts = (value as { accounts?: DirectoryServiceAccount[] } | null)?.accounts
+    return Array.isArray(accounts) ? accounts : []
+  },
+} as const
+
+export function serviceAccountDetails(id: string, value: GetServiceAccountResponse) {
+  const row = serviceAccountSummary(value)
+  if (
+    row.accessKey !== id ||
+    !validEtag(value.etag) ||
+    (value.impliedPolicy
+      ? value.policy !== undefined
+      : !value.policy || typeof value.policy !== "object" || Array.isArray(value.policy))
+  )
+    throw new Error("Invalid service account detail")
+  return { ...row, impliedPolicy: value.impliedPolicy, policy: value.policy }
 }

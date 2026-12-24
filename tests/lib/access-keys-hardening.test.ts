@@ -487,7 +487,7 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
     checkAction: async () => false,
   }
   const accessKeysApi = {
-    listUserServiceAccounts: async () => ({ accounts }),
+    listServiceAccounts: async () => ({ rows: accounts, server: false }),
     deleteServiceAccount: async (key: string) => {
       deleted.push(key)
     },
@@ -499,6 +499,7 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
       if (name === "useDialog") return dialog
       if (name === "usePermissions") return permissions
       if (name === "useAccessKeys") return accessKeysApi
+      if (name === "useDirectoryPage") return { rows: accounts, server: false, refresh: () => {} }
       if (name === "useDataTable") {
         tableRef.current = args[0] as PageTableProps
         return { table: { resetRowSelection: () => {} }, selectedRowIds: [] }

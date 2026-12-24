@@ -1,19 +1,11 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 
 export function useAccessKeys() {
   const api = useApi()
-
-  const listUserServiceAccounts = useCallback(
-    async (params: Record<string, string> = {}) => {
-      const query = new URLSearchParams(params).toString()
-      const url = query ? `/list-service-accounts?${query}` : "/list-service-accounts"
-      return api.get(url, { suppress403Redirect: true })
-    },
-    [api],
-  )
+  const admin = useAdmin()
 
   const createServiceAccount = useCallback(
     async (data: Record<string, unknown>) => {
@@ -24,9 +16,11 @@ export function useAccessKeys() {
 
   const getServiceAccount = useCallback(
     async (name: string) => {
+      const detail = await admin.getServiceAccountForEdit(name)
+      if (detail !== undefined) return detail
       return api.get(`/info-service-account?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
     },
-    [api],
+    [admin, api],
   )
 
   const updateServiceAccount = useCallback(
@@ -54,7 +48,7 @@ export function useAccessKeys() {
   )
 
   return {
-    listUserServiceAccounts,
+    listServiceAccounts: admin.listServiceAccounts,
     createServiceAccount,
     deleteServiceAccount,
     createServiceAccountCreds,

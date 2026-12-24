@@ -18,6 +18,8 @@ export const adminV5 = {
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
   GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
+  ListServiceAccounts: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts" },
+  GetServiceAccount: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
@@ -405,6 +407,33 @@ export type GetUserResponse = {
 }
 
 export type GetUserMfaResponse = { name: string; enabled: boolean; activatedAt?: string }
+
+export type ListServiceAccountsResponse = {
+  serviceAccounts: Array<{
+    name: string
+    accessKey: string
+    parent: string
+    enabled: boolean
+    impliedPolicy: boolean
+    displayName?: string
+    description?: string
+    expireTime?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetServiceAccountResponse = {
+  name: string
+  accessKey: string
+  parent: string
+  enabled: boolean
+  impliedPolicy: boolean
+  displayName?: string
+  description?: string
+  expireTime?: string
+  etag: string
+  policy?: Record<string, unknown>
+}
 
 export type ListIdentityProvidersResponse = {
   identityProviders: Array<{

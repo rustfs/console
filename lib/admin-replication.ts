@@ -2,7 +2,12 @@ import type { EditableReplicationRule, RemoteReplicationTarget } from "@/compone
 import type { GetBucketReplicationResponse, ListReplicationTargetsResponse } from "./admin-v5-contract"
 import { validEtag } from "./admin-values"
 
-export type ReplicationReadRule = EditableReplicationRule & { ruleId?: string; targetArn?: string; Prefix?: string }
+export type ReplicationReadRule = EditableReplicationRule & {
+  ruleId?: string
+  readOnly?: boolean
+  targetArn?: string
+  Prefix?: string
+}
 type Target = ListReplicationTargetsResponse["replicationTargets"][number]
 
 const states = new Set(["AVAILABLE", "NOT_CONFIGURED", "PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED"])
@@ -61,7 +66,8 @@ export function bucketReplicationSnapshot(bucket: string, response: GetBucketRep
       if (
         typeof entry?.ruleId !== "string" ||
         !entry.ruleId ||
-        entry.readOnly !== true ||
+        typeof entry.readOnly !== "boolean" ||
+        (!entry.readOnly && response.rules.canEdit !== true) ||
         typeof rule?.status !== "string" ||
         typeof rule.destination?.bucket !== "string" ||
         (entry.targetArn !== undefined && typeof entry.targetArn !== "string")
@@ -69,6 +75,7 @@ export function bucketReplicationSnapshot(bucket: string, response: GetBucketRep
         throw new Error("Invalid replication rule")
       return {
         ruleId: entry.ruleId,
+        readOnly: entry.readOnly,
         targetArn: entry.targetArn,
         ID: rule.id,
         Status: rule.status,
@@ -101,6 +108,7 @@ export function bucketReplicationSnapshot(bucket: string, response: GetBucketRep
     rules,
     role: response.role ?? "",
     ruleState: response.rules.state,
+    ruleEtag: response.rules.etag,
     targetState: response.targets.state,
     targets,
     nextPageToken,

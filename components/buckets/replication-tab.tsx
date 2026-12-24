@@ -102,6 +102,11 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState("")
   const [mutatingRuleId, setMutatingRuleId] = React.useState<string | null>(null)
+  const canRemoveRule = React.useCallback(
+    (rule: ReplicationRule) =>
+      protocol === "v5" ? Boolean(snapshot?.removeRule && rule.ruleId && rule.readOnly === false) : canEditReplication,
+    [canEditReplication, protocol, snapshot],
+  )
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const [reuseTarget, setReuseTarget] = React.useState(false)
   const [editing, setEditing] = React.useState<{
@@ -244,11 +249,22 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
 
   const handleRowDelete = React.useCallback(
     async (rule: ReplicationRule) => {
-      if (!canEditReplication || loadError || loading || mutatingRuleId || isSiteReplicationRule(rule)) return
-      const mutationKey = rule.ID ?? JSON.stringify(rule)
+      if (!canRemoveRule(rule) || loadError || loading || mutatingRuleId || isSiteReplicationRule(rule)) return
+      const mutationKey = rule.ruleId ?? rule.ID ?? JSON.stringify(rule)
       setMutatingRuleId(mutationKey)
 
       try {
+        if (protocol === "v5") {
+          if (!snapshot?.removeRule || !rule.ruleId) return
+          const result = await snapshot.removeRule(rule.ruleId)
+          if (result.state === "PARTIAL") {
+            message.warning(t("Rule deleted locally. Some sites still need the update."))
+          } else {
+            message.success(t("Delete Success"))
+          }
+          await loadData()
+          return
+        }
         if (!(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })))
           throw new Error(t("Permission required"))
         const currentConfig = await getBucketReplication(bucketName)
@@ -275,13 +291,19 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         }
         await loadData()
       } catch (error) {
-        message.error((error as Error).message || t("Delete Failed"))
+        message.error(
+          (error as { status?: number }).status === 409
+            ? t("Configuration changed. Refresh and try again.")
+            : (error as Error).message || t("Delete Failed"),
+        )
       } finally {
         setMutatingRuleId(null)
       }
     },
     [
-      canEditReplication,
+      canRemoveRule,
+      protocol,
+      snapshot,
       checkCapability,
       checkAction,
       deleteBucketReplication,
@@ -424,42 +446,46 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         cell: ({ row }) => {
           if (isSiteReplicationRule(row.original))
             return <Badge variant="outline">{t("Managed by site replication")}</Badge>
-          if (!canEditReplication) return <span className="text-muted-foreground">{t("Read-only")}</span>
+          if (!canEditReplication && !canRemoveRule(row.original))
+            return <span className="text-muted-foreground">{t("Read-only")}</span>
           const target = targetForRule(row.original)
           return (
             <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setEditing({ rule: row.original, target })}
-                disabled={
-                  Boolean(loadError) ||
-                  loading ||
-                  mutatingRuleId !== null ||
-                  !canEditReplication ||
-                  !(role || row.original.Destination?.Bucket)
-                }
-                aria-label={`${t("Edit")} ${row.original.ID ?? t("Unnamed rule")}`}
-              >
-                <RiEditLine className="size-4" aria-hidden />
-                <span>{t("Edit")}</span>
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => confirmDelete(row.original)}
-                disabled={Boolean(loadError) || loading || mutatingRuleId !== null || !canEditReplication}
-                aria-label={`${t("Delete Rule")} ${row.original.ID ?? t("Unnamed rule")}`}
-              >
-                <RiDeleteBin7Line className="size-4" aria-hidden />
-                <span>{t("Delete")}</span>
-              </Button>
+              {canEditReplication ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditing({ rule: row.original, target })}
+                  disabled={
+                    Boolean(loadError) ||
+                    loading ||
+                    mutatingRuleId !== null ||
+                    !(role || row.original.Destination?.Bucket)
+                  }
+                  aria-label={`${t("Edit")} ${row.original.ID ?? t("Unnamed rule")}`}
+                >
+                  <RiEditLine className="size-4" aria-hidden />
+                  <span>{t("Edit")}</span>
+                </Button>
+              ) : null}
+              {canRemoveRule(row.original) ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => confirmDelete(row.original)}
+                  disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
+                  aria-label={`${t("Delete Rule")} ${row.original.ID ?? t("Unnamed rule")}`}
+                >
+                  <RiDeleteBin7Line className="size-4" aria-hidden />
+                  <span>{t("Delete")}</span>
+                </Button>
+              ) : null}
             </div>
           )
         },
       },
     ],
-    [canEditReplication, confirmDelete, loadError, loading, mutatingRuleId, role, t, targetForRule],
+    [canEditReplication, canRemoveRule, confirmDelete, loadError, loading, mutatingRuleId, role, t, targetForRule],
   )
 
   const { table } = useDataTable<ReplicationRule>({
@@ -618,30 +644,37 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
                 </dl>
                 {isSiteReplicationRule(rule) ? (
                   <Badge variant="outline">{t("Managed by site replication")}</Badge>
-                ) : canEditReplication ? (
+                ) : canEditReplication || canRemoveRule(rule) ? (
                   <div className="space-y-2">
-                    <Button
-                      variant="outline"
-                      className="min-h-11 w-full whitespace-normal break-all"
-                      onClick={() => {
-                        setEditing({ rule, target })
-                      }}
-                      disabled={
-                        Boolean(loadError) || loading || mutatingRuleId !== null || !(role || rule.Destination?.Bucket)
-                      }
-                    >
-                      <RiEditLine className="size-4" aria-hidden />
-                      {`${t("Edit")}: ${rule.ID ?? t("Unnamed rule")}`}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      className="min-h-11 w-full whitespace-normal break-all"
-                      onClick={() => confirmDelete(rule)}
-                      disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
-                    >
-                      <RiDeleteBin7Line className="size-4" aria-hidden />
-                      {`${t("Delete Rule")}: ${rule.ID ?? t("Unnamed rule")}`}
-                    </Button>
+                    {canEditReplication ? (
+                      <Button
+                        variant="outline"
+                        className="min-h-11 w-full whitespace-normal break-all"
+                        onClick={() => {
+                          setEditing({ rule, target })
+                        }}
+                        disabled={
+                          Boolean(loadError) ||
+                          loading ||
+                          mutatingRuleId !== null ||
+                          !(role || rule.Destination?.Bucket)
+                        }
+                      >
+                        <RiEditLine className="size-4" aria-hidden />
+                        {`${t("Edit")}: ${rule.ID ?? t("Unnamed rule")}`}
+                      </Button>
+                    ) : null}
+                    {canRemoveRule(rule) ? (
+                      <Button
+                        variant="outline"
+                        className="min-h-11 w-full whitespace-normal break-all"
+                        onClick={() => confirmDelete(rule)}
+                        disabled={Boolean(loadError) || loading || mutatingRuleId !== null}
+                      >
+                        <RiDeleteBin7Line className="size-4" aria-hidden />
+                        {`${t("Delete Rule")}: ${rule.ID ?? t("Unnamed rule")}`}
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </article>

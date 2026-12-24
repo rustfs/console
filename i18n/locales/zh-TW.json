@@ -2927,6 +2927,7 @@
   "Reuse a target": "沿用現有目標",
   "Review the incomplete IAM import": "IAM 匯入未全部完成，請檢查結果",
   "Rule deleted. Review the unused target before removing it.": "已刪除規則。移除未使用的目標前，請先確認其用途。",
+  "Rule deleted locally. Some sites still need the update.": "本機規則已刪除，部分站點尚未收到更新。",
   "Runtime": "執行環境",
   "RustFS reads missing objects from this source.": "RustFS 會從此來源讀取本機缺少的物件。",
   "STS policies": "STS 政策",

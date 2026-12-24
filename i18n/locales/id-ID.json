@@ -2927,6 +2927,7 @@
   "Reuse a target": "Gunakan kembali tujuan",
   "Review the incomplete IAM import": "Tinjau impor IAM yang belum selesai",
   "Rule deleted. Review the unused target before removing it.": "Aturan dihapus. Tinjau tujuan yang tidak digunakan sebelum menghapusnya.",
+  "Rule deleted locally. Some sites still need the update.": "Aturan telah dihapus secara lokal. Beberapa situs masih memerlukan pembaruan.",
   "Runtime": "Runtime",
   "RustFS reads missing objects from this source.": "RustFS membaca objek yang tidak tersedia secara lokal dari sumber ini.",
   "STS policies": "Kebijakan STS",

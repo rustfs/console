@@ -2927,6 +2927,7 @@
   "Reuse a target": "إعادة استخدام وجهة نسخ",
   "Review the incomplete IAM import": "راجع عناصر استيراد IAM غير المكتملة",
   "Rule deleted. Review the unused target before removing it.": "حُذفت القاعدة. راجع الوجهة غير المستخدمة قبل إزالتها.",
+  "Rule deleted locally. Some sites still need the update.": "تم حذف القاعدة محليًا. لا تزال بعض المواقع بحاجة إلى التحديث.",
   "Runtime": "بيئة التشغيل",
   "RustFS reads missing objects from this source.": "يقرأ RustFS الكائنات المفقودة من هذا المصدر.",
   "STS policies": "سياسات STS",

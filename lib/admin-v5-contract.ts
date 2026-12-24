@@ -36,6 +36,7 @@ export const adminV5 = {
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
+  RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
@@ -703,6 +704,14 @@ export type GetBucketReplicationResponse = {
   replicationCapabilities?: Record<string, unknown>
   supportedActions?: Array<string>
   nextTargetPageToken?: string
+}
+
+export type RemoveBucketReplicationRuleRequest = { ruleId: string; etag: string }
+
+export type RemoveBucketReplicationRuleResponse = {
+  state: "SUCCEEDED" | "PARTIAL"
+  steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+  ruleId: string
 }
 
 export type ListReplicationTargetsResponse = {

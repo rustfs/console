@@ -2927,6 +2927,7 @@
   "Reuse a target": "Reutilizar destino",
   "Review the incomplete IAM import": "Revisar la importación incompleta de IAM",
   "Rule deleted. Review the unused target before removing it.": "Regla eliminada. Revise el destino sin usar antes de quitarlo.",
+  "Rule deleted locally. Some sites still need the update.": "La regla se eliminó localmente. Algunos sitios aún necesitan la actualización.",
   "Runtime": "Entorno de ejecución",
   "RustFS reads missing objects from this source.": "RustFS lee los objetos ausentes de este origen.",
   "STS policies": "Políticas de STS",

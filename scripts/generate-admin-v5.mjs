@@ -71,6 +71,7 @@ for (const name of [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketReplication",
+  "RemoveBucketReplicationRule",
   "ListReplicationTargets",
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
@@ -111,6 +112,7 @@ for (const name of [
   const settingsClear = name === "ClearBucketSetting"
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
   const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
+  const replicationRemove = name === "RemoveBucketReplicationRule"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -121,6 +123,7 @@ for (const name of [
     settingsClear ||
     lifecycleWrite ||
     notificationWrite ||
+    replicationRemove ||
     name === "CheckAccountPermissions"
   const verb = quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
@@ -134,6 +137,7 @@ for (const name of [
     settingsClear ||
     lifecycleWrite ||
     notificationWrite ||
+    replicationRemove ||
     kvPost ||
     objectPost ||
     [
@@ -325,6 +329,15 @@ for (const name of [
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)
       if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else if (replicationRemove) {
+      assert.equal(path, "/buckets/{bucket}/replication:removeRule")
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, ["ruleId", "etag"])
+      assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/ReplicationChange",
+      )
     } else if (kvPost) {
       assert.equal(path, "/buckets/{bucket}/kvEntries:verifyRead")
       assert.deepEqual(schema.required, ["key", "bindingEtag"])

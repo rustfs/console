@@ -2927,6 +2927,7 @@
   "Reuse a target": "既存のレプリケーション先を再利用",
   "Review the incomplete IAM import": "IAM インポートの未完了項目を確認してください",
   "Rule deleted. Review the unused target before removing it.": "ルールを削除しました。未使用のレプリケーション先を削除する前に内容を確認してください。",
+  "Rule deleted locally. Some sites still need the update.": "ルールはローカルで削除されました。一部のサイトにはまだ更新が届いていません。",
   "Runtime": "ランタイム",
   "RustFS reads missing objects from this source.": "RustFS はローカルにないオブジェクトをこの移行元から読み込みます。",
   "STS policies": "STS ポリシー",

@@ -2927,6 +2927,7 @@
   "Reuse a target": "Återanvänd ett mål",
   "Review the incomplete IAM import": "Granska den ofullständiga IAM-importen",
   "Rule deleted. Review the unused target before removing it.": "Regeln har tagits bort. Granska det oanvända målet innan du tar bort det.",
+  "Rule deleted locally. Some sites still need the update.": "Regeln togs bort lokalt. Vissa platser behöver fortfarande uppdateringen.",
   "Runtime": "Körmiljö",
   "RustFS reads missing objects from this source.": "RustFS läser saknade objekt från den här källan.",
   "STS policies": "STS-policyer",

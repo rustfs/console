@@ -208,6 +208,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
     RemoveBucketNotificationRule: "/buckets/{bucket}/notifications:removeRule",
     GetBucketReplication: "/buckets/{bucket}/replication",
+    RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
@@ -259,6 +260,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "RemoveBucketLifecycleRule",
           "SaveBucketNotificationRule",
           "RemoveBucketNotificationRule",
+          "RemoveBucketReplicationRule",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -4613,4 +4615,47 @@ test("replication negotiates fallback before the first business request", async 
   const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, methods)
   assert.equal(await client.getBucketReplicationSnapshot("photos", new AbortController().signal), undefined)
   assert.deepEqual(requests, [probe])
+})
+
+test("replication removes only an editable rule at the revision read from the snapshot", async () => {
+  const methods = ["GetBucketReplication", "RemoveBucketReplicationRule"]
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods }
+  const bucket = "photos"
+  const path = `${origin}/rustfs/admin/v5/buckets/${bucket}/replication`
+  const etag = `"${"a".repeat(64)}"`
+  const snapshot = {
+    name: `buckets/${bucket}/replication`,
+    rules: { state: "AVAILABLE", etag, canEdit: true },
+    targets: { state: "PERMISSION_DENIED" },
+    capabilities: { state: "PERMISSION_DENIED" },
+    ruleEntries: [
+      { ruleId: "one", readOnly: false, rule: { status: "Enabled", destination: { bucket: "archive" } } },
+      { ruleId: "site", readOnly: true, rule: { status: "Enabled", destination: { bucket: "site" } } },
+    ],
+  }
+  const result = { state: "SUCCEEDED", steps: [{ step: "REMOVE_RULE", state: "SUCCEEDED" }], ruleId: "one" }
+  const { client, requests, options } = fixture(
+    [Response.json(offer), Response.json(snapshot), Response.json(result), Response.json({}, { status: 409 })],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const read = await client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
+  assert.ok(read?.removeRule)
+  await assert.rejects(read.removeRule("site"), /unavailable/)
+  assert.deepEqual(await read.removeRule("one"), result)
+  await assert.rejects(read.removeRule("one"), { status: 409 })
+  assert.deepEqual(requests, [probe, path, `${path}:removeRule`, `${path}:removeRule`])
+  assert.equal(options[2]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), { ruleId: "one", etag })
+
+  const disabled = fixture(
+    [Response.json({ ...offer, methods: methods.slice(0, 1) }), Response.json(snapshot)],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const withoutRemove = await disabled.client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
+  assert.equal(withoutRemove?.removeRule, undefined)
+  assert.deepEqual(disabled.requests, [probe, path])
 })

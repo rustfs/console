@@ -24,6 +24,7 @@ import {
   type RemoveBucketLifecycleRuleRequest,
   type SaveBucketNotificationRuleRequest,
   type RemoveBucketNotificationRuleRequest,
+  type RemoveBucketReplicationRuleResponse,
   type ListServiceAccountsResponse,
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
@@ -190,6 +191,7 @@ const optInMethods = [
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
   "GetBucketReplication",
+  "RemoveBucketReplicationRule",
   "ListReplicationTargets",
   "GetBucketLifecycle",
   "SaveBucketLifecycleRule",
@@ -811,7 +813,32 @@ export function createAdminClient(
       return replicationTargetPage(bucket, page, pageToken)
     }
     const canContinue = enabled.includes("ListReplicationTargets") && advertised(offer, "ListReplicationTargets")
-    return { ...result, nextTargets: canContinue ? nextTargets : undefined }
+    const canRemove =
+      enabled.includes("RemoveBucketReplicationRule") && advertised(offer, "RemoveBucketReplicationRule")
+    async function removeRule(ruleId: string) {
+      scope.throwIfAborted()
+      const etag = result.ruleEtag
+      if (!validEtag(etag) || !result.rules.some((rule) => rule.ruleId === ruleId && rule.readOnly === false))
+        throw new Error("Replication rule removal is unavailable")
+      const change: RemoveBucketReplicationRuleResponse = await sendV5(adminV5.RemoveBucketReplicationRule, {
+        bucket,
+        body: JSON.stringify({ ruleId, etag }),
+        scope,
+      })
+      if (
+        change?.ruleId !== ruleId ||
+        !["SUCCEEDED", "PARTIAL"].includes(change.state) ||
+        !Array.isArray(change.steps) ||
+        !change.steps.some((step) => step?.step === "REMOVE_RULE" && step.state === "SUCCEEDED")
+      )
+        throw new Error("Invalid replication change result")
+      return change
+    }
+    return {
+      ...result,
+      nextTargets: canContinue ? nextTargets : undefined,
+      removeRule: canRemove ? removeRule : undefined,
+    }
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {

@@ -21,7 +21,7 @@ type UiProps = React.HTMLAttributes<HTMLElement> & {
 const mocksKey = Symbol.for("tier-deletion-components")
 const passthrough = ({ children }: UiProps) => React.createElement("div", null, children)
 const mockExports: Record<string, string[]> = {
-  "@/contexts/api-context": ["useApi"],
+  "@/contexts/api-context": ["useApi", "useAdminOptional"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
@@ -73,6 +73,7 @@ const { TierDeletionDialog } = (await import(dialogUrl)) as { TierDeletionDialog
 const { default: TiersPage } = (await import(
   moduleUrl("app/(dashboard)/tiers/page.tsx", {
     "@/hooks/use-tiers": hookUrl,
+    "@/components/data-table/cursor-pagination": moduleUrl("components/data-table/cursor-pagination.tsx"),
     "@/components/tiers/deletion-dialog": dialogUrl,
   })
 )) as { default: React.ComponentType }
@@ -198,6 +199,7 @@ async function mount(
         )
       : value
   const permissions = {
+    hasFetchedPolicy: true,
     canAction: (action: string) => !options.deniedActions?.includes(action),
     checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
   }
@@ -205,6 +207,7 @@ async function mount(
     usePermissions: () => permissions,
     useActionChecks: () => {},
     useApi: () => api,
+    useAdminOptional: () => null,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
@@ -272,6 +275,7 @@ async function mount(
     await React.act(async () =>
       root.render(options.page ? React.createElement(TiersPage) : React.createElement(TierDeletionDialog, props)),
     )
+    if (options.page) await React.act(() => browser.happyDOM.waitUntilComplete())
   }
   const click = async (label: string, twice = false) => {
     const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label)

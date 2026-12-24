@@ -14,6 +14,7 @@ export interface TierConfig {
 
 export interface TierRow {
   type: string
+  summary?: TierConfig
   wasabi?: TierConfig
   rustfs?: TierConfig
   minio?: TierConfig

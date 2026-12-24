@@ -4302,3 +4302,70 @@ test("lifecycle discovery lets the page retain the native reads on an older serv
   assert.equal(await client.getBucketLifecycle("photos"), undefined)
   assert.deepEqual(requests, [probe])
 })
+
+const tiersStatsOffer = {
+  ...capabilities,
+  methods: ["ListTiers"],
+  supportedViews: [{ method: "ListTiers", views: ["BASIC", "WITH_STATS"] }],
+}
+
+test("tier management reads the selected page with exact counters and preserves missing samples", async () => {
+  const status = {
+    status: "accounted",
+    sampleTime: "2026-12-24T15:00:00Z",
+    nodesReporting: 1,
+    nodesExpected: 2,
+    activityComplete: false,
+  }
+  const first = {
+    tiers: [
+      {
+        name: "ARCHIVE",
+        provider: "s3",
+        bucket: "cold",
+        inventory: { totalSize: "9007199254740993", numObjects: "10", numVersions: "14" },
+      },
+      { name: "COLD", provider: "s3", bucket: "colder" },
+    ],
+    statsStatus: status,
+    nextPageToken: "opaque/next",
+  }
+  const { client, requests } = fixture(
+    [Response.json(tiersStatsOffer), Response.json(first), Response.json({ tiers: [], statsStatus: status })],
+    "auto",
+    baseUrl,
+    "ListTiers",
+  )
+  const query = { pageSize: 2, search: "cold" }
+  const page = await client.listTiersWithStats(query)
+  assert.ok(page)
+  assert.equal(page.rows[1].summary.bucket, "colder")
+  assert.equal(page.metadata.inventory.updatedAt, "2026-12-24T15:00:00.000Z")
+  assert.equal(page.metadata.tiersByName.ARCHIVE.inventory?.totalSize, 9007199254740993n)
+  assert.equal(page.metadata.tiersByName.COLD.inventory, undefined)
+  assert.equal(page.metadata.tiersByName.COLD.transitionsLast24h, undefined)
+  assert.equal(page.metadata.activity?.status, "partial")
+  await client.listTiersWithStats({ ...query, pageToken: page.nextPageToken })
+  assert.equal(requests.length, 3)
+  const next = new URL(requests[2])
+  assert.equal(next.pathname, new URL(`${origin}/rustfs/admin/v5/tiers`).pathname)
+  assert.equal(next.searchParams.get("view"), "WITH_STATS")
+  assert.equal(next.searchParams.get("filter"), 'name : "cold"')
+  assert.equal(next.searchParams.get("pageToken"), "opaque/next")
+})
+
+test("tier management falls back only before requesting the advertised statistics view", async () => {
+  const old = fixture([Response.json(lifecycleOffer)], "auto", baseUrl, "ListTiers")
+  const query = { pageSize: 50, search: "" }
+  assert.equal(await old.client.listTiersWithStats(query), undefined)
+  assert.deepEqual(old.requests, [probe])
+
+  const denied = fixture(
+    [Response.json(tiersStatsOffer), Response.json({}, { status: 403 })],
+    "auto",
+    baseUrl,
+    "ListTiers",
+  )
+  await assert.rejects(denied.client.listTiersWithStats(query), { status: 403 })
+  assert.deepEqual(denied.requests, [probe, `${origin}/rustfs/admin/v5/tiers?pageSize=50&view=WITH_STATS`])
+})

@@ -1,6 +1,7 @@
 "use client"
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
+import { useAdminOptional } from "@/contexts/api-context"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
@@ -12,7 +13,9 @@ import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
 import { DataTable } from "@/components/data-table/data-table"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { useTiers, type TierRow, type TierConfig, type ManualTransitionJobResponse } from "@/hooks/use-tiers"
 import { TiersNewForm } from "@/components/tiers/new-form"
 import { TiersChangeKey } from "@/components/tiers/change-key"
@@ -29,9 +32,11 @@ import { TiersTransitionJob } from "@/components/tiers/transition-job"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { TIER_PROVIDERS } from "@/lib/tier-config"
+import type { DirectoryQuery } from "@/lib/admin-directory"
 import type { ColumnDef } from "@tanstack/react-table"
 
 function getConfig(row: TierRow): TierConfig | undefined {
+  if (row.summary) return row.summary
   switch (row.type) {
     case "wasabi":
       return row.wasabi
@@ -59,10 +64,11 @@ function getConfig(row: TierRow): TierConfig | undefined {
 }
 
 export default function TiersPage() {
-  const { canAction } = usePermissions()
+  const { canAction, hasFetchedPolicy } = usePermissions()
   useActionChecks([{ action: "admin:ListTier" }, { action: "admin:SetTier" }])
-  const canRead = canAction("admin:ListTier")
-  const canManageAction = canAction("admin:SetTier")
+  // Initial account policy loading can invalidate earlier action decisions.
+  const canRead = hasFetchedPolicy && canAction("admin:ListTier")
+  const canManageAction = hasFetchedPolicy && canAction("admin:SetTier")
   return (
     <TierWorkspace
       key={JSON.stringify([canRead, canManageAction])}
@@ -77,6 +83,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
+  const adminClient = useAdminOptional()
   const { listTiers, getTierStats, removeTiers, checkTierDeletion } = useTiers()
   const { checkAction } = usePermissions()
   const [search, setSearch] = useState("")
@@ -84,11 +91,22 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
   const [lookup, setLookup] = useState<string>()
   const requestRef = useRef(0)
 
-  const [data, setData] = useState<TierRow[]>([])
-  const [tierStats, setTierStats] = useState<TierStatsSnapshot | null>(null)
-  const [statsError, setStatsError] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
+  const readPage = useCallback(
+    (query: DirectoryQuery, request: AbortSignal) =>
+      adminClient?.listTiersWithStats(query, request) ?? Promise.resolve(undefined),
+    [adminClient],
+  )
+  const page = useDirectoryPage(readPage, { enabled: canRead, search })
+  const [legacyData, setData] = useState<TierRow[]>([])
+  const [legacyStats, setTierStats] = useState<TierStatsSnapshot | null>(null)
+  const [legacyStatsError, setStatsError] = useState(false)
+  const [legacyLoading, setLoading] = useState(true)
+  const [legacyLoadError, setLoadError] = useState(false)
+  const data = page.legacy ? legacyData : page.rows
+  const tierStats = page.legacy ? legacyStats : (page.metadata ?? null)
+  const statsError = page.legacy && legacyStatsError
+  const loading = page.legacy ? legacyLoading : page.pending
+  const loadError = page.legacy ? legacyLoadError : page.error
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [changeKeyOpen, setChangeKeyOpen] = useState(false)
   const [transitionJobOpen, setTransitionJobOpen] = useState(false)
@@ -115,7 +133,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
     }
   }, [])
 
-  const loadTiers = useCallback(async () => {
+  const loadLegacy = useCallback(async () => {
     if (!canRead) return
     const request = ++requestRef.current
     setLoading(true)
@@ -155,9 +173,17 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
     }
   }, [canRead, listTiers, getTierStats])
 
+  const invalidateLegacyReads = useCallback(() => {
+    requestRef.current++
+  }, [])
+
   useEffect(() => {
-    loadTiers()
-  }, [loadTiers])
+    if (!page.legacy) return
+    void loadLegacy()
+    return invalidateLegacyReads
+  }, [invalidateLegacyReads, loadLegacy, page.legacy])
+
+  const loadTiers = page.legacy ? loadLegacy : page.refresh
 
   const deleteTier = useCallback(
     async (row: TierRow) => {
@@ -389,15 +415,17 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
 
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase()
-    if (!term) return data
+    if (!term || !page.legacy) return data
     return data.filter((row) => {
       const cfg = getConfig(row)
       return [cfg?.name, cfg?.bucket, row.type].some((value) => value?.toLowerCase().includes(term))
     })
-  }, [data, search])
+  }, [data, page.legacy, search])
   const { table } = useDataTable<TierRow>({
     data: visible,
-    columns,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => `${row.type}-${getConfig(row)?.name}`,
   })
 
@@ -410,7 +438,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
   return (
     <Page>
       <PageHeader
-        count={canRead && !loading && !loadError ? data.length : undefined}
+        count={canRead && !page.previous && !page.next && !loading && !loadError ? data.length : undefined}
         actions={
           <>
             {canManageAction && (
@@ -481,6 +509,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
           {t("You do not have permission to list tiers.")}
         </p>
       )}
+      {page.server && <CursorPagination {...page} />}
       {canManageAction && recent.length > 0 && (
         <section className="space-y-2 border p-4">
           <h2 className="text-base font-semibold">{t("Recent transition jobs")}</h2>

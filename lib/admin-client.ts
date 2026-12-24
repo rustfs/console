@@ -80,6 +80,7 @@ import {
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
+import { tierStatsPage } from "./tier-stats"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
 import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
@@ -739,6 +740,15 @@ export function createAdminClient(
       return tierChoicePage(await sendV5(adminV5.ListTiers, { scope, query }))
     }
     return { ...result, nextTiers: canContinue ? nextTiers : undefined }
+  }
+
+  async function listTiersWithStats(page: DirectoryQuery, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("ListTiers", "WITH_STATS"))) return undefined
+    const query = directoryQuery(page)
+    query.set("view", "WITH_STATS")
+    return tierStatsPage(page, await sendV5(adminV5.ListTiers, { scope, query }))
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {
@@ -1435,6 +1445,7 @@ export function createAdminClient(
     saveBucketVersioning,
     getBucketNotifications,
     getBucketLifecycle,
+    listTiersWithStats,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,
     inspectObject,

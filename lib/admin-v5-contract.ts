@@ -744,7 +744,27 @@ export type GetBucketLifecycleResponse = {
   nextTierPageToken?: string
 }
 
-export type ListTiersResponse = { tiers: Array<{ name: string; provider: string }>; nextPageToken?: string }
+export type ListTiersResponse = {
+  tiers: Array<{
+    name: string
+    provider: string
+    endpoint?: string
+    bucket?: string
+    prefix?: string
+    region?: string
+    inventory?: { totalSize: string; numVersions: string; numObjects: string }
+    transitionsLast24h?: { totalSize: string; numVersions: string; numObjects: string }
+    transitionsUpdatedAt?: string
+  }>
+  nextPageToken?: string
+  statsStatus?: {
+    status: "accounted" | "not-accounted" | "unavailable"
+    sampleTime?: string
+    nodesReporting: number
+    nodesExpected: number
+    activityComplete: boolean
+  }
+}
 
 export type GetKvOverviewResponse = {
   name: string

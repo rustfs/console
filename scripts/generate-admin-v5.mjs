@@ -392,7 +392,7 @@ for (const name of [
   if (name === "ListTiers") {
     assert.equal(path, "/tiers")
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/TierList")
-    assert.deepEqual(operation.parameters.find(({ name }) => name === "view")?.schema.enum, ["BASIC"])
+    assert.deepEqual(operation.parameters.find(({ name }) => name === "view")?.schema.enum, ["BASIC", "WITH_STATS"])
   }
   if (name === "GetBucketSettings") {
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")

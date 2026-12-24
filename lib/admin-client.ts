@@ -11,6 +11,8 @@ import {
   type CheckVectorKeysResponse,
   type ClearBucketQuotaRequest,
   type ClearBucketQuotaResponse,
+  type ClearBucketSettingRequest,
+  type ClearBucketSettingResponse,
   type GetBucketQuotaResponse,
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
@@ -23,6 +25,8 @@ import {
   type VerifyKvEntryReadResponse,
   type UpdateBucketQuotaRequest,
   type UpdateBucketQuotaResponse,
+  type UpdateBucketSettingsRequest,
+  type UpdateBucketSettingsResponse,
 } from "./admin-v5-contract"
 import {
   normalizeRuntimeCapabilities,
@@ -107,7 +111,14 @@ import {
   type DirectoryQuery,
   type DirectoryReader,
 } from "./admin-directory"
-import { bucketSettings, readQuota, type BucketQuota } from "./admin-bucket-settings"
+import {
+  bucketSettings,
+  readBucketTagSettings,
+  readQuota,
+  type BucketQuota,
+  type BucketTagRevision,
+} from "./admin-bucket-settings"
+import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
 
@@ -134,6 +145,8 @@ const autoMethods = [
 const optInMethods = [
   "UpdateBucketQuota",
   "ClearBucketQuota",
+  "UpdateBucketSettings",
+  "ClearBucketSetting",
   "GetAccount",
   "GetAccountAdminStatus",
   "CheckAccountPermissions",
@@ -164,6 +177,8 @@ const optInMethods = [
   "ListDecommissions",
   "GetRebalance",
 ] as const satisfies readonly (keyof typeof adminV5)[]
+
+const bucketTagMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
 type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
 interface AdminOptions {
@@ -721,7 +736,9 @@ export function createAdminClient(
   async function getBucketSettings(bucket: string, view: "all" | "kv", request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (!(await supports("GetBucketSettings"))) return undefined
+    if (!enabled.includes("GetBucketSettings")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "GetBucketSettings")) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid settings bucket")
     const query =
       view === "kv"
@@ -730,7 +747,66 @@ export function createAdminClient(
             ["sections", "tags"],
           ])
         : undefined
-    return bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+    const settings = bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+    return { ...settings, tagRevision: canWriteBucketTags(offer) ? settings.tagRevision : undefined }
+  }
+
+  function canWriteBucketTags(offer: GetApiCapabilitiesResponse) {
+    return bucketTagMethods.every((method) => enabled.includes(method) && advertised(offer, method))
+  }
+
+  async function getBucketTagSettings(bucket: string, requireBinding: boolean, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings"))) throw new Error("Bucket tags are unavailable")
+    const query = new URLSearchParams({ sections: "tags" })
+    return readBucketTagSettings(
+      bucket,
+      await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }),
+      requireBinding,
+    )
+  }
+
+  async function saveBucketTags(bucket: string, revision: BucketTagRevision, tags: CacheTag[], request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const { etag, bindingEtag } = revision
+    if (!validBucket(bucket) || !validEtag(etag) || (bindingEtag !== undefined && !validEtag(bindingEtag)))
+      throw new Error("Invalid bucket tag revision")
+    if (!validTags(tags)) throw new Error("Invalid bucket tag set")
+    if (!bucketTagMethods.every((method) => enabled.includes(method)) || !canWriteBucketTags(await capabilities()))
+      throw new Error("Bucket tag editing is unavailable")
+    const result: UpdateBucketSettingsResponse | ClearBucketSettingResponse = tags.length
+      ? await sendV5(adminV5.UpdateBucketSettings, {
+          bucket,
+          query: new URLSearchParams({ updateMask: "tags" }),
+          body: JSON.stringify({
+            name: `buckets/${bucket}/settings`,
+            etag,
+            bindingEtag,
+            tags: tags.map(({ Key, Value }) => ({ key: Key, value: Value })),
+          } satisfies UpdateBucketSettingsRequest),
+          scope,
+        })
+      : await sendV5(adminV5.ClearBucketSetting, {
+          bucket,
+          body: JSON.stringify({ section: "tags", etag, bindingEtag } satisfies ClearBucketSettingRequest),
+          scope,
+        })
+    if (Object.keys(result?.sections ?? {}).some((section) => section !== "tags"))
+      throw new Error("Unexpected bucket settings in tag response")
+    const saved = readBucketTagSettings(bucket, result, bindingEtag !== undefined)
+    if ("revision" in saved) {
+      const expected = new Map(tags.map(({ Key, Value }) => [Key, Value]))
+      if (
+        saved.revision.etag === etag ||
+        saved.revision.bindingEtag !== bindingEtag ||
+        saved.tags.length !== expected.size ||
+        saved.tags.some(({ Key, Value }) => expected.get(Key) !== Value)
+      )
+        throw new Error("Could not confirm saved bucket tags")
+    }
+    return saved
   }
 
   async function inspectObject(bucket: string, input: InspectObjectRequest, request?: AbortSignal) {
@@ -1030,6 +1106,8 @@ export function createAdminClient(
     listBucketSummaries,
     selectObjectEntries,
     getBucketSettings,
+    getBucketTagSettings,
+    saveBucketTags,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

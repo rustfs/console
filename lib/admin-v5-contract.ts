@@ -49,6 +49,8 @@ export const adminV5 = {
   ListBucketSummaries: { method: "GET", path: "/rustfs/admin/v5/bucketSummaries" },
   ListObjectEntries: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/objectEntries" },
   GetBucketSettings: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
+  UpdateBucketSettings: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
+  ClearBucketSetting: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/settings:clear" },
   InspectObject: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:inspect" },
   SearchObjectVersions: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search" },
   CheckVectorKeys: {
@@ -987,6 +989,19 @@ export type GetBucketSettingsResponse = {
   }
   bindingEtag?: string
 }
+
+export type UpdateBucketSettingsRequest = {
+  name: string
+  etag: string
+  bindingEtag?: string
+  tags: Array<{ key: string; value: string }>
+}
+
+export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
+
+export type ClearBucketSettingRequest = { section: "tags"; etag: string; bindingEtag?: string }
+
+export type ClearBucketSettingResponse = GetBucketSettingsResponse
 
 export type InspectObjectRequest = { object: string; versionId?: string }
 

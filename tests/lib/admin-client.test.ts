@@ -167,7 +167,7 @@ test("the Rust legacy quota fixture and its v5 equivalent agree on fractional li
   }
 })
 
-test("all generated read routes use the selected management origin and reverse-proxy prefix", () => {
+test("generated routes use the selected management origin and reverse-proxy prefix", () => {
   const routes = {
     GetApiCapabilities: "/apiCapabilities",
     GetBucketQuota: "/buckets/{bucket}/quota",
@@ -217,6 +217,8 @@ test("all generated read routes use the selected management origin and reverse-p
     ListBucketSummaries: "/bucketSummaries",
     ListObjectEntries: "/buckets/{bucket}/objectEntries",
     GetBucketSettings: "/buckets/{bucket}/settings",
+    UpdateBucketSettings: "/buckets/{bucket}/settings",
+    ClearBucketSetting: "/buckets/{bucket}/settings:clear",
     InspectObject: "/buckets/{bucket}/objects:inspect",
     SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
     CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
@@ -229,10 +231,11 @@ test("all generated read routes use the selected management origin and reverse-p
         baseUrl: `${management}/rustfs/admin/v3/`,
       },
     )
-    for (const [name, { method, path }] of Object.entries(adminV5)) {
-      if (name === "UpdateBucketQuota") {
+    for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
+      const { method, path } = adminV5[name]
+      if (name === "UpdateBucketQuota" || name === "UpdateBucketSettings") {
         assert.equal(method, "PATCH")
-        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes.UpdateBucketQuota}`)
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
       }
       assert.equal(
@@ -242,6 +245,7 @@ test("all generated read routes use the selected management origin and reverse-p
           "SearchObjectVersions",
           "SearchAccessKeys",
           "ClearBucketQuota",
+          "ClearBucketSetting",
           "BeginMfaChallenge",
           "CheckAccountPermissions",
           "CheckVectorKeys",
@@ -251,7 +255,7 @@ test("all generated read routes use the selected management origin and reverse-p
           ? "POST"
           : "GET",
       )
-      assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name as keyof typeof routes]}`)
+      assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
     }
     assert.equal(
       api.resolveUrl("/rustfs/admin/v4/runtime/capabilities"),
@@ -1585,6 +1589,118 @@ const kvSettings = {
   tags: [{ key: "team", value: "ice" }],
   bindingEtag: '"binding"',
 }
+const tagEditMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"]
+const tagEditCapabilities = { ...capabilities, methods: tagEditMethods }
+const tagSettingsUrl = `${origin}/rustfs/admin/v5/buckets/photos/settings`
+const tagRevision = { etag: '"tags"', bindingEtag: '"binding"' }
+const nextTags = [{ Key: "team", Value: "雪" }]
+const patchedTags = {
+  name: "buckets/photos/settings",
+  sections: { tags: { state: "AVAILABLE", etag: '"tag-next"' } },
+  tags: [{ key: "team", value: "雪" }],
+  bindingEtag: '"binding"',
+}
+
+test("uses the tags and KV binding revisions for one PATCH or clear and reads just tags for refresh", async () => {
+  const clearedTags = {
+    name: patchedTags.name,
+    sections: { tags: { state: "NOT_CONFIGURED", etag: '"tag-empty"' } },
+    bindingEtag: '"binding"',
+  }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(tagEditCapabilities),
+      Response.json(kvSettings),
+      Response.json(patchedTags),
+      Response.json(clearedTags),
+      Response.json(clearedTags),
+    ],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const projected = await client.getBucketSettings("photos", "kv")
+  assert.deepEqual(projected?.tagRevision, tagRevision)
+  if (!projected?.tagRevision) assert.fail("Missing tag revision")
+  const saved = await client.saveBucketTags("photos", projected.tagRevision, nextTags)
+  assert.deepEqual(saved, {
+    state: "AVAILABLE",
+    tags: nextTags,
+    revision: { ...tagRevision, etag: '"tag-next"' },
+  })
+  if (!("revision" in saved)) assert.fail("Missing saved revision")
+  const cleared = await client.saveBucketTags("photos", saved.revision, [])
+  assert.deepEqual(cleared, { state: "NOT_CONFIGURED", tags: [], revision: { ...tagRevision, etag: '"tag-empty"' } })
+  assert.deepEqual(await client.getBucketTagSettings("photos", true), cleared)
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl + "?sections=policy&sections=tags",
+    tagSettingsUrl + "?updateMask=tags",
+    tagSettingsUrl + ":clear",
+    tagSettingsUrl + "?sections=tags",
+  ])
+  assert.deepEqual(
+    options.slice(2, 4).map((init) => init?.method),
+    ["PATCH", "POST"],
+  )
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: patchedTags.name,
+    ...tagRevision,
+    tags: patchedTags.tags,
+  })
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), {
+    section: "tags",
+    etag: '"tag-next"',
+    bindingEtag: '"binding"',
+  })
+})
+
+test("keeps tags read-only when either conditional method is missing from configuration or capabilities", async () => {
+  for (const [methods, offer] of [
+    [tagEditMethods.slice(0, -1), tagEditMethods],
+    [tagEditMethods, tagEditMethods.slice(0, -1)],
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json({ ...tagEditCapabilities, methods: offer }), Response.json(kvSettings)],
+      "auto",
+      baseUrl,
+      methods.join(","),
+    )
+    const settings = await client.getBucketSettings("photos", "kv")
+    assert.equal(settings?.tags.status, "fulfilled")
+    assert.equal(settings?.tagRevision, undefined)
+    await assert.rejects(client.saveBucketTags("photos", tagRevision, nextTags), /editing is unavailable/)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?sections=policy&sections=tags"])
+  }
+})
+
+test("does not retry or fall back to a legacy tag write after a conflict or an uncertain response", async () => {
+  for (const [response, error] of [
+    [Response.json({ error: { code: "FAILED_PRECONDITION" } }, { status: 409 }), { status: 409 }],
+    [Response.json({ ...patchedTags, bindingEtag: '"different-binding"' }), /Could not confirm saved bucket tags/],
+    [Response.json({ ...patchedTags, tags: [] }), /Missing bucket tags/],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(tagEditCapabilities), response],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    await assert.rejects(client.saveBucketTags("photos", tagRevision, nextTags), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=tags"])
+  }
+  for (const state of ["PERMISSION_DENIED", "UNAVAILABLE"]) {
+    const { client, requests } = fixture(
+      [Response.json(tagEditCapabilities), Response.json({ name: patchedTags.name, sections: { tags: { state } } })],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    assert.deepEqual(await client.saveBucketTags("photos", tagRevision, []), { state })
+    assert.deepEqual(requests, [probe, tagSettingsUrl + ":clear"])
+  }
+})
+
 const detailBody = {
   ...target,
   revision: "generation",

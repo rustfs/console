@@ -19,6 +19,8 @@ import {
 import { invalidateBucketsCache, useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
+import { useAdmin } from "@/contexts/api-context"
+import type { BucketTagRevision } from "@/lib/admin-bucket-settings"
 import { useMessage } from "@/lib/feedback/message"
 import { toBucketArn } from "@/lib/permission-resources"
 import type { KvClient, KvPlacement } from "@/lib/kv-cache/client"
@@ -28,7 +30,7 @@ import { useOperationSignal } from "./use-operation"
 
 type Props = { bucket: string; client: KvClient; placement: KvPlacement; onRemoved: () => void }
 type Editor =
-  | { kind: "tags"; tags: CacheTag[] }
+  | { kind: "tags"; tags: CacheTag[]; revision?: BucketTagRevision }
   | { kind: "policy"; text: string }
   | { kind: "deletePolicy" }
   | { kind: "deleteEmpty" | "force"; name: string }
@@ -83,6 +85,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const { t } = useTranslation()
   const message = useMessage()
   const getSignal = useOperationSignal()
+  const { getBucketTagSettings, saveBucketTags } = useAdmin()
   const {
     getBucketSettings,
     getBucketPolicy,
@@ -131,6 +134,16 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const settings = useResource(loadSettings)
   const projected = settings.data
   const legacy = projected === null
+  const [tagResult, setTagResult] = useState<{
+    source: typeof projected
+    current: Awaited<ReturnType<typeof getBucketTagSettings>>
+  }>()
+  const currentTags = projected && tagResult?.source === projected ? tagResult.current : undefined
+  const tagRevision = currentTags
+    ? "revision" in currentTags
+      ? currentTags.revision
+      : undefined
+    : projected?.tagRevision
   const nativeTags = useResource(legacy && can("s3:GetBucketTagging") ? readTags : null)
   const nativePolicy = useResource(legacy && can("s3:GetBucketPolicy") ? readPolicy : null)
   const fieldError = (result?: PromiseSettledResult<unknown>) => {
@@ -141,8 +154,18 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
     ? nativeTags
     : {
         ...settings,
-        error: fieldError(projected?.tags),
-        data: projected?.tags.status === "fulfilled" ? (projected.tags.value?.TagSet ?? []) : undefined,
+        error: currentTags
+          ? currentTags.state === "UNAVAILABLE"
+            ? new Error("Tags unavailable")
+            : undefined
+          : fieldError(projected?.tags),
+        data: currentTags
+          ? "revision" in currentTags
+            ? currentTags.tags
+            : undefined
+          : projected?.tags.status === "fulfilled"
+            ? (projected.tags.value?.TagSet ?? [])
+            : undefined,
       }
   const policy = legacy
     ? nativePolicy
@@ -151,7 +174,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
         error: fieldError(projected?.policy),
         data: projected?.policy.status === "fulfilled" ? (projected.policy.value?.Policy ?? "") : undefined,
       }
-  const canWriteTags = legacy && can("s3:PutBucketTagging")
+  const canWriteTags = (legacy || Boolean(tagRevision?.bindingEtag)) && can("s3:PutBucketTagging")
   const canWritePolicy = legacy && can("s3:PutBucketPolicy")
   const canRemovePolicy = legacy && can("s3:DeleteBucketPolicy")
   const canRemove = can("s3:DeleteBucket")
@@ -159,14 +182,36 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const [editor, setEditor] = useState<Editor | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const [tagLocked, setTagLocked] = useState(false)
   const edit = (next: Editor | null) => {
     setEditor(next)
     setError("")
+    setTagLocked(false)
   }
   const destroy = editor?.kind === "force" || editor?.kind === "deleteEmpty"
   const destructive = destroy || editor?.kind === "deletePolicy"
   const title = editor ? t(`kvCache.${editor.kind}`) : ""
   const arn = toBucketArn(bucket)
+  async function replaceTags(revision: BucketTagRevision, tags: CacheTag[], signal: AbortSignal) {
+    if (!(await allow("s3:PutBucketTagging"))) return "forbidden"
+    let reason = "readError"
+    try {
+      const current = await saveBucketTags(bucket, revision, tags, signal)
+      if (signal.aborted) return
+      setTagResult({ source: projected, current })
+      if (current.state !== "UNAVAILABLE") return "saved"
+    } catch (error) {
+      if (signal.aborted) return
+      const status = (error as { status?: number })?.status
+      if (status === 400) throw error
+      if (status === 409) reason = "changed"
+    }
+    setTagLocked(true)
+    const current = await getBucketTagSettings(bucket, true, signal).catch(() => ({ state: "UNAVAILABLE" as const }))
+    if (!signal.aborted) setTagResult({ source: projected, current })
+    return reason
+  }
+
   async function submit() {
     const signal = getSignal()
     if (!editor || busy || !signal || signal.aborted) return
@@ -182,9 +227,9 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
         if (!signal.aborted) onRemoved()
         return
       }
-      if (!legacy) return
       let result
       if (editor.kind === "tags") {
+        if (!canWriteTags || tagLocked || legacy === Boolean(editor.revision)) return
         const next = editor.tags
         if (!validTags(next)) {
           setError(t("kvCache.invalidTags"))
@@ -194,18 +239,21 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           setError(t("kvCache.readError"))
           return
         }
-        result = await updateSetting(
-          client,
-          bucket,
-          () => allow("s3:PutBucketTagging"),
-          tags.data,
-          readTags,
-          () => (next.length ? putBucketTagging(bucket, { TagSet: next }) : deleteBucketTagging(bucket)),
-          signal,
-        )
+        result = editor.revision
+          ? await replaceTags(editor.revision, next, signal)
+          : await updateSetting(
+              client,
+              bucket,
+              () => allow("s3:PutBucketTagging"),
+              tags.data,
+              readTags,
+              () => (next.length ? putBucketTagging(bucket, { TagSet: next }) : deleteBucketTagging(bucket)),
+              signal,
+            )
         if (signal.aborted) return
-        if (result === "saved") tags.reload()
+        if (result === "saved" && !editor.revision) tags.reload()
       } else {
+        if (!legacy) return
         if (editor.kind === "policy" && !validPolicy(editor.text)) {
           setError(t("kvCache.invalidPolicy"))
           return
@@ -279,7 +327,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           <dd>{placement.replicas}</dd>
         </dl>
         <p className="text-xs leading-relaxed text-muted-foreground">{t("kvCache.createHint")}</p>
-        {projected && <p className="text-muted-foreground">{t("Read-only settings")}</p>}
+        {projected && !canWriteTags && <p className="text-muted-foreground">{t("Read-only settings")}</p>}
       </section>
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -290,7 +338,13 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => edit({ kind: "tags", tags: tags.data?.length ? tags.data : [{ Key: "", Value: "" }] })}
+              onClick={() =>
+                edit({
+                  kind: "tags",
+                  tags: tags.data?.length ? tags.data : [{ Key: "", Value: "" }],
+                  revision: tagRevision,
+                })
+              }
             >
               {tags.data.length ? t("Edit") : t("Add Tag")}
             </Button>
@@ -373,7 +427,13 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
               >
                 <fieldset disabled={busy} className="min-w-0 space-y-3">
                   {editor.kind === "tags" ? (
-                    <TagFields tags={editor.tags} change={(tags) => edit({ kind: "tags", tags })} />
+                    <TagFields
+                      tags={editor.tags}
+                      change={(tags) => {
+                        setEditor({ ...editor, tags })
+                        if (!tagLocked) setError("")
+                      }}
+                    />
                   ) : editor.kind === "policy" || editor.kind === "deletePolicy" ? (
                     <>
                       <p>{t("kvCache.policyHint")}</p>
@@ -423,7 +483,11 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
                 variant={destructive ? "destructive" : "default"}
                 type="submit"
                 form="kv-settings"
-                disabled={busy || ("name" in editor && editor.name !== bucket)}
+                disabled={
+                  busy ||
+                  (editor.kind === "tags" && (!canWriteTags || tagLocked)) ||
+                  ("name" in editor && editor.name !== bucket)
+                }
               >
                 {busy && <Spinner />}
                 {destructive ? title : t("Save")}

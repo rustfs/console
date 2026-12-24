@@ -10,6 +10,8 @@ import {
   type QuotaUnit,
 } from "@/lib/bucket-quota-display"
 import type { BucketQuota } from "@/lib/admin-client"
+import type { BucketTagRevision } from "@/lib/admin-bucket-settings"
+import { validTags } from "@/lib/kv-cache/settings"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
 import Link from "next/link"
@@ -78,7 +80,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const bucketApi = useBucket()
-  const { getBucketQuotaConfig, saveBucketQuota } = useAdmin()
+  const { getBucketQuotaConfig, saveBucketQuota, getBucketTagSettings, saveBucketTags } = useAdmin()
   const {
     getBucketSettings,
     getBucketPolicy,
@@ -109,7 +111,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const canDeleteCors = legacy === true && canAction("s3:DeleteBucketCors", bucketContext)
   const canEditCors = canPutCors || canDeleteCors
   const supportsChecks = permissionServiceStatus !== "unsupported"
-  const canEditTags = legacy === true && canCapability("bucket.tag.edit", bucketContext)
+  const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
+  const canEditTags = (legacy === true || Boolean(tagRevision)) && canCapability("bucket.tag.edit", bucketContext)
   const canEditVersioning = legacy === true && canCapability("bucket.versioning.edit", bucketContext)
   const canEditObjectLock = legacy === true && canCapability("bucket.objectLock.edit", bucketContext)
 
@@ -146,7 +149,12 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   const beginMutation = (next: BucketMutation) => {
     if (loading || mutationRef.current) return false
-    if (next === "quota" ? !canEditQuota : legacy !== true || readErrors[next === "retention" ? "objectLock" : next])
+    if (
+      next === "quota"
+        ? !canEditQuota
+        : (next === "tagging" ? !canEditTags : legacy !== true) ||
+          readErrors[next === "retention" ? "objectLock" : next]
+    )
       return false
     mutationRef.current = next
     setMutation(next)
@@ -179,6 +187,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [tagFormKey, setTagFormKey] = React.useState("")
   const [tagFormValue, setTagFormValue] = React.useState("")
   const [editingTagIndex, setEditingTagIndex] = React.useState(-1)
+  const [tagEdit, setTagEdit] = React.useState<{
+    bucket: string
+    save: typeof saveBucketTags
+    revision?: BucketTagRevision
+    tags: Tag[]
+  }>()
+  const [tagReview, setTagReview] = React.useState("")
+  const tagEditCurrent =
+    tagEdit?.bucket === bucketName && tagEdit.save === saveBucketTags && (legacy === true) === !tagEdit.revision
 
   const [showQuotaModal, setShowQuotaModal] = React.useState(false)
   const [quotaEdit, setQuotaEdit] = React.useState<{ bucket: string; save: typeof saveBucketQuota; etag?: string }>()
@@ -222,6 +239,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(settings === undefined)
       if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
+      setTagRevision(settings?.tagRevision)
       const results = settings
         ? [
             settings.policy,
@@ -343,6 +361,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } catch (error) {
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(false)
+      setTagRevision(undefined)
       const reason =
         (error as { status?: number })?.status === 403
           ? t("Access Denied")
@@ -380,6 +399,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setShowEncryptModal(false)
     setShowCorsModal(false)
     setShowTagModal(false)
+    setTagEdit(undefined)
+    setTagReview("")
     setShowQuotaModal(false)
     setQuotaEdit(undefined)
     setQuotaReview(undefined)
@@ -591,8 +612,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
   }
 
-  const openTagModal = (index = -1) => {
+  const startTagEdit = () => {
     if (!canEditTags || readErrors.tagging || loading || mutation) return
+    setTagEdit({ bucket: bucketName, save: saveBucketTags, revision: tagRevision, tags })
+    setTagReview("")
+    return true
+  }
+
+  const openTagModal = (index = -1) => {
+    if (!startTagEdit()) return
     setEditingTagIndex(index)
     if (index >= 0 && tags[index]) {
       setTagFormKey(tags[index].Key)
@@ -604,8 +632,46 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setShowTagModal(true)
   }
 
+  const updateTagSection = (current: Awaited<ReturnType<typeof getBucketTagSettings>> | undefined) => {
+    setTags(current && "revision" in current ? current.tags : [])
+    setTagRevision(current && "revision" in current ? current.revision : undefined)
+    setReadErrors((errors) => ({
+      ...errors,
+      tagging:
+        current && "revision" in current
+          ? undefined
+          : current?.state === "PERMISSION_DENIED"
+            ? t("Access Denied")
+            : t("Unable to load this setting. Refresh before making changes."),
+    }))
+  }
+
+  const replaceTags = async (revision: BucketTagRevision, next: Tag[]) => {
+    if (!validTags(next)) throw new Error(t("kvCache.invalidTags"))
+    const signal = requestRef.current?.signal
+    try {
+      const saved = await saveBucketTags(bucketName, revision, next, signal)
+      if (signal?.aborted) return false
+      if (saved.state !== "UNAVAILABLE") {
+        updateTagSection(saved)
+        return true
+      }
+    } catch (error) {
+      if (signal?.aborted) return false
+      const status = (error as { status?: number })?.status
+      if (status === 400) throw error
+      if (status === 409) setTagReview(t("kvCache.changed"))
+    }
+    setTagReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
+    const current = await getBucketTagSettings(bucketName, revision.bindingEtag !== undefined, signal).catch(
+      () => undefined,
+    )
+    if (!signal?.aborted) updateTagSection(current)
+    return false
+  }
+
   const submitTag = async () => {
-    if (!canEditTags) return
+    if (!canEditTags || !tagEditCurrent || !tagEdit || tagReview) return
     if (!tagFormKey.trim() || !tagFormValue.trim()) {
       message.error(t("Please fill in complete tag information"))
       return
@@ -613,14 +679,18 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("tagging")) return
     try {
       if (!(await checkCapability("bucket.tag.edit", { bucket: bucketName }))) throw new Error(t("Permission required"))
-      const latestResponse = await getBucketTagging(bucketName).catch((error: unknown) => {
-        if (isMissingBucketConfiguration(error, "tagging")) return null
-        throw error
-      })
-      const latest = latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? []
+      const latestResponse = tagEdit.revision
+        ? null
+        : await getBucketTagging(bucketName).catch((error: unknown) => {
+            if (isMissingBucketConfiguration(error, "tagging")) return null
+            throw error
+          })
+      const latest = tagEdit.revision
+        ? tagEdit.tags
+        : (latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? [])
       const nextKey = tagFormKey.trim()
       const nextValue = tagFormValue.trim()
-      const editingTag = editingTagIndex >= 0 ? tags[editingTagIndex] : null
+      const editingTag = editingTagIndex >= 0 ? tagEdit.tags[editingTagIndex] : null
 
       if (editingTag) {
         const matches = latest.filter((item) => item.Key === editingTag.Key)
@@ -635,10 +705,14 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       const next = editingTag
         ? latest.map((item) => (item.Key === editingTag.Key ? { Key: nextKey, Value: nextValue } : item))
         : [...latest, { Key: nextKey, Value: nextValue }]
-      await bucketApi.putBucketTagging(bucketName, { TagSet: next })
+      if (tagEdit.revision) {
+        if (!(await replaceTags(tagEdit.revision, next))) return
+      } else {
+        await bucketApi.putBucketTagging(bucketName, { TagSet: next })
+      }
       message.success(t("Tag Update Success"))
       setShowTagModal(false)
-      await fetchData()
+      if (!tagEdit.revision) await fetchData()
     } catch (err) {
       message.error(`${t("Tag Update Failed")}: ${(err as Error).message}`)
     } finally {
@@ -647,26 +721,28 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   }
 
   const confirmDeleteTag = async () => {
-    if (!canEditTags) return
-    if (deleteTagIndex === null) return
+    if (!canEditTags || !tagEditCurrent || !tagEdit || tagReview || deleteTagIndex === null) return
     if (!beginMutation("tagging")) return
     try {
       if (!(await checkCapability("bucket.tag.edit", { bucket: bucketName }))) throw new Error(t("Permission required"))
-      const target = tags[deleteTagIndex]
+      const target = tagEdit.tags[deleteTagIndex]
       if (!target) throw new Error(t("Configuration changed. Refresh and try again."))
-      const latestResponse = await getBucketTagging(bucketName)
-      const latest = latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? []
+      const latestResponse = tagEdit.revision ? null : await getBucketTagging(bucketName)
+      const latest = tagEdit.revision
+        ? tagEdit.tags
+        : (latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? [])
       const matches = latest.filter((item) => item.Key === target.Key)
       if (matches.length !== 1) throw new Error(t("Configuration changed. Refresh and try again."))
       const next = latest.filter((item) => item.Key !== target.Key)
-      if (next.length === 0) {
-        await bucketApi.deleteBucketTagging(bucketName)
+      if (tagEdit.revision) {
+        if (!(await replaceTags(tagEdit.revision, next))) return
       } else {
-        await bucketApi.putBucketTagging(bucketName, { TagSet: next })
+        if (next.length === 0) await bucketApi.deleteBucketTagging(bucketName)
+        else await bucketApi.putBucketTagging(bucketName, { TagSet: next })
       }
       message.success(t("Tag Update Success"))
       setDeleteTagIndex(null)
-      await fetchData()
+      if (!tagEdit.revision) await fetchData()
     } catch (err) {
       message.error(t("Tag Delete Failed", { error: (err as Error).message }))
     } finally {
@@ -904,7 +980,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
-        {legacy === false && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
+        {legacy === false && !canEditTags && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
         <BucketSettingsSection
           id="access-sharing"
           title={t("Access & Sharing")}
@@ -1166,7 +1242,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               <ul className="flex flex-wrap gap-2 pt-1" aria-label={t("Tags")}>
                 {tags.map((tag, index) => (
                   <li key={`${tag.Key}-${index}`} className="flex max-w-full items-center border bg-muted/40 text-xs">
-                    {!legacy ? (
+                    {!legacy && !tagRevision ? (
                       <span className="break-all px-3 py-2 text-sm">
                         {tag.Key}:{tag.Value}
                       </span>
@@ -1184,7 +1260,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => setDeleteTagIndex(index)}
+                          onClick={() => startTagEdit() && setDeleteTagIndex(index)}
                           disabled={!canEditTags || mutation !== null}
                           aria-label={`${t("Delete Tag")}: ${tag.Key}:${tag.Value}`}
                         >
@@ -1503,7 +1579,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       {/* Tag Modal */}
-      <Dialog open={showTagModal} onOpenChange={(open) => !mutation && setShowTagModal(open)}>
+      <Dialog open={showTagModal && tagEditCurrent} onOpenChange={(open) => !mutation && setShowTagModal(open)}>
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-md"
           showCloseButton={!mutation}
@@ -1512,6 +1588,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <DialogTitle>{t("Set Tag")}</DialogTitle>
           </DialogHeader>
           <DialogBody className="min-h-0 space-y-4 overflow-y-auto">
+            {tagReview ? <FieldError role="alert">{tagReview}</FieldError> : null}
             <Field>
               <FieldLabel htmlFor="bucket-tag-key">{t("Tag Key")}</FieldLabel>
               <FieldContent>
@@ -1545,7 +1622,12 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <Button variant="outline" onClick={() => setShowTagModal(false)} disabled={mutation === "tagging"}>
               {t("Cancel")}
             </Button>
-            <Button onClick={submitTag} disabled={mutation !== null || !tagFormKey.trim() || !tagFormValue.trim()}>
+            <Button
+              onClick={submitTag}
+              disabled={
+                !canEditTags || mutation !== null || Boolean(tagReview) || !tagFormKey.trim() || !tagFormValue.trim()
+              }
+            >
               {mutation === "tagging" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {editingTagIndex >= 0 ? t("Save Tag") : t("Add Tag")}
             </Button>
@@ -1821,7 +1903,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
       {/* Delete Tag Confirm */}
       <AlertDialog
-        open={deleteTagIndex !== null}
+        open={deleteTagIndex !== null && tagEditCurrent}
         onOpenChange={(open) => !open && !mutation && setDeleteTagIndex(null)}
       >
         <AlertDialogContent>
@@ -1829,11 +1911,12 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <AlertDialogTitle>{t("Warning")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("Delete Tag Confirm")}
-              {deleteTagIndex !== null && tags[deleteTagIndex]
-                ? ` ${tags[deleteTagIndex].Key}:${tags[deleteTagIndex].Value}`
+              {deleteTagIndex !== null && tagEdit?.tags[deleteTagIndex]
+                ? ` ${tagEdit.tags[deleteTagIndex].Key}:${tagEdit.tags[deleteTagIndex].Value}`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {tagReview ? <FieldError role="alert">{tagReview}</FieldError> : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={mutation === "tagging"}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -1841,7 +1924,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 e.preventDefault()
                 await confirmDeleteTag()
               }}
-              disabled={mutation !== null}
+              disabled={!canEditTags || mutation !== null || Boolean(tagReview)}
             >
               {mutation === "tagging" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {t("Delete Tag")}

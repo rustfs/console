@@ -1,11 +1,41 @@
 import type { GetBucketQuotaResponse, GetBucketSettingsResponse } from "./admin-v5-contract"
 import { parseUint64, validEtag, readTags, sectionState } from "./admin-values"
 import { normalizeBucketCorsConfig } from "./bucket-cors"
+import type { CacheTag } from "./kv-cache/settings"
 
 export interface BucketQuota {
   quota: number | bigint | null
   size: number | bigint | null
   etag?: string
+}
+
+export type BucketTagRevision = { etag: string; bindingEtag?: string }
+type BucketTagSettings =
+  | { state: "AVAILABLE" | "NOT_CONFIGURED"; tags: CacheTag[]; revision: BucketTagRevision }
+  | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+export function readBucketTagSettings(
+  bucket: string,
+  value: GetBucketSettingsResponse,
+  requireBinding = false,
+): BucketTagSettings {
+  const section = value?.sections?.tags
+  if (value?.name !== `buckets/${bucket}/settings` || !section) throw new Error("Invalid bucket tag settings")
+  const state = sectionState(section)
+  if (state === "PERMISSION_DENIED" || state === "UNAVAILABLE") {
+    if (section.etag !== undefined || value.tags !== undefined || value.bindingEtag !== undefined)
+      throw new Error("Invalid unreadable bucket tags")
+    return { state }
+  }
+  if (section.stale || !validEtag(section.etag)) throw new Error("Invalid bucket tag revision")
+  if ((requireBinding || value.bindingEtag !== undefined) && !validEtag(value.bindingEtag))
+    throw new Error("Invalid bucket tag binding")
+  const revision: BucketTagRevision = { etag: section.etag, bindingEtag: value.bindingEtag }
+  if (state === "NOT_CONFIGURED" && value.tags === undefined) return { state, tags: [], revision }
+  if (state !== "AVAILABLE") throw new Error("Invalid bucket tag state")
+  const tags = readTags(value.tags)
+  if (!tags.length) throw new Error("Missing bucket tags")
+  return { state, tags, revision }
 }
 
 export function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota & { etag: string } {
@@ -55,10 +85,17 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     return { Policy: JSON.stringify(raw) }
   })
   const tags = setting("tags", (raw) => ({ TagSet: readTags(raw) }))
+  const tagSection = value.sections.tags
+  const tagRevision =
+    tags.status === "fulfilled" &&
+    validEtag(tagSection?.etag) &&
+    (value.bindingEtag === undefined || validEtag(value.bindingEtag))
+      ? { etag: tagSection.etag, bindingEtag: value.bindingEtag }
+      : undefined
   if (view === "kv") {
     if ((policy.status === "fulfilled" || tags.status === "fulfilled") && !validEtag(value.bindingEtag))
       throw new Error("Missing KV binding")
-    return { view, policy, tags, bindingEtag: value.bindingEtag }
+    return { view, policy, tags, tagRevision, bindingEtag: value.bindingEtag }
   }
   const encryption = setting("encryption", ({ rules }) => {
     if (!Array.isArray(rules) || !rules.length) throw new Error("Missing encryption settings")
@@ -121,5 +158,5 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     if (value.sections.quota?.etag !== raw.etag) throw new Error("Mismatched quota revision")
     return readQuota(bucket, raw)
   })
-  return { view, policy, encryption, cors, tags, objectLock, versioning, quota }
+  return { view, policy, encryption, cors, tags, tagRevision, objectLock, versioning, quota }
 }

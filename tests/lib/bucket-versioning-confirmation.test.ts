@@ -111,6 +111,8 @@ async function mountBucket(
     readError?: "versioning" | "objectLock"
     pendingRead?: Promise<unknown>
     readSettings?: AdminClient["getBucketSettings"]
+    readVersioning?: AdminClient["getBucketVersioningSettings"]
+    writeVersioning?: AdminClient["saveBucketVersioning"]
   } = {},
 ) {
   const browser = new Window()
@@ -167,7 +169,10 @@ async function mountBucket(
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
-    useAdmin: () => ({}),
+    useAdmin: () => ({
+      getBucketVersioningSettings: options.readVersioning,
+      saveBucketVersioning: options.writeVersioning,
+    }),
     useBucket: () => api,
     useSSE: () => ({ getKeyList }),
     usePermissions: () => ({
@@ -388,8 +393,8 @@ test("changing bucket or unmounting discards the previous confirmation without a
 test("a read-only settings snapshot preserves readable values while denying unsafe legacy writes", async (t) => {
   const view = await mountBucket(t, {
     canEdit: true,
-    readSettings: async (bucket) =>
-      bucketSettings(bucket, "all", {
+    readSettings: async (bucket) => ({
+      ...bucketSettings(bucket, "all", {
         name: "buckets/" + bucket + "/settings",
         sections: {
           versioning: { state: "AVAILABLE", etag: '"v"' },
@@ -401,6 +406,8 @@ test("a read-only settings snapshot preserves readable values while denying unsa
         versioning: "ENABLED",
         tags: [{ key: "fixture", value: "shown" }],
       }),
+      versioningEtag: undefined,
+    }),
   })
   assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
   assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
@@ -408,7 +415,7 @@ test("a read-only settings snapshot preserves readable values while denying unsa
   assert.match(view.container.textContent, /fixture:shown/)
   assert.match(view.container.textContent, /Access Denied/)
   assert.match(view.container.querySelector('[data-setting="Versioning"]')?.textContent ?? "", /Enabled/)
-  assert.equal(view.versionSwitch(), null)
+  assert.equal(Boolean(view.versionSwitch()), false)
   assert.deepEqual(view.writes, [])
 })
 
@@ -422,4 +429,39 @@ test("a failed settings projection never loads seven native defaults or enables 
   assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
   assert.equal(view.versionSwitch(), null)
   assert.match(view.container.textContent, /Access Denied/)
+})
+
+test("a conflicting v5 confirmation reads only versioning and requires a new confirmation", async (t) => {
+  const writeVersioning = t.mock.fn<AdminClient["saveBucketVersioning"]>(async () => {
+    throw Object.assign(new Error("revision changed"), { status: 409, reason: "ETAG_MISMATCH" })
+  })
+  const readVersioning = t.mock.fn<AdminClient["getBucketVersioningSettings"]>(async () => ({
+    state: "AVAILABLE",
+    etag: '"changed"',
+    versioning: { Status: "Enabled" },
+  }))
+  const view = await mountBucket(t, {
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          versioning: { state: "NOT_CONFIGURED", etag: '"initial"' },
+          objectLock: { state: "NOT_CONFIGURED", etag: '"unlocked"' },
+        },
+      }),
+    readVersioning,
+    writeVersioning,
+  })
+  await view.click(view.versionSwitch())
+  const confirm = view.button("Enable Versioning")
+  await view.click(confirm)
+
+  assert.equal(writeVersioning.mock.callCount(), 1)
+  assert.deepEqual(writeVersioning.mock.calls[0]?.arguments.slice(0, 3), ["test-bucket", '"initial"', "ENABLED"])
+  assert.equal(readVersioning.mock.callCount(), 1)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.writes.length, 0)
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "true")
+  assert.match(view.dialog()?.querySelector('[role="alert"]')?.textContent ?? "", /Configuration changed/)
+  assert.equal(confirm.disabled, true)
 })

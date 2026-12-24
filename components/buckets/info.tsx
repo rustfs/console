@@ -116,6 +116,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     saveBucketPolicy,
     getBucketObjectLockSettings,
     saveBucketObjectLock,
+    getBucketVersioningSettings,
+    saveBucketVersioning,
   } = useAdmin()
   const {
     getBucketSettings,
@@ -155,7 +157,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const supportsChecks = permissionServiceStatus !== "unsupported"
   const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
   const canEditTags = (legacy === true || Boolean(tagRevision)) && canCapability("bucket.tag.edit", bucketContext)
-  const canEditVersioning = legacy === true && canCapability("bucket.versioning.edit", bucketContext)
+  const [versioningEtag, setVersioningEtag] = React.useState<string>()
+  const canEditVersioning =
+    (legacy === true || Boolean(versioningEtag)) && canCapability("bucket.versioning.edit", bucketContext)
   const [objectLockEtag, setObjectLockEtag] = React.useState<string>()
   const canEditObjectLock =
     (legacy === true || Boolean(objectLockEtag)) && canCapability("bucket.objectLock.edit", bucketContext)
@@ -192,7 +196,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         !quotaInfo?.etag &&
         !readErrors.quota &&
         (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota))))
-  const [pendingVersioning, setPendingVersioning] = React.useState<boolean | null>(null)
+  const [pendingVersioning, setPendingVersioning] = React.useState<{
+    bucket: string
+    save: typeof saveBucketVersioning
+    etag?: string
+    enabled: boolean
+  }>()
+  const versioningEditCurrent =
+    pendingVersioning?.bucket === bucketName &&
+    pendingVersioning.save === saveBucketVersioning &&
+    (legacy === true) === !pendingVersioning.etag
   const [versioningError, setVersioningError] = React.useState("")
   const versioningSwitchRef = React.useRef<HTMLButtonElement | null>(null)
   const [mutation, setMutation] = React.useState<BucketMutation | null>(null)
@@ -215,7 +228,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                   ? !canEditBucketPolicy
                   : next === "retention"
                     ? !canEditObjectLock
-                    : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
+                    : !canEditVersioning) || readErrors[next === "retention" ? "objectLock" : next]
     )
       return false
     mutationRef.current = next
@@ -340,6 +353,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setCorsEtag(settings?.corsEtag)
       setEncryptionRevision(settings?.encryptionRevision)
       setObjectLockEtag(settings?.objectLockEtag)
+      setVersioningEtag(settings?.versioningEtag)
       const results = settings
         ? [
             settings.policy,
@@ -425,6 +439,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setCorsEtag(undefined)
       setEncryptionRevision(undefined)
       setObjectLockEtag(undefined)
+      setVersioningEtag(undefined)
       const reason =
         (error as { status?: number })?.status === 403
           ? t("Access Denied")
@@ -479,7 +494,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setRetentionEdit(undefined)
     setRetentionReview("")
     setDeleteTagIndex(null)
-    setPendingVersioning(null)
+    setPendingVersioning(undefined)
     setVersioningError("")
     mutationRef.current = null
     setMutation(null)
@@ -966,26 +981,70 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const handleVersionToggle = (enabled: boolean) => {
     if (versioningDisabled || enabled === (versioning === "Enabled")) return
     setVersioningError("")
-    setPendingVersioning(enabled)
+    setPendingVersioning({ bucket: bucketName, save: saveBucketVersioning, etag: versioningEtag, enabled })
+  }
+
+  const applyVersioningSection = (current: Awaited<ReturnType<typeof getBucketVersioningSettings>> | undefined) => {
+    setVersioning(current?.state === "AVAILABLE" ? current.versioning.Status : null)
+    setVersioningEtag(current && "etag" in current ? current.etag : undefined)
+    setReadErrors((errors) => ({
+      ...errors,
+      versioning:
+        current?.state === "AVAILABLE" || current?.state === "NOT_CONFIGURED"
+          ? undefined
+          : current?.state === "PERMISSION_DENIED"
+            ? t("Access Denied")
+            : t("Unable to load this setting. Refresh before making changes."),
+    }))
   }
 
   const confirmVersioning = async () => {
-    if (pendingVersioning === null || versioningDisabled) return
+    if (
+      !pendingVersioning ||
+      !versioningEditCurrent ||
+      versioningDisabled ||
+      (pendingVersioning.etag && versioningError)
+    )
+      return
     if (!beginMutation("versioning")) return
     const requestVersion = requestVersionRef.current
-    const next = pendingVersioning ? "Enabled" : "Suspended"
+    const signal = requestRef.current?.signal
+    const { enabled, etag } = pendingVersioning
+    let attempted = false
     setVersioningError("")
     try {
       if (!(await checkCapability("bucket.versioning.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
-      await bucketApi.putBucketVersioning(bucketName, next)
       if (requestVersion !== requestVersionRef.current) return
-      setVersioning(next)
-      setPendingVersioning(null)
+      if (etag) {
+        attempted = true
+        const saved = await saveBucketVersioning(bucketName, etag, enabled ? "ENABLED" : "SUSPENDED", signal)
+        if (requestVersion !== requestVersionRef.current) return
+        if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved versioning settings")
+        applyVersioningSection(saved)
+      } else {
+        const next = enabled ? "Enabled" : "Suspended"
+        await bucketApi.putBucketVersioning(bucketName, next)
+        if (requestVersion !== requestVersionRef.current) return
+        setVersioning(next)
+      }
+      setPendingVersioning(undefined)
       message.success(t("Edit Success"))
     } catch (err) {
       if (requestVersion !== requestVersionRef.current) return
-      setVersioningError(`${t("Edit Failed")}: ${(err as Error).message}`)
+      const error = err as Error & { status?: number; reason?: string }
+      const conflict = error.status === 409 && error.reason === "ETAG_MISMATCH"
+      if (attempted && (conflict || !error.status || error.status >= 500)) {
+        setVersioningError(
+          t(
+            conflict
+              ? "Configuration changed. Refresh and try again."
+              : "Unable to load this setting. Refresh before making changes.",
+          ),
+        )
+        const current = await getBucketVersioningSettings(bucketName, signal).catch(() => undefined)
+        if (requestVersion === requestVersionRef.current) applyVersioningSection(current)
+      } else setVersioningError(`${t("Edit Failed")}: ${error.message}`)
     } finally {
       if (requestVersion === requestVersionRef.current) finishMutation()
     }
@@ -2132,22 +2191,24 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       <AlertDialog
-        open={pendingVersioning !== null}
+        open={Boolean(versioningEditCurrent)}
         onOpenChange={(open) => {
-          if (!open && !mutationRef.current) setPendingVersioning(null)
+          if (!open && !mutationRef.current) setPendingVersioning(undefined)
         }}
       >
         <AlertDialogContent finalFocus={versioningSwitchRef} className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <AlertDialogHeader>
-            <AlertDialogTitle>{pendingVersioning ? t("Enable Versioning") : t("Suspend Versioning")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {pendingVersioning?.enabled ? t("Enable Versioning") : t("Suspend Versioning")}
+            </AlertDialogTitle>
             <AlertDialogDescription className="space-y-3" render={<div />}>
               <p className="font-medium text-foreground [overflow-wrap:anywhere]">
-                {pendingVersioning
+                {pendingVersioning?.enabled
                   ? t("Enable versioning for bucket {bucket}?", { bucket: bucketName })
                   : t("Suspend versioning for bucket {bucket}?", { bucket: bucketName })}
               </p>
               <p>
-                {pendingVersioning
+                {pendingVersioning?.enabled
                   ? t(
                       "Once enabled, versioning cannot be disabled or reset to an unconfigured state. It can only be suspended. Existing versions are preserved.",
                     )
@@ -2168,11 +2229,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={confirmVersioning}
-              disabled={versioningDisabled}
+              disabled={versioningDisabled || Boolean(pendingVersioning?.etag && versioningError)}
               className="min-h-11 sm:min-h-10"
             >
               {mutation === "versioning" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
-              {pendingVersioning ? t("Enable Versioning") : t("Suspend Versioning")}
+              {pendingVersioning?.enabled ? t("Enable Versioning") : t("Suspend Versioning")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -117,6 +117,8 @@ import {
   readBucketCorsSettings,
   readBucketEncryptionSettings,
   readBucketObjectLockSettings,
+  readBucketVersioningSettings,
+  type BucketVersioningStatus,
   readBucketPolicySettings,
   readBucketTagSettings,
   readQuota,
@@ -768,7 +770,12 @@ export function createAdminClient(
           tagRevision,
           policyRevision,
           corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined,
-          objectLockEtag: canWriteBucketObjectLock(offer) ? settings.objectLockEtag : undefined,
+          objectLockEtag: canPatchBucketSettings(offer, "BUCKET_SETTINGS_OBJECT_LOCK_WRITE")
+            ? settings.objectLockEtag
+            : undefined,
+          versioningEtag: canPatchBucketSettings(offer, "BUCKET_SETTINGS_VERSIONING_WRITE")
+            ? settings.versioningEtag
+            : undefined,
           encryptionRevision:
             writable && offer.features?.includes("BUCKET_SETTINGS_ENCRYPTION_WRITE")
               ? settings.encryptionRevision
@@ -780,9 +787,9 @@ export function createAdminClient(
     return bucketSettingsWriteMethods.every((method) => enabled.includes(method) && advertised(offer, method))
   }
 
-  function canWriteBucketObjectLock(offer: GetApiCapabilitiesResponse) {
+  function canPatchBucketSettings(offer: GetApiCapabilitiesResponse, feature: string) {
     return (
-      offer.features?.includes("BUCKET_SETTINGS_OBJECT_LOCK_WRITE") === true &&
+      offer.features?.includes(feature) === true &&
       (["GetBucketSettings", "UpdateBucketSettings"] as const).every(
         (method) => enabled.includes(method) && advertised(offer, method),
       )
@@ -970,7 +977,8 @@ export function createAdminClient(
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid object lock revision")
-    if (!canWriteBucketObjectLock(await capabilities())) throw new Error("Object Lock editing is unavailable")
+    if (!canPatchBucketSettings(await capabilities(), "BUCKET_SETTINGS_OBJECT_LOCK_WRITE"))
+      throw new Error("Object Lock editing is unavailable")
     const body = {
       name: `buckets/${bucket}/settings`,
       etag,
@@ -994,6 +1002,47 @@ export function createAdminClient(
       )
         throw new Error("Could not confirm saved Object Lock settings")
     }
+    return saved
+  }
+
+  async function getBucketVersioningSettings(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings"))) throw new Error("Versioning is unavailable")
+    return readBucketVersioningSettings(
+      bucket,
+      await sendV5(adminV5.GetBucketSettings, {
+        bucket,
+        query: new URLSearchParams({ sections: "versioning" }),
+        scope,
+      }),
+    )
+  }
+
+  async function saveBucketVersioning(
+    bucket: string,
+    etag: string,
+    versioning: BucketVersioningStatus,
+    request?: AbortSignal,
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid versioning revision")
+    if (!canPatchBucketSettings(await capabilities(), "BUCKET_SETTINGS_VERSIONING_WRITE"))
+      throw new Error("Versioning editing is unavailable")
+    const body = { name: `buckets/${bucket}/settings`, etag, versioning } satisfies UpdateBucketSettingsRequest
+    const result = await sendV5(adminV5.UpdateBucketSettings, {
+      bucket,
+      query: new URLSearchParams({ updateMask: "versioning" }),
+      body: JSON.stringify(body),
+      scope,
+    })
+    const saved = readBucketVersioningSettings(bucket, result)
+    if (
+      saved.state === "NOT_CONFIGURED" ||
+      (saved.state === "AVAILABLE" && (saved.etag === etag || saved.versioning.Status.toUpperCase() !== versioning))
+    )
+      throw new Error("Could not confirm saved versioning settings")
     return saved
   }
 
@@ -1361,6 +1410,8 @@ export function createAdminClient(
     saveBucketPolicy,
     getBucketObjectLockSettings,
     saveBucketObjectLock,
+    getBucketVersioningSettings,
+    saveBucketVersioning,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

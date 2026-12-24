@@ -108,6 +108,47 @@ export function readBucketObjectLockSettings(
   return { state }
 }
 
+export type BucketVersioningStatus = NonNullable<GetBucketSettingsResponse["versioning"]>
+
+function readVersioning(status: BucketVersioningStatus) {
+  if (status !== "ENABLED" && status !== "SUSPENDED") throw new Error("Invalid versioning status")
+  return { Status: status === "ENABLED" ? "Enabled" : "Suspended" }
+}
+
+type BucketVersioningSettings =
+  | { state: "AVAILABLE"; etag: string; versioning: ReturnType<typeof readVersioning> }
+  | { state: "NOT_CONFIGURED"; etag: string }
+  | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+export function readBucketVersioningSettings(
+  bucket: string,
+  value: GetBucketSettingsResponse,
+): BucketVersioningSettings {
+  const section = value?.sections?.versioning
+  if (
+    value?.name !== `buckets/${bucket}/settings` ||
+    !section ||
+    Object.keys(value.sections).some((key) => key !== "versioning") ||
+    value.bindingEtag !== undefined
+  )
+    throw new Error("Invalid versioning settings")
+  const state = sectionState(section)
+  if (state === "AVAILABLE" || state === "NOT_CONFIGURED") {
+    if (section.stale || !validEtag(section.etag)) throw new Error("Invalid versioning revision")
+    if (state === "AVAILABLE" && value.versioning !== undefined)
+      return { state, etag: section.etag, versioning: readVersioning(value.versioning) }
+    if (state === "NOT_CONFIGURED" && value.versioning === undefined) return { state, etag: section.etag }
+    throw new Error("Invalid versioning section")
+  }
+  if (
+    (state === "PERMISSION_DENIED" || state === "UNAVAILABLE") &&
+    value.versioning === undefined &&
+    section.etag === undefined
+  )
+    return { state }
+  throw new Error("Invalid versioning section")
+}
+
 type BucketTagSettings =
   | { state: "AVAILABLE" | "NOT_CONFIGURED"; tags: CacheTag[]; revision: BucketTagRevision }
   | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
@@ -361,10 +402,8 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     objectLock.status === "fulfilled" && value.objectLock?.enabled === true && validEtag(lockEtag)
       ? lockEtag
       : undefined
-  const versioning = setting("versioning", (status) => {
-    if (status !== "ENABLED" && status !== "SUSPENDED") throw new Error("Invalid versioning status")
-    return { Status: status === "ENABLED" ? "Enabled" : "Suspended" }
-  })
+  const versioning = setting("versioning", readVersioning)
+  const versioningEtag = value.sections.versioning?.etag
   const quota = setting("quota", (raw) => {
     if (value.sections.quota?.etag !== raw.etag) throw new Error("Mismatched quota revision")
     return readQuota(bucket, raw)
@@ -382,6 +421,7 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     objectLock,
     objectLockEtag,
     versioning,
+    versioningEtag: versioning.status === "fulfilled" && validEtag(versioningEtag) ? versioningEtag : undefined,
     quota,
   }
 }

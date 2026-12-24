@@ -226,10 +226,10 @@ for (const name of [
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
     } else if (settingsUpdate || settingsClear) {
       assert.equal(path, settingsUpdate ? "/buckets/{bucket}/settings" : "/buckets/{bucket}/settings:clear")
-      const [tags, cors, encryption, policy, objectLock] = schema.oneOf.map(
+      const [tags, cors, encryption, policy, objectLock, versioning] = schema.oneOf.map(
         ({ $ref }) => spec.components.schemas[$ref.split("/").at(-1)],
       )
-      assert.equal(schema.oneOf.length, settingsUpdate ? 5 : 4)
+      assert.equal(schema.oneOf.length, settingsUpdate ? 6 : 4)
       const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
       assert.equal(tags.additionalProperties, false)
       assert.equal(cors.additionalProperties, false)
@@ -241,11 +241,15 @@ for (const name of [
       assert.equal(policy.properties.bindingEtag.$ref, "#/components/schemas/Etag")
       if (settingsUpdate) {
         assert.equal(mask?.required, true)
-        assert.deepEqual(mask.schema.enum, ["tags", "cors", "encryption", "policy", "objectLock"])
+        assert.deepEqual(mask.schema.enum, ["tags", "cors", "encryption", "policy", "objectLock", "versioning"])
         assert.equal(objectLock.additionalProperties, false)
         assert.deepEqual(objectLock.required, ["name", "etag", "objectLock"])
         assert.equal(objectLock.properties.objectLock.$ref, "#/components/schemas/BucketSettingsObjectLock")
         assert.equal(objectLock.properties.bindingEtag, undefined)
+        assert.equal(versioning.additionalProperties, false)
+        assert.deepEqual(versioning.required, ["name", "etag", "versioning"])
+        assert.deepEqual(versioning.properties.versioning.enum, ["ENABLED", "SUSPENDED"])
+        assert.equal(versioning.properties.bindingEtag, undefined)
         assert.deepEqual(tags.required, ["name", "etag", "tags"])
         assert.deepEqual(cors.required, ["name", "etag", "cors"])
         assert.equal(cors.properties.cors.$ref, "#/components/schemas/BucketCors")

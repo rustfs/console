@@ -1027,6 +1027,7 @@ export type UpdateBucketSettingsRequest =
         defaultRetention?: { mode: "GOVERNANCE" | "COMPLIANCE"; days?: number; years?: number }
       }
     }
+  | { name: string; etag: string; versioning: "ENABLED" | "SUSPENDED" }
 
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 

@@ -4133,3 +4133,78 @@ test("does not replay a conflicted or unconfirmed Object Lock write", async () =
     assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=objectLock"])
   }
 })
+
+const versioningEditCapabilities = {
+  ...objectLockEditCapabilities,
+  features: ["BUCKET_SETTINGS_VERSIONING_WRITE"],
+}
+const versioningBefore = {
+  name: "buckets/photos/settings",
+  sections: { versioning: { state: "NOT_CONFIGURED", etag: '"before"' } },
+}
+const versioningEnabled = {
+  ...versioningBefore,
+  sections: { versioning: { state: "AVAILABLE", etag: '"enabled"' } },
+  versioning: "ENABLED",
+}
+
+test("uses a conditional versioning PATCH and reads back only the selected section", async () => {
+  const { client, requests, options } = fixture(
+    [
+      Response.json(versioningEditCapabilities),
+      Response.json(versioningBefore),
+      Response.json(versioningEnabled),
+      Response.json(versioningEnabled),
+    ],
+    "auto",
+    baseUrl,
+    objectLockEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  assert.equal(settings?.view === "all" && settings.versioningEtag, '"before"')
+  const saved = await client.saveBucketVersioning("photos", '"before"', "ENABLED")
+  assert.deepEqual(saved, { state: "AVAILABLE", etag: '"enabled"', versioning: { Status: "Enabled" } })
+  assert.deepEqual(await client.getBucketVersioningSettings("photos"), saved)
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: versioningBefore.name,
+    etag: '"before"',
+    versioning: "ENABLED",
+  })
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl,
+    tagSettingsUrl + "?updateMask=versioning",
+    tagSettingsUrl + "?sections=versioning",
+  ])
+})
+
+test("keeps versioning read-only when the server only advertises Object Lock writes", async () => {
+  const { client, requests } = fixture(
+    [Response.json(objectLockEditCapabilities), Response.json(versioningEnabled)],
+    "auto",
+    baseUrl,
+    objectLockEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  assert.ok(settings?.view === "all")
+  assert.equal(settings.versioning.status, "fulfilled")
+  assert.equal(settings.versioningEtag, undefined)
+  await assert.rejects(client.saveBucketVersioning("photos", '"enabled"', "SUSPENDED"), /editing is unavailable/)
+  assert.deepEqual(requests, [probe, tagSettingsUrl])
+})
+
+test("does not replay a versioning conflict or treat the wrong readback as saved", async () => {
+  for (const [response, error] of [
+    [Response.json({ error: { code: "ABORTED", reason: "ETAG_MISMATCH" } }, { status: 409 }), { status: 409 }],
+    [Response.json(versioningEnabled), /Could not confirm saved versioning settings/],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(versioningEditCapabilities), response],
+      "auto",
+      baseUrl,
+      objectLockEditMethods.join(","),
+    )
+    await assert.rejects(client.saveBucketVersioning("photos", '"before"', "SUSPENDED"), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=versioning"])
+  }
+})

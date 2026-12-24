@@ -685,6 +685,7 @@
   "Local filesystem": "Yerel dosya sistemi",
   "Login": "Giriş Yap",
   "Login Failed": "Giriş Başarısız",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "STS ile kimlik bilgilerini değiştirmek için veri uç noktasına ulaşılamadı. Veri uç noktasının adresini ve tarayıcı erişimini kontrol edin.",
   "Login Problems?": "Giriş Sorunları?",
   "Login Success": "Giriş Başarılı",
   "Login with {name}": "{name} ile giriş yap",

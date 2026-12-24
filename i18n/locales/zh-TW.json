@@ -684,6 +684,7 @@
   "Local filesystem": "本地檔案系統",
   "Login": "登入",
   "Login Failed": "登入失敗",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "無法連線至資料端 STS 以換取暫時憑證。請檢查資料端位址和瀏覽器存取設定。",
   "Login Problems?": "登入遇到問題？",
   "Login Success": "登入成功",
   "Login with {name}": "使用 {name} 登入",

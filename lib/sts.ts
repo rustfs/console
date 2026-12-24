@@ -1,6 +1,7 @@
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts"
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@aws-sdk/types"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
+import { StsEndpointUnavailableError } from "@/lib/sts-error"
 import type { SiteConfig } from "@/types/config"
 
 /**
@@ -44,7 +45,17 @@ export async function getStsToken(
       : {}),
   })
 
-  const response = await stsClient.send(command)
+  const response = await stsClient.send(command).catch((error: unknown) => {
+    const status = (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode
+    // Fetch reports connection and CORS failures as TypeErrors with browser-specific messages.
+    const fetchFailed =
+      error instanceof TypeError &&
+      ["Failed to fetch", "NetworkError when attempting to fetch resource.", "Load failed"].includes(error.message)
+    if (status === undefined && error instanceof Error && (fetchFailed || error.name === "TimeoutError")) {
+      throw new StsEndpointUnavailableError(error)
+    }
+    throw error
+  })
 
   if (!response.Credentials) {
     throw new Error("Failed to retrieve credentials")

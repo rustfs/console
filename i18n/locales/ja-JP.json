@@ -685,6 +685,7 @@
   "Local filesystem": "ローカルファイルシステム",
   "Login": "ログイン",
   "Login Failed": "ログインに失敗しました",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "データエンドポイントに接続できないため、STS で認証情報を交換できませんでした。データエンドポイントのアドレスとブラウザーからのアクセス設定を確認してください。",
   "Login Problems?": "ログインの問題？",
   "Login Success": "ログインに成功しました",
   "Login with {name}": "{name} でログイン",

@@ -54,6 +54,7 @@ export interface LoginFormProps {
   >
   submitting?: boolean
   handleLogin: (e: React.FormEvent) => void
+  exchangeError?: string
   oidcProviders?: OidcProvider[]
   onOidcLogin?: (providerId: string) => void
   /** Present only while the server is waiting for a second factor. */
@@ -99,6 +100,7 @@ export function LoginForm({
   sts,
   setSts,
   handleLogin,
+  exchangeError,
   submitting = false,
   oidcProviders,
   onOidcLogin,
@@ -343,6 +345,7 @@ export function LoginForm({
                         </>
                       )}
 
+                      <FieldError>{exchangeError}</FieldError>
                       <Button
                         type="submit"
                         variant="default"

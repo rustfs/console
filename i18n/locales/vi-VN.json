@@ -685,6 +685,7 @@
   "Local filesystem": "Hệ thống tệp cục bộ",
   "Login": "Đăng nhập",
   "Login Failed": "Đăng nhập thất bại",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Không thể kết nối với điểm cuối dữ liệu để trao đổi thông tin xác thực qua STS. Hãy kiểm tra địa chỉ điểm cuối dữ liệu và quyền truy cập từ trình duyệt.",
   "Login Problems?": "Gặp vấn đề khi đăng nhập?",
   "Login Success": "Đăng nhập thành công",
   "Login with {name}": "Đăng nhập bằng {name}",

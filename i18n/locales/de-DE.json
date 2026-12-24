@@ -685,6 +685,7 @@
   "Local filesystem": "Lokales Dateisystem",
   "Login": "Anmelden",
   "Login Failed": "Anmeldung fehlgeschlagen",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Der Datenendpunkt für den Austausch von Anmeldedaten über STS ist nicht erreichbar. Prüfen Sie seine Adresse und den Browserzugriff.",
   "Login Problems?": "Anmeldeprobleme?",
   "Login Success": "Anmeldung erfolgreich",
   "Login with {name}": "Mit {name} anmelden",

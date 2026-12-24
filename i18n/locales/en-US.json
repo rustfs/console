@@ -684,6 +684,7 @@
   "Local filesystem": "Local filesystem",
   "Login": "Login",
   "Login Failed": "Login Failed",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.",
   "Login Problems?": "Login Problems?",
   "Login Success": "Login Success",
   "Login with {name}": "Login with {name}",

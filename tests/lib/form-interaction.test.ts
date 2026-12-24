@@ -7,6 +7,7 @@ import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
+import { StsEndpointUnavailableError } from "../../lib/sts-error"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
 
@@ -28,6 +29,7 @@ async function load(file: string) {
       if (
         specifier === "@/hooks/use-resource" ||
         specifier === "@/lib/mfa" ||
+        specifier === "@/lib/sts-error" ||
         specifier === "@/lib/kv-cache/entries" ||
         specifier.startsWith("@/lib/vectors/")
       )
@@ -609,7 +611,13 @@ test("recovery codes retain every typed character, support deletion and stay sep
 
 async function loginPage(
   t: TestContext,
-  options: { unauthorized?: boolean; sessionExpired?: boolean; isAuthenticated?: boolean; strict?: boolean } = {},
+  options: {
+    unauthorized?: boolean
+    sessionExpired?: boolean
+    isAuthenticated?: boolean
+    strict?: boolean
+    secondFactorError?: Error
+  } = {},
 ) {
   let props: LoginFormProps
   const deferred = Promise.withResolvers<{ status: "mfa-required"; challenge: string }>()
@@ -631,6 +639,7 @@ async function loginPage(
     },
     completeLoginWithSecondFactor: async (...args: unknown[]) => {
       verifications.push(args)
+      if (options.secondFactorError) throw options.secondFactorError
     },
   }
   const feedback = {
@@ -720,6 +729,31 @@ test("a failed login restores the submit action and reports the failure", async 
   await React.act(async () => ui.deferred.reject(new Error("Unavailable")))
   assert.equal(ui.props.submitting, false)
   assert.deepEqual(ui.errors, ["Login Failed"])
+})
+
+test("a data endpoint outage offers a targeted retry from the login form", async (t) => {
+  const ui = await loginPage(t)
+  await React.act(async () => {
+    void ui.props.handleLogin(submitEvent)
+  })
+  await React.act(async () => ui.deferred.reject(new StsEndpointUnavailableError(new TypeError("Failed to fetch"))))
+  assert.match(ui.props.exchangeError ?? "", /data endpoint/)
+  assert.equal(ui.props.submitting, false)
+  assert.deepEqual(ui.errors, [])
+})
+
+test("a data endpoint outage keeps the second-factor form open for retry", async (t) => {
+  const secondFactorError = new StsEndpointUnavailableError(new TypeError("Failed to fetch"))
+  const ui = await loginPage(t, { secondFactorError })
+  await React.act(async () => {
+    void ui.props.handleLogin(submitEvent)
+  })
+  await React.act(async () => ui.deferred.resolve({ status: "mfa-required", challenge: "challenge-1" }))
+  await React.act(async () => ui.props.secondFactor!.setCode("123456"))
+  await React.act(async () => ui.props.secondFactor!.onSubmit(submitEvent))
+  assert.match(ui.props.secondFactor?.error ?? "", /data endpoint/)
+  assert.equal(ui.props.secondFactor?.submitting, false)
+  assert.deepEqual(ui.routes, [])
 })
 
 test("object lock and versioning change together, and a pending bucket creation cannot be dismissed", async (t) => {

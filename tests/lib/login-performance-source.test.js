@@ -53,6 +53,7 @@ test("auth routes do not depend on dashboard permission resolution", () => {
 test("STS client is loaded only when login is submitted", () => {
   assert.doesNotMatch(authContext, /import\s+\{\s*getStsToken\s*\}\s+from\s+["']@\/lib\/sts["']/)
   assert.match(authContext, /await import\(["']@\/lib\/sts["']\)/)
+  assert.doesNotMatch(loginPage, /from\s+["']@\/lib\/sts["']/)
 })
 
 test("login and i18n fallbacks render a visible loading shell", () => {

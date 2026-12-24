@@ -685,6 +685,7 @@
   "Local filesystem": "Sistema de archivos local",
   "Login": "Iniciar Sesión",
   "Login Failed": "Error al Iniciar Sesión",
+  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "No se pudo acceder al endpoint de datos para intercambiar las credenciales con STS. Comprueba su dirección y el acceso desde el navegador.",
   "Login Problems?": "¿Problemas al Iniciar Sesión?",
   "Login Success": "Inicio de Sesión Exitoso",
   "Login with {name}": "Iniciar sesión con {name}",

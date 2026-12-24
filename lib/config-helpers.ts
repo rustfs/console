@@ -82,11 +82,11 @@ export const setStoredS3Endpoint = (serverHost: string, value: string): void => 
   else localStorage.removeItem(key)
 }
 
-export const createDefaultConfig = (serverHost: string): SiteConfig => {
+export const createDefaultConfig = (serverHost: string, stsFallback = serverHost): SiteConfig => {
   const apiPrefix = getApiPrefix()
   return {
     serverHost,
-    stsEndpoint: serverHost,
+    stsEndpoint: process.env.NEXT_PUBLIC_STS_ENDPOINT || stsFallback,
     api: {
       baseURL: `${serverHost}${apiPrefix}${API_PATH}`,
     },

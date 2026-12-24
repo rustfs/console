@@ -21,11 +21,10 @@ function loadRuntimeConfig(): SiteConfig | null {
       (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v3$/, "")
 
     if (serverHost) {
-      const defaults = createDefaultConfig(serverHost)
+      // Deployments that already supplied both build-time endpoints send STS through S3 by default.
+      const defaults = createDefaultConfig(serverHost, process.env.NEXT_PUBLIC_S3_ENDPOINT || serverHost)
       return {
         ...defaults,
-        // Keep the STS destination of deployments that already supplied both build-time endpoints.
-        stsEndpoint: process.env.NEXT_PUBLIC_S3_ENDPOINT || serverHost,
         api: {
           baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || defaults.api.baseURL,
         },

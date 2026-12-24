@@ -60,6 +60,37 @@ test("existing explicit server and S3 build settings preserve the configured STS
   })
 })
 
+test("independent public endpoints keep management, object data, and STS on their configured destinations", () => {
+  const admin = "https://management.example.com/proxy/rustfs/admin/v3"
+  const data = "https://objects.example.com/s3"
+  const sts = "https://sessions.example.com/sts"
+  withEnv(
+    {
+      [HOST_ENV]: "https://management.example.com",
+      NEXT_PUBLIC_API_BASE_URL: admin,
+      NEXT_PUBLIC_S3_ENDPOINT: data,
+      NEXT_PUBLIC_STS_ENDPOINT: sts,
+    },
+    () => {
+      const cfg = configManager.loadRuntimeConfig()
+      assert.ok(cfg)
+      assert.equal(cfg.api.baseURL, admin)
+      assert.equal(cfg.s3.endpoint, data)
+      assert.equal(cfg.stsEndpoint, sts)
+    },
+  )
+})
+
+test("the explicit STS endpoint also applies when loading defaults from the browser host", () => {
+  const host = "https://console.example.com"
+  const sts = "https://sessions.example.com/sts"
+  withEnv({ [PREFIX_ENV]: "", NEXT_PUBLIC_STS_ENDPOINT: sts }, () => {
+    const cfg = createDefaultConfig(host)
+    assert.equal(cfg.api.baseURL, host + "/rustfs/admin/v3")
+    assert.equal(cfg.stsEndpoint, sts)
+  })
+})
+
 test("config: createDefaultConfig with empty prefix yields the original URLs", () => {
   withEnv({ [PREFIX_ENV]: "" }, () => {
     const cfg = createDefaultConfig("https://app.example.com")

@@ -23,7 +23,7 @@ function setupBrowser(t: TestContext) {
   return browser.localStorage
 }
 
-test("a standalone build-time S3 endpoint overrides the saved S3 address while STS and admin use the browser host", async (t) => {
+test("a legacy standalone S3-only setting preserves same-origin STS and management routing", async (t) => {
   setupBrowser(t)
   setStoredS3Endpoint(consoleHost, "http://old.example.com")
   const previous = process.env.NEXT_PUBLIC_S3_ENDPOINT

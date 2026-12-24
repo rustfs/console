@@ -9,6 +9,9 @@ import {
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
   type CheckVectorKeysResponse,
+  type ClearBucketQuotaRequest,
+  type ClearBucketQuotaResponse,
+  type GetBucketQuotaResponse,
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
   type GetStorageUnitsResponse,
@@ -18,6 +21,8 @@ import {
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
   type VerifyKvEntryReadResponse,
+  type UpdateBucketQuotaRequest,
+  type UpdateBucketQuotaResponse,
 } from "./admin-v5-contract"
 import {
   normalizeRuntimeCapabilities,
@@ -127,6 +132,8 @@ const autoMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const optInMethods = [
+  "UpdateBucketQuota",
+  "ClearBucketQuota",
   "GetAccount",
   "GetAccountAdminStatus",
   "CheckAccountPermissions",
@@ -157,7 +164,7 @@ const optInMethods = [
   "ListDecommissions",
   "GetRebalance",
 ] as const satisfies readonly (keyof typeof adminV5)[]
-type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
+type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
 interface AdminOptions {
   mode: "legacy" | "auto"
@@ -243,7 +250,7 @@ export function createAdminClient(
 ) {
   const pending = new Map<string, Promise<BucketQuota | null>>()
 
-  async function read(
+  async function sendV5(
     route: (typeof adminV5)[keyof typeof adminV5],
     {
       bucket,
@@ -262,7 +269,7 @@ export function createAdminClient(
     } = {},
   ) {
     scope.throwIfAborted()
-    if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
+    if ((route.method !== "GET") !== (body !== undefined)) throw new Error("Invalid Admin request body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
       .replace("{pool}", () => poolId(id ?? ""))
@@ -310,7 +317,7 @@ export function createAdminClient(
     // Preserve a failed background probe for the first reader, then allow an explicit refresh.
     return {
       expires: Date.now() + 60_000,
-      result: read(adminV5.GetApiCapabilities)
+      result: sendV5(adminV5.GetApiCapabilities)
         .then(readCapabilities)
         .then(
           (capabilities) => ({ capabilities }),
@@ -319,7 +326,7 @@ export function createAdminClient(
     }
   }
   const configured = methods?.split(",").map((name) => name.trim())
-  const enabled: readonly ReadMethod[] =
+  const enabled: readonly AdminMethod[] =
     mode !== "auto"
       ? []
       : configured
@@ -344,13 +351,13 @@ export function createAdminClient(
     return outcome.capabilities
   }
 
-  function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: ReadMethod, view?: string) {
+  function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: AdminMethod, view?: string) {
     const views = supportedViews?.find((item) => item.method === method)
     const defaultView = method === "GetAccount" || method === "GetUser" || method === "ListPools" ? "BASIC" : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
   }
 
-  async function supports(method: ReadMethod, view?: string) {
+  async function supports(method: AdminMethod, view?: string) {
     signal.throwIfAborted()
     return enabled.includes(method) && advertised(await capabilities(), method, view)
   }
@@ -358,7 +365,7 @@ export function createAdminClient(
   async function loadAccount(view: "BASIC" | "SESSION") {
     if (!(await supports("GetAccount", view))) return undefined
     const query = new URLSearchParams({ view })
-    return accountSnapshot(await read(adminV5.GetAccount, { query }), view, accessKeyId)
+    return accountSnapshot(await sendV5(adminV5.GetAccount, { query }), view, accessKeyId)
   }
 
   // Keep one result (including an error) for bootstrap, navigation and the profile.
@@ -379,7 +386,7 @@ export function createAdminClient(
 
   async function getAccountAdminStatus() {
     if (!(await supports("GetAccountAdminStatus"))) return undefined
-    const status: GetAccountAdminStatusResponse = await read(adminV5.GetAccountAdminStatus)
+    const status: GetAccountAdminStatusResponse = await sendV5(adminV5.GetAccountAdminStatus)
     if (status?.name !== "account/adminStatus" || typeof status.isAdmin !== "boolean") {
       throw new Error("Invalid account admin status")
     }
@@ -390,7 +397,7 @@ export function createAdminClient(
     checks: CheckAccountPermissionsRequest["checks"],
   ): Promise<CheckAccountPermissionsResponse | undefined> {
     if (!(await supports("CheckAccountPermissions"))) return undefined
-    return read(adminV5.CheckAccountPermissions, { body: permissionBody(checks) })
+    return sendV5(adminV5.CheckAccountPermissions, { body: permissionBody(checks) })
   }
 
   async function checkVectorKeys(vector: VectorScope, keys: string[]) {
@@ -401,7 +408,7 @@ export function createAdminClient(
     const request: CheckVectorKeysRequest = { keys: [...keys] }
     if (!request.keys.every(validVectorKey) || new Set(request.keys).size !== request.keys.length)
       throw new Error("Invalid vector keys")
-    const result: CheckVectorKeysResponse = await read(adminV5.CheckVectorKeys, {
+    const result: CheckVectorKeysResponse = await sendV5(adminV5.CheckVectorKeys, {
       vector,
       body: JSON.stringify(request),
     })
@@ -426,7 +433,7 @@ export function createAdminClient(
       const scope = page ? AbortSignal.any([context, page]) : context
       scope.throwIfAborted()
       if (!(await supports("QueryVectorsByKey"))) throw new Error("Vector query capability changed")
-      return read(adminV5.QueryVectorsByKey, { vector, body, scope })
+      return sendV5(adminV5.QueryVectorsByKey, { vector, body, scope })
     })
   }
 
@@ -445,7 +452,7 @@ export function createAdminClient(
       if (query.orderBy) throw new Error("Invalid target order")
       const params = directoryQuery(query)
       params.set("includeModuleState", "true")
-      const page = targetPage(method, await read(adminV5[method], { query: params, scope }))
+      const page = targetPage(method, await sendV5(adminV5[method], { query: params, scope }))
       checkPage(query, page.rows.length, page.nextPageToken)
       return page
     }
@@ -473,7 +480,7 @@ export function createAdminClient(
       if (query.orderBy && (adapter.method !== "ListUsers" || !["name", "name desc"].includes(query.orderBy)))
         throw new Error("Invalid directory order")
       const page = adapter.page(
-        await read(adminV5[adapter.method], { query: (adapter.query ?? directoryQuery)(query), scope }),
+        await sendV5(adminV5[adapter.method], { query: (adapter.query ?? directoryQuery)(query), scope }),
       )
       checkPage(query, page.rows.length, page.nextPageToken)
       return page
@@ -507,7 +514,7 @@ export function createAdminClient(
     const query = pageQuery(page)
     if (provider !== undefined) query.set("provider", accessKeyProvider(provider))
     if (parent !== undefined) query.set("parent", accessKeyPrincipal(parent))
-    return accessKeyPage(await read(adminV5.ListAccessKeys, { query, scope }), page, {
+    return accessKeyPage(await sendV5(adminV5.ListAccessKeys, { query, scope }), page, {
       provider,
       principals: parent === undefined ? [] : [parent],
     })
@@ -517,7 +524,7 @@ export function createAdminClient(
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     if (!(await supports("GetAccessKey"))) return undefined
-    return accessKey(await read(adminV5.GetAccessKey, { id, scope }), id)
+    return accessKey(await sendV5(adminV5.GetAccessKey, { id, scope }), id)
   }
 
   async function searchAccessKeys(input: SearchAccessKeysRequest, request?: AbortSignal) {
@@ -534,7 +541,7 @@ export function createAdminClient(
     if (kind !== undefined && kind !== "SERVICE_ACCOUNT" && kind !== "STS") throw new Error("Invalid access key kind")
     const page = accessKeyPageRequest(input)
     const body = JSON.stringify({ provider, principals: parents, kind, ...page })
-    return accessKeyPage(await read(adminV5.SearchAccessKeys, { body, scope }), page, {
+    return accessKeyPage(await sendV5(adminV5.SearchAccessKeys, { body, scope }), page, {
       provider,
       principals: parents,
       kind,
@@ -545,13 +552,13 @@ export function createAdminClient(
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     if (!(await supports("GetTemporaryAccount"))) return undefined
-    return temporaryAccount(await read(adminV5.GetTemporaryAccount, { id, scope }), id)
+    return temporaryAccount(await sendV5(adminV5.GetTemporaryAccount, { id, scope }), id)
   }
 
   async function getServiceAccountForEdit(name: string) {
     if (!(await supports("GetServiceAccount", "BASIC"))) return undefined
     const query = new URLSearchParams({ view: "BASIC" })
-    return serviceAccountDetails(name, await read(adminV5.GetServiceAccount, { id: name, query }))
+    return serviceAccountDetails(name, await sendV5(adminV5.GetServiceAccount, { id: name, query }))
   }
 
   async function getUserPolicyPreview(name: string, request: AbortSignal) {
@@ -561,7 +568,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (!supported) return undefined
     const query = new URLSearchParams({ view: "ACCESS" })
-    return userPolicyPreview(name, await read(adminV5.GetUser, { id: name, query, scope }))
+    return userPolicyPreview(name, await sendV5(adminV5.GetUser, { id: name, query, scope }))
   }
 
   async function getManagedServiceAccount(name: string, user: string, request: AbortSignal) {
@@ -571,7 +578,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (!supported) return undefined
     const query = new URLSearchParams({ view: "WITH_PARENT_POLICY" })
-    return managedServiceAccount(name, user, await read(adminV5.GetServiceAccount, { id: name, query, scope }))
+    return managedServiceAccount(name, user, await sendV5(adminV5.GetServiceAccount, { id: name, query, scope }))
   }
 
   // These projections have no binding revision. Editors keep their complete legacy reads.
@@ -582,7 +589,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (!supported) return undefined
     const query = new URLSearchParams({ view: "DETAIL" })
-    return userDetails(name, await read(adminV5.GetUser, { id: name, query, scope }))
+    return userDetails(name, await sendV5(adminV5.GetUser, { id: name, query, scope }))
   }
 
   async function listIdentityProviders(query: ProviderQuery) {
@@ -590,22 +597,22 @@ export function createAdminClient(
       if (query.pageToken !== undefined) throw new Error("Identity provider capability changed")
       return undefined
     }
-    return providerPage(query, await read(adminV5.ListIdentityProviders, { query: providerQuery(query) }))
+    return providerPage(query, await sendV5(adminV5.ListIdentityProviders, { query: providerQuery(query) }))
   }
 
   async function getIdentityProvider(id: string) {
     if (!(await supports("GetIdentityProvider"))) return undefined
-    return identityProvider(await read(adminV5.GetIdentityProvider, { id: providerId(id) }), id)
+    return identityProvider(await sendV5(adminV5.GetIdentityProvider, { id: providerId(id) }), id)
   }
 
   async function getGroupForView(name: string) {
     if (!(await supports("GetGroup"))) return undefined
-    return groupDetails(name, await read(adminV5.GetGroup, { id: name }))
+    return groupDetails(name, await sendV5(adminV5.GetGroup, { id: name }))
   }
 
   async function getPolicyForView(name: string) {
     if (!(await supports("GetPolicy"))) return undefined
-    return policyDetails(name, await read(adminV5.GetPolicy, { id: name }))
+    return policyDetails(name, await sendV5(adminV5.GetPolicy, { id: name }))
   }
 
   // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
@@ -618,7 +625,7 @@ export function createAdminClient(
       if (query.pageToken) throw new Error("Bucket listing capability changed")
       return undefined
     }
-    return bucketPage(query, await read(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
+    return bucketPage(query, await sendV5(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
   }
 
   const listObjectEntries: ObjectReader = async (query, request) => {
@@ -627,7 +634,7 @@ export function createAdminClient(
     if (!(await supports("ListObjectEntries"))) throw new Error("Object listing capability changed")
     return objectPage(
       query,
-      await read(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
+      await sendV5(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
     )
   }
 
@@ -639,7 +646,7 @@ export function createAdminClient(
     const scope = AbortSignal.any([signal, request])
     scope.throwIfAborted()
     if (!(await supports("GetPoolMaintenance"))) return undefined
-    return readMaintenance(await read(adminV5.GetPoolMaintenance, { scope }))
+    return readMaintenance(await sendV5(adminV5.GetPoolMaintenance, { scope }))
   }
 
   // Select once, before dispatch. A later capability change cannot switch a page,
@@ -647,8 +654,8 @@ export function createAdminClient(
   async function selectPoolReads(view: PoolView | undefined, rebalance: boolean): Promise<PoolReads | undefined> {
     if (!(view && enabled.includes("ListPools")) && !(rebalance && enabled.includes("GetRebalance"))) return undefined
     const offer = await capabilities()
-    const available = (name: ReadMethod) => enabled.includes(name) && advertised(offer, name)
-    async function scopeFor(request: AbortSignal, name: ReadMethod) {
+    const available = (name: AdminMethod) => enabled.includes(name) && advertised(offer, name)
+    async function scopeFor(request: AbortSignal, name: AdminMethod) {
       const scope = AbortSignal.any([signal, request])
       scope.throwIfAborted()
       if (!(await supports(name, name === "ListPools" ? view : undefined)))
@@ -658,18 +665,18 @@ export function createAdminClient(
     const reads: PoolReads = {}
     if (rebalance && available("GetRebalance")) {
       reads.getRebalance = async (request) =>
-        readRebalance(await read(adminV5.GetRebalance, { scope: await scopeFor(request, "GetRebalance") }))
+        readRebalance(await sendV5(adminV5.GetRebalance, { scope: await scopeFor(request, "GetRebalance") }))
     }
     if (view && enabled.includes("ListPools") && advertised(offer, "ListPools", view)) {
       reads.listPools = async (page, request) => {
         const query = poolQuery(view, page)
         const scope = await scopeFor(request, "ListPools")
-        return readPoolPage(view, page, await read(adminV5.ListPools, { scope, query }))
+        return readPoolPage(view, page, await sendV5(adminV5.ListPools, { scope, query }))
       }
       if (available("GetPool")) {
         reads.getPool = async (id, request) => {
           const scope = await scopeFor(request, "GetPool")
-          return readPool(await read(adminV5.GetPool, { id, scope }), id)
+          return readPool(await sendV5(adminV5.GetPool, { id, scope }), id)
         }
       }
       if (available("ListDecommissions")) {
@@ -680,7 +687,7 @@ export function createAdminClient(
             query.set("pool", page.pool)
           }
           const scope = await scopeFor(request, "ListDecommissions")
-          return readDecommissions(page, await read(adminV5.ListDecommissions, { scope, query }))
+          return readDecommissions(page, await sendV5(adminV5.ListDecommissions, { scope, query }))
         }
       }
     }
@@ -694,7 +701,7 @@ export function createAdminClient(
     const offer = await capabilities()
     if (!advertised(offer, "GetBucketNotifications")) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid notification bucket")
-    const result = bucketNotifications(bucket, await read(adminV5.GetBucketNotifications, { bucket, scope }))
+    const result = bucketNotifications(bucket, await sendV5(adminV5.GetBucketNotifications, { bucket, scope }))
     // The first page uses one capability snapshot. Only a deliberate continuation can refresh it.
     const more =
       result.targets.data?.nextPageToken &&
@@ -705,7 +712,7 @@ export function createAdminClient(
       if (!pageToken || !(await supports("ListNotificationTargets", "ARN")))
         throw new Error("Notification target capability changed")
       const query = new URLSearchParams({ view: "ARN", pageToken })
-      const page: ListNotificationTargetsResponse = await read(adminV5.ListNotificationTargets, { query, scope })
+      const page: ListNotificationTargetsResponse = await sendV5(adminV5.ListNotificationTargets, { query, scope })
       return notificationTargets(page.notificationTargets, page.nextPageToken, pageToken)
     }
     return { ...result, nextTargets: more ? nextTargets : undefined }
@@ -723,7 +730,7 @@ export function createAdminClient(
             ["sections", "tags"],
           ])
         : undefined
-    return bucketSettings(bucket, view, await read(adminV5.GetBucketSettings, { bucket, query, scope }))
+    return bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
   }
 
   async function inspectObject(bucket: string, input: InspectObjectRequest, request?: AbortSignal) {
@@ -731,7 +738,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (!(await supports("InspectObject"))) return undefined
     const body = objectRequestBody(bucket, { object: input.object, versionId: input.versionId })
-    return inspection(input, await read(adminV5.InspectObject, { bucket, body, scope }))
+    return inspection(input, await sendV5(adminV5.InspectObject, { bucket, body, scope }))
   }
 
   async function searchObjectVersions(bucket: string, input: SearchObjectVersionsRequest, request?: AbortSignal) {
@@ -746,7 +753,7 @@ export function createAdminClient(
       pageSize: input.pageSize,
       pageToken: input.pageToken,
     })
-    return versionPage(input, await read(adminV5.SearchObjectVersions, { bucket, body, scope }))
+    return versionPage(input, await sendV5(adminV5.SearchObjectVersions, { bucket, body, scope }))
   }
 
   async function getRunningStatus(sections: StatusSection[], request: AbortSignal, includeInventory = true) {
@@ -763,7 +770,7 @@ export function createAdminClient(
       advertised:
         advertised && selected.every((method) => advertised.methods.includes(method)) ? advertised : undefined,
       snapshotEnabled,
-      read: (route, query) => read(route, { query, scope }),
+      read: (route, query) => sendV5(route, { query, scope }),
       legacy: (url, options) => legacy.get(url, { ...legacyOptions, ...(includeInventory && options), signal: scope }),
     })
     scope.throwIfAborted()
@@ -778,7 +785,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     // Site replication only needs the deployment ID. The quick navigator and alerts need node inventory.
     if (options?.includeInventory === false) {
-      if (await supports("GetCluster")) return clusterIdentity(await read(adminV5.GetCluster, { scope }))
+      if (await supports("GetCluster")) return clusterIdentity(await sendV5(adminV5.GetCluster, { scope }))
       scope.throwIfAborted()
       const value = await legacy.get("/info", { ...legacyOptions, signal: scope })
       scope.throwIfAborted()
@@ -803,7 +810,7 @@ export function createAdminClient(
     scope.throwIfAborted()
     if (supported) {
       const query = includeSample ? new URLSearchParams({ includeSample: "true" }) : undefined
-      return readKvOverview(bucket, includeSample, await read(adminV5.GetKvOverview, { bucket, query, scope }))
+      return readKvOverview(bucket, includeSample, await sendV5(adminV5.GetKvOverview, { bucket, query, scope }))
     }
     const placement = await assertKvBinding(engine, bucket, scope)
     scope.throwIfAborted()
@@ -826,7 +833,7 @@ export function createAdminClient(
       const input: VerifyKvEntryReadRequest = { key, bindingEtag }
       const body = JSON.stringify(input)
       if (new TextEncoder().encode(body).length > 16 * 1024) throw new Error("KV verification exceeds 16 KiB")
-      const result: VerifyKvEntryReadResponse = await read(adminV5.VerifyKvEntryRead, { bucket, body, scope })
+      const result: VerifyKvEntryReadResponse = await sendV5(adminV5.VerifyKvEntryRead, { bucket, body, scope })
       if (result?.state === "MISSING" && Object.keys(result).length === 1) return { state: "missing" }
       if (result?.state === "READABLE" && Object.keys(result).length === 2)
         return { state: "readable", bytesVerified: parseUint64(result.bytesVerified) }
@@ -844,7 +851,7 @@ export function createAdminClient(
 
   const getRuntimeCapabilities = shareRead(async (): Promise<RuntimeCapabilitiesNormalization> => {
     if (await supports("GetRuntimeCapabilities")) {
-      return { capabilities: readRuntimeFeatures(await read(adminV5.GetRuntimeCapabilities)) }
+      return { capabilities: readRuntimeFeatures(await sendV5(adminV5.GetRuntimeCapabilities)) }
     }
     try {
       const response = await legacy.get(legacy.resolveUrl("/rustfs/admin/v4/runtime/capabilities"), legacyOptions)
@@ -859,7 +866,7 @@ export function createAdminClient(
   })
 
   const getReleaseInfo = shareRead(async () => {
-    if (await supports("GetReleaseInfo")) return readReleaseInfo(await read(adminV5.GetReleaseInfo))
+    if (await supports("GetReleaseInfo")) return readReleaseInfo(await sendV5(adminV5.GetReleaseInfo))
     const response = await legacy.get("/version-check", legacyOptions)
     signal.throwIfAborted()
     return normalizeVersionCheckSnapshot(response)
@@ -869,7 +876,7 @@ export function createAdminClient(
   let legacySwitches: ModuleSwitchSnapshot | undefined
   const getModuleSwitches = shareRead(async () => {
     legacySwitches = undefined
-    if (await supports("GetModuleSwitches")) return readModuleSwitches(await read(adminV5.GetModuleSwitches))
+    if (await supports("GetModuleSwitches")) return readModuleSwitches(await sendV5(adminV5.GetModuleSwitches))
     const value = await legacy.get("/module-switches", legacyOptions)
     signal.throwIfAborted()
     legacySwitches = readLegacyModuleSwitches(value)
@@ -901,7 +908,7 @@ export function createAdminClient(
       signal.throwIfAborted()
       return value
     }
-    const value: GetStorageUnitsResponse = await read(adminV5.GetStorageUnits)
+    const value: GetStorageUnitsResponse = await sendV5(adminV5.GetStorageUnits)
     if (
       value?.name !== "storageUnits" ||
       (value.mode !== "BINARY" && value.mode !== "DECIMAL") ||
@@ -925,7 +932,7 @@ export function createAdminClient(
     signal.throwIfAborted()
     if (!validBucket(bucket)) throw new Error("Invalid quota bucket")
     if (await supports("GetBucketQuota", "FULL"))
-      return readQuota(bucket, await read(adminV5.GetBucketQuota, { bucket }))
+      return readQuota(bucket, await sendV5(adminV5.GetBucketQuota, { bucket }))
     try {
       const value = await legacy.get(`/quota/${encodeURIComponent(bucket)}`, legacyOptions)
       signal.throwIfAborted()
@@ -947,6 +954,51 @@ export function createAdminClient(
     } finally {
       pending.delete(bucket)
     }
+  }
+
+  async function supportsBucketQuotaEdits() {
+    return (
+      enabled.includes("UpdateBucketQuota") &&
+      enabled.includes("ClearBucketQuota") &&
+      (await supports("GetBucketQuota", "CONFIG")) &&
+      (await supports("UpdateBucketQuota")) &&
+      (await supports("ClearBucketQuota"))
+    )
+  }
+
+  async function getBucketQuotaConfig(bucket: string) {
+    if (!validBucket(bucket) || !(await supportsBucketQuotaEdits())) throw new Error("Quota editing is unavailable")
+    const query = new URLSearchParams({ view: "CONFIG" })
+    const value: GetBucketQuotaResponse = await sendV5(adminV5.GetBucketQuota, { bucket, query })
+    if (value?.usageState !== "UNKNOWN") throw new Error("Invalid quota configuration response")
+    return readQuota(bucket, value)
+  }
+
+  async function saveBucketQuota(bucket: string, etag: string, limit: bigint | null) {
+    if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid quota revision")
+    if (!(await supportsBucketQuotaEdits())) throw new Error("Quota editing is unavailable")
+    const limitBytes = limit?.toString()
+    if (limitBytes !== undefined) parseUint64(limitBytes, true)
+    const result: UpdateBucketQuotaResponse | ClearBucketQuotaResponse =
+      limitBytes === undefined
+        ? await sendV5(adminV5.ClearBucketQuota, {
+            bucket,
+            body: JSON.stringify({ etag } satisfies ClearBucketQuotaRequest),
+          })
+        : await sendV5(adminV5.UpdateBucketQuota, {
+            bucket,
+            query: new URLSearchParams({ updateMask: "limitBytes" }),
+            body: JSON.stringify({
+              name: `buckets/${bucket}/quota`,
+              etag,
+              limitBytes,
+            } satisfies UpdateBucketQuotaRequest),
+          })
+    const quota = readQuota(bucket, result)
+    const reloadState = result.reloadState
+    if (quota.quota !== limit || quota.etag === etag || !["COMPLETE", "INCOMPLETE", "UNKNOWN"].includes(reloadState))
+      throw new Error("Invalid quota mutation response")
+    return { quota, reloadState }
   }
 
   return {
@@ -986,6 +1038,9 @@ export function createAdminClient(
     getRunningStatus,
     getSystemInfo,
     getBucketQuota,
+    getBucketQuotaConfig,
+    saveBucketQuota,
+    supportsBucketQuotaEdits,
     getKvOverview,
     verifyKvEntryRead,
     getModuleSwitches,

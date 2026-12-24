@@ -1,7 +1,14 @@
 "use client"
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
-import { formatQuotaUsageDisplay } from "@/lib/bucket-quota-display"
+import { useAdmin } from "@/contexts/api-context"
+import {
+  formatQuotaUsageDisplay,
+  parseQuotaForm,
+  quotaFormValue,
+  quotaUnits,
+  type QuotaUnit,
+} from "@/lib/bucket-quota-display"
 import type { BucketQuota } from "@/lib/admin-client"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
@@ -34,7 +41,6 @@ import {
   AlertDialogTitle,
 } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { getBytes } from "@/lib/functions"
 import { detectBucketPolicy, setBucketPolicy, type BucketPolicyType } from "@/lib/bucket-policy"
 import { isMissingBucketConfiguration, type BucketConfigurationKind } from "@/lib/bucket-configuration"
 import { stringifyBucketCorsConfig, validateBucketCorsJson, type BucketCorsConfiguration } from "@/lib/bucket-cors"
@@ -72,6 +78,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const bucketApi = useBucket()
+  const { getBucketQuotaConfig, saveBucketQuota } = useAdmin()
   const {
     getBucketSettings,
     getBucketPolicy,
@@ -82,8 +89,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     getBucketVersioning,
     getBucketQuota,
   } = bucketApi
-  const { canCapability, checkCapability, fetchUserPolicy, canAction, checkAction, permissionServiceStatus } =
-    usePermissions()
+  const {
+    canCapability,
+    checkCapability,
+    fetchUserPolicy,
+    canAction,
+    checkAction,
+    permissionServiceStatus,
+    quotaEditMode,
+  } = usePermissions()
   const { getKeyList } = useSSE()
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const [legacy, setLegacy] = React.useState<boolean>()
@@ -107,14 +121,21 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [objectLock, setObjectLock] = React.useState<boolean | null>(null)
   const [versioning, setVersioning] = React.useState<string | null>(null)
   const [quotaInfo, setQuotaInfo] = React.useState<BucketQuota | null>(null)
-  // A versioned read must not feed the unconditional legacy quota form.
-  const canEditQuota = legacy === true && !quotaInfo?.etag && canCapability("bucket.quota.edit", bucketContext)
   const [retentionMode, setRetentionMode] = React.useState<string | null>(null)
   const [retentionPeriod, setRetentionPeriod] = React.useState<number | null>(null)
   const [retentionUnit, setRetentionUnit] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [loaded, setLoaded] = React.useState<{ bucket: string; reader: typeof getBucketSettings }>()
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
+  const quotaV5 = quotaEditMode === "v5"
+  const canEditQuota =
+    canCapability("bucket.quota.edit", bucketContext) &&
+    (quotaV5 ||
+      (quotaEditMode === "legacy" &&
+        legacy === true &&
+        !quotaInfo?.etag &&
+        !readErrors.quota &&
+        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota))))
   const [pendingVersioning, setPendingVersioning] = React.useState<boolean | null>(null)
   const [versioningError, setVersioningError] = React.useState("")
   const versioningSwitchRef = React.useRef<HTMLButtonElement | null>(null)
@@ -124,9 +145,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const mutationRef = React.useRef<BucketMutation | null>(null)
 
   const beginMutation = (next: BucketMutation) => {
-    if (legacy !== true || loading || mutationRef.current || readErrors[next === "retention" ? "objectLock" : next])
+    if (loading || mutationRef.current) return false
+    if (next === "quota" ? !canEditQuota : legacy !== true || readErrors[next === "retention" ? "objectLock" : next])
       return false
-    if (next === "quota" && quotaInfo?.etag) return false
     mutationRef.current = next
     setMutation(next)
     return true
@@ -160,9 +181,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [editingTagIndex, setEditingTagIndex] = React.useState(-1)
 
   const [showQuotaModal, setShowQuotaModal] = React.useState(false)
+  const [quotaEdit, setQuotaEdit] = React.useState<{ bucket: string; save: typeof saveBucketQuota; etag?: string }>()
+  const quotaEditCurrent =
+    quotaEdit?.bucket === bucketName &&
+    quotaEdit.save === saveBucketQuota &&
+    quotaEditMode === (quotaEdit.etag ? "v5" : "legacy")
+  const [quotaReview, setQuotaReview] = React.useState<{ text: string; current?: BucketQuota }>()
+  const [quotaReloadUnconfirmed, setQuotaReloadUnconfirmed] = React.useState(false)
   const [quotaFormEnabled, setQuotaFormEnabled] = React.useState(false)
   const [quotaFormSize, setQuotaFormSize] = React.useState("1")
-  const [quotaFormUnit, setQuotaFormUnit] = React.useState("GiB")
+  const [quotaFormUnit, setQuotaFormUnit] = React.useState<QuotaUnit>("GiB")
   const [quotaFormError, setQuotaFormError] = React.useState("")
 
   const [showRetentionModal, setShowRetentionModal] = React.useState(false)
@@ -353,6 +381,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setShowCorsModal(false)
     setShowTagModal(false)
     setShowQuotaModal(false)
+    setQuotaEdit(undefined)
+    setQuotaReview(undefined)
+    setQuotaReloadUnconfirmed(false)
     setShowRetentionModal(false)
     setDeleteTagIndex(null)
     setPendingVersioning(null)
@@ -678,56 +709,97 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
   }
 
-  const openQuotaModal = () => {
-    if (!canEditQuota || readErrors.quota || loading || mutation) return
-    setQuotaFormError("")
-    if (typeof quotaInfo?.quota === "number" && quotaInfo.quota > 0) {
-      const bytes = quotaInfo.quota
-      const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
-      let l = Math.floor(Math.log(bytes) / Math.log(1024)) || 0
-      if (l < 2) l = 2
-      if (l > 5) l = 5
-      const value = bytes / 1024 ** l
-      setQuotaFormEnabled(true)
-      setQuotaFormSize(value.toFixed(0))
-      setQuotaFormUnit(units[l])
-    } else {
-      setQuotaFormEnabled(false)
-      setQuotaFormSize("1")
-      setQuotaFormUnit("GiB")
+  const openQuotaModal = async () => {
+    if (!canEditQuota || loading || mutationRef.current) return
+    let current = quotaInfo
+    if (quotaV5 && (!current?.etag || readErrors.quota)) {
+      if (!beginMutation("quota")) return
+      const requestVersion = requestVersionRef.current
+      try {
+        current = await getBucketQuotaConfig(bucketName)
+        if (requestVersion !== requestVersionRef.current) return
+      } catch {
+        if (requestVersion === requestVersionRef.current)
+          message.error(t("Unable to load this setting. Refresh before making changes."))
+        return
+      } finally {
+        if (requestVersion === requestVersionRef.current) finishMutation()
+      }
     }
+    if (quotaV5 && !current?.etag) return
+    const form = quotaFormValue(current?.quota)
+    setQuotaFormError("")
+    setQuotaReview(undefined)
+    setQuotaEdit({ bucket: bucketName, save: saveBucketQuota, etag: quotaV5 ? current?.etag : undefined })
+    setQuotaFormEnabled(current?.quota != null && current.quota > 0)
+    setQuotaFormSize(form.size)
+    setQuotaFormUnit(form.unit)
     setShowQuotaModal(true)
   }
 
   const submitQuota = async () => {
-    if (!canEditQuota) return
-    const parsedQuota = Number(getBytes(quotaFormSize, quotaFormUnit))
-    if (quotaFormEnabled && (!Number.isSafeInteger(parsedQuota) || parsedQuota <= 0)) {
+    if (!canEditQuota || quotaReview || !quotaEditCurrent || !quotaEdit) return
+    let limit: bigint | null = null
+    try {
+      if (quotaFormEnabled) limit = parseQuotaForm(quotaFormSize, quotaFormUnit)
+      if (!quotaEdit.etag && limit !== null && limit > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error()
+    } catch {
       setQuotaFormError(t("Enter a valid positive quota."))
       document.getElementById("bucket-quota-size")?.focus()
       return
     }
     setQuotaFormError("")
     if (!beginMutation("quota")) return
+    const requestVersion = requestVersionRef.current
+    let refreshLegacy = false
+    let v5WriteAttempted = false
     try {
       if (!(await checkCapability("bucket.quota.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
-      if (!quotaFormEnabled) {
+      if (requestVersion !== requestVersionRef.current) return
+      if (quotaEdit.etag) {
+        v5WriteAttempted = true
+        const result = await saveBucketQuota(bucketName, quotaEdit.etag, limit)
+        if (requestVersion !== requestVersionRef.current) return
+        setQuotaInfo(result.quota)
+        setReadErrors((errors) => ({ ...errors, quota: undefined }))
+        setQuotaReloadUnconfirmed(result.reloadState !== "COMPLETE")
+      } else if (limit === null) {
         await bucketApi.deleteBucketQuota(bucketName)
       } else {
         await bucketApi.putBucketQuota(bucketName, {
-          quota: parsedQuota,
+          quota: Number(limit),
           quota_type: "HARD",
         })
       }
+      if (requestVersion !== requestVersionRef.current) return
       message.success(t("Edit Success"))
       setShowQuotaModal(false)
-      await fetchData()
+      refreshLegacy = !quotaEdit.etag
     } catch (err) {
-      message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      if (requestVersion !== requestVersionRef.current) return
+      const error = err as Error & { status?: number; reason?: string }
+      const conflict = error.status === 409 && error.reason === "ETAG_MISMATCH"
+      if (v5WriteAttempted && (conflict || !error.status || error.status >= 500)) {
+        const current = await getBucketQuotaConfig(bucketName).catch(() => undefined)
+        if (requestVersion !== requestVersionRef.current) return
+        if (current) {
+          setQuotaInfo(current)
+          setReadErrors((errors) => ({ ...errors, quota: undefined }))
+        }
+        setQuotaReview({
+          text: t(
+            conflict
+              ? "Quota changed while you were editing. Reopen the form before saving."
+              : "Could not confirm the quota change. Reopen the form before saving.",
+          ),
+          current,
+        })
+      } else message.error(`${t("Edit Failed")}: ${error.message}`)
     } finally {
-      finishMutation()
+      if (requestVersion === requestVersionRef.current) finishMutation()
     }
+    if (refreshLegacy && requestVersion === requestVersionRef.current) await fetchData()
   }
 
   const openRetentionModal = () => {
@@ -1036,7 +1108,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                   variant="outline"
                   size="sm"
                   onClick={openQuotaModal}
-                  disabled={Boolean(readErrors.quota) || loading || mutation !== null}
+                  disabled={loading || mutation !== null}
                   aria-label={`${t("Edit")} ${t("Bucket Quota")}`}
                 >
                   <RiEdit2Line className="size-4" aria-hidden />
@@ -1046,6 +1118,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             }
             {...readErrorProps("quota")}
           >
+            {quotaReloadUnconfirmed ? (
+              <p className="text-sm text-muted-foreground" role="status">
+                {t("Quota saved. Reload on all nodes is still unconfirmed.")}
+              </p>
+            ) : null}
             {!readErrors.quota && quotaInfo && (quotaInfo.quota || quotaInfo.etag) ? (
               <dl className="grid gap-x-6 gap-y-2 pt-1 text-sm sm:grid-cols-2">
                 <div>
@@ -1477,7 +1554,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       {/* Quota Modal */}
-      <Dialog open={showQuotaModal} onOpenChange={(open) => !mutation && setShowQuotaModal(open)}>
+      <Dialog open={showQuotaModal && quotaEditCurrent} onOpenChange={(open) => !mutation && setShowQuotaModal(open)}>
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-md"
           showCloseButton={!mutation}
@@ -1486,6 +1563,19 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <DialogTitle>{t("Set Bucket Quota")}</DialogTitle>
           </DialogHeader>
           <DialogBody className="min-h-0 space-y-4 overflow-y-auto">
+            {quotaReview ? (
+              <Alert variant="destructive">
+                <AlertDescription>{quotaReview.text}</AlertDescription>
+                {quotaReview.current ? (
+                  <dl className="flex gap-2">
+                    <dt>{t("Current")}</dt>
+                    <dd className="min-w-0 break-all tabular-nums">
+                      {quotaReview.current.quota === null ? t("Disabled") : `${quotaReview.current.quota} B`}
+                    </dd>
+                  </dl>
+                ) : null}
+              </Alert>
+            ) : null}
             <Field className="flex items-center justify-between">
               <FieldLabel htmlFor="bucket-info-quota-enabled">{t("Bucket Quota")}</FieldLabel>
               <FieldContent className="flex justify-end">
@@ -1505,10 +1595,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                       <Input
                         id="bucket-quota-size"
                         name="bucket-quota-size"
-                        type="number"
                         inputMode="numeric"
-                        min={1}
-                        step={1}
+                        pattern="[0-9]*"
                         aria-invalid={Boolean(quotaFormError)}
                         aria-describedby={quotaFormError ? "bucket-quota-error" : undefined}
                         value={quotaFormSize}
@@ -1520,11 +1608,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                       />
                       <RadioGroup
                         value={quotaFormUnit}
-                        onValueChange={setQuotaFormUnit}
+                        onValueChange={(unit) => setQuotaFormUnit(unit as QuotaUnit)}
                         className="grid grid-cols-2 gap-2 sm:grid-cols-4"
                         aria-label={t("Quota Unit")}
                       >
-                        {["MiB", "GiB", "TiB", "PiB"].map((u) => (
+                        {quotaUnits.map((u) => (
                           <label
                             key={u}
                             htmlFor={`bucket-info-quota-unit-${u.toLowerCase()}`}
@@ -1550,7 +1638,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <Button variant="outline" onClick={() => setShowQuotaModal(false)} disabled={mutation === "quota"}>
               {t("Cancel")}
             </Button>
-            <Button onClick={submitQuota} disabled={mutation !== null}>
+            <Button onClick={submitQuota} disabled={!canEditQuota || mutation !== null || Boolean(quotaReview)}>
               {mutation === "quota" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {t("Save Quota")}
             </Button>

@@ -32,6 +32,12 @@ const measured = {
   reservationProtocol: 2,
 }
 const legacy = { bucket: "photos", quota: 1000, size: null, quota_type: "hard" }
+const quotaEditMethods = "GetBucketQuota,UpdateBucketQuota,ClearBucketQuota"
+const quotaEditCapabilities = {
+  ...capabilities,
+  methods: [...capabilities.methods, "UpdateBucketQuota", "ClearBucketQuota"],
+  supportedViews: [{ method: "GetBucketQuota", views: ["FULL", "CONFIG"] }],
+}
 
 function fixture(
   responses: Array<Response | Promise<Response>>,
@@ -71,6 +77,67 @@ function fixture(
   return { client, requests, handled, session, options }
 }
 
+test("quota editing reads CONFIG and sends one conditional request per save", async () => {
+  const config = { ...measured, usageState: "UNKNOWN", usedBytes: undefined }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(quotaEditCapabilities),
+      Response.json(config),
+      Response.json({ ...config, etag: '"q8"', limitBytes: "9007199254740995", reloadState: "INCOMPLETE" }),
+      Response.json({ ...config, etag: '"q9"', mode: "UNLIMITED", limitBytes: undefined, reloadState: "COMPLETE" }),
+    ],
+    "auto",
+    baseUrl,
+    quotaEditMethods,
+  )
+  const current = await client.getBucketQuotaConfig("photos")
+  assert.deepEqual(current, { etag: '"q7"', quota: 9007199254740993n, size: null })
+  const saved = await client.saveBucketQuota("photos", current.etag, 9007199254740995n)
+  assert.equal(saved.quota.quota, 9007199254740995n)
+  assert.equal(saved.reloadState, "INCOMPLETE")
+  assert.equal((await client.saveBucketQuota("photos", saved.quota.etag, null)).quota.quota, null)
+  assert.deepEqual(requests, [probe, `${quota}?view=CONFIG`, `${quota}?updateMask=limitBytes`, `${quota}:clear`])
+  assert.equal(options[2]?.method, "PATCH")
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: "buckets/photos/quota",
+    etag: '"q7"',
+    limitBytes: "9007199254740995",
+  })
+  assert.equal(options[3]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), { etag: '"q8"' })
+})
+
+test("quota write conflicts surface without sending a second write", async () => {
+  const conflict = Response.json(
+    {
+      error: {
+        status: "ABORTED",
+        details: [
+          { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "admin.rustfs.com", reason: "ETAG_MISMATCH" },
+        ],
+      },
+    },
+    { status: 409 },
+  )
+  const { client, requests } = fixture(
+    [Response.json(quotaEditCapabilities), conflict],
+    "auto",
+    baseUrl,
+    quotaEditMethods,
+  )
+  await assert.rejects(client.saveBucketQuota("photos", '"q7"', 1000n), { status: 409, reason: "ETAG_MISMATCH" })
+  assert.deepEqual(requests, [probe, `${quota}?updateMask=limitBytes`])
+})
+
+test("quota editing requires configuration reads and both mutation capabilities", async () => {
+  for (const offer of [capabilities, { ...quotaEditCapabilities, supportedViews: undefined }]) {
+    const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, quotaEditMethods)
+    assert.equal(await client.supportsBucketQuotaEdits(), false)
+    await assert.rejects(client.saveBucketQuota("photos", '"q7"', null), /Quota editing is unavailable/)
+    assert.deepEqual(requests, [probe])
+  }
+})
+
 test("legacy mode never probes and keeps the old missing-quota behavior", async () => {
   const { client, requests } = fixture([Response.json(legacy), new Response(null, { status: 404 })], "legacy")
   assert.deepEqual(await client.getBucketQuota("photos"), legacy)
@@ -104,6 +171,8 @@ test("all generated read routes use the selected management origin and reverse-p
   const routes = {
     GetApiCapabilities: "/apiCapabilities",
     GetBucketQuota: "/buckets/{bucket}/quota",
+    UpdateBucketQuota: "/buckets/{bucket}/quota",
+    ClearBucketQuota: "/buckets/{bucket}/quota:clear",
     GetAccount: "/account",
     GetAccountAdminStatus: "/account/adminStatus",
     GetAccountMfa: "/account/mfa",
@@ -161,12 +230,18 @@ test("all generated read routes use the selected management origin and reverse-p
       },
     )
     for (const [name, { method, path }] of Object.entries(adminV5)) {
+      if (name === "UpdateBucketQuota") {
+        assert.equal(method, "PATCH")
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes.UpdateBucketQuota}`)
+        continue
+      }
       assert.equal(
         method,
         [
           "InspectObject",
           "SearchObjectVersions",
           "SearchAccessKeys",
+          "ClearBucketQuota",
           "BeginMfaChallenge",
           "CheckAccountPermissions",
           "CheckVectorKeys",

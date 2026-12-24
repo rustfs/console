@@ -8,9 +8,10 @@ const output = new URL("../lib/admin-v5-contract.ts", import.meta.url)
 assert.equal(spec.openapi, "3.1.0")
 assert.equal(spec.servers[0].url, "/rustfs/admin/v5")
 
-// Only generate the read pilot's request and response types. Cross-field validation stays in the adapter.
+// Cross-field validation stays in the adapter.
 function typeOf(schema) {
   if (schema.$ref) return typeOf(spec.components.schemas[schema.$ref.split("/").at(-1)])
+  if (!schema.type && schema.allOf) return schema.allOf.map((part) => `(${typeOf(part)})`).join(" & ")
   const options = schema.anyOf ?? schema.oneOf
   if (!schema.type && options) return options.map(typeOf).join(" | ")
   if (Array.isArray(schema.type)) return schema.type.map((type) => typeOf({ type })).join(" | ")
@@ -36,6 +37,8 @@ const types = []
 for (const name of [
   "GetApiCapabilities",
   "GetBucketQuota",
+  "UpdateBucketQuota",
+  "ClearBucketQuota",
   "GetAccount",
   "GetAccountAdminStatus",
   "GetAccountMfa",
@@ -90,15 +93,24 @@ for (const name of [
   const kvPost = name === "VerifyKvEntryRead"
   const accessKeySearch = name === "SearchAccessKeys"
   const mfaChallenge = name === "BeginMfaChallenge"
-  const verb =
-    objectPost || vectorPost || kvPost || accessKeySearch || mfaChallenge || name === "CheckAccountPermissions"
-      ? "post"
-      : "get"
+  const quotaUpdate = name === "UpdateBucketQuota"
+  const quotaClear = name === "ClearBucketQuota"
+  const usesPost =
+    objectPost ||
+    vectorPost ||
+    kvPost ||
+    accessKeySearch ||
+    mfaChallenge ||
+    quotaClear ||
+    name === "CheckAccountPermissions"
+  const verb = quotaUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
   const operation = entry[verb]
   const bucket =
+    quotaUpdate ||
+    quotaClear ||
     kvPost ||
     objectPost ||
     [
@@ -193,12 +205,19 @@ for (const name of [
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)
-  } else if (verb === "post") {
+  } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
     const schema = accessKeySearch ? request : spec.components.schemas[name + "Request"]
-    if (accessKeySearch) {
+    if (quotaUpdate || quotaClear) {
+      assert.equal(path, quotaUpdate ? "/buckets/{bucket}/quota" : "/buckets/{bucket}/quota:clear")
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, quotaUpdate ? ["name", "etag", "limitBytes"] : ["etag"])
+      const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
+      assert.equal(mask?.required, quotaUpdate ? true : undefined)
+      assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    } else if (accessKeySearch) {
       assert.equal(path, "/accessKeys:search")
       assert.deepEqual(schema.required, ["provider", "principals"])
       assert.equal(schema.additionalProperties, false)

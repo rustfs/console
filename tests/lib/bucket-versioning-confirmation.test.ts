@@ -14,6 +14,7 @@ const mocksKey = Symbol.for("bucket-versioning-confirmation")
 const mockExports: Record<string, string[]> = {
   "@/components/section-navigation": ["SectionNavigation"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/api-context": ["useAdmin"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiArrowRightSLine", "RiCloseLine", "RiEdit2Line"],
   "@/hooks/use-bucket": ["useBucket"],
@@ -166,11 +167,13 @@ async function mountBucket(
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
+    useAdmin: () => ({}),
     useBucket: () => api,
     useSSE: () => ({ getKeyList }),
     usePermissions: () => ({
       canAction: () => false,
       permissionServiceStatus: "unsupported",
+      quotaEditMode: "legacy",
       canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
       checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
     }),

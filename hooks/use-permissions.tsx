@@ -29,6 +29,8 @@ import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import { useAuth } from "@/contexts/auth-context"
 import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 
+type QuotaEditMode = "pending" | "v5" | "legacy" | "unavailable"
+
 interface PermissionsContextValue {
   userPolicy: ConsolePolicy | null
   userInfo: Record<string, unknown> | null
@@ -47,6 +49,7 @@ interface PermissionsContextValue {
   registerActionChecks: (checks: ActionPermissionCheck[]) => () => void
   hasPendingChecks: (path?: string) => boolean
   permissionServiceStatus: PermissionServiceStatus
+  quotaEditMode: QuotaEditMode
   hasUnavailableChecks: (path: string) => boolean
   retryPermissions: () => void
   permissionVersion: number
@@ -111,6 +114,7 @@ const bucketSettingReads = [
   "s3:GetBucketVersioning",
   "s3:GetBucketQuota",
 ]
+const quotaWriteAction = "admin:SetBucketQuota"
 
 // Unscoped navigation only. Named targets and submissions still need exact checks.
 const sessionEntryActions: Record<string, readonly string[]> = {
@@ -146,6 +150,27 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const api = useApiOptional()
   const admin = useAdminOptional()
   const { isAdmin, isAuthenticated, credentials, setIsAdmin } = useAuth()
+  const quotaProbe = admin?.supportsBucketQuotaEdits
+  const [quotaSupport, setQuotaSupport] = useState<{
+    probe: NonNullable<typeof quotaProbe>
+    mode: QuotaEditMode
+  }>()
+  const quotaEditMode = !quotaProbe ? "unavailable" : quotaSupport?.probe === quotaProbe ? quotaSupport.mode : "pending"
+  useEffect(() => {
+    if (!quotaProbe) return
+    let active = true
+    void quotaProbe().then(
+      (supported) => {
+        if (active) setQuotaSupport({ probe: quotaProbe, mode: supported ? "v5" : "legacy" })
+      },
+      () => {
+        if (active) setQuotaSupport({ probe: quotaProbe, mode: "unavailable" })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [quotaProbe])
 
   const [userPolicy, setUserPolicy] = useState<ConsolePolicy | null>(null)
   const [userInfo, setUserInfo] = useState<Record<string, unknown> | null>(null)
@@ -375,7 +400,12 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           })
         )
       if (check?.action === "s3:GetBucketLocation")
-        return bucketSettingReads.some((action) => permissionClient.hasPending({ action, context: check.context }))
+        return (
+          quotaEditMode === "pending" ||
+          (quotaEditMode === "v5" &&
+            permissionClient.hasPending({ action: quotaWriteAction, context: check.context })) ||
+          bucketSettingReads.some((action) => permissionClient.hasPending({ action, context: check.context }))
+        )
       const hint = entryCapabilities[routeName(path)]
       if (
         !check &&
@@ -394,7 +424,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
           : null
       return permissionClient.hasPending(check) || Boolean(upload && permissionClient.hasPending(upload))
     },
-    [permissionClient, hasFetchedPolicy, isOwner, sessionIdentity],
+    [permissionClient, hasFetchedPolicy, isOwner, sessionIdentity, quotaEditMode],
   )
   const accountUnavailable = policyUnavailable || isOwner === null
   const hasUnavailableChecks = useCallback(
@@ -580,7 +610,13 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       const check = bucketRouteCheck(path)
       if (check && route === "/buckets") {
         const allowed = bucketSettingReads.map((action) => canAction(action, check.context))
-        return allowed.includes(true) || (permissionClient.status === "unsupported" && hasPermission(requiredScopes))
+        return (
+          allowed.includes(true) ||
+          (quotaEditMode === "v5" &&
+            permissionClient.status !== "unsupported" &&
+            canAction(quotaWriteAction, check.context)) ||
+          (permissionClient.status === "unsupported" && hasPermission(requiredScopes))
+        )
       }
       if (check && route !== "/browser") {
         return (
@@ -625,6 +661,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       isAdmin,
       hasPermission,
       permissionClient,
+      quotaEditMode,
       canAction,
       mayCapability,
       mayReadDataUsage,
@@ -677,6 +714,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       hasPendingChecks,
       hasUnavailableChecks,
       permissionServiceStatus: permissionClient.status,
+      quotaEditMode,
       retryPermissions,
       permissionVersion: permissionRevision,
       mayReadDataUsage,
@@ -706,6 +744,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       retryPermissions,
       permissionRevision,
       permissionClient.status,
+      quotaEditMode,
       mayReadDataUsage,
       canAccessPath,
       isAdmin,

@@ -3,6 +3,8 @@
 export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
+  UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
+  ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
   GetAccountAdminStatus: { method: "GET", path: "/rustfs/admin/v5/account/adminStatus" },
   GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
@@ -76,6 +78,30 @@ export type GetBucketQuotaResponse = {
   usageState: "MEASURED" | "UNKNOWN"
   usedBytes?: string
 }
+
+export type UpdateBucketQuotaRequest = { name: string; etag: string; limitBytes: string; reservationProtocol?: 1 | 2 }
+
+export type UpdateBucketQuotaResponse = {
+  name: string
+  etag: string
+  mode: "HARD" | "UNLIMITED"
+  limitBytes?: string
+  reservationProtocol?: 1 | 2
+  usageState: "MEASURED" | "UNKNOWN"
+  usedBytes?: string
+} & { reloadState: "COMPLETE" | "INCOMPLETE" | "UNKNOWN" }
+
+export type ClearBucketQuotaRequest = { etag: string }
+
+export type ClearBucketQuotaResponse = {
+  name: string
+  etag: string
+  mode: "HARD" | "UNLIMITED"
+  limitBytes?: string
+  reservationProtocol?: 1 | 2
+  usageState: "MEASURED" | "UNKNOWN"
+  usedBytes?: string
+} & { reloadState: "COMPLETE" | "INCOMPLETE" | "UNKNOWN" }
 
 export type GetAccountResponse = {
   name: "account"

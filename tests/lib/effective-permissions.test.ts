@@ -672,6 +672,7 @@ test("Bucket Settings 8-check batch succeeds in a single POST against a strict 1
     await Promise.all(pending)
     assert.equal(batches.length, 1)
     assert.equal(batches[0].length, 8)
+    assert.equal(batches[0].find((request) => request.action === "admin:SetBucketQuota")?.bucket, "settings-bucket")
     assert.equal(client.status, "supported")
     assert.equal(client.hasPending(), false)
     for (const capability of bucketSettingsCapabilities) {

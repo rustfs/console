@@ -6,10 +6,17 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
+import type { AdminClient } from "../../lib/admin-client"
+import type { PermissionRequest } from "../../lib/effective-permissions"
 
 type Permissions = ReturnType<typeof UsePermissions>
 type Credentials = { AccessKeyId: string; SecretAccessKey: string; SessionToken: string }
-type Api = { get: (path: string, options?: { suppress403Redirect?: boolean }) => Promise<unknown> }
+type Api = {
+  get: (path: string, options?: { suppress403Redirect?: boolean }) => Promise<unknown>
+  post?: (path: string, body: { checks: PermissionRequest[] }) => Promise<unknown>
+  resolveUrl?: (path: string) => string
+  admin?: Pick<AdminClient, "supportsBucketQuotaEdits">
+}
 const mocksKey = Symbol.for("force-cleanup-permission-contexts")
 
 const source = ts.transpileModule(readFileSync(new URL("../../hooks/use-permissions.tsx", import.meta.url), "utf8"), {
@@ -23,7 +30,7 @@ const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) 
         ? "useApiOptional"
         : null
   const stub = hook
-    ? `export const useAdminOptional = () => null; export function ${hook}() { return globalThis[Symbol.for("force-cleanup-permission-contexts")].${hook}() }`
+    ? `export const useAdminOptional = () => globalThis[Symbol.for("force-cleanup-permission-contexts")].useApiOptional().admin ?? null; export function ${hook}() { return globalThis[Symbol.for("force-cleanup-permission-contexts")].${hook}() }`
     : null
   const url = stub
     ? `data:text/javascript,${encodeURIComponent(stub)}`
@@ -255,6 +262,45 @@ test("a bucket policy can authorize a named query without granting catalog acces
     "/vectors/?bucket=docs&index=main&tab=settings",
   ])
     assert.equal(permissions.canAccessPath(path), false, path)
+})
+
+test("a quota-only principal can reach the authorized bucket when conditional edits are available", async (t) => {
+  const photos = "/buckets/?bucket=photos"
+  const videos = "/buckets/?bucket=videos"
+  const checks: Pick<PermissionRequest, "action" | "bucket">[] = []
+  const api: Api = {
+    get: async () => ({ is_admin: false }),
+    resolveUrl: () => "https://fixture.invalid/rustfs/admin/v3",
+    async post(_path, { checks: batch }) {
+      checks.push(...batch.map(({ action, bucket }) => ({ action, bucket })))
+      return {
+        results: batch.map(({ id, action, bucket }) => ({
+          id,
+          decision: action === "admin:SetBucketQuota" && bucket === "photos" ? "allowed" : "denied",
+        })),
+      }
+    },
+    admin: { supportsBucketQuotaEdits: async () => true },
+  }
+  const mounted = await mountPermissions(t, api)
+  await act(async () => {
+    mounted.permissions.canAccessPath(photos)
+    mounted.permissions.canAccessPath(videos)
+  })
+  assert.equal(mounted.permissions.canAccessPath(photos), true)
+  assert.equal(mounted.permissions.canAccessPath(videos), false)
+  assert.deepEqual(
+    checks.filter(({ action }) => action === "admin:SetBucketQuota").map(({ bucket }) => bucket),
+    ["photos", "videos"],
+  )
+  await mounted.changeCredentials(
+    { AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new-token" },
+    { ...api, admin: { supportsBucketQuotaEdits: async () => false } },
+  )
+  await act(async () => {
+    mounted.permissions.canAccessPath(photos)
+  })
+  assert.equal(mounted.permissions.canAccessPath(photos), false)
 })
 
 test("a failed owner request offers a route-specific retry and recovers without signing in again", async (t) => {

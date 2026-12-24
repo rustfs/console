@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createByteFormatter } from "../../lib/storage-units"
 import { getBytes } from "../../lib/functions"
-import { formatQuotaUsageDisplay } from "../../lib/bucket-quota-display"
+import { formatQuotaUsageDisplay, parseQuotaForm, quotaFormValue } from "../../lib/bucket-quota-display"
 
 const decimal = createByteFormatter("decimal", "en-US")
 const binary = createByteFormatter("binary", "en-US")
@@ -58,6 +58,23 @@ test("uint64 quotas retain the unit boundary and exact percentage above Number.M
   assert.equal(formatQuotaUsageDisplay(0n, 2n ** 60n, binary), "0 B (0.0%)")
   assert.equal(formatQuotaUsageDisplay(2n ** 59n, 2n ** 60n, binary), "512.0 PiB (50.0%)")
   assert.equal(formatQuotaUsageDisplay(9007199254740993n, 1n, binary), "8.0 PiB (900719925474099300.0%)")
+})
+
+test("quota editing round-trips exact byte limits and chooses only evenly divisible units", () => {
+  assert.deepEqual(quotaFormValue(null), { size: "1", unit: "GiB" })
+  assert.deepEqual(quotaFormValue(1073741824), { size: "1", unit: "GiB" })
+  for (const quota of [1n, 1025n, 2n ** 53n + 1n, 2n ** 64n - 1n]) {
+    const form = quotaFormValue(quota)
+    assert.deepEqual(form, { size: quota.toString(), unit: "B" })
+    assert.equal(parseQuotaForm(form.size, form.unit), quota)
+  }
+})
+
+test("quota editing rejects zero, noncanonical values, and overflow after scaling", () => {
+  for (const size of ["", "0", "01", "-1", "1.5", "1e3", " 1", "18446744073709551616"]) {
+    assert.throws(() => parseQuotaForm(size, "B"))
+  }
+  assert.throws(() => parseQuotaForm("16384", "PiB"))
 })
 
 test("sizes and byte rates observe locale and one decimal place for scaled values", () => {

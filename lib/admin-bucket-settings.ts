@@ -8,7 +8,7 @@ export interface BucketQuota {
   etag?: string
 }
 
-export function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota {
+export function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota & { etag: string } {
   if (
     value?.name !== `buckets/${bucket}/quota` ||
     !validEtag(value.etag) ||

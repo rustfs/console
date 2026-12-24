@@ -124,7 +124,19 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         if (snapshot) {
           setStatus(snapshot.status)
           setConfigResponse(snapshot.config)
-          setJob(snapshot.job)
+          const nextJob = snapshot.job
+          setJob((current) => {
+            // A poll started before cancellation may still report the same run as active.
+            if (
+              current &&
+              nextJob?.job_id === current.job_id &&
+              migrationSourceChangeAllowed(current.state) &&
+              !migrationSourceChangeAllowed(nextJob.state)
+            ) {
+              return current
+            }
+            return nextJob
+          })
           setCancelRequested((requested) =>
             snapshot.job?.job_id === requested && !migrationSourceChangeAllowed(snapshot.job?.state) ? requested : null,
           )
@@ -754,6 +766,9 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         moduleEnabled={status?.module_enabled === true}
         key={currentJob?.job_id}
         job={job}
+        onCancelResult={(cancelled) =>
+          setJob((current) => (current?.job_id === cancelled.job_id ? cancelled : current))
+        }
         onCancelRequested={setCancelRequested}
         configUpdatedAt={configResponse?.updated_at}
         onChanged={loadData}

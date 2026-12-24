@@ -210,6 +210,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketMigration: "/buckets/{bucket}/migration",
     GetBucketMigrationStatus: "/buckets/{bucket}/migrationStatus",
     GetBucketBackfill: "/buckets/{bucket}/backfill",
+    CancelBucketBackfill: "/buckets/{bucket}/backfill:cancel",
     GetBucketReplication: "/buckets/{bucket}/replication",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
@@ -270,6 +271,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "SaveBucketNotificationRule",
           "RemoveBucketNotificationRule",
           "RemoveBucketReplicationRule",
+          "CancelBucketBackfill",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -4757,4 +4759,53 @@ test("management migration falls back before the business request when the view 
   const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, method)
   assert.equal(await client.getBucketMigrationStatus("photos", "MANAGEMENT"), undefined)
   assert.deepEqual(requests, [probe])
+})
+
+test("backfill cancellation binds one run and preserves conflicts and permission errors", async () => {
+  const method = "CancelBucketBackfill"
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods: [method] }
+  const path = `${origin}/rustfs/admin/v5/buckets/photos/backfill:cancel`
+  const runId = "75a6a76d-49a5-4876-b382-96ecc6be7996"
+  const response = {
+    name: "buckets/photos/backfill",
+    bucketIncarnationId: "1486894a-99ed-40dd-91a6-965e28de70e2",
+    job: {
+      runId,
+      state: "cancelled",
+      prefix: null,
+      dryRun: true,
+      listed: "3",
+      enqueued: "0",
+      pulled: "0",
+      skippedExisting: "0",
+      failed: "0",
+      bytes: "0",
+      lastError: null,
+      startedAt: "2026-12-23T00:00:00Z",
+      updatedAt: "2026-12-23T00:00:01Z",
+    },
+  }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(offer),
+      Response.json(response),
+      Response.json({ ...response, job: { ...response.job, runId: response.bucketIncarnationId } }),
+      Response.json({ error: { code: 409, status: "ABORTED" } }, { status: 409 }),
+      Response.json({ error: { code: 403, status: "PERMISSION_DENIED" } }, { status: 403 }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  assert.equal((await client.cancelBucketBackfill("photos", runId))?.state, "cancelled")
+  await assert.rejects(client.cancelBucketBackfill("photos", runId), /binding/)
+  await assert.rejects(client.cancelBucketBackfill("photos", runId), { status: 409 })
+  await assert.rejects(client.cancelBucketBackfill("photos", runId), { status: 403 })
+  assert.deepEqual(requests, [probe, path, path, path, path])
+  assert.equal(options[1]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), { runId })
+
+  const disabled = fixture([Response.json({ ...offer, methods: [] })], "auto", baseUrl, method)
+  assert.equal(await disabled.client.cancelBucketBackfill("photos", runId), undefined)
+  assert.deepEqual(disabled.requests, [probe])
 })

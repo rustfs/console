@@ -73,6 +73,7 @@ for (const name of [
   "GetBucketMigration",
   "GetBucketMigrationStatus",
   "GetBucketBackfill",
+  "CancelBucketBackfill",
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
@@ -117,6 +118,7 @@ for (const name of [
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
   const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
   const replicationRemove = name === "RemoveBucketReplicationRule"
+  const backfillCancel = name === "CancelBucketBackfill"
   const targetDelete = name === "DeleteReplicationTarget"
   const usesPost =
     objectPost ||
@@ -129,6 +131,7 @@ for (const name of [
     lifecycleWrite ||
     notificationWrite ||
     replicationRemove ||
+    backfillCancel ||
     name === "CheckAccountPermissions"
   const verb = targetDelete ? "delete" : quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
@@ -143,6 +146,7 @@ for (const name of [
     lifecycleWrite ||
     notificationWrite ||
     replicationRemove ||
+    backfillCancel ||
     targetDelete ||
     kvPost ||
     objectPost ||
@@ -353,6 +357,16 @@ for (const name of [
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)
       if (name === "SearchObjectVersions") assert.equal(schema.properties.pageSize.default, 50)
+    } else if (backfillCancel) {
+      assert.equal(path, "/buckets/{bucket}/backfill:cancel")
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, ["runId"])
+      assert.equal(schema.properties.runId.format, "uuid")
+      assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/BucketBackfill",
+      )
     } else if (replicationRemove) {
       assert.equal(path, "/buckets/{bucket}/replication:removeRule")
       assert.equal(schema.additionalProperties, false)

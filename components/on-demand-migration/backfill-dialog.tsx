@@ -41,6 +41,7 @@ interface BackfillDialogProps {
   moduleEnabled: boolean
   job: OnDemandMigrationJobView | null
   configUpdatedAt?: string
+  onCancelResult: (job: OnDemandMigrationJobView) => void
   onCancelRequested: (jobId: string) => void
   onChanged: () => void | Promise<void>
 }
@@ -56,6 +57,7 @@ export function OnDemandMigrationBackfillDialog({
   moduleEnabled,
   job,
   configUpdatedAt,
+  onCancelResult,
   onCancelRequested,
   onChanged,
 }: BackfillDialogProps) {
@@ -63,7 +65,7 @@ export function OnDemandMigrationBackfillDialog({
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { startBackfill, cancelBackfill, getStatus } = useOnDemandMigration()
+  const { startBackfill, cancelBackfill, cancelBackfillLegacy, getStatus } = useOnDemandMigration()
   const { checkCapability } = usePermissions()
   const [prefix, setPrefix] = React.useState("")
   const [skipExisting, setSkipExisting] = React.useState<OnDemandMigrationSkipExisting>("always")
@@ -121,18 +123,27 @@ export function OnDemandMigrationBackfillDialog({
     setOperationError(null)
     try {
       if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
-      const current = await getStatus(bucketName)
-      if (current.backfill?.job_id !== job.job_id || !isOnDemandMigrationBackfillActive(current.backfill.state)) {
-        throw new Error(t("Configuration changed. Refresh and try again."))
-      }
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      await cancelBackfill(bucketName)
-      onCancelRequested(job.job_id)
+      const result = await cancelBackfill(bucketName, job.job_id)
+      if (result) {
+        onCancelResult(result)
+      } else {
+        const current = await getStatus(bucketName)
+        if (current.backfill?.job_id !== job.job_id || !isOnDemandMigrationBackfillActive(current.backfill.state)) {
+          throw new Error(t("Configuration changed. Refresh and try again."))
+        }
+        await cancelBackfillLegacy(bucketName)
+        onCancelRequested(job.job_id)
+      }
       message.success(t("Backfill cancellation requested"))
-      await onChanged()
+      if (!result) await onChanged()
       onOpenChange(false)
     } catch (error) {
-      setOperationError(error)
+      setOperationError(
+        getOnDemandMigrationErrorKind(error) === "backfill_running"
+          ? new Error(t("Configuration changed. Refresh and try again."))
+          : error,
+      )
     } finally {
       setSubmitting(null)
     }

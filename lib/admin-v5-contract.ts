@@ -38,6 +38,7 @@ export const adminV5 = {
   GetBucketMigration: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
   GetBucketMigrationStatus: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migrationStatus" },
   GetBucketBackfill: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/backfill" },
+  CancelBucketBackfill: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel" },
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
   RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
@@ -723,6 +724,28 @@ export type GetBucketMigrationStatusResponse = {
 }
 
 export type GetBucketBackfillResponse = {
+  name: string
+  bucketIncarnationId: string
+  job: {
+    runId: string
+    state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+    prefix: string | null
+    dryRun: boolean
+    listed: string
+    enqueued: string
+    pulled: string
+    skippedExisting: string
+    failed: string
+    bytes: string
+    startedAt: string
+    updatedAt: string
+    lastError: { class: string; at: string } | null
+  }
+}
+
+export type CancelBucketBackfillRequest = { runId: string }
+
+export type CancelBucketBackfillResponse = {
   name: string
   bucketIncarnationId: string
   job: {

@@ -1,6 +1,7 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
+import { cancelledBackfill } from "./admin-migration"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
@@ -192,6 +193,7 @@ const optInMethods = [
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
   "GetBucketMigrationStatus",
+  "CancelBucketBackfill",
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
@@ -807,6 +809,13 @@ export function createAdminClient(
     if (!(await supports("GetBucketMigrationStatus", view))) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid migration bucket")
     return sendV5(adminV5.GetBucketMigrationStatus, { bucket, query: new URLSearchParams({ view }) })
+  }
+
+  async function cancelBucketBackfill(bucket: string, runId: string) {
+    if (!(await supports("CancelBucketBackfill"))) return undefined
+    if (!validBucket(bucket) || !runId) throw new Error("Invalid migration backfill binding")
+    const result = await sendV5(adminV5.CancelBucketBackfill, { bucket, body: JSON.stringify({ runId }) })
+    return cancelledBackfill(bucket, runId, result)
   }
 
   async function getBucketReplicationSnapshot(bucket: string, request: AbortSignal) {
@@ -1578,6 +1587,7 @@ export function createAdminClient(
     getBucketVersioningSettings,
     saveBucketVersioning,
     getBucketMigrationStatus,
+    cancelBucketBackfill,
     getBucketReplicationSnapshot,
     getBucketNotifications,
     saveBucketNotificationRule,

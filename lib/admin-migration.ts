@@ -1,4 +1,5 @@
-import type { GetBucketMigrationStatusResponse } from "./admin-v5-contract"
+import type { CancelBucketBackfillResponse, GetBucketMigrationStatusResponse } from "./admin-v5-contract"
+import { migrationSourceChangeAllowed } from "./on-demand-migration"
 import type {
   OnDemandMigrationConfigView,
   OnDemandMigrationJobView,
@@ -35,6 +36,22 @@ function migrationJob(value: GetBucketMigrationStatusResponse["backfill"]): OnDe
     updated_at: value.updatedAt,
     last_error: value.lastError,
   }
+}
+
+export function cancelledBackfill(bucket: string, runId: string, value: CancelBucketBackfillResponse) {
+  const job = migrationJob(value.job)
+  if (
+    value.name !== `buckets/${bucket}/backfill` ||
+    typeof value.bucketIncarnationId !== "string" ||
+    !value.bucketIncarnationId ||
+    !job ||
+    job.job_id !== runId ||
+    !job.state ||
+    !migrationSourceChangeAllowed(job.state)
+  ) {
+    throw new Error("Invalid migration backfill binding")
+  }
+  return job
 }
 
 function migrationConfig(

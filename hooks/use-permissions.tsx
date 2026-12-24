@@ -157,6 +157,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const [hasFetchedPolicy, setHasFetchedPolicy] = useState(false)
   const [sessionIdentity, setSessionIdentity] = useState(false)
   const requestEpochRef = useRef(0)
+  const sessionAuthorityEpoch = useRef<number | null>(null)
   const userPolicyRequestRef = useRef(0)
   const [permissionRevision, setPermissionRevision] = useState(0)
   const identityKey = JSON.stringify([
@@ -220,7 +221,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       if (!admin?.getAccountSession) return false
       try {
         const account = await admin.getAccountSession(refresh)
-        if (!current()) return true
+        if (!current()) return false
         if (!account) {
           setSessionIdentity(false)
           return false
@@ -230,12 +231,13 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         setUserInfo(account.info)
         setPolicyUnavailable(false)
       } catch {
-        if (!current()) return true
+        if (!current()) return false
         setIsOwner(null)
         setIsAdmin(false)
         setUserInfo(null)
         setPolicyUnavailable(true)
       }
+      sessionAuthorityEpoch.current = requestEpochRef.current
       setSessionIdentity(true)
       // Never pass a v5 display snapshot to legacy policy-based action checks.
       setUserPolicy(null)
@@ -252,27 +254,29 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     if (!api) return
     const requestEpoch = requestEpochRef.current
     const requestId = userPolicyRequestRef.current
+    const isCurrentIdentity = () =>
+      activePermissionClient.current === permissionClient && requestEpoch === requestEpochRef.current
+    const canPublishStatus = () => isCurrentIdentity() && sessionAuthorityEpoch.current !== requestEpoch
     if (
       admin?.getAccountSession &&
-      (await readSession(
-        false,
-        () =>
-          activePermissionClient.current === permissionClient &&
-          requestEpoch === requestEpochRef.current &&
-          requestId === userPolicyRequestRef.current,
-      ))
+      (await readSession(false, () => isCurrentIdentity() && requestId === userPolicyRequestRef.current))
     )
       return
+    if (!canPublishStatus()) return
     try {
-      const info = (await api.get("/is-admin")) as { is_admin?: boolean }
-      if (requestEpoch !== requestEpochRef.current) return
-      setIsAdmin(info?.is_admin ?? false)
+      let isAdmin = admin?.getAccountAdminStatus ? await admin.getAccountAdminStatus() : undefined
+      if (!canPublishStatus()) return
+      if (isAdmin === undefined) {
+        const info = (await api.get("/is-admin")) as { is_admin?: boolean }
+        isAdmin = info?.is_admin === true
+      }
+      if (canPublishStatus()) setIsAdmin(isAdmin)
     } catch (e) {
-      if (requestEpoch !== requestEpochRef.current) return
+      if (!canPublishStatus()) return
       console.error("Failed to resolve admin status", e)
       setIsAdmin(false)
     } finally {
-      if (requestEpoch === requestEpochRef.current) setHasResolvedAdmin(true)
+      if (canPublishStatus()) setHasResolvedAdmin(true)
     }
   }, [admin, api, permissionClient, readSession, setIsAdmin])
 
@@ -290,6 +294,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
     setIsLoading(true)
     if (admin?.getAccountSession && (await readSession(true, isCurrentRequest))) return
+    if (!isCurrentRequest()) return
     // /is-admin includes IAM administrators; /account/info reports caller.is_owner.
     const ownerRequest = api.get("/account/info", { suppress403Redirect: true }).then(
       (info) => {

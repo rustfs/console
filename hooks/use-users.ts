@@ -148,11 +148,6 @@ export function useUsers() {
     [api],
   )
 
-  const isAdminUser = useCallback(async () => {
-    if (!api) return null
-    return api.get("/is-admin") as Promise<{ is_admin?: boolean }>
-  }, [api])
-
   return {
     listUsers,
     createUser,
@@ -169,6 +164,5 @@ export function useUsers() {
     listAllUserServiceAccounts,
     createAUserServiceAccount,
     createServiceAccountCredentials,
-    isAdminUser,
   }
 }

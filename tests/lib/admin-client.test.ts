@@ -1700,6 +1700,42 @@ const currentAccount = {
 const accountUrl = origin + "/rustfs/admin/v5/account"
 const sessionUrl = accountUrl + "?view=SESSION"
 
+test("admin status requires opt-in and discovery and preserves a false result", async () => {
+  const method = "GetAccountAdminStatus"
+  const advertised = { ...capabilities, methods: [method] }
+  const status = { name: "account/adminStatus", isAdmin: false }
+  const current = fixture([Response.json(advertised), Response.json(status)], "auto", baseUrl, method)
+  assert.equal(await current.client.getAccountAdminStatus!(), false)
+  assert.deepEqual(current.requests, [probe, accountUrl + "/adminStatus"])
+
+  const old = fixture([Response.json(capabilities)], "auto", baseUrl, method)
+  assert.equal(await old.client.getAccountAdminStatus!(), undefined)
+  assert.deepEqual(old.requests, [probe])
+
+  assert.equal(fixture([], "auto").client.getAccountAdminStatus, undefined)
+  assert.equal(fixture([], "legacy", baseUrl, method).client.getAccountAdminStatus, undefined)
+})
+
+test("an advertised admin status rejects HTTP errors and malformed responses", async () => {
+  const method = "GetAccountAdminStatus"
+  for (const response of [
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 }),
+    Response.json({ name: "account/adminStatus", isAdmin: "true" }),
+    Response.json({ name: "account", isAdmin: true }),
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json({ ...capabilities, methods: [method] }), response],
+      "auto",
+      baseUrl,
+      method,
+    )
+    await assert.rejects(client.getAccountAdminStatus!())
+    assert.deepEqual(requests, [probe, accountUrl + "/adminStatus"])
+  }
+})
+
 test("identity and preflight require explicit opt-in and independent server capabilities", async () => {
   for (const [mode, methods] of [
     ["legacy", accountMethods],

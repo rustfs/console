@@ -4,6 +4,7 @@ import { readCapabilities } from "./admin-capabilities"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
+  type GetAccountAdminStatusResponse,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
@@ -127,6 +128,7 @@ const autoMethods = [
 
 const optInMethods = [
   "GetAccount",
+  "GetAccountAdminStatus",
   "CheckAccountPermissions",
   "GetModuleSwitches",
   "ListUsers",
@@ -373,6 +375,15 @@ export function createAdminClient(
   async function getAccountInfo(refresh = false) {
     const snapshot = (await getAccountSession(refresh)) ?? (await loadAccount("BASIC"))
     return snapshot?.profile
+  }
+
+  async function getAccountAdminStatus() {
+    if (!(await supports("GetAccountAdminStatus"))) return undefined
+    const status: GetAccountAdminStatusResponse = await read(adminV5.GetAccountAdminStatus)
+    if (status?.name !== "account/adminStatus" || typeof status.isAdmin !== "boolean") {
+      throw new Error("Invalid account admin status")
+    }
+    return status.isAdmin
   }
 
   async function checkAccountPermissions(
@@ -941,6 +952,7 @@ export function createAdminClient(
   return {
     getAccountSession: useAccount ? getAccountSession : undefined,
     getAccountInfo: useAccount ? getAccountInfo : undefined,
+    getAccountAdminStatus: enabled.includes("GetAccountAdminStatus") ? getAccountAdminStatus : undefined,
     checkAccountPermissions: enabled.includes("CheckAccountPermissions") ? checkAccountPermissions : undefined,
     checkVectorKeys,
     queryVectorsByKey,

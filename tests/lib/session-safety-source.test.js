@@ -7,7 +7,7 @@ test("credential changes invalidate stale permission requests and S3 task manage
   const taskContextSource = fs.readFileSync("contexts/task-context.tsx", "utf8")
 
   assert.match(permissionsSource, /requestEpochRef\.current \+= 1/)
-  assert.match(permissionsSource, /requestEpoch !== requestEpochRef\.current/)
+  assert.match(permissionsSource, /requestEpoch === requestEpochRef\.current/)
   assert.match(taskContextSource, /setManagerState\(null\)/)
   assert.match(taskContextSource, /return \(\) => manager\.dispose\(\)/)
 })

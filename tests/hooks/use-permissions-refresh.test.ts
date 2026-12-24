@@ -106,7 +106,7 @@ const temporaryFailures = [
 ] as const
 type Credentials = { AccessKeyId: string; SecretAccessKey: string; SessionToken: string }
 type IdentityClient = Pick<AdminClient, "getAccountSession" | "checkAccountPermissions"> &
-  Partial<Pick<AdminClient, "getAccountInfo">>
+  Partial<Pick<AdminClient, "getAccountInfo" | "getAccountAdminStatus">>
 type Api = {
   get: (path: string) => Promise<unknown>
   post?: (path: string, body: unknown) => Promise<unknown>
@@ -1292,11 +1292,13 @@ test("v5 bootstrap shares the account across routes and only preflight decisions
   const batch: PermissionRequest[][] = []
   const getAccountSession = t.mock.fn(async () => accountSession("first"))
   const getAccountInfo = t.mock.fn(async () => accountSession("first").profile)
+  const getAccountAdminStatus = t.mock.fn(async () => true)
   const mounted = await mountBrowser(t, {
     effective: () => ({ decision: "allowed" }),
     admin: {
       getAccountSession,
       getAccountInfo,
+      getAccountAdminStatus,
       async checkAccountPermissions(checks) {
         batch.push(checks)
         return {
@@ -1328,6 +1330,7 @@ test("v5 bootstrap shares the account across routes and only preflight decisions
   assert.equal(getAccountInfo.mock.callCount(), 1)
   await mounted.navigate("/account/security")
   assert.equal(getAccountSession.mock.callCount(), 1)
+  assert.equal(getAccountAdminStatus.mock.callCount(), 0)
   assert.equal(mounted.requests.length + mounted.ownerRequests.length + mounted.permissionRequests.length, 0)
   assert.ok(batch.some((items) => items.length > 1))
   assert.ok(batch.every((items) => new Set(items.map(({ id }) => id)).size === items.length))
@@ -1335,6 +1338,60 @@ test("v5 bootstrap shares the account across routes and only preflight decisions
   await act(async () => mounted.profile.load())
   assert.equal(getAccountSession.mock.callCount(), 2)
   assert.equal(getAccountInfo.mock.callCount(), 3)
+})
+
+test("admin status falls back only when discovery reports the method unavailable", async (t) => {
+  for (const result of [undefined, false, Object.assign(new Error("Access denied"), { status: 403 })]) {
+    await t.test(String(result), async (t) => {
+      const getAccountAdminStatus = t.mock.fn(async () => {
+        if (result instanceof Error) throw result
+        return result
+      })
+      const mounted = await mountBrowser(t, {
+        isAdmin: true,
+        admin: { getAccountSession: undefined, checkAccountPermissions: undefined, getAccountAdminStatus },
+      })
+      assert.equal(getAccountAdminStatus.mock.callCount(), 1)
+      assert.equal(mounted.permissions.hasResolvedAdmin, true)
+      assert.equal(mounted.permissions.isAdmin, result === undefined)
+    })
+  }
+})
+
+test("an admin status response cannot authorize a replacement identity", async (t) => {
+  const stale = Promise.withResolvers<boolean>()
+  const mounted = await mountBrowser(t, {
+    admin: {
+      getAccountSession: undefined,
+      checkAccountPermissions: undefined,
+      getAccountAdminStatus: () => stale.promise,
+    },
+  })
+  const next = makeApi(false)
+  await mounted.changeIdentity({ AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" }, next.api, {
+    getAccountSession: undefined,
+    checkAccountPermissions: undefined,
+    getAccountAdminStatus: async () => false,
+  })
+  await act(async () => stale.resolve(true))
+  assert.equal(mounted.permissions.hasResolvedAdmin, true)
+  assert.equal(mounted.permissions.isAdmin, false)
+})
+
+test("a newer SESSION snapshot supersedes a pending admin status", async (t) => {
+  const status = Promise.withResolvers<boolean>()
+  const mounted = await mountBrowser(t, {
+    admin: {
+      getAccountSession: async (refresh) => (refresh ? accountSession("first") : undefined),
+      checkAccountPermissions: undefined,
+      getAccountAdminStatus: () => status.promise,
+    },
+  })
+  await act(async () => mounted.permissions.fetchUserPolicy())
+  await act(async () => status.resolve(true))
+  assert.equal(mounted.permissions.sessionIdentity, true)
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.hasResolvedAdmin, true)
 })
 
 test("mixed vector and SESSION opt-ins preserve scoped non-owner controls without carrying grants across identities", async (t) => {

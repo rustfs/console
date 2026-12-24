@@ -210,6 +210,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketReplication: "/buckets/{bucket}/replication",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
+    DeleteReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
     RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
@@ -245,6 +246,11 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
+      if (name === "DeleteReplicationTarget") {
+        assert.equal(method, "DELETE")
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
+        continue
+      }
       if (name === "UpdateBucketQuota" || name === "UpdateBucketSettings") {
         assert.equal(method, "PATCH")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
@@ -4657,5 +4663,57 @@ test("replication removes only an editable rule at the revision read from the sn
   )
   const withoutRemove = await disabled.client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
   assert.equal(withoutRemove?.removeRule, undefined)
+  assert.deepEqual(disabled.requests, [probe, path])
+})
+
+test("unused replication target deletion sends one bodyless conditional request without a fallback", async () => {
+  const methods = ["GetBucketReplication", "DeleteReplicationTarget"]
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods }
+  const bucket = "photos"
+  const arn = "arn:rustfs:replication::remote:archive"
+  const path = `${origin}/rustfs/admin/v5/buckets/${bucket}/replication`
+  const etag = `"${"a".repeat(64)}"`
+  const snapshot = {
+    name: `buckets/${bucket}/replication`,
+    rules: { state: "NOT_CONFIGURED", etag },
+    targets: { state: "AVAILABLE" },
+    capabilities: { state: "PERMISSION_DENIED" },
+    targetChoices: [
+      {
+        name: `buckets/${bucket}/replicationTargets/${arn}`,
+        arn,
+        source: { provider: "S3", bucket: "archive" },
+        etag,
+      },
+    ],
+  }
+  const { client, requests, options } = fixture(
+    [Response.json(offer), Response.json(snapshot), Response.json({}, { status: 409 })],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const read = await client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
+  assert.ok(read?.deleteTarget)
+  assert.equal(read.targets[0]?.etag, etag)
+  await assert.rejects(read.deleteTarget(arn, etag), { status: 409 })
+  assert.deepEqual(requests, [
+    probe,
+    path,
+    `${path}Targets/${encodeURIComponent(arn)}?etag=${encodeURIComponent(etag)}`,
+  ])
+  assert.equal(options[2]?.method, "DELETE")
+  assert.equal(options[2]?.body, undefined)
+
+  const disabled = fixture(
+    [Response.json({ ...offer, methods: methods.slice(0, 1) }), Response.json(snapshot)],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  assert.equal(
+    (await disabled.client.getBucketReplicationSnapshot(bucket, new AbortController().signal))?.deleteTarget,
+    undefined,
+  )
   assert.deepEqual(disabled.requests, [probe, path])
 })

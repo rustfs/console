@@ -27,6 +27,7 @@ function targetPage(bucket: string, rows: Target[]): RemoteReplicationTarget[] {
       !row.arn ||
       row.name !== `buckets/${bucket}/replicationTargets/${row.arn}` ||
       names.has(row.name) ||
+      (row.etag !== undefined && !validEtag(row.etag)) ||
       row.source?.provider !== "S3" ||
       typeof row.source.bucket !== "string" ||
       (row.source.endpoint !== undefined && typeof row.source.endpoint !== "string") ||
@@ -36,6 +37,7 @@ function targetPage(bucket: string, rows: Target[]): RemoteReplicationTarget[] {
     names.add(row.name)
     return {
       arn: row.arn,
+      etag: row.etag,
       endpoint: row.source.endpoint,
       targetbucket: row.source.bucket,
       replicationSync: row.options?.replicationSync,

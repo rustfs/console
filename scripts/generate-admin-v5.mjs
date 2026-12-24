@@ -73,6 +73,7 @@ for (const name of [
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
+  "DeleteReplicationTarget",
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
@@ -113,6 +114,7 @@ for (const name of [
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
   const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
   const replicationRemove = name === "RemoveBucketReplicationRule"
+  const targetDelete = name === "DeleteReplicationTarget"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -125,7 +127,7 @@ for (const name of [
     notificationWrite ||
     replicationRemove ||
     name === "CheckAccountPermissions"
-  const verb = quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
+  const verb = targetDelete ? "delete" : quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -138,6 +140,7 @@ for (const name of [
     lifecycleWrite ||
     notificationWrite ||
     replicationRemove ||
+    targetDelete ||
     kvPost ||
     objectPost ||
     [
@@ -174,7 +177,10 @@ for (const name of [
       assert.equal(segment.schema.minLength, 3)
       assert.equal(segment.schema.maxLength, 63)
     }
-  } else assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], parameter ? ["{" + parameter + "}"] : [])
+  } else {
+    const segments = targetDelete ? ["{bucket}", "{target}"] : parameter ? ["{" + parameter + "}"] : []
+    assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], segments)
+  }
   if (resource) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
@@ -233,7 +239,19 @@ for (const name of [
       }
     }
   }
-  if (mfaChallenge) {
+  if (targetDelete) {
+    assert.equal(path, "/buckets/{bucket}/replicationTargets/{target}")
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      operation.parameters.map(({ name, in: where, required }) => [name, where, required]),
+      [
+        ["bucket", "path", true],
+        ["target", "path", true],
+        ["etag", "query", true],
+      ],
+    )
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+  } else if (mfaChallenge) {
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)

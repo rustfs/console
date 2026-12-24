@@ -89,7 +89,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const targetAccess = canReadRules && canAction("admin:GetBucketTarget", replicationContext)
   const legacyTargets = protocol === "legacy" && remoteTargetsSupported && targetAccess
   const canReadTargets = legacyTargets || (protocol === "v5" && targetAccess && snapshot?.targetState === "AVAILABLE")
-  const canWriteTargets = legacyTargets && canAction("admin:SetBucketTarget", replicationContext)
+  const canSetTarget = canAction("admin:SetBucketTarget", replicationContext)
+  const deleteTarget = snapshot?.deleteTarget
+  const canWriteTargets = legacyTargets && canSetTarget
   const canEditReplication =
     protocol === "legacy" &&
     canReadRules &&
@@ -320,16 +322,24 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     ],
   )
 
-  const confirmCleanup = (arn: string, label: string) => {
+  const confirmCleanup = (arn: string, label: string, etag?: string) => {
     dialog.error({
       title: t("Remove unused replication target?"),
       content: `${bucketName} · ${label}. ${t("Replicated objects will be kept.")}`,
       positiveText: t("Remove"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
-        if (mutatingRuleId || !canWriteTargets) return
+        if (mutatingRuleId || !(canWriteTargets || (canSetTarget && deleteTarget && etag))) return
         setMutatingRuleId(arn)
         try {
+          if (protocol === "v5") {
+            if (!etag || !deleteTarget) return
+            await deleteTarget(arn, etag)
+            message.success(t("Delete Success"))
+            await loadData()
+            return
+          }
+
           if (
             !(await checkAction("s3:GetReplicationConfiguration", replicationContext)) ||
             !(await checkAction("admin:GetBucketTarget", replicationContext))
@@ -359,7 +369,11 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           message.success(t("Delete Success"))
           await loadData()
         } catch (error) {
-          message.error((error as Error).message || t("Delete Failed"))
+          message.error(
+            (error as { status?: number }).status === 409
+              ? t("Configuration changed. Refresh and try again.")
+              : (error as Error).message || t("Delete Failed"),
+          )
         } finally {
           setMutatingRuleId(null)
         }
@@ -690,15 +704,16 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           </h2>
           {unusedTargets.map(({ arn, endpoint, targetbucket }) => {
             const label = [getReplicationDestinationBucket(arn, targetbucket), endpoint].filter(Boolean).join(" · ")
+            const etag = targets.find((target) => target.arn === arn)?.etag
             return (
               <div className="flex flex-wrap items-center justify-between gap-3 p-4" key={arn}>
                 <span className="min-w-0 break-all text-sm">{label}</span>
-                {canWriteTargets ? (
+                {canWriteTargets || (canSetTarget && deleteTarget && etag) ? (
                   <Button
                     type="button"
                     variant="outline"
                     disabled={mutatingRuleId !== null}
-                    onClick={() => confirmCleanup(arn, label)}
+                    onClick={() => confirmCleanup(arn, label, etag)}
                     aria-label={`${t("Remove")} ${label}`}
                   >
                     {t("Remove")}

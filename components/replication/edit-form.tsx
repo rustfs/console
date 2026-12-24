@@ -37,6 +37,7 @@ import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
 
 export interface RemoteReplicationTarget {
   arn?: string
+  etag?: string
   endpoint?: string
   targetbucket?: string
   secure?: boolean

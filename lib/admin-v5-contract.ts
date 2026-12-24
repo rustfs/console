@@ -38,6 +38,7 @@ export const adminV5 = {
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
   RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
+  DeleteReplicationTarget: { method: "DELETE", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
   RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
@@ -726,6 +727,8 @@ export type ListReplicationTargetsResponse = {
   }>
   nextPageToken?: string
 }
+
+export type DeleteReplicationTargetResponse = Record<string, never>
 
 export type GetBucketNotificationsResponse = {
   name: string

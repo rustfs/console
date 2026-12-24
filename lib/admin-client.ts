@@ -193,6 +193,7 @@ const optInMethods = [
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
+  "DeleteReplicationTarget",
   "GetBucketLifecycle",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
@@ -314,13 +315,14 @@ export function createAdminClient(
     } = {},
   ) {
     scope.throwIfAborted()
-    if ((route.method !== "GET") !== (body !== undefined)) throw new Error("Invalid Admin request body")
+    const expectsBody = route.method === "POST" || route.method === "PATCH"
+    if (expectsBody !== (body !== undefined)) throw new Error("Invalid Admin request body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier)\}/, () =>
+      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target)\}/, () =>
         encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -812,6 +814,12 @@ export function createAdminClient(
       const page = await sendV5(adminV5.ListReplicationTargets, { bucket, query, scope })
       return replicationTargetPage(bucket, page, pageToken)
     }
+    async function deleteTarget(arn: string, etag: string) {
+      scope.throwIfAborted()
+      if (!validEtag(etag)) throw new Error("Invalid replication target revision")
+      await sendV5(adminV5.DeleteReplicationTarget, { bucket, id: arn, query: new URLSearchParams({ etag }), scope })
+    }
+    const canDeleteTarget = enabled.includes("DeleteReplicationTarget") && advertised(offer, "DeleteReplicationTarget")
     const canContinue = enabled.includes("ListReplicationTargets") && advertised(offer, "ListReplicationTargets")
     const canRemove =
       enabled.includes("RemoveBucketReplicationRule") && advertised(offer, "RemoveBucketReplicationRule")
@@ -838,6 +846,7 @@ export function createAdminClient(
       ...result,
       nextTargets: canContinue ? nextTargets : undefined,
       removeRule: canRemove ? removeRule : undefined,
+      deleteTarget: canDeleteTarget ? deleteTarget : undefined,
     }
   }
 

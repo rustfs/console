@@ -28,7 +28,9 @@ import {
   extractNotificationFilterValues,
   getEventSelection,
   toS3Events,
+  updateEventSelection,
   updateNotificationRule,
+  type NotificationFormV5,
   type NotificationItem,
 } from "@/lib/events"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
@@ -40,6 +42,7 @@ interface EventsEditFormProps {
   subscription: NotificationItem | null
   onSuccess?: () => void
   disabled?: boolean
+  native?: NotificationFormV5
 }
 
 export function EventsEditForm({
@@ -49,6 +52,7 @@ export function EventsEditForm({
   subscription,
   onSuccess,
   disabled = false,
+  native,
 }: EventsEditFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
@@ -60,7 +64,8 @@ export function EventsEditForm({
   const [prefix, setPrefix] = useState("")
   const [suffix, setSuffix] = useState("")
   const [events, setEvents] = useState<string[]>([])
-  const [arnList, setArnList] = useState<string[]>([])
+  const [legacyArns, setArnList] = useState<string[]>([])
+  const arnList = native?.arns ?? legacyArns
   const [arnLoading, setArnLoading] = useState(false)
   const [arnError, setArnError] = useState("")
   const [arnReloadVersion, setArnReloadVersion] = useState(0)
@@ -83,9 +88,22 @@ export function EventsEditForm({
     }
   }, [getEventTargetArnList, t])
 
+  const legacy = !native
   useEffect(() => {
-    if (open) scheduleMicrotask(() => loadArnList())
-  }, [arnReloadVersion, loadArnList, open])
+    if (open && legacy) scheduleMicrotask(() => loadArnList())
+  }, [arnReloadVersion, legacy, loadArnList, open])
+
+  const loadMore = async () => {
+    if (!native?.loadMore) return
+    setArnLoading(true)
+    try {
+      await native.loadMore()
+    } catch {
+      message.error(t("Unable to load event targets."))
+    } finally {
+      setArnLoading(false)
+    }
+  }
 
   const resetForm = useCallback(() => {
     const fallbackFilters = extractNotificationFilterValues(subscription?.filterRules)
@@ -106,11 +124,12 @@ export function EventsEditForm({
   // it selectable to show what the current rule uses.
   const arnOptions = useMemo(() => {
     const options = arnList.map((item) => ({ label: item, value: item }))
-    if (resourceName && !arnList.includes(resourceName)) {
-      options.unshift({ label: resourceName, value: resourceName })
+    const currentArn = subscription?.arn
+    if (currentArn && !arnList.includes(currentArn)) {
+      options.unshift({ label: currentArn, value: currentArn })
     }
     return options
-  }, [arnList, resourceName])
+  }, [arnList, subscription?.arn])
 
   const customEvents = events.filter((value) => !EVENT_OPTIONS.some((option) => option.value === value))
 
@@ -150,6 +169,17 @@ export function EventsEditForm({
     setSubmitting(true)
     setSaveError("")
     try {
+      if (native) {
+        await native.save({
+          target: resourceName,
+          events: updateEventSelection(events, subscription.events),
+          prefix: prefix || undefined,
+          suffix: suffix || undefined,
+        })
+        message.success(t("Update Success"))
+        onOpenChange(false)
+        return
+      }
       const uniqueS3Events = toS3Events(events)
 
       if (!uniqueS3Events.length) {
@@ -274,6 +304,17 @@ export function EventsEditForm({
                     </SelectContent>
                   </Select>
                 </FieldContent>
+                {native?.loadMore && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={submitting || arnLoading}
+                    onClick={loadMore}
+                  >
+                    {t("Load more")}
+                  </Button>
+                )}
                 {arnLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
                 {!arnLoading && !arnError && arnList.length === 0 ? (
                   <FieldDescription>{t("No Data")}</FieldDescription>

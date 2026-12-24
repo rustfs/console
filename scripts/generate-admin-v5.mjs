@@ -70,6 +70,8 @@ for (const name of [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketNotifications",
+  "SaveBucketNotificationRule",
+  "RemoveBucketNotificationRule",
   "GetBucketLifecycle",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
@@ -105,6 +107,7 @@ for (const name of [
   const settingsUpdate = name === "UpdateBucketSettings"
   const settingsClear = name === "ClearBucketSetting"
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
+  const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -114,6 +117,7 @@ for (const name of [
     quotaClear ||
     settingsClear ||
     lifecycleWrite ||
+    notificationWrite ||
     name === "CheckAccountPermissions"
   const verb = quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
@@ -126,6 +130,7 @@ for (const name of [
     settingsUpdate ||
     settingsClear ||
     lifecycleWrite ||
+    notificationWrite ||
     kvPost ||
     objectPost ||
     [
@@ -293,6 +298,17 @@ for (const name of [
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/BucketLifecycle",
       )
+    } else if (notificationWrite) {
+      const saving = name === "SaveBucketNotificationRule"
+      assert.equal(path, "/buckets/{bucket}/notifications:" + (saving ? "saveRule" : "removeRule"))
+      assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+      assert.deepEqual(schema.required, saving ? ["intent", "rule", "etag"] : ["ruleId", "etag"])
+      assert.equal(schema.additionalProperties, false)
+      if (saving) assert.deepEqual(schema.properties.intent.enum, ["CREATE", "UPDATE"])
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/BucketNotifications",
+      )
     } else if (accessKeySearch) {
       assert.equal(path, "/accessKeys:search")
       assert.deepEqual(schema.required, ["provider", "principals"])
@@ -392,7 +408,7 @@ for (const name of [
     assert.equal(BucketNotifications.properties.targetChoices.maxItems, 50)
     assert.equal(BucketNotifications.properties.nextTargetPageToken.type, "string")
     assert.deepEqual(SubscriptionRule.required, ["ruleId", "rule", "readOnly"])
-    assert.equal(SubscriptionRule.properties.readOnly.const, true)
+    assert.equal(SubscriptionRule.properties.readOnly.type, "boolean")
     assert.deepEqual(NotificationRule.properties.kind.enum, ["QUEUE", "TOPIC", "LAMBDA"])
     assert.deepEqual(TargetChoice.required, ["name", "arn", "selectable"])
   }

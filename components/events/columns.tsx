@@ -9,9 +9,8 @@ import type { TFunction } from "i18next"
 
 export function getEventsColumns(
   t: TFunction,
-  onEdit: (row: NotificationItem) => void,
-  onDelete: (row: NotificationItem) => void,
-  canManage: boolean,
+  onEdit: ((row: NotificationItem) => void) | undefined,
+  onDelete: ((row: NotificationItem) => void) | undefined,
   exactEvents = false,
 ): ColumnDef<NotificationItem>[] {
   return [
@@ -72,38 +71,42 @@ export function getEventsColumns(
       meta: { maxWidth: "12rem" },
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          {canManage ? (
+          {!row.original.readOnly ? (
             <>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="gap-2"
-                disabled={!row.original.sourceId}
-                aria-label={`${t("Edit Event Subscription")} ${row.original.sourceId ?? t("Unnamed subscription")}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onEdit(row.original)
-                }}
-              >
-                <RiEditLine className="size-4" aria-hidden />
-                <span>{t("Edit")}</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="gap-2"
-                disabled={!row.original.sourceId}
-                aria-label={`${t("Delete Event Subscription")} ${row.original.sourceId ?? t("Unnamed subscription")}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onDelete(row.original)
-                }}
-              >
-                <RiDeleteBin7Line className="size-4" aria-hidden />
-                <span>{t("Delete")}</span>
-              </Button>
+              {onEdit && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-2"
+                  disabled={!row.original.sourceId}
+                  aria-label={`${t("Edit Event Subscription")} ${row.original.sourceId ?? t("Unnamed subscription")}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onEdit(row.original)
+                  }}
+                >
+                  <RiEditLine className="size-4" aria-hidden />
+                  <span>{t("Edit")}</span>
+                </Button>
+              )}
+              {onDelete && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="gap-2"
+                  disabled={!row.original.sourceId}
+                  aria-label={`${t("Delete Event Subscription")} ${row.original.sourceId ?? t("Unnamed subscription")}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onDelete(row.original)
+                  }}
+                >
+                  <RiDeleteBin7Line className="size-4" aria-hidden />
+                  <span>{t("Delete")}</span>
+                </Button>
+              )}
             </>
           ) : null}
         </div>

@@ -105,10 +105,10 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
   const permissions = {
     canCapability: () => true,
     checkCapability: async () => true,
-    loadAction: async ({ action }: { action: string }) => {
+    canAction: (action: string) => {
       permissionChecks.push(action)
+      return action === "admin:ServerInfo" && canReadModules
     },
-    canAction: (action: string) => action === "admin:ServerInfo" && canReadModules,
   }
   const moduleSwitches = { getModuleSwitches: t.mock.fn(async () => ({ notify_enabled: true })) }
   const admin = { getBucketNotifications: async () => undefined }
@@ -161,7 +161,7 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
     root.render(React.createElement(BucketEventsTab, { bucketName: "demo" }))
   })
 
-  assert.deepEqual(permissionChecks, ["admin:ServerInfo"])
+  assert.deepEqual([...new Set(permissionChecks)], ["admin:ServerInfo"])
   assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 0)
   assert.equal(capturedRows.length, 1)
   assert.equal(capturedRows[0].prefix, "logs/")
@@ -173,7 +173,7 @@ test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensi
   ])
   canReadModules = true
   await React.act(async () => {
-    root.render(React.createElement(BucketEventsTab, { bucketName: "other" }))
+    root.render(React.createElement(BucketEventsTab, { bucketName: "demo" }))
   })
   assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 1)
 })
@@ -201,7 +201,8 @@ function mountSubscriptions(t: TestContext, read: (bucket: string, signal: Abort
       if (name === "useDialog" || name === "useMessage") return {}
       if (name === "useDataTable") return { table: {} }
       if (name === "getEventsColumns") {
-        assert.equal(args[3], false)
+        assert.equal(args[1], undefined)
+        assert.equal(args[2], undefined)
         return []
       }
       if (name === "EventsNewForm" || name === "EventsEditForm") return forbidden()

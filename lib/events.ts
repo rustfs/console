@@ -10,7 +10,21 @@ export interface NotificationItem {
   events: string[]
   prefix?: string
   suffix?: string
+  readOnly?: boolean
   filterRules?: Array<{ Name: string; Value: string }>
+}
+
+export interface NotificationFormValue {
+  target: string
+  events: string[]
+  prefix?: string
+  suffix?: string
+}
+
+export interface NotificationFormV5 {
+  arns: string[]
+  loadMore?: () => Promise<void>
+  save: (value: NotificationFormValue) => Promise<void>
 }
 
 export const EVENT_DISPLAY_MAP: Record<string, string> = {
@@ -108,6 +122,20 @@ export function getEventSelection(events: string[]): string[] {
     if (!selection.includes(value)) selection.push(value)
   }
   return selection
+}
+
+/** Keep existing members of grouped selections when editing unrelated fields. */
+export function updateEventSelection(selection: string[], original: string[]): string[] {
+  return [
+    ...new Set(
+      selection.flatMap((value) => {
+        const group = EVENT_MAPPING[value]
+        if (!group) return [value]
+        const existing = original.filter((event) => group.includes(event))
+        return existing.length ? existing : group
+      }),
+    ),
+  ]
 }
 
 /** Extracts S3 prefix/suffix filter values matching rule names case-insensitively. */

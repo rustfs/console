@@ -22,6 +22,8 @@ import {
   type GetTierDeletionCheckResponse,
   type SaveBucketLifecycleRuleRequest,
   type RemoveBucketLifecycleRuleRequest,
+  type SaveBucketNotificationRuleRequest,
+  type RemoveBucketNotificationRuleRequest,
   type ListServiceAccountsResponse,
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
@@ -184,6 +186,8 @@ const optInMethods = [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketNotifications",
+  "SaveBucketNotificationRule",
+  "RemoveBucketNotificationRule",
   "GetBucketLifecycle",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
@@ -795,9 +799,9 @@ export function createAdminClient(
     if (!advertised(offer, "GetBucketNotifications")) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid notification bucket")
     const result = bucketNotifications(bucket, await sendV5(adminV5.GetBucketNotifications, { bucket, scope }))
-    // The first page uses one capability snapshot. Only a deliberate continuation can refresh it.
+    // A write response can add a target cursor even if the initial page was the last one.
     const more =
-      result.targets.data?.nextPageToken &&
+      (result.targets.data?.nextPageToken || (result.targets.state === "AVAILABLE" && result.rules.canEdit)) &&
       enabled.includes("ListNotificationTargets") &&
       advertised(offer, "ListNotificationTargets", "ARN")
     async function nextTargets(pageToken: string) {
@@ -808,7 +812,31 @@ export function createAdminClient(
       const page: ListNotificationTargetsResponse = await sendV5(adminV5.ListNotificationTargets, { query, scope })
       return notificationTargets(page.notificationTargets, page.nextPageToken, pageToken)
     }
-    return { ...result, nextTargets: more ? nextTargets : undefined }
+    return {
+      ...result,
+      canSaveRule: enabled.includes("SaveBucketNotificationRule") && advertised(offer, "SaveBucketNotificationRule"),
+      canRemoveRule:
+        enabled.includes("RemoveBucketNotificationRule") && advertised(offer, "RemoveBucketNotificationRule"),
+      nextTargets: more ? nextTargets : undefined,
+    }
+  }
+
+  async function saveBucketNotificationRule(bucket: string, body: SaveBucketNotificationRuleRequest) {
+    if (!validBucket(bucket) || !(await supports("SaveBucketNotificationRule")))
+      throw new Error("Notification rule saving is unavailable")
+    return bucketNotifications(
+      bucket,
+      await sendV5(adminV5.SaveBucketNotificationRule, { bucket, body: JSON.stringify(body) }),
+    )
+  }
+
+  async function removeBucketNotificationRule(bucket: string, body: RemoveBucketNotificationRuleRequest) {
+    if (!validBucket(bucket) || !(await supports("RemoveBucketNotificationRule")))
+      throw new Error("Notification rule removal is unavailable")
+    return bucketNotifications(
+      bucket,
+      await sendV5(adminV5.RemoveBucketNotificationRule, { bucket, body: JSON.stringify(body) }),
+    )
   }
 
   async function getBucketSettings(bucket: string, view: "all" | "kv", request?: AbortSignal) {
@@ -1480,6 +1508,8 @@ export function createAdminClient(
     getBucketVersioningSettings,
     saveBucketVersioning,
     getBucketNotifications,
+    saveBucketNotificationRule,
+    removeBucketNotificationRule,
     getBucketLifecycle,
     saveBucketLifecycleRule,
     removeBucketLifecycleRule,

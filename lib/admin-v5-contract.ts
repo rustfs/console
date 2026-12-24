@@ -36,6 +36,8 @@ export const adminV5 = {
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
+  SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
+  RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
   GetBucketLifecycle: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle" },
   SaveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule" },
   RemoveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule" },
@@ -666,7 +668,100 @@ export type GetBucketNotificationsResponse = {
       suffix?: string
       kind: "QUEUE" | "TOPIC" | "LAMBDA"
     }
-    readOnly: true
+    readOnly: boolean
+  }>
+  notifyEnabled?: boolean
+  targetChoices?: Array<{ name: string; arn: string; selectable: boolean }>
+  nextTargetPageToken?: string
+}
+
+export type SaveBucketNotificationRuleRequest = {
+  intent: "CREATE" | "UPDATE"
+  ruleId?: string
+  etag: string
+  rule: { target: string; events: Array<string>; prefix?: string; suffix?: string; kind: "QUEUE" | "TOPIC" | "LAMBDA" }
+}
+
+export type SaveBucketNotificationRuleResponse = {
+  name: string
+  rules: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  module: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  targets: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  subscriptions?: Array<{
+    ruleId: string
+    rule: {
+      target: string
+      events: Array<string>
+      prefix?: string
+      suffix?: string
+      kind: "QUEUE" | "TOPIC" | "LAMBDA"
+    }
+    readOnly: boolean
+  }>
+  notifyEnabled?: boolean
+  targetChoices?: Array<{ name: string; arn: string; selectable: boolean }>
+  nextTargetPageToken?: string
+}
+
+export type RemoveBucketNotificationRuleRequest = { ruleId: string; etag: string }
+
+export type RemoveBucketNotificationRuleResponse = {
+  name: string
+  rules: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  module: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  targets: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  subscriptions?: Array<{
+    ruleId: string
+    rule: {
+      target: string
+      events: Array<string>
+      prefix?: string
+      suffix?: string
+      kind: "QUEUE" | "TOPIC" | "LAMBDA"
+    }
+    readOnly: boolean
   }>
   notifyEnabled?: boolean
   targetChoices?: Array<{ name: string; arn: string; selectable: boolean }>

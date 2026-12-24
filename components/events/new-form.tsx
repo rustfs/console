@@ -22,7 +22,7 @@ import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useEventTarget } from "@/hooks/use-event-target"
 import { useMessage } from "@/lib/feedback/message"
-import { EVENT_OPTIONS, toS3Events } from "@/lib/events"
+import { EVENT_OPTIONS, toS3Events, type NotificationFormV5 } from "@/lib/events"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
 
 interface EventsNewFormProps {
@@ -31,9 +31,17 @@ interface EventsNewFormProps {
   bucketName: string
   onSuccess?: () => void
   disabled?: boolean
+  native?: NotificationFormV5
 }
 
-export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disabled = false }: EventsNewFormProps) {
+export function EventsNewForm({
+  open,
+  onOpenChange,
+  bucketName,
+  onSuccess,
+  disabled = false,
+  native,
+}: EventsNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { getEventTargetArnList } = useEventTarget()
@@ -44,7 +52,8 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
   const [prefix, setPrefix] = useState("")
   const [suffix, setSuffix] = useState("")
   const [events, setEvents] = useState<string[]>([])
-  const [arnList, setArnList] = useState<Array<{ label: string; value: string }>>([])
+  const [legacyArns, setArnList] = useState<string[]>([])
+  const arns = native?.arns ?? legacyArns
   const [arnLoading, setArnLoading] = useState(false)
   const [arnError, setArnError] = useState("")
   const [arnReloadVersion, setArnReloadVersion] = useState(0)
@@ -58,7 +67,7 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
     setArnError("")
     try {
       const res = (await getEventTargetArnList()) as string[]
-      setArnList((res ?? []).map((item) => ({ label: item, value: item })))
+      setArnList(res ?? [])
     } catch {
       setArnList([])
       setArnError(t("Unable to load event targets."))
@@ -67,9 +76,22 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
     }
   }, [getEventTargetArnList, t])
 
+  const legacy = !native
   useEffect(() => {
-    if (open) scheduleMicrotask(() => loadArnList())
-  }, [arnReloadVersion, loadArnList, open])
+    if (open && legacy) scheduleMicrotask(() => loadArnList())
+  }, [arnReloadVersion, legacy, loadArnList, open])
+
+  const loadMore = async () => {
+    if (!native?.loadMore) return
+    setArnLoading(true)
+    try {
+      await native.loadMore()
+    } catch {
+      message.error(t("Unable to load event targets."))
+    } finally {
+      setArnLoading(false)
+    }
+  }
 
   const resetForm = useCallback(() => {
     setResourceName("")
@@ -118,14 +140,28 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
     setSubmitting(true)
     setSaveError("")
     try {
-      if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
       const uniqueS3Events = toS3Events(events)
 
       if (!uniqueS3Events.length) {
         message.error(t("No valid events found after conversion"))
         return
       }
+
+      if (native) {
+        await native.save({
+          target: resourceName,
+          events: uniqueS3Events,
+          prefix: prefix || undefined,
+          suffix: suffix || undefined,
+        })
+        message.success(t("Create Success"))
+        onOpenChange(false)
+        resetForm()
+        return
+      }
+
+      if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
+        throw new Error(t("Permission required"))
 
       const currentResponse = await listBucketNotifications(bucketName)
       const currentNotifications = (currentResponse ?? {}) as unknown as Record<string, unknown>
@@ -243,7 +279,7 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
                       setResourceName(value ?? "")
                       if (value) setResourceNameError("")
                     }}
-                    disabled={disabled || submitting || arnLoading || Boolean(arnError) || !arnList.length}
+                    disabled={disabled || submitting || arnLoading || Boolean(arnError) || !arns.length}
                   >
                     <SelectTrigger
                       id="event-resource-name"
@@ -254,16 +290,27 @@ export function EventsNewForm({ open, onOpenChange, bucketName, onSuccess, disab
                       <SelectValue placeholder={t("Please select resource name")} />
                     </SelectTrigger>
                     <SelectContent className="w-max min-w-(--anchor-width) max-w-(--available-width)">
-                      {arnList.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
+                      {arns.map((arn) => (
+                        <SelectItem key={arn} value={arn}>
+                          {arn}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </FieldContent>
+                {native?.loadMore && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={submitting || arnLoading}
+                    onClick={loadMore}
+                  >
+                    {t("Load more")}
+                  </Button>
+                )}
                 {arnLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
-                {!arnLoading && !arnError && arnList.length === 0 ? (
+                {!arnLoading && !arnError && arns.length === 0 ? (
                   <FieldDescription>{t("No Data")}</FieldDescription>
                 ) : null}
                 {resourceNameError ? (

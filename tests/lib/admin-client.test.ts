@@ -205,6 +205,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
     GetBucketNotifications: "/buckets/{bucket}/notifications",
+    SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
+    RemoveBucketNotificationRule: "/buckets/{bucket}/notifications:removeRule",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
     RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
@@ -253,6 +255,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "SearchAccessKeys",
           "SaveBucketLifecycleRule",
           "RemoveBucketLifecycleRule",
+          "SaveBucketNotificationRule",
+          "RemoveBucketNotificationRule",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -2803,6 +2807,60 @@ test("invalid subscriptions or failed reads never select the old edit flow or re
     ...Array(malformed.length + 3).fill(subscriptionsUrl),
     directoryBase + "notificationTargets?view=ARN&pageToken=next",
   ])
+})
+
+test("notification rule writes send one conditional request and use the returned view", async () => {
+  const etag = `"${"a".repeat(64)}"`
+  const newEtag = `"${"b".repeat(64)}"`
+  const save = "SaveBucketNotificationRule"
+  const remove = "RemoveBucketNotificationRule"
+  const methods = subscriptionMethods + "," + save + "," + remove
+  const offer = { ...subscriptionCapabilities, methods: methods.split(",") }
+  const view = {
+    ...subscriptions,
+    notifyEnabled: true,
+    rules: { state: "AVAILABLE", canEdit: true, etag },
+    subscriptions: subscriptions.subscriptions.map((row, index) => ({ ...row, readOnly: index === 1 })),
+  }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(offer),
+      Response.json(view),
+      Response.json({ ...view, rules: { ...view.rules, etag: newEtag }, nextTargetPageToken: "after-save" }),
+      new Response(null, { status: 409 }),
+      new Response(null, { status: 403 }),
+      Response.json({ notificationTargets: [] }),
+    ],
+    "auto",
+    baseUrl,
+    methods,
+  )
+  const current = await client.getBucketNotifications("photos")
+  assert.ok(current?.canSaveRule && current.canRemoveRule && current.rules.canEdit)
+  assert.equal(current.rules.data?.[1].readOnly, true)
+  assert.equal(current.targets.data?.nextPageToken, undefined)
+  const body = {
+    intent: "UPDATE" as const,
+    ruleId: "rule-0",
+    etag,
+    rule: { kind: "QUEUE" as const, target: primaryChoice.arn, events: ["s3:ObjectCreated:Copy"], prefix: "photos/" },
+  }
+  const updated = await client.saveBucketNotificationRule("photos", body)
+  assert.equal(updated.rules.etag, newEtag)
+  await assert.rejects(client.removeBucketNotificationRule("photos", { ruleId: "rule-0", etag }), { status: 409 })
+  await assert.rejects(client.saveBucketNotificationRule("photos", body), { status: 403 })
+  assert.deepEqual(requests, [
+    probe,
+    subscriptionsUrl,
+    subscriptionsUrl + ":saveRule",
+    subscriptionsUrl + ":removeRule",
+    subscriptionsUrl + ":saveRule",
+  ])
+  assert.ok(current.nextTargets && updated.targets.data?.nextPageToken)
+  await current.nextTargets(updated.targets.data.nextPageToken)
+  assert.equal(requests.at(-1), directoryBase + "notificationTargets?view=ARN&pageToken=after-save")
+  assert.equal(options[2]?.method, "POST")
+  assert.deepEqual(JSON.parse(options[2]?.body as string), body)
 })
 
 test("target lists are independently opt-in, require FULL and defer legacy selection to the page", async () => {

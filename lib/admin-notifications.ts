@@ -6,14 +6,15 @@ import type { NotificationItem } from "./events"
 type Snapshot = GetBucketNotificationsResponse
 type Choice = Pick<ListNotificationTargetsResponse["notificationTargets"][number], "name" | "arn">
 
-function rules(items: Snapshot["subscriptions"]) {
+function rules(items: Snapshot["subscriptions"], editable: boolean) {
   if (!Array.isArray(items)) throw new Error("Missing subscriptions")
   const ids = new Set<string>()
   return items.map(({ ruleId, rule, readOnly }): NotificationItem => {
     // Queue, topic and function rules may all point to the same RustFS SQS ARN.
     const { kind, target, events, prefix, suffix } = rule
     if (
-      readOnly !== true ||
+      typeof readOnly !== "boolean" ||
+      (!editable && !readOnly) ||
       typeof ruleId !== "string" ||
       !ruleId.trim() ||
       ids.has(ruleId) ||
@@ -26,7 +27,7 @@ function rules(items: Snapshot["subscriptions"]) {
       (prefix !== undefined && typeof prefix !== "string") ||
       (suffix !== undefined && typeof suffix !== "string")
     )
-      throw new Error("Invalid read-only subscription")
+      throw new Error("Invalid notification subscription")
     ids.add(ruleId)
     return {
       id: ruleId,
@@ -36,6 +37,7 @@ function rules(items: Snapshot["subscriptions"]) {
       events,
       prefix,
       suffix,
+      ...(editable && readOnly ? { readOnly } : {}),
     }
   })
 }
@@ -73,18 +75,29 @@ function section<T>(status: Snapshot["module"], read: () => T) {
 }
 
 export function bucketNotifications(bucket: string, value: Snapshot) {
-  if (value?.name !== "buckets/" + bucket + "/notifications" || value.rules?.canEdit !== false || value.rules.stale)
+  if (
+    value?.name !== "buckets/" + bucket + "/notifications" ||
+    typeof value.rules?.canEdit !== "boolean" ||
+    value.rules.stale
+  )
     throw new Error("Invalid notification snapshot")
   const state = sectionState(value.rules)
-  const data = state === "AVAILABLE" ? rules(value.subscriptions) : undefined
   const notify = section(value.module, () => {
     if (typeof value.notifyEnabled !== "boolean") throw new Error("Missing notify status")
     return value.notifyEnabled
   })
+  const { etag } = value.rules
+  const writable = value.rules.canEdit && notify.data === true && (state === "AVAILABLE" || state === "NOT_CONFIGURED")
+  if (value.rules.canEdit && !writable) throw new Error("Inconsistent notification write capability")
+  if (writable && (typeof etag !== "string" || !/^"[0-9a-f]{64}"$/.test(etag)))
+    throw new Error("Missing notification configuration revision")
+  const data = state === "AVAILABLE" ? rules(value.subscriptions, writable) : undefined
   const targets = section(value.targets, () => {
     if (!value.targetChoices?.every((choice) => typeof choice.selectable === "boolean"))
       throw new Error("Invalid notification choices")
-    return notificationTargets(value.targetChoices, value.nextTargetPageToken)
+    const page = notificationTargets(value.targetChoices, value.nextTargetPageToken)
+    const selectable = new Set(value.targetChoices.filter((choice) => choice.selectable).map((choice) => choice.name))
+    return { ...page, rows: page.rows.filter((choice) => selectable.has(choice.name)) }
   })
-  return { rules: { state, data }, module: notify, targets }
+  return { rules: { state, data, canEdit: writable, etag }, module: notify, targets }
 }

@@ -1633,6 +1633,7 @@
   "Back to top": "回到顶部",
   "Go to bottom": "直达底部",
   "Current version expiration creates a delete marker. Configure non-current version expiration to permanently remove object data.": "当前版本过期时会创建删除标记。请配置非当前版本过期规则，以永久删除对象数据。",
+  "Save current version expiration and delete marker cleanup as separate rules.": "请将当前版本过期和删除标记清理分别保存为两条规则。",
   "2 lifecycle rules will be created.": "将创建 2 条生命周期规则。",
   "Lifecycle configuration cannot contain more than 1000 rules.": "生命周期配置不能包含超过 1000 条规则。",
   "Cluster diagnostics": "集群诊断",

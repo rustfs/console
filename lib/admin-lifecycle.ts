@@ -1,10 +1,43 @@
 import type { GetBucketLifecycleResponse, ListTiersResponse } from "./admin-v5-contract"
 import { validEtag } from "./admin-values"
 import { parseHourlyLifecycle } from "./hourly-lifecycle"
+import type { LifecycleRule } from "./lifecycle-display"
 
 type Sections = GetBucketLifecycleResponse["sections"]
 type StandardRule = NonNullable<GetBucketLifecycleResponse["standardRules"]>[number]
 type TierChoice = ListTiersResponse["tiers"][number]
+
+export function newStandardAdminRule({
+  ID,
+  Filter,
+  Expiration,
+  NoncurrentVersionExpiration,
+  Transitions,
+  NoncurrentVersionTransitions,
+}: LifecycleRule): StandardRule {
+  const tag = ({ Key, Value }: { Key?: string; Value?: string }) => ({ key: Key, value: Value })
+  return {
+    id: ID,
+    status: "Enabled",
+    filter: Filter && {
+      prefix: Filter.Prefix,
+      tag: Filter.Tag && tag(Filter.Tag),
+      and: Filter.And && { prefix: Filter.And.Prefix, tags: Filter.And.Tags?.map(tag) },
+    },
+    expiration: Expiration && {
+      days: Expiration.Days,
+      expiredObjectDeleteMarker: Expiration.ExpiredObjectDeleteMarker,
+    },
+    noncurrentVersionExpiration: NoncurrentVersionExpiration && {
+      noncurrentDays: NoncurrentVersionExpiration.NoncurrentDays,
+    },
+    transitions: Transitions?.map(({ Days, StorageClass }) => ({ days: Days, storageClass: StorageClass })),
+    noncurrentVersionTransitions: NoncurrentVersionTransitions?.map(({ NoncurrentDays, StorageClass }) => ({
+      noncurrentDays: NoncurrentDays,
+      storageClass: StorageClass,
+    })),
+  }
+}
 
 const states = new Set(["AVAILABLE", "NOT_CONFIGURED", "PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED"])
 
@@ -51,6 +84,7 @@ function standardRule(rule: StandardRule) {
   }
   return {
     ID: rule.id,
+    ruleHandle: rule.ruleHandle,
     Status: rule.status,
     Prefix: rule.prefix,
     Filter: filter && {

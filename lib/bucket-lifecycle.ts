@@ -1,3 +1,5 @@
+import type { LifecycleRule } from "./lifecycle-display"
+
 export interface LifecycleFilterTag {
   key: string
   value: string
@@ -21,7 +23,9 @@ export function hasCompleteLifecycleTags(tags: LifecycleFilterTag[]): boolean {
   return tags.some((tag) => Boolean(tag.key.trim()) && Boolean(tag.value.trim()))
 }
 
-export function buildLifecycleFilter(prefix: string, tags: LifecycleFilterTag[]): Record<string, unknown> {
+type LifecycleFilter = NonNullable<LifecycleRule["Filter"]>
+
+export function buildLifecycleFilter(prefix: string, tags: LifecycleFilterTag[]): LifecycleFilter {
   const validTags = tags.filter((tag) => tag.key.trim() && tag.value.trim())
   if (!prefix && validTags.length === 0) return { Prefix: "" }
 
@@ -61,10 +65,10 @@ export function isValidLifecycleDays(params: {
 export function buildCurrentVersionExpirationRules(
   baseId: string,
   days: number,
-  filter: Record<string, unknown>,
+  filter: LifecycleFilter,
   cleanupExpiredDeleteMarkers: boolean,
-): Record<string, unknown>[] {
-  const rules: Record<string, unknown>[] = []
+): LifecycleRule[] {
+  const rules: LifecycleRule[] = []
 
   if (days >= 1) {
     rules.push({
@@ -90,9 +94,9 @@ export function buildCurrentVersionExpirationRules(
 export function buildNoncurrentVersionExpirationRule(
   id: string,
   days: number,
-  filter: Record<string, unknown>,
+  filter: LifecycleFilter,
   cleanupExpiredDeleteMarkers: boolean,
-): Record<string, unknown> {
+): LifecycleRule {
   return {
     ID: id,
     Status: "Enabled",

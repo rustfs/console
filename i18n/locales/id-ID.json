@@ -1633,6 +1633,7 @@
   "Back to top": "Back to top",
   "Go to bottom": "Go to bottom",
   "Current version expiration creates a delete marker. Configure non-current version expiration to permanently remove object data.": "Kedaluwarsa versi saat ini membuat penanda penghapusan. Konfigurasikan kedaluwarsa versi nonaktif untuk menghapus data objek secara permanen.",
+  "Save current version expiration and delete marker cleanup as separate rules.": "Simpan kedaluwarsa versi saat ini dan pembersihan penanda penghapusan sebagai aturan terpisah.",
   "2 lifecycle rules will be created.": "2 aturan siklus hidup akan dibuat.",
   "Lifecycle configuration cannot contain more than 1000 rules.": "Konfigurasi siklus hidup tidak boleh berisi lebih dari 1000 aturan.",
   "Cluster diagnostics": "Diagnostik klaster",

@@ -20,6 +20,8 @@ import {
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
   type GetTierDeletionCheckResponse,
+  type SaveBucketLifecycleRuleRequest,
+  type RemoveBucketLifecycleRuleRequest,
   type ListServiceAccountsResponse,
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
@@ -183,6 +185,8 @@ const optInMethods = [
   "ListNotificationTargets",
   "GetBucketNotifications",
   "GetBucketLifecycle",
+  "SaveBucketLifecycleRule",
+  "RemoveBucketLifecycleRule",
   "ListTiers",
   "GetTierDeletionCheck",
   "CheckVectorKeys",
@@ -743,7 +747,30 @@ export function createAdminClient(
       const query = new URLSearchParams({ view: "BASIC", pageToken })
       return tierChoicePage(await sendV5(adminV5.ListTiers, { scope, query }))
     }
-    return { ...result, nextTiers: canContinue ? nextTiers : undefined }
+    return {
+      ...result,
+      canSaveRule: enabled.includes("SaveBucketLifecycleRule") && advertised(offer, "SaveBucketLifecycleRule"),
+      canRemoveRule: enabled.includes("RemoveBucketLifecycleRule") && advertised(offer, "RemoveBucketLifecycleRule"),
+      nextTiers: canContinue ? nextTiers : undefined,
+    }
+  }
+
+  async function saveBucketLifecycleRule(bucket: string, body: SaveBucketLifecycleRuleRequest) {
+    if (!validBucket(bucket) || !(await supports("SaveBucketLifecycleRule")))
+      throw new Error("Lifecycle saving is unavailable")
+    return bucketLifecycle(
+      bucket,
+      await sendV5(adminV5.SaveBucketLifecycleRule, { bucket, body: JSON.stringify(body) }),
+    )
+  }
+
+  async function removeBucketLifecycleRule(bucket: string, body: RemoveBucketLifecycleRuleRequest) {
+    if (!validBucket(bucket) || !(await supports("RemoveBucketLifecycleRule")))
+      throw new Error("Lifecycle removal is unavailable")
+    return bucketLifecycle(
+      bucket,
+      await sendV5(adminV5.RemoveBucketLifecycleRule, { bucket, body: JSON.stringify(body) }),
+    )
   }
 
   async function listTiersWithStats(page: DirectoryQuery, request?: AbortSignal) {
@@ -1454,6 +1481,8 @@ export function createAdminClient(
     saveBucketVersioning,
     getBucketNotifications,
     getBucketLifecycle,
+    saveBucketLifecycleRule,
+    removeBucketLifecycleRule,
     listTiersWithStats,
     getTierDeletionCheck,
     getPoolMaintenance,

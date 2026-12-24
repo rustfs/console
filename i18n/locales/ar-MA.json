@@ -1633,6 +1633,7 @@
   "Back to top": "Back to top",
   "Go to bottom": "Go to bottom",
   "Current version expiration creates a delete marker. Configure non-current version expiration to permanently remove object data.": "يؤدي انتهاء صلاحية الإصدار الحالي إلى إنشاء علامة حذف. قم بتكوين انتهاء صلاحية الإصدارات غير الحالية لإزالة بيانات الكائن نهائيًا.",
+  "Save current version expiration and delete marker cleanup as separate rules.": "احفظ انتهاء صلاحية الإصدار الحالي وتنظيف علامات الحذف كقاعدتين منفصلتين.",
   "2 lifecycle rules will be created.": "سيتم إنشاء قاعدتين لدورة الحياة.",
   "Lifecycle configuration cannot contain more than 1000 rules.": "لا يمكن أن يحتوي تكوين دورة الحياة على أكثر من 1000 قاعدة.",
   "Cluster diagnostics": "تشخيص المجموعة",

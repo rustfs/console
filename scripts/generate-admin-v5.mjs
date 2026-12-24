@@ -71,6 +71,8 @@ for (const name of [
   "ListNotificationTargets",
   "GetBucketNotifications",
   "GetBucketLifecycle",
+  "SaveBucketLifecycleRule",
+  "RemoveBucketLifecycleRule",
   "ListTiers",
   "GetTierDeletionCheck",
   "GetKvOverview",
@@ -102,6 +104,7 @@ for (const name of [
   const quotaClear = name === "ClearBucketQuota"
   const settingsUpdate = name === "UpdateBucketSettings"
   const settingsClear = name === "ClearBucketSetting"
+  const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -110,6 +113,7 @@ for (const name of [
     mfaChallenge ||
     quotaClear ||
     settingsClear ||
+    lifecycleWrite ||
     name === "CheckAccountPermissions"
   const verb = quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
@@ -121,6 +125,7 @@ for (const name of [
     quotaClear ||
     settingsUpdate ||
     settingsClear ||
+    lifecycleWrite ||
     kvPost ||
     objectPost ||
     [
@@ -277,6 +282,16 @@ for (const name of [
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/BucketSettings",
+      )
+    } else if (lifecycleWrite) {
+      const saving = name === "SaveBucketLifecycleRule"
+      assert.equal(path, "/buckets/{bucket}/lifecycle:" + (saving ? "saveRule" : "removeRule"))
+      assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+      assert.deepEqual(schema.required, saving ? ["kind", "intent", "etag", "rule"] : ["kind", "ruleId", "etag"])
+      assert.deepEqual(schema.properties.kind.enum, ["STANDARD", "HOURLY"])
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/BucketLifecycle",
       )
     } else if (accessKeySearch) {
       assert.equal(path, "/accessKeys:search")

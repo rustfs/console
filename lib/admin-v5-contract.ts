@@ -37,6 +37,8 @@ export const adminV5 = {
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   GetBucketLifecycle: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle" },
+  SaveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule" },
+  RemoveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule" },
   ListTiers: { method: "GET", path: "/rustfs/admin/v5/tiers" },
   GetTierDeletionCheck: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/deletionCheck" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
@@ -675,23 +677,240 @@ export type GetBucketLifecycleResponse = {
   name: string
   sections: {
     standard: {
+      editable?: boolean
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
       etag?: string
     }
     hourly: {
+      editable?: boolean
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
       etag?: string
     }
     versioning: {
+      editable?: boolean
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
       etag?: string
     }
     tiers: {
+      editable?: boolean
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
       etag?: string
     }
   }
   standardRules?: Array<{
+    ruleHandle?: string
+    id?: string
+    status: string
+    prefix?: string
+    filter?: {
+      prefix?: string
+      tag?: { key?: string; value?: string }
+      and?: {
+        prefix?: string
+        tags?: Array<{ key?: string; value?: string }>
+        objectSizeGreaterThan?: string
+        objectSizeLessThan?: string
+      }
+      objectSizeGreaterThan?: string
+      objectSizeLessThan?: string
+    }
+    expiration?: {
+      date?: string
+      days?: number
+      expiredObjectAllVersions?: boolean
+      expiredObjectDeleteMarker?: boolean
+    }
+    noncurrentVersionExpiration?: { noncurrentDays?: number; newerNoncurrentVersions?: number }
+    transitions?: Array<{ date?: string; days?: number; storageClass?: string }>
+    noncurrentVersionTransitions?: Array<{
+      noncurrentDays?: number
+      newerNoncurrentVersions?: number
+      storageClass?: string
+    }>
+    abortIncompleteMultipartUpload?: { daysAfterInitiation?: number }
+    delMarkerExpiration?: { days?: number }
+  }>
+  transitionDefaultMinimumObjectSize?: string
+  hourly?: {
+    version: 1
+    revision: string
+    rules: Array<{
+      id: string
+      status: "Enabled" | "Disabled"
+      hours: number
+      filter: {
+        prefix?: string
+        tags?: Array<{ key: string; value: string }>
+        objectSizeGreaterThan?: number
+        objectSizeLessThan?: number
+      }
+    }>
+  }
+  versioning?: "ENABLED" | "SUSPENDED"
+  tierChoices?: Array<{ name: string; provider: string }>
+  referencedTiers?: Array<{ name: string; provider: string }>
+  nextTierPageToken?: string
+}
+
+export type SaveBucketLifecycleRuleRequest = {
+  kind: "STANDARD" | "HOURLY"
+  intent: "CREATE" | "UPDATE"
+  ruleId?: string
+  etag: string
+  rule:
+    | {
+        ruleHandle?: string
+        id?: string
+        status: string
+        prefix?: string
+        filter?: {
+          prefix?: string
+          tag?: { key?: string; value?: string }
+          and?: {
+            prefix?: string
+            tags?: Array<{ key?: string; value?: string }>
+            objectSizeGreaterThan?: string
+            objectSizeLessThan?: string
+          }
+          objectSizeGreaterThan?: string
+          objectSizeLessThan?: string
+        }
+        expiration?: {
+          date?: string
+          days?: number
+          expiredObjectAllVersions?: boolean
+          expiredObjectDeleteMarker?: boolean
+        }
+        noncurrentVersionExpiration?: { noncurrentDays?: number; newerNoncurrentVersions?: number }
+        transitions?: Array<{ date?: string; days?: number; storageClass?: string }>
+        noncurrentVersionTransitions?: Array<{
+          noncurrentDays?: number
+          newerNoncurrentVersions?: number
+          storageClass?: string
+        }>
+        abortIncompleteMultipartUpload?: { daysAfterInitiation?: number }
+        delMarkerExpiration?: { days?: number }
+      }
+    | {
+        id: string
+        status: "Enabled" | "Disabled"
+        hours: number
+        filter: {
+          prefix?: string
+          tags?: Array<{ key: string; value: string }>
+          objectSizeGreaterThan?: number
+          objectSizeLessThan?: number
+        }
+      }
+}
+
+export type SaveBucketLifecycleRuleResponse = {
+  name: string
+  sections: {
+    standard: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    hourly: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    versioning: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    tiers: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+  }
+  standardRules?: Array<{
+    ruleHandle?: string
+    id?: string
+    status: string
+    prefix?: string
+    filter?: {
+      prefix?: string
+      tag?: { key?: string; value?: string }
+      and?: {
+        prefix?: string
+        tags?: Array<{ key?: string; value?: string }>
+        objectSizeGreaterThan?: string
+        objectSizeLessThan?: string
+      }
+      objectSizeGreaterThan?: string
+      objectSizeLessThan?: string
+    }
+    expiration?: {
+      date?: string
+      days?: number
+      expiredObjectAllVersions?: boolean
+      expiredObjectDeleteMarker?: boolean
+    }
+    noncurrentVersionExpiration?: { noncurrentDays?: number; newerNoncurrentVersions?: number }
+    transitions?: Array<{ date?: string; days?: number; storageClass?: string }>
+    noncurrentVersionTransitions?: Array<{
+      noncurrentDays?: number
+      newerNoncurrentVersions?: number
+      storageClass?: string
+    }>
+    abortIncompleteMultipartUpload?: { daysAfterInitiation?: number }
+    delMarkerExpiration?: { days?: number }
+  }>
+  transitionDefaultMinimumObjectSize?: string
+  hourly?: {
+    version: 1
+    revision: string
+    rules: Array<{
+      id: string
+      status: "Enabled" | "Disabled"
+      hours: number
+      filter: {
+        prefix?: string
+        tags?: Array<{ key: string; value: string }>
+        objectSizeGreaterThan?: number
+        objectSizeLessThan?: number
+      }
+    }>
+  }
+  versioning?: "ENABLED" | "SUSPENDED"
+  tierChoices?: Array<{ name: string; provider: string }>
+  referencedTiers?: Array<{ name: string; provider: string }>
+  nextTierPageToken?: string
+}
+
+export type RemoveBucketLifecycleRuleRequest = { kind: "STANDARD" | "HOURLY"; ruleId: string; etag: string }
+
+export type RemoveBucketLifecycleRuleResponse = {
+  name: string
+  sections: {
+    standard: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    hourly: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    versioning: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+    tiers: {
+      editable?: boolean
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED"
+      etag?: string
+    }
+  }
+  standardRules?: Array<{
+    ruleHandle?: string
     id?: string
     status: string
     prefix?: string

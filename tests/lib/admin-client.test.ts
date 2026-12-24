@@ -8,7 +8,9 @@ import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
-import { adminV5 } from "@/lib/admin-v5-contract"
+import { adminV5, type SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
+import { newStandardAdminRule } from "@/lib/admin-lifecycle"
+import { buildLifecycleFilter, buildNoncurrentVersionExpirationRule } from "@/lib/bucket-lifecycle"
 import { createStorageUnitStore } from "@/lib/storage-unit-settings"
 import type { KvClient } from "@/lib/kv-cache/client"
 import { bindKvClient, removeCacheBucket } from "@/lib/kv-cache/workspace"
@@ -204,6 +206,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListNotificationTargets: "/notificationTargets",
     GetBucketNotifications: "/buckets/{bucket}/notifications",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
+    SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
+    RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
     ListTiers: "/tiers",
     GetTierDeletionCheck: "/tiers/{tier}/deletionCheck",
     GetPolicy: "/policies/{policy}",
@@ -247,6 +251,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "InspectObject",
           "SearchObjectVersions",
           "SearchAccessKeys",
+          "SaveBucketLifecycleRule",
+          "RemoveBucketLifecycleRule",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -4302,6 +4308,121 @@ test("lifecycle discovery lets the page retain the native reads on an older serv
   const { client, requests } = fixture([Response.json(capabilities)], "auto", baseUrl, "GetBucketLifecycle,ListTiers")
   assert.equal(await client.getBucketLifecycle("photos"), undefined)
   assert.deepEqual(requests, [probe])
+})
+
+const lifecycleWrites = {
+  ...lifecycleOffer,
+  methods: [...lifecycleOffer.methods, "SaveBucketLifecycleRule", "RemoveBucketLifecycleRule"],
+}
+const lifecycleReadUrl = `${origin}/rustfs/admin/v5/buckets/photos/lifecycle`
+
+test("lifecycle writes send one rule and use independent standard and hourly revisions", async () => {
+  const saved = {
+    ...lifecycleResponse,
+    sections: { ...lifecycleResponse.sections, standard: { state: "AVAILABLE", editable: true, etag: '"standard-2"' } },
+    standardRules: [...lifecycleResponse.standardRules, { status: "Enabled", ruleHandle: "anonymous-handle" }],
+  }
+  const { client, requests, options } = fixture(
+    [Response.json(lifecycleWrites), Response.json(lifecycleResponse), Response.json(saved), Response.json(saved)],
+    "auto",
+    baseUrl,
+    lifecycleWrites.methods.join(","),
+  )
+  const current = await client.getBucketLifecycle("photos")
+  assert.ok(current?.canSaveRule && current.canRemoveRule)
+  const save: SaveBucketLifecycleRuleRequest = {
+    kind: "STANDARD",
+    intent: "CREATE",
+    etag: current.sections.standard.etag!,
+    rule: newStandardAdminRule(
+      buildNoncurrentVersionExpirationRule("new-archive", 14, buildLifecycleFilter("logs/", []), true),
+    ),
+  }
+  const result = await client.saveBucketLifecycleRule("photos", save)
+  assert.equal(result.sections.standard.etag, '"standard-2"')
+  assert.equal(result.standardRules[1].ruleHandle, "anonymous-handle")
+  const remove = { kind: "HOURLY", ruleId: "retention", etag: result.sections.hourly.etag! } as const
+  await client.removeBucketLifecycleRule("photos", remove)
+
+  assert.deepEqual(requests, [
+    probe,
+    lifecycleReadUrl,
+    `${lifecycleReadUrl}:saveRule`,
+    `${lifecycleReadUrl}:removeRule`,
+  ])
+  assert.equal(options[2]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    kind: "STANDARD",
+    intent: "CREATE",
+    etag: '"standard-1"',
+    rule: {
+      id: "new-archive",
+      status: "Enabled",
+      filter: { prefix: "logs/" },
+      noncurrentVersionExpiration: { noncurrentDays: 14 },
+      expiration: { expiredObjectDeleteMarker: true },
+    },
+  })
+  assert.equal(options[3]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), {
+    kind: "HOURLY",
+    ruleId: "retention",
+    etag: `"${lifecycleRevision}"`,
+  })
+})
+
+test("lifecycle writes preserve a conflict or denial without replaying or falling back", async () => {
+  for (const [status, code, reason] of [
+    [409, "ABORTED", "ETAG_MISMATCH"],
+    [403, "PERMISSION_DENIED", "ACCESS_DENIED"],
+  ] as const) {
+    const { client, requests, handled } = fixture(
+      [
+        Response.json(lifecycleWrites),
+        Response.json(
+          {
+            error: {
+              status: code,
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  domain: "admin.rustfs.com",
+                  reason,
+                },
+              ],
+            },
+          },
+          { status },
+        ),
+      ],
+      "auto",
+      baseUrl,
+      lifecycleWrites.methods.join(","),
+    )
+    await assert.rejects(
+      client.removeBucketLifecycleRule("photos", {
+        kind: "STANDARD",
+        ruleId: "archive",
+        etag: '"standard-1"',
+      }),
+      { status, reason },
+    )
+    assert.deepEqual(requests, [probe, `${lifecycleReadUrl}:removeRule`])
+    assert.deepEqual(handled, [])
+  }
+})
+
+test("a server with lifecycle reads only does not advertise native rule writes", async () => {
+  const { client, requests } = fixture(
+    [Response.json(lifecycleOffer), Response.json(lifecycleResponse)],
+    "auto",
+    baseUrl,
+    lifecycleWrites.methods.join(","),
+  )
+  const current = await client.getBucketLifecycle("photos")
+  assert.equal(current?.canSaveRule, false)
+  assert.equal(current?.canRemoveRule, false)
+  assert.deepEqual(requests, [probe, lifecycleReadUrl])
 })
 
 const tiersStatsOffer = {

@@ -26,6 +26,9 @@ import { useMessage } from "@/lib/feedback/message"
 import { randomUUID } from "@/lib/functions"
 import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
 import type { BucketLifecycleRead } from "@/lib/admin-client"
+import { newStandardAdminRule } from "@/lib/admin-lifecycle"
+import type { SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
+import type { LifecycleRule } from "@/lib/lifecycle-display"
 import {
   getHourlyLifecycleError,
   isPositiveLifecycleHours,
@@ -51,6 +54,7 @@ interface LifecycleNewFormProps {
   standardAvailable: boolean
   hourlyConfig: HourlyLifecycleConfiguration | null
   adminLifecycle?: BucketLifecycleRead
+  saveRule?: (body: SaveBucketLifecycleRuleRequest) => Promise<void>
   onSuccess?: () => void
 }
 
@@ -66,6 +70,7 @@ export function LifecycleNewForm({
   standardAvailable,
   hourlyConfig,
   adminLifecycle,
+  saveRule,
   onSuccess,
 }: LifecycleNewFormProps) {
   const { t } = useTranslation()
@@ -291,6 +296,16 @@ export function LifecycleNewForm({
     }
     if (!hourlyExpiration && activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
       errors.deleteMarker = `${t("Delete Marker Handling")}: ${t("Tags")} ${t("Unsupported")}`
+    } else if (
+      saveRule &&
+      !hourlyExpiration &&
+      activeTab === "expire" &&
+      versionType === "current" &&
+      expiredDeleteMark &&
+      typeof days === "number" &&
+      days > 0
+    ) {
+      errors.deleteMarker = t("Save current version expiration and delete marker cleanup as separate rules.")
     }
 
     setFieldErrors(errors)
@@ -329,46 +344,41 @@ export function LifecycleNewForm({
     }
     setSubmitting(true)
     setSaveError("")
+    let resultUncertain = false
     try {
       if (hourlyExpiration) {
         if (!hourlyConfig) throw new Error(t("Hourly lifecycle rules unavailable"))
-        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
         if (hourlyConfig.rules.length >= MAX_LIFECYCLE_RULES) {
           throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
         }
         const completeTags = tags.filter((tag) => tag.key.trim() && tag.value.trim())
-        await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, [
-          ...hourlyConfig.rules,
-          {
-            id: `${randomUUID()}-expiration`,
-            status: "Enabled",
-            hours,
-            filter: { ...(prefix ? { prefix } : {}), ...(completeTags.length > 0 ? { tags: completeTags } : {}) },
-          },
-        ])
-      } else {
-        let currentConfig: { Rules?: unknown[] } | null = null
-        try {
-          currentConfig = (await getBucketLifecycleConfiguration(bucketName)) as {
-            Rules?: unknown[]
-          }
-        } catch (error) {
-          if (!isMissingBucketConfiguration(error, "lifecycle")) {
-            throw error
-          }
+        const rule = {
+          id: `${randomUUID()}-expiration`,
+          status: "Enabled" as const,
+          hours,
+          filter: { ...(prefix ? { prefix } : {}), ...(completeTags.length > 0 ? { tags: completeTags } : {}) },
         }
-
+        if (saveRule) {
+          const etag = adminLifecycle?.sections.hourly.etag
+          if (!etag) throw new Error(t("Configuration changed. Refresh and try again."))
+          resultUncertain = true
+          await saveRule({ kind: "HOURLY", intent: "CREATE", etag, rule })
+        } else {
+          if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
+            throw new Error(t("Permission required"))
+          await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, [...hourlyConfig.rules, rule])
+        }
+      } else {
         const filter = buildLifecycleFilter(prefix, tags)
         const baseId = randomUUID()
-        const baseRule: Record<string, unknown> = {
+        const baseRule: LifecycleRule = {
           ID: baseId,
           Status: "Enabled",
           Filter: filter,
         }
 
         const daysValue = days === "" ? 0 : Number(days)
-        let newRules: Record<string, unknown>[]
+        let newRules: LifecycleRule[]
 
         if (activeTab === "expire") {
           if (versionType === "non-current") {
@@ -385,23 +395,49 @@ export function LifecycleNewForm({
           newRules = [baseRule]
         }
 
-        const existingRules = currentConfig?.Rules ?? []
-        if (existingRules.length + newRules.length > MAX_LIFECYCLE_RULES) {
-          throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
-        }
-        const payload = { Rules: [...existingRules, ...newRules] }
+        if (saveRule) {
+          const etag = adminLifecycle?.sections.standard.etag
+          if (!etag) throw new Error(t("Configuration changed. Refresh and try again."))
+          const [rule] = newRules
+          if (newRules.length !== 1 || !rule) throw new Error(t("Failed to create rule"))
+          resultUncertain = true
+          await saveRule({ kind: "STANDARD", intent: "CREATE", etag, rule: newStandardAdminRule(rule) })
+        } else {
+          let currentConfig: { Rules?: unknown[] } | null = null
+          try {
+            currentConfig = await getBucketLifecycleConfiguration(bucketName)
+          } catch (error) {
+            if (!isMissingBucketConfiguration(error, "lifecycle")) throw error
+          }
+          const existingRules = currentConfig?.Rules ?? []
+          if (existingRules.length + newRules.length > MAX_LIFECYCLE_RULES) {
+            throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
+          }
+          const payload = { Rules: [...existingRules, ...newRules] }
 
-        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        await putBucketLifecycleConfiguration(bucketName, payload)
+          if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
+            throw new Error(t("Permission required"))
+          await putBucketLifecycleConfiguration(bucketName, payload)
+        }
       }
       message.success(t("Create Success"))
-      onSuccess?.()
+      if (!saveRule) onSuccess?.()
       onOpenChange(false)
     } catch (error) {
-      const hourlyError = hourlyExpiration ? getHourlyLifecycleError(error) : "failed"
+      const rejected = error as Error & { status?: number; reason?: string }
+      const hourlyError = hourlyExpiration && !saveRule ? getHourlyLifecycleError(error) : "failed"
       let errorMessage = (error as Error).message || t("Failed to create rule")
-      if (hourlyError === "conflict") {
+      if (saveRule) {
+        const conflict = rejected.status === 409 && rejected.reason === "ETAG_MISMATCH"
+        errorMessage = t(
+          conflict
+            ? "Configuration changed. Refresh and try again."
+            : rejected.status === 403
+              ? "Permission required"
+              : "Failed to create rule",
+        )
+        if (resultUncertain && (conflict || !rejected.status || rejected.status >= 500)) onSuccess?.()
+      } else if (hourlyError === "conflict") {
         errorMessage = t("Configuration changed. Refresh and try again.")
         onSuccess?.()
       } else if (hourlyError === "forbidden") {

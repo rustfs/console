@@ -1633,6 +1633,7 @@
   "Back to top": "Tillbaka till toppen",
   "Go to bottom": "Gå längst ned",
   "Current version expiration creates a delete marker. Configure non-current version expiration to permanently remove object data.": "När den aktuella versionen förfaller skapas en borttagningsmarkör. Konfigurera förfallo för icke-aktuella versioner för att ta bort objektdata permanent.",
+  "Save current version expiration and delete marker cleanup as separate rules.": "Spara utgång för aktuell version och rensning av raderingsmarkörer som separata regler.",
   "2 lifecycle rules will be created.": "2 livscykelregler kommer att skapas.",
   "Lifecycle configuration cannot contain more than 1000 rules.": "Livscykelkonfigurationen får inte innehålla fler än 1 000 regler.",
   "Cluster diagnostics": "Klusterdiagnostik",

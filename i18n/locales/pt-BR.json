@@ -1633,6 +1633,7 @@
   "Back to top": "Back to top",
   "Go to bottom": "Go to bottom",
   "Current version expiration creates a delete marker. Configure non-current version expiration to permanently remove object data.": "A expiração da versão atual cria um marcador de exclusão. Configure a expiração de versões não atuais para remover permanentemente os dados do objeto.",
+  "Save current version expiration and delete marker cleanup as separate rules.": "Salve a expiração da versão atual e a limpeza de marcadores de exclusão como regras separadas.",
   "2 lifecycle rules will be created.": "Serão criadas 2 regras de ciclo de vida.",
   "Lifecycle configuration cannot contain more than 1000 rules.": "A configuração do ciclo de vida não pode conter mais de 1000 regras.",
   "Cluster diagnostics": "Diagnóstico do cluster",

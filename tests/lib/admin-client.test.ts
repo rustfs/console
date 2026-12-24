@@ -121,6 +121,10 @@ test("all generated read routes use the selected management origin and reverse-p
     GetUserMfa: "/users/{user}/mfa",
     ListServiceAccounts: "/serviceAccounts",
     GetServiceAccount: "/serviceAccounts/{serviceAccount}",
+    ListAccessKeys: "/accessKeys",
+    GetAccessKey: "/accessKeys/{key}",
+    SearchAccessKeys: "/accessKeys:search",
+    GetTemporaryAccount: "/temporaryAccounts/{temporaryAccount}",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     ListGroups: "/groups",
@@ -161,6 +165,7 @@ test("all generated read routes use the selected management origin and reverse-p
         [
           "InspectObject",
           "SearchObjectVersions",
+          "SearchAccessKeys",
           "CheckAccountPermissions",
           "CheckVectorKeys",
           "QueryVectorsByKey",
@@ -3420,4 +3425,101 @@ test("key editors only use an advertised policy preview and bind it to the expec
   assert.equal(await old.client.getUserPolicyPreview("alice", signal), undefined)
   assert.equal(await old.client.getManagedServiceAccount("key", "alice", signal), undefined)
   assert.deepEqual(old.requests, [probe])
+})
+
+const accessKeyMethods = ["ListAccessKeys", "GetAccessKey", "SearchAccessKeys", "GetTemporaryAccount"]
+const accessKeyCapabilities = { ...capabilities, methods: accessKeyMethods }
+const accessKeyParent = "cn=Alice + Smith,ou=people/dc=example"
+const accessKeyMetadata = {
+  name: "accessKeys/service+%key",
+  parent: accessKeyParent,
+  provider: "ldap",
+  kind: "SERVICE_ACCOUNT",
+  expireTime: "2027-01-01T00:00:00Z",
+} as const
+const temporaryAccountMetadata = {
+  name: "temporaryAccounts/session+key",
+  parent: accessKeyParent,
+  expireTime: accessKeyMetadata.expireTime,
+}
+const keySearch = { provider: "ldap", principals: [accessKeyParent], kind: "SERVICE_ACCOUNT", pageSize: 3 } as const
+
+test("access key metadata operations use their advertised routes and the management signer", async () => {
+  const request = { ...keySearch, principals: [...keySearch.principals], pageToken: "search+token" }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(accessKeyCapabilities),
+      Response.json({ accessKeys: [accessKeyMetadata], nextPageToken: "next" }),
+      Response.json({ ...accessKeyMetadata, secretKey: "never expose an out-of-contract field" }),
+      Response.json({ accessKeys: [accessKeyMetadata] }),
+      Response.json({ ...temporaryAccountMetadata, sessionToken: "never expose an out-of-contract field" }),
+    ],
+    "auto",
+    baseUrl,
+    accessKeyMethods.join(","),
+  )
+  assert.deepEqual(await client.listAccessKeys({ provider: "ldap", parent: accessKeyParent, pageSize: 1 }), {
+    accessKeys: [accessKeyMetadata],
+    nextPageToken: "next",
+  })
+  assert.deepEqual(await client.getAccessKey("service+%key"), accessKeyMetadata)
+  assert.deepEqual(await client.searchAccessKeys(request), { accessKeys: [accessKeyMetadata] })
+  assert.deepEqual(await client.getTemporaryAccount("session+key"), temporaryAccountMetadata)
+  assert.deepEqual(requests, [
+    probe,
+    `${origin}/rustfs/admin/v5/accessKeys?pageSize=1&provider=ldap&parent=cn%3DAlice%20%2B%20Smith%2Cou%3Dpeople%2Fdc%3Dexample`,
+    `${origin}/rustfs/admin/v5/accessKeys/service%2B%25key`,
+    `${origin}/rustfs/admin/v5/accessKeys:search`,
+    `${origin}/rustfs/admin/v5/temporaryAccounts/session%2Bkey`,
+  ])
+  assert.equal(options[3]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), request)
+  assert.equal(
+    new Headers(options[3]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(String(options[3]?.body)).digest("hex"),
+  )
+})
+
+test("unavailable access key metadata methods leave existing legacy flows available", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...accessKeyCapabilities, methods: [] }), Response.json({ accounts: [] })],
+    "auto",
+    baseUrl,
+    [...accessKeyMethods, "ListServiceAccounts"].join(","),
+  )
+  assert.equal(await client.listAccessKeys(), undefined)
+  assert.equal(await client.getAccessKey("service-key"), undefined)
+  assert.equal(await client.searchAccessKeys({ provider: "builtin", principals: [] }), undefined)
+  assert.equal(await client.getTemporaryAccount("session-key"), undefined)
+  await assert.rejects(client.listAccessKeys({ pageToken: "next" }), /capability changed/)
+  await assert.rejects(
+    client.searchAccessKeys({ provider: "builtin", principals: [], pageToken: "next" }),
+    /capability changed/,
+  )
+  assert.deepEqual(await client.listServiceAccounts({ pageSize: 50 }), { rows: [], server: false })
+  assert.deepEqual(requests, [probe, `${baseUrl}/list-service-accounts`])
+})
+
+test("access key metadata errors never trigger a legacy retry or a different resource read", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(accessKeyCapabilities),
+      Response.json({}, { status: 403 }),
+      Response.json({}, { status: 404 }),
+      Response.json({ accessKeys: [{ ...accessKeyMetadata, parent: "another-parent" }] }),
+      Response.json({ ...temporaryAccountMetadata, name: "temporaryAccounts/another-key" }),
+    ],
+    "auto",
+    baseUrl,
+    accessKeyMethods.join(","),
+  )
+  await assert.rejects(client.listAccessKeys(), { status: 403 })
+  await assert.rejects(client.getAccessKey("service-key"), { status: 404 })
+  await assert.rejects(
+    client.searchAccessKeys({ ...keySearch, principals: [...keySearch.principals] }),
+    /Unexpected access key page entry/,
+  )
+  await assert.rejects(client.getTemporaryAccount("session-key"), /Unexpected temporary account name/)
+  assert.equal(requests.length, 5)
+  assert.ok(requests.every((url) => url.includes("/rustfs/admin/v5/")))
 })

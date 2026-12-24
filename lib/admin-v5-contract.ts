@@ -20,6 +20,10 @@ export const adminV5 = {
   GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
   ListServiceAccounts: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts" },
   GetServiceAccount: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
+  ListAccessKeys: { method: "GET", path: "/rustfs/admin/v5/accessKeys" },
+  GetAccessKey: { method: "GET", path: "/rustfs/admin/v5/accessKeys/{key}" },
+  SearchAccessKeys: { method: "POST", path: "/rustfs/admin/v5/accessKeys:search" },
+  GetTemporaryAccount: { method: "GET", path: "/rustfs/admin/v5/temporaryAccounts/{temporaryAccount}" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
@@ -460,6 +464,46 @@ export type GetServiceAccountResponse = {
   }
   policy?: Record<string, unknown>
 }
+
+export type ListAccessKeysResponse = {
+  accessKeys: Array<{
+    name: string
+    parent: string
+    provider: "builtin" | "ldap" | "openid"
+    kind: "USER" | "SERVICE_ACCOUNT" | "STS"
+    expireTime?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetAccessKeyResponse = {
+  name: string
+  parent: string
+  provider: "builtin" | "ldap" | "openid"
+  kind: "USER" | "SERVICE_ACCOUNT" | "STS"
+  expireTime?: string
+}
+
+export type SearchAccessKeysRequest = {
+  provider: "builtin" | "ldap" | "openid"
+  principals: Array<string>
+  kind?: "SERVICE_ACCOUNT" | "STS"
+  pageSize?: number
+  pageToken?: string
+}
+
+export type SearchAccessKeysResponse = {
+  accessKeys: Array<{
+    name: string
+    parent: string
+    provider: "builtin" | "ldap" | "openid"
+    kind: "USER" | "SERVICE_ACCOUNT" | "STS"
+    expireTime?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetTemporaryAccountResponse = { name: string; parent: string; expireTime: string }
 
 export type ListIdentityProvidersResponse = {
   identityProviders: Array<{

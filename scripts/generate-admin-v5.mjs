@@ -53,6 +53,10 @@ for (const name of [
   "GetUserMfa",
   "ListServiceAccounts",
   "GetServiceAccount",
+  "ListAccessKeys",
+  "GetAccessKey",
+  "SearchAccessKeys",
+  "GetTemporaryAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
@@ -83,7 +87,9 @@ for (const name of [
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
-  const verb = objectPost || vectorPost || kvPost || name === "CheckAccountPermissions" ? "post" : "get"
+  const accessKeySearch = name === "SearchAccessKeys"
+  const verb =
+    objectPost || vectorPost || kvPost || accessKeySearch || name === "CheckAccountPermissions" ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -104,6 +110,8 @@ for (const name of [
     GetUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
+    GetAccessKey: "key",
+    GetTemporaryAccount: "temporaryAccount",
     GetGroup: "group",
     GetPolicy: "policy",
     GetIdentityProvider: "provider",
@@ -180,9 +188,14 @@ for (const name of [
   if (verb === "post") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
-    assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
-    const schema = spec.components.schemas[name + "Request"]
-    if (objectPost) {
+    if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+    const schema = accessKeySearch ? request : spec.components.schemas[name + "Request"]
+    if (accessKeySearch) {
+      assert.equal(path, "/accessKeys:search")
+      assert.deepEqual(schema.required, ["provider", "principals"])
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.properties.kind.enum, ["SERVICE_ACCOUNT", "STS"])
+    } else if (objectPost) {
       assert.deepEqual(schema.required, ["object"])
       assert.equal(schema.properties.object.type, "string")
       assert.equal(schema.properties.object.maxLength, 1024)

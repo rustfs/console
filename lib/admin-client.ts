@@ -13,6 +13,7 @@ import {
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
   type ListServiceAccountsResponse,
+  type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
   type VerifyKvEntryReadResponse,
 } from "./admin-v5-contract"
@@ -72,6 +73,15 @@ import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
 import { accountSnapshot, permissionBody } from "./admin-account"
+import {
+  accessKey,
+  accessKeyPage,
+  accessKeyPageRequest,
+  accessKeyProvider,
+  accessKeyPrincipal,
+  temporaryAccount,
+  type AccessKeyListQuery,
+} from "./admin-access-keys"
 import { buildListUserServiceAccountsRequest } from "./user-service-account-api"
 import {
   directoryId,
@@ -122,6 +132,10 @@ const optInMethods = [
   "GetUser",
   "ListServiceAccounts",
   "GetServiceAccount",
+  "ListAccessKeys",
+  "GetAccessKey",
+  "SearchAccessKeys",
+  "GetTemporaryAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
@@ -274,7 +288,9 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider|serviceAccount)\}/, () => encodeURIComponent(directoryId(id ?? "")))
+      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount)\}/, () =>
+        encodeURIComponent(directoryId(id ?? "")),
+      )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // The owning KV node has up to 30 seconds to verify the complete entry.
     const timeout = route === adminV5.VerifyKvEntryRead ? 35_000 : 10_000
@@ -488,6 +504,59 @@ export function createAdminClient(
       },
       page: (value: ListServiceAccountsResponse) => serviceAccountDirectory.page(value, user),
     })(query, request)
+  }
+
+  async function listAccessKeys(input: AccessKeyListQuery = {}, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("ListAccessKeys"))) {
+      if (input.pageToken !== undefined) throw new Error("Access key list capability changed")
+      return undefined
+    }
+    const { provider, parent } = input
+    const page = accessKeyPageRequest(input)
+    const query = pageQuery(page)
+    if (provider !== undefined) query.set("provider", accessKeyProvider(provider))
+    if (parent !== undefined) query.set("parent", accessKeyPrincipal(parent))
+    return accessKeyPage(await read(adminV5.ListAccessKeys, { query, scope }), page, {
+      provider,
+      principals: parent === undefined ? [] : [parent],
+    })
+  }
+
+  async function getAccessKey(id: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("GetAccessKey"))) return undefined
+    return accessKey(await read(adminV5.GetAccessKey, { id, scope }), id)
+  }
+
+  async function searchAccessKeys(input: SearchAccessKeysRequest, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("SearchAccessKeys"))) {
+      if (input.pageToken !== undefined) throw new Error("Access key search capability changed")
+      return undefined
+    }
+    const { provider, principals, kind } = input
+    accessKeyProvider(provider)
+    if (!Array.isArray(principals)) throw new Error("Invalid access key principals")
+    const parents = principals.map(accessKeyPrincipal)
+    if (kind !== undefined && kind !== "SERVICE_ACCOUNT" && kind !== "STS") throw new Error("Invalid access key kind")
+    const page = accessKeyPageRequest(input)
+    const body = JSON.stringify({ provider, principals: parents, kind, ...page })
+    return accessKeyPage(await read(adminV5.SearchAccessKeys, { body, scope }), page, {
+      provider,
+      principals: parents,
+      kind,
+    })
+  }
+
+  async function getTemporaryAccount(id: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!(await supports("GetTemporaryAccount"))) return undefined
+    return temporaryAccount(await read(adminV5.GetTemporaryAccount, { id, scope }), id)
   }
 
   async function getServiceAccountForEdit(name: string) {
@@ -903,6 +972,10 @@ export function createAdminClient(
     listServiceAccounts: directoryReader(serviceAccountDirectory),
     listUserServiceAccounts,
     getServiceAccountForEdit,
+    listAccessKeys,
+    getAccessKey,
+    searchAccessKeys,
+    getTemporaryAccount,
     getManagedServiceAccount,
     getUserPolicyPreview,
     listGroups: directoryReader(groupDirectory),

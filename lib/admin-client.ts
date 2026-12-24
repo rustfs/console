@@ -116,10 +116,12 @@ import {
   bucketCorsDocument,
   readBucketCorsSettings,
   readBucketEncryptionSettings,
+  readBucketPolicySettings,
   readBucketTagSettings,
   readQuota,
   type BucketQuota,
   type BucketEncryptionWrite,
+  type BucketPolicyRevision,
   type BucketTagRevision,
 } from "./admin-bucket-settings"
 import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
@@ -755,11 +757,14 @@ export function createAdminClient(
     const settings = bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
     const writable = canWriteBucketSettings(offer)
     const tagRevision = writable ? settings.tagRevision : undefined
+    const policyRevision =
+      writable && offer.features?.includes("BUCKET_SETTINGS_POLICY_WRITE") ? settings.policyRevision : undefined
     return settings.view === "kv"
-      ? { ...settings, tagRevision }
+      ? { ...settings, tagRevision, policyRevision }
       : {
           ...settings,
           tagRevision,
+          policyRevision,
           corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined,
           encryptionRevision:
             writable && offer.features?.includes("BUCKET_SETTINGS_ENCRYPTION_WRITE")
@@ -877,6 +882,62 @@ export function createAdminClient(
         : saved.state === "NOT_CONFIGURED"
       if (saved.etag === etag || !matches) throw new Error("Could not confirm saved bucket encryption")
     }
+    return saved
+  }
+
+  async function getBucketPolicySettings(bucket: string, requireBinding: boolean, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings"))) throw new Error("Bucket policy is unavailable")
+    const query = new URLSearchParams({ sections: "policy" })
+    return readBucketPolicySettings(
+      bucket,
+      await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }),
+      requireBinding,
+    )
+  }
+
+  async function saveBucketPolicy(
+    bucket: string,
+    revision: BucketPolicyRevision,
+    policy: string | null,
+    request?: AbortSignal,
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const { etag, bindingEtag } = revision
+    if (!validBucket(bucket) || !validEtag(etag) || (bindingEtag !== undefined && !validEtag(bindingEtag)))
+      throw new Error("Invalid bucket policy revision")
+    const offer = await capabilities()
+    if (!canWriteBucketSettings(offer) || !offer.features?.includes("BUCKET_SETTINGS_POLICY_WRITE"))
+      throw new Error("Bucket policy editing is unavailable")
+    let result: UpdateBucketSettingsResponse | ClearBucketSettingResponse
+    if (policy !== null) {
+      const document: unknown = JSON.parse(policy)
+      if (!document || typeof document !== "object" || Array.isArray(document)) throw new Error("Invalid bucket policy")
+      const fields = JSON.stringify({ name: `buckets/${bucket}/settings`, etag, bindingEtag })
+      // Keep the JSON token sequence for the same server-side validation used by S3.
+      result = await sendV5(adminV5.UpdateBucketSettings, {
+        bucket,
+        query: new URLSearchParams({ updateMask: "policy" }),
+        body: `${fields.slice(0, -1)},"policy":${policy}}`,
+        scope,
+      })
+    } else {
+      result = await sendV5(adminV5.ClearBucketSetting, {
+        bucket,
+        body: JSON.stringify({ section: "policy", etag, bindingEtag } satisfies ClearBucketSettingRequest),
+        scope,
+      })
+    }
+    const saved = readBucketPolicySettings(bucket, result, bindingEtag !== undefined)
+    if (
+      "revision" in saved &&
+      (saved.revision.etag === etag ||
+        saved.revision.bindingEtag !== bindingEtag ||
+        saved.state !== (policy === null ? "NOT_CONFIGURED" : "AVAILABLE"))
+    )
+      throw new Error("Could not confirm saved bucket policy")
     return saved
   }
 
@@ -1240,6 +1301,8 @@ export function createAdminClient(
     saveBucketCors,
     getBucketEncryptionSettings,
     saveBucketEncryption,
+    getBucketPolicySettings,
+    saveBucketPolicy,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

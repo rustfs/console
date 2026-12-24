@@ -1018,6 +1018,7 @@ export type UpdateBucketSettingsRequest =
         }>
       }
     }
+  | { name: string; etag: string; bindingEtag?: string; policy: Record<string, unknown> }
 
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 
@@ -1025,6 +1026,7 @@ export type ClearBucketSettingRequest =
   | { section: "tags"; etag: string; bindingEtag?: string }
   | { section: "cors"; etag: string }
   | { section: "encryption"; etag: string }
+  | { section: "policy"; etag: string; bindingEtag?: string }
 
 export type ClearBucketSettingResponse = GetBucketSettingsResponse
 

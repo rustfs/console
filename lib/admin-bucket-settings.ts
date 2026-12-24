@@ -14,6 +14,43 @@ export interface BucketQuota {
 }
 
 export type BucketTagRevision = { etag: string; bindingEtag?: string }
+export type BucketPolicyRevision = { etag: string; bindingEtag?: string }
+type BucketPolicySettings =
+  | { state: "AVAILABLE" | "NOT_CONFIGURED"; policy: string; revision: BucketPolicyRevision }
+  | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+function readPolicyDocument(raw: NonNullable<GetBucketSettingsResponse["policy"]>) {
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid bucket policy")
+  return JSON.stringify(raw)
+}
+
+export function readBucketPolicySettings(
+  bucket: string,
+  value: GetBucketSettingsResponse,
+  requireBinding = false,
+): BucketPolicySettings {
+  const section = value?.sections?.policy
+  if (
+    value?.name !== `buckets/${bucket}/settings` ||
+    !section ||
+    Object.keys(value.sections).some((key) => key !== "policy")
+  )
+    throw new Error("Invalid bucket policy settings")
+  const state = sectionState(section)
+  if (state === "PERMISSION_DENIED" || state === "UNAVAILABLE") {
+    if (section.etag !== undefined || value.policy !== undefined || value.bindingEtag !== undefined)
+      throw new Error("Invalid unreadable bucket policy")
+    return { state }
+  }
+  if (section.stale || !validEtag(section.etag)) throw new Error("Invalid bucket policy revision")
+  if ((requireBinding || value.bindingEtag !== undefined) && !validEtag(value.bindingEtag))
+    throw new Error("Invalid bucket policy binding")
+  const revision = { etag: section.etag, bindingEtag: value.bindingEtag }
+  if (state === "NOT_CONFIGURED" && value.policy === undefined) return { state, policy: "", revision }
+  if (state !== "AVAILABLE" || value.policy == null) throw new Error("Invalid bucket policy state")
+  return { state, policy: readPolicyDocument(value.policy), revision }
+}
+
 type BucketTagSettings =
   | { state: "AVAILABLE" | "NOT_CONFIGURED"; tags: CacheTag[]; revision: BucketTagRevision }
   | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
@@ -230,10 +267,14 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     }
   }
 
-  const policy = setting("policy", (raw) => {
-    if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid bucket policy")
-    return { Policy: JSON.stringify(raw) }
-  })
+  const policy = setting("policy", (raw) => ({ Policy: readPolicyDocument(raw) }))
+  const policyEtag = value.sections.policy?.etag
+  const policyRevision =
+    policy.status === "fulfilled" &&
+    validEtag(policyEtag) &&
+    (value.bindingEtag === undefined || validEtag(value.bindingEtag))
+      ? { etag: policyEtag, bindingEtag: value.bindingEtag }
+      : undefined
   const tags = setting("tags", (raw) => ({ TagSet: readTags(raw) }))
   const tagSection = value.sections.tags
   const tagRevision =
@@ -245,7 +286,7 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
   if (view === "kv") {
     if ((policy.status === "fulfilled" || tags.status === "fulfilled") && !validEtag(value.bindingEtag))
       throw new Error("Missing KV binding")
-    return { view, policy, tags, tagRevision, bindingEtag: value.bindingEtag }
+    return { view, policy, policyRevision, tags, tagRevision, bindingEtag: value.bindingEtag }
   }
   const encryption = setting("encryption", readEncryption)
   const encryptionEtag = value.sections.encryption?.etag
@@ -287,6 +328,7 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
   return {
     view,
     policy,
+    policyRevision,
     encryption,
     encryptionRevision,
     cors,

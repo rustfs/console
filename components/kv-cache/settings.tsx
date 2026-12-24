@@ -20,7 +20,7 @@ import { invalidateBucketsCache, useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import { useAdmin } from "@/contexts/api-context"
-import type { BucketTagRevision } from "@/lib/admin-bucket-settings"
+import type { BucketPolicyRevision, BucketTagRevision } from "@/lib/admin-bucket-settings"
 import { useMessage } from "@/lib/feedback/message"
 import { toBucketArn } from "@/lib/permission-resources"
 import type { KvClient, KvPlacement } from "@/lib/kv-cache/client"
@@ -31,8 +31,8 @@ import { useOperationSignal } from "./use-operation"
 type Props = { bucket: string; client: KvClient; placement: KvPlacement; onRemoved: () => void }
 type Editor =
   | { kind: "tags"; tags: CacheTag[]; revision?: BucketTagRevision }
-  | { kind: "policy"; text: string }
-  | { kind: "deletePolicy" }
+  | { kind: "policy"; text: string; revision?: BucketPolicyRevision }
+  | { kind: "deletePolicy"; revision?: BucketPolicyRevision }
   | { kind: "deleteEmpty" | "force"; name: string }
 
 function TagFields({ tags, change }: { tags: CacheTag[]; change: (tags: CacheTag[]) => void }) {
@@ -85,7 +85,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const { t } = useTranslation()
   const message = useMessage()
   const getSignal = useOperationSignal()
-  const { getBucketTagSettings, saveBucketTags } = useAdmin()
+  const { getBucketTagSettings, saveBucketTags, getBucketPolicySettings, saveBucketPolicy } = useAdmin()
   const {
     getBucketSettings,
     getBucketPolicy,
@@ -144,6 +144,16 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
       ? currentTags.revision
       : undefined
     : projected?.tagRevision
+  const [policyResult, setPolicyResult] = useState<{
+    source: typeof projected
+    current: Awaited<ReturnType<typeof getBucketPolicySettings>>
+  }>()
+  const currentPolicy = projected && policyResult?.source === projected ? policyResult.current : undefined
+  const policyRevision = currentPolicy
+    ? "revision" in currentPolicy
+      ? currentPolicy.revision
+      : undefined
+    : projected?.policyRevision
   const nativeTags = useResource(legacy && can("s3:GetBucketTagging") ? readTags : null)
   const nativePolicy = useResource(legacy && can("s3:GetBucketPolicy") ? readPolicy : null)
   const fieldError = (result?: PromiseSettledResult<unknown>) => {
@@ -171,22 +181,35 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
     ? nativePolicy
     : {
         ...settings,
-        error: fieldError(projected?.policy),
-        data: projected?.policy.status === "fulfilled" ? (projected.policy.value?.Policy ?? "") : undefined,
+        error: currentPolicy
+          ? currentPolicy.state === "UNAVAILABLE"
+            ? new Error("Policy unavailable")
+            : undefined
+          : fieldError(projected?.policy),
+        data: currentPolicy
+          ? "revision" in currentPolicy
+            ? currentPolicy.policy
+            : undefined
+          : projected?.policy.status === "fulfilled"
+            ? (projected.policy.value?.Policy ?? "")
+            : undefined,
       }
   const canWriteTags = (legacy || Boolean(tagRevision?.bindingEtag)) && can("s3:PutBucketTagging")
-  const canWritePolicy = legacy && can("s3:PutBucketPolicy")
-  const canRemovePolicy = legacy && can("s3:DeleteBucketPolicy")
+  const policyWritable = legacy || Boolean(policyRevision?.bindingEtag)
+  const canWritePolicy = policyWritable && can("s3:PutBucketPolicy")
+  const canRemovePolicy = policyWritable && can("s3:DeleteBucketPolicy")
   const canRemove = can("s3:DeleteBucket")
   const canForce = can("s3:ForceDeleteBucket")
   const [editor, setEditor] = useState<Editor | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [tagLocked, setTagLocked] = useState(false)
+  const [policyLocked, setPolicyLocked] = useState(false)
   const edit = (next: Editor | null) => {
     setEditor(next)
     setError("")
     setTagLocked(false)
+    setPolicyLocked(false)
   }
   const destroy = editor?.kind === "force" || editor?.kind === "deleteEmpty"
   const destructive = destroy || editor?.kind === "deletePolicy"
@@ -212,13 +235,34 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
     return reason
   }
 
+  async function replacePolicy(revision: BucketPolicyRevision, policy: string | null, signal: AbortSignal) {
+    if (!(await allow(policy === null ? "s3:DeleteBucketPolicy" : "s3:PutBucketPolicy"))) return "forbidden"
+    let reason = "readError"
+    try {
+      const current = await saveBucketPolicy(bucket, revision, policy, signal)
+      if (signal.aborted) return
+      setPolicyResult({ source: projected, current })
+      if (current.state !== "UNAVAILABLE") return "saved"
+    } catch (error) {
+      if (signal.aborted) return
+      const status = (error as { status?: number })?.status
+      if (status === 400) throw error
+      if (status === 403) return "forbidden"
+      if (status === 409) reason = "changed"
+    }
+    setPolicyLocked(true)
+    const current = await getBucketPolicySettings(bucket, true, signal).catch(() => ({ state: "UNAVAILABLE" as const }))
+    if (!signal.aborted) setPolicyResult({ source: projected, current })
+    return reason
+  }
+
   async function submit() {
     const signal = getSignal()
     if (!editor || busy || !signal || signal.aborted) return
     setBusy(true)
     setError("")
     try {
-      if (editor.kind === "deleteEmpty" || editor.kind === "force") {
+      if ("name" in editor) {
         if (!(await removeCacheBucket(client, bucket, editor.kind === "force", editor.name, allow, signal))) {
           setError(t("kvCache.forbidden"))
           return
@@ -253,7 +297,8 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
         if (signal.aborted) return
         if (result === "saved" && !editor.revision) tags.reload()
       } else {
-        if (!legacy) return
+        if (policyLocked || legacy === Boolean(editor.revision)) return
+        if (editor.kind === "policy" ? !canWritePolicy : !canRemovePolicy) return
         if (editor.kind === "policy" && !validPolicy(editor.text)) {
           setError(t("kvCache.invalidPolicy"))
           return
@@ -262,18 +307,20 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           setError(t("kvCache.readError"))
           return
         }
-        result = await updateSetting(
-          client,
-          bucket,
-          () => allow(editor.kind === "policy" ? "s3:PutBucketPolicy" : "s3:DeleteBucketPolicy"),
-          policy.data,
-          readPolicy,
-          () => (editor.kind === "policy" ? putBucketPolicy(bucket, editor.text) : deleteBucketPolicy(bucket)),
-          signal,
-        )
+        result = editor.revision
+          ? await replacePolicy(editor.revision, editor.kind === "policy" ? editor.text : null, signal)
+          : await updateSetting(
+              client,
+              bucket,
+              () => allow(editor.kind === "policy" ? "s3:PutBucketPolicy" : "s3:DeleteBucketPolicy"),
+              policy.data,
+              readPolicy,
+              () => (editor.kind === "policy" ? putBucketPolicy(bucket, editor.text) : deleteBucketPolicy(bucket)),
+              signal,
+            )
         if (signal.aborted) return
         if (result === "saved") {
-          policy.reload()
+          if (!editor.revision) policy.reload()
           void fetchUserPolicy()
         }
       }
@@ -368,12 +415,20 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="me-auto font-semibold">{t("kvCache.policy")}</h3>
           {policy.data !== undefined && canWritePolicy && (
-            <Button size="sm" variant="outline" onClick={() => edit({ kind: "policy", text: policy.data || "" })}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => edit({ kind: "policy", text: policy.data || "", revision: policyRevision })}
+            >
               {policy.data ? t("Edit") : t("Create")}
             </Button>
           )}
           {policy.data && canRemovePolicy && (
-            <Button size="sm" variant="destructive" onClick={() => edit({ kind: "deletePolicy" })}>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => edit({ kind: "deletePolicy", revision: policyRevision })}
+            >
               {t("Delete")}
             </Button>
           )}
@@ -444,7 +499,10 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
                           required
                           dir="ltr"
                           value={editor.text}
-                          onChange={(e) => edit({ kind: "policy", text: e.target.value })}
+                          onChange={(e) => {
+                            setEditor({ ...editor, text: e.target.value })
+                            if (!policyLocked) setError("")
+                          }}
                         />
                       ) : (
                         <pre className="max-h-60 overflow-auto text-xs" dir="ltr">
@@ -486,6 +544,8 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
                 disabled={
                   busy ||
                   (editor.kind === "tags" && (!canWriteTags || tagLocked)) ||
+                  (editor.kind === "policy" && (!canWritePolicy || policyLocked)) ||
+                  (editor.kind === "deletePolicy" && (!canRemovePolicy || policyLocked)) ||
                   ("name" in editor && editor.name !== bucket)
                 }
               >

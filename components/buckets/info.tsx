@@ -10,7 +10,12 @@ import {
   type QuotaUnit,
 } from "@/lib/bucket-quota-display"
 import type { BucketQuota } from "@/lib/admin-client"
-import type { BucketEncryptionRevision, BucketEncryptionWrite, BucketTagRevision } from "@/lib/admin-bucket-settings"
+import type {
+  BucketEncryptionRevision,
+  BucketEncryptionWrite,
+  BucketPolicyRevision,
+  BucketTagRevision,
+} from "@/lib/admin-bucket-settings"
 import { validTags } from "@/lib/kv-cache/settings"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
@@ -63,6 +68,17 @@ type BucketMutation = "policy" | "encryption" | "cors" | "tagging" | "versioning
 
 const UNAVAILABLE = Symbol("unavailable")
 
+function bucketPolicyType(policy: string | null, bucket: string): BucketPolicyType | "custom" {
+  if (!policy) return "private"
+  try {
+    const parsed = JSON.parse(policy) as { Statement?: Parameters<typeof detectBucketPolicy>[0] }
+    const detected = detectBucketPolicy(parsed.Statement ?? [], bucket, "")
+    return detected === "none" ? "custom" : detected
+  } catch {
+    return "custom"
+  }
+}
+
 function parseEncryptionLabel(
   enc?: {
     ServerSideEncryptionConfiguration?: {
@@ -89,6 +105,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     saveBucketCors,
     getBucketEncryptionSettings,
     saveBucketEncryption,
+    getBucketPolicySettings,
+    saveBucketPolicy,
   } = useAdmin()
   const {
     getBucketSettings,
@@ -112,8 +130,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const { getKeyList } = useSSE()
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const [legacy, setLegacy] = React.useState<boolean>()
-  const canPutBucketPolicy = legacy === true && canCapability("bucket.policy.put", bucketContext)
-  const canDeleteBucketPolicy = legacy === true && canCapability("bucket.policy.delete", bucketContext)
+  const [policyRevision, setPolicyRevision] = React.useState<BucketPolicyRevision>()
+  const policyWritable = legacy === true || Boolean(policyRevision)
+  const canPutBucketPolicy = policyWritable && canCapability("bucket.policy.put", bucketContext)
+  const canDeleteBucketPolicy = policyWritable && canCapability("bucket.policy.delete", bucketContext)
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
   const [encryptionRevision, setEncryptionRevision] = React.useState<BucketEncryptionRevision>()
   const canEditEncryption =
@@ -171,7 +191,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               ? !canEditCors
               : next === "encryption"
                 ? !canEditEncryption
-                : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
+                : next === "policy"
+                  ? !canEditBucketPolicy
+                  : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
     )
       return false
     mutationRef.current = next
@@ -185,6 +207,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   }, [])
 
   const [showPolicyModal, setShowPolicyModal] = React.useState(false)
+  const [policyEdit, setPolicyEdit] = React.useState<{
+    bucket: string
+    save: typeof saveBucketPolicy
+    revision?: BucketPolicyRevision
+  }>()
+  const [policyReview, setPolicyReview] = React.useState("")
+  const policyEditCurrent =
+    policyEdit?.bucket === bucketName &&
+    policyEdit.save === saveBucketPolicy &&
+    (legacy === true) === !policyEdit.revision
   const [policyFormPolicy, setPolicyFormPolicy] = React.useState<BucketPolicyType | "custom">("private")
   const [policyFormContent, setPolicyFormContent] = React.useState("{}")
   const [policyFormError, setPolicyFormError] = React.useState("")
@@ -272,6 +304,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setLegacy(settings === undefined)
       if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
       setTagRevision(settings?.tagRevision)
+      setPolicyRevision(settings?.policyRevision)
       setCorsEtag(settings?.corsEtag)
       setEncryptionRevision(settings?.encryptionRevision)
       const results = settings
@@ -329,22 +362,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (p !== UNAVAILABLE) {
         const policyStr = (p as { Policy?: string } | null)?.Policy ?? null
         setPolicy(policyStr)
-
-        if (policyStr) {
-          try {
-            const parsed = JSON.parse(policyStr) as { Statement?: unknown[] }
-            const detected = detectBucketPolicy(
-              (parsed.Statement ?? []) as Parameters<typeof detectBucketPolicy>[0],
-              bucketName,
-              "",
-            )
-            setPolicyType(detected === "none" ? "custom" : detected)
-          } catch {
-            setPolicyType("custom")
-          }
-        } else {
-          setPolicyType("private")
-        }
+        setPolicyType(bucketPolicyType(policyStr, bucketName))
       }
 
       if (e !== UNAVAILABLE) setEncryption(e)
@@ -396,6 +414,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(false)
       setTagRevision(undefined)
+      setPolicyRevision(undefined)
       setCorsEtag(undefined)
       setEncryptionRevision(undefined)
       const reason =
@@ -432,6 +451,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   React.useEffect(() => {
     setShowPolicyModal(false)
+    setPolicyEdit(undefined)
+    setPolicyReview("")
     setShowEncryptModal(false)
     setEncryptionEdit(undefined)
     setEncryptionReview("")
@@ -460,13 +481,54 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   const openPolicyModal = () => {
     if (!canEditBucketPolicy || readErrors.policy || loading || mutation) return
+    setPolicyEdit({ bucket: bucketName, save: saveBucketPolicy, revision: policyRevision })
+    setPolicyReview("")
     setPolicyFormPolicy(policyType)
     setPolicyFormContent(policy ?? "{}")
     setPolicyFormError("")
     setShowPolicyModal(true)
   }
 
+  const updatePolicySection = (current: Awaited<ReturnType<typeof getBucketPolicySettings>> | undefined) => {
+    const readable = current && "revision" in current
+    const text = readable ? current.policy || null : null
+    setPolicy(text)
+    setPolicyType(bucketPolicyType(text, bucketName))
+    setPolicyRevision(readable ? current.revision : undefined)
+    setReadErrors((errors) => ({
+      ...errors,
+      policy: readable
+        ? undefined
+        : current?.state === "PERMISSION_DENIED"
+          ? t("Access Denied")
+          : t("Unable to load this setting. Refresh before making changes."),
+    }))
+  }
+
+  const replacePolicy = async (revision: BucketPolicyRevision, next: string | null, signal?: AbortSignal) => {
+    try {
+      const saved = await saveBucketPolicy(bucketName, revision, next, signal)
+      if (signal?.aborted) return false
+      if (saved.state !== "UNAVAILABLE") {
+        updatePolicySection(saved)
+        return true
+      }
+    } catch (error) {
+      if (signal?.aborted) return false
+      const status = (error as { status?: number })?.status
+      if (status === 400 || status === 403) throw error
+      if (status === 409) setPolicyReview(t("Configuration changed. Refresh and try again."))
+    }
+    setPolicyReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
+    const current = await getBucketPolicySettings(bucketName, Boolean(revision.bindingEtag), signal).catch(
+      () => undefined,
+    )
+    if (!signal?.aborted) updatePolicySection(current)
+    return false
+  }
+
   const submitPolicy = async () => {
+    if (!policyEditCurrent || !policyEdit || policyReview) return
     if (policyFormPolicy === "custom") {
       try {
         const parsed = JSON.parse(policyFormContent) as unknown
@@ -479,6 +541,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
     setPolicyFormError("")
     if (!beginMutation("policy")) return
+    const signal = requestRef.current?.signal
     try {
       if (
         !(await checkCapability(policyFormPolicy === "private" ? "bucket.policy.delete" : "bucket.policy.put", {
@@ -495,24 +558,34 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         return
       }
 
-      if (policyFormPolicy === "private") {
+      if (signal?.aborted) return
+      const next =
+        policyFormPolicy === "private"
+          ? null
+          : policyFormPolicy === "custom"
+            ? policyFormContent
+            : JSON.stringify({
+                Version: "2012-10-17",
+                Statement: setBucketPolicy([], policyFormPolicy, bucketName, ""),
+              })
+      if (policyEdit.revision) {
+        if (!(await replacePolicy(policyEdit.revision, next, signal))) return
+      } else if (next === null) {
         await bucketApi.deleteBucketPolicy(bucketName)
-      } else if (policyFormPolicy === "custom") {
-        JSON.parse(policyFormContent)
-        await bucketApi.putBucketPolicy(bucketName, policyFormContent)
       } else {
-        const statements = setBucketPolicy([], policyFormPolicy as BucketPolicyType, bucketName, "")
-        await bucketApi.putBucketPolicy(bucketName, JSON.stringify({ Version: "2012-10-17", Statement: statements }))
+        await bucketApi.putBucketPolicy(bucketName, next)
       }
+      if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowPolicyModal(false)
-      await fetchUserPolicy()
-      await fetchData()
     } catch (err) {
-      message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      if (!signal?.aborted) message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      return
     } finally {
-      finishMutation()
+      if (!signal?.aborted) finishMutation()
     }
+    await fetchUserPolicy()
+    if (!policyEdit.revision) await fetchData()
   }
 
   const openEncryptModal = () => {
@@ -1438,7 +1511,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </div>
 
       {/* Policy Modal */}
-      <Dialog open={showPolicyModal} onOpenChange={(open) => !mutation && setShowPolicyModal(open)}>
+      <Dialog
+        open={showPolicyModal && policyEditCurrent}
+        onOpenChange={(open) => !mutation && setShowPolicyModal(open)}
+      >
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-xl"
           showCloseButton={!mutation}
@@ -1508,12 +1584,13 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 <FieldError id="bucket-policy-error">{policyFormError || undefined}</FieldError>
               </Field>
             )}
+            {policyReview ? <FieldDescription role="alert">{policyReview}</FieldDescription> : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowPolicyModal(false)} disabled={mutation === "policy"}>
               {t("Cancel")}
             </Button>
-            <Button onClick={submitPolicy} disabled={mutation !== null}>
+            <Button onClick={submitPolicy} disabled={mutation !== null || Boolean(policyReview)}>
               {mutation === "policy" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {t("Save Policy")}
             </Button>

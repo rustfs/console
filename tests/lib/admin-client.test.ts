@@ -1892,6 +1892,93 @@ test("does not retry a failed encryption write or accept a receipt with missing 
   }
 })
 
+const policyEditCapabilities = { ...corsEditCapabilities, features: ["BUCKET_SETTINGS_POLICY_WRITE"] }
+const kvPolicyBinding = '"kv-binding"'
+const emptyKvPolicy = {
+  name: "buckets/photos/settings",
+  sections: { policy: { state: "NOT_CONFIGURED", etag: '"empty"' } },
+  bindingEtag: kvPolicyBinding,
+}
+const policyDocument =
+  '{"Version": "2012-10-17", "Statement": [{"Effect":"Allow","Principal":{"AWS":"reader"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*"}]}'
+const savedKvPolicy = {
+  ...emptyKvPolicy,
+  sections: { policy: { state: "AVAILABLE", etag: '"saved"' } },
+  policy: JSON.parse(policyDocument),
+}
+
+test("sends a conditional KV policy write with the original document and binding", async () => {
+  const cleared = { ...emptyKvPolicy, sections: { policy: { state: "NOT_CONFIGURED", etag: '"cleared"' } } }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(policyEditCapabilities),
+      Response.json(emptyKvPolicy),
+      Response.json(savedKvPolicy),
+      Response.json(cleared),
+      Response.json(cleared),
+    ],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "kv")
+  assert.deepEqual(settings?.policyRevision, { etag: '"empty"', bindingEtag: kvPolicyBinding })
+  if (!settings?.policyRevision) assert.fail("Missing policy revision")
+  const saved = await client.saveBucketPolicy("photos", settings.policyRevision, policyDocument)
+  assert.ok("revision" in saved)
+  assert.deepEqual(saved.revision, { etag: '"saved"', bindingEtag: kvPolicyBinding })
+  assert.ok(String(options[2]?.body).includes(policyDocument))
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: emptyKvPolicy.name,
+    etag: '"empty"',
+    bindingEtag: kvPolicyBinding,
+    policy: JSON.parse(policyDocument),
+  })
+  const clearedPolicy = await client.saveBucketPolicy("photos", saved.revision, null)
+  assert.deepEqual(await client.getBucketPolicySettings("photos", true), clearedPolicy)
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), {
+    section: "policy",
+    etag: '"saved"',
+    bindingEtag: kvPolicyBinding,
+  })
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl + "?sections=policy&sections=tags",
+    tagSettingsUrl + "?updateMask=policy",
+    tagSettingsUrl + ":clear",
+    tagSettingsUrl + "?sections=policy",
+  ])
+})
+
+test("leaves policy read-only on older offers and never retries a conditional policy write", async () => {
+  const old = fixture(
+    [Response.json(encryptionEditCapabilities), Response.json(savedKvPolicy)],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const settings = await old.client.getBucketSettings("photos", "kv")
+  assert.equal(settings?.policy.status, "fulfilled")
+  assert.equal(settings?.policyRevision, undefined)
+  assert.deepEqual(old.requests, [probe, tagSettingsUrl + "?sections=policy&sections=tags"])
+
+  for (const [response, error] of [
+    [Response.json({ error: { code: "ABORTED" } }, { status: 409 }), { status: 409 }],
+    [Response.json(savedKvPolicy, { status: 502 }), { status: 502 }],
+    [Response.json({ ...savedKvPolicy, bindingEtag: '"other-binding"' }), /Could not confirm saved bucket policy/],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(policyEditCapabilities), response],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    const revision = { etag: '"empty"', bindingEtag: kvPolicyBinding }
+    await assert.rejects(client.saveBucketPolicy("photos", revision, policyDocument), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=policy"])
+  }
+})
+
 const detailBody = {
   ...target,
   revision: "generation",

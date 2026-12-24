@@ -226,23 +226,29 @@ for (const name of [
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
     } else if (settingsUpdate || settingsClear) {
       assert.equal(path, settingsUpdate ? "/buckets/{bucket}/settings" : "/buckets/{bucket}/settings:clear")
-      const [tags, cors, encryption] = schema.oneOf.map(({ $ref }) => spec.components.schemas[$ref.split("/").at(-1)])
-      assert.equal(schema.oneOf.length, 3)
+      const [tags, cors, encryption, policy] = schema.oneOf.map(
+        ({ $ref }) => spec.components.schemas[$ref.split("/").at(-1)],
+      )
+      assert.equal(schema.oneOf.length, 4)
       const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
       assert.equal(tags.additionalProperties, false)
       assert.equal(cors.additionalProperties, false)
       assert.equal(encryption.additionalProperties, false)
+      assert.equal(policy.additionalProperties, false)
       assert.equal(tags.properties.bindingEtag.$ref, "#/components/schemas/Etag")
       assert.equal(cors.properties.bindingEtag, undefined)
       assert.equal(encryption.properties.bindingEtag, undefined)
+      assert.equal(policy.properties.bindingEtag.$ref, "#/components/schemas/Etag")
       if (settingsUpdate) {
         assert.equal(mask?.required, true)
-        assert.deepEqual(mask.schema.enum, ["tags", "cors", "encryption"])
+        assert.deepEqual(mask.schema.enum, ["tags", "cors", "encryption", "policy"])
         assert.deepEqual(tags.required, ["name", "etag", "tags"])
         assert.deepEqual(cors.required, ["name", "etag", "cors"])
         assert.equal(cors.properties.cors.$ref, "#/components/schemas/BucketCors")
         assert.deepEqual(encryption.required, ["name", "etag", "encryption"])
         assert.equal(encryption.properties.encryption.$ref, "#/components/schemas/BucketEncryptionWrite")
+        assert.deepEqual(policy.required, ["name", "etag", "policy"])
+        assert.equal(policy.properties.policy.type, "object")
       } else {
         assert.equal(mask, undefined)
         assert.deepEqual(tags.required, ["section", "etag"])
@@ -251,6 +257,8 @@ for (const name of [
         assert.equal(cors.properties.section.const, "cors")
         assert.deepEqual(encryption.required, ["section", "etag"])
         assert.equal(encryption.properties.section.const, "encryption")
+        assert.deepEqual(policy.required, ["section", "etag"])
+        assert.equal(policy.properties.section.const, "policy")
       }
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
       assert.equal(

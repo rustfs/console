@@ -128,10 +128,7 @@ test("the challenge probe cannot become an enumeration oracle", () => {
   // identity whose secret it already holds.
   assert.match(source, /new AwsClient\(/)
   assert.match(source, /accessKeyId: credentials\.accessKeyId/)
-  // An older server, or any failure, must not silently skip the factor: it
-  // falls through to AssumeRole, which fails closed on its own.
-  assert.match(source, /response\.status === 404 \|\| response\.status === 501/)
-  assert.match(source, /return \{ required: false \}/)
+  assert.match(source, /secretAccessKey: credentials\.secretAccessKey/)
 })
 
 test("the second factor rides AssumeRole's own fields", () => {

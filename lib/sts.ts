@@ -12,7 +12,7 @@ import type { SiteConfig } from "@/types/config"
  * way the console does.
  */
 export interface StsSecondFactor {
-  /** The challenge from `GET /mfa/challenge`, echoed back. */
+  /** The management API challenge, echoed back unchanged. */
   challenge?: string
   /** A six-digit TOTP code or a recovery code. */
   code: string

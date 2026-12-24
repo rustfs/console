@@ -177,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           },
           config,
         )
-        if (challenge.required) {
+        if (challenge?.required) {
           return { status: "mfa-required", challenge: challenge.challenge }
         }
       }

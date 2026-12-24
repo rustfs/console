@@ -39,6 +39,7 @@ for (const name of [
   "GetAccount",
   "GetAccountAdminStatus",
   "GetAccountMfa",
+  "BeginMfaChallenge",
   "GetAccountUsage",
   "CheckAccountPermissions",
   "ListPools",
@@ -88,8 +89,11 @@ for (const name of [
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
   const accessKeySearch = name === "SearchAccessKeys"
+  const mfaChallenge = name === "BeginMfaChallenge"
   const verb =
-    objectPost || vectorPost || kvPost || accessKeySearch || name === "CheckAccountPermissions" ? "post" : "get"
+    objectPost || vectorPost || kvPost || accessKeySearch || mfaChallenge || name === "CheckAccountPermissions"
+      ? "post"
+      : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -185,7 +189,11 @@ for (const name of [
       }
     }
   }
-  if (verb === "post") {
+  if (mfaChallenge) {
+    assert.equal(path, "/account:beginMfaChallenge")
+    assert.equal(operation.requestBody, undefined)
+    assert.equal(operation.parameters, undefined)
+  } else if (verb === "post") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + name + "Request")

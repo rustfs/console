@@ -6,6 +6,7 @@ export const adminV5 = {
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
   GetAccountAdminStatus: { method: "GET", path: "/rustfs/admin/v5/account/adminStatus" },
   GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
+  BeginMfaChallenge: { method: "POST", path: "/rustfs/admin/v5/account:beginMfaChallenge" },
   GetAccountUsage: { method: "GET", path: "/rustfs/admin/v5/account/usage" },
   CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
   ListPools: { method: "GET", path: "/rustfs/admin/v5/pools" },
@@ -117,6 +118,8 @@ export type GetAccountMfaResponse = {
   activatedAt?: string
   remainingCodes?: number
 }
+
+export type BeginMfaChallengeResponse = { required: false } | { required: true; challenge: string; expireTime: string }
 
 export type GetAccountUsageResponse = {
   name: "account/usage"

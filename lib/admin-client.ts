@@ -80,6 +80,7 @@ import {
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
+import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
 import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
@@ -179,6 +180,8 @@ const optInMethods = [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketNotifications",
+  "GetBucketLifecycle",
+  "ListTiers",
   "CheckVectorKeys",
   "QueryVectorsByKey",
   "VerifyKvEntryRead",
@@ -718,6 +721,24 @@ export function createAdminClient(
       }
     }
     return reads.listPools || reads.getRebalance ? reads : undefined
+  }
+
+  async function getBucketLifecycle(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!enabled.includes("GetBucketLifecycle")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "GetBucketLifecycle")) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
+    const result = bucketLifecycle(bucket, await sendV5(adminV5.GetBucketLifecycle, { bucket, scope }))
+    const canContinue = enabled.includes("ListTiers") && advertised(offer, "ListTiers", "BASIC")
+    async function nextTiers(pageToken: string) {
+      scope.throwIfAborted()
+      if (!pageToken || !(await supports("ListTiers", "BASIC"))) throw new Error("Tier capability changed")
+      const query = new URLSearchParams({ view: "BASIC", pageToken })
+      return tierChoicePage(await sendV5(adminV5.ListTiers, { scope, query }))
+    }
+    return { ...result, nextTiers: canContinue ? nextTiers : undefined }
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {
@@ -1413,6 +1434,7 @@ export function createAdminClient(
     getBucketVersioningSettings,
     saveBucketVersioning,
     getBucketNotifications,
+    getBucketLifecycle,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,
     inspectObject,
@@ -1434,3 +1456,4 @@ export function createAdminClient(
   }
 }
 export type AdminClient = ReturnType<typeof createAdminClient>
+export type BucketLifecycleRead = NonNullable<Awaited<ReturnType<AdminClient["getBucketLifecycle"]>>>

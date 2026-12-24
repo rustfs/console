@@ -70,7 +70,7 @@ function isHourlyRule(value: unknown): value is HourlyLifecycleRule {
   )
 }
 
-function parseHourlyLifecycle(value: unknown): HourlyLifecycleConfiguration {
+export function parseHourlyLifecycle(value: unknown): HourlyLifecycleConfiguration {
   if (
     !isRecord(value) ||
     value.version !== 1 ||

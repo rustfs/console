@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { LifecycleNewForm } from "@/components/lifecycle/new-form"
 import { useDialog } from "@/lib/feedback/dialog"
@@ -21,6 +22,7 @@ import {
   type HourlyLifecycleConfiguration,
 } from "@/lib/hourly-lifecycle"
 import type { ColumnDef } from "@tanstack/react-table"
+import type { BucketLifecycleRead } from "@/lib/admin-client"
 
 interface BucketLifecycleTabProps {
   bucketName: string
@@ -33,6 +35,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, checkCapability } = usePermissions()
+  const { getBucketLifecycle } = useAdmin()
   const {
     getBucketLifecycleConfiguration,
     deleteBucketLifecycle,
@@ -49,15 +52,52 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const [hourlyConfig, setHourlyConfig] = React.useState<HourlyLifecycleConfiguration | null>(null)
   const [hourlyLoading, setHourlyLoading] = React.useState(true)
   const [hourlyLoadError, setHourlyLoadError] = React.useState("")
+  const [adminLifecycle, setAdminLifecycle] = React.useState<BucketLifecycleRead>()
   const [mutatingRuleId, setMutatingRuleId] = React.useState<string | null>(null)
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const requestVersionRef = React.useRef(0)
+  const readRequest = React.useRef<AbortController>(undefined)
 
   const loadData = React.useCallback(async () => {
     const requestVersion = ++requestVersionRef.current
+    readRequest.current?.abort()
+    const request = new AbortController()
+    readRequest.current = request
     setLoading(true)
     setHourlyLoading(true)
+    setAdminLifecycle(undefined)
     const isCurrent = () => requestVersion === requestVersionRef.current
+
+    try {
+      const response = await getBucketLifecycle(bucketName, request.signal)
+      if (!isCurrent()) return
+      if (response) {
+        setAdminLifecycle(response)
+        setStandardRules(response.standardRules)
+        setHourlyConfig(response.hourly ?? null)
+        const sectionError = (state: (typeof response.sections)["standard"]["state"]) => {
+          if (state === "AVAILABLE" || state === "NOT_CONFIGURED") return ""
+          return state === "PERMISSION_DENIED"
+            ? t("Permission required")
+            : t("Unable to load lifecycle rules. Refresh before making changes.")
+        }
+        setLoadError(sectionError(response.sections.standard.state))
+        setHourlyLoadError(sectionError(response.sections.hourly.state))
+        setLoading(false)
+        setHourlyLoading(false)
+        return
+      }
+    } catch {
+      if (!isCurrent()) return
+      const error = t("Unable to load lifecycle rules. Refresh before making changes.")
+      setStandardRules([])
+      setHourlyConfig(null)
+      setLoadError(error)
+      setHourlyLoadError(error)
+      setLoading(false)
+      setHourlyLoading(false)
+      return
+    }
 
     await Promise.all([
       getBucketLifecycleConfiguration(bucketName)
@@ -96,12 +136,13 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
           if (isCurrent()) setHourlyLoading(false)
         }),
     ])
-  }, [bucketName, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, t])
+  }, [bucketName, getBucketLifecycle, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, t])
 
   React.useEffect(() => {
     loadData()
     return () => {
       requestVersionRef.current += 1
+      readRequest.current?.abort()
     }
   }, [loadData])
 
@@ -118,8 +159,11 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     (row: LifecycleRule) =>
       canEditLifecycle &&
       mutatingRuleId === null &&
-      (row.hourlyHours === undefined ? standardAvailable : hourlyAvailable),
-    [canEditLifecycle, standardAvailable, hourlyAvailable, mutatingRuleId],
+      (row.hourlyHours === undefined
+        ? standardAvailable &&
+          (!adminLifecycle || (Boolean(row.ID) && (row.Status === "Enabled" || row.Status === "Disabled")))
+        : hourlyAvailable),
+    [adminLifecycle, canEditLifecycle, standardAvailable, hourlyAvailable, mutatingRuleId],
   )
 
   const handleRowDelete = React.useCallback(
@@ -428,6 +472,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         bucketName={bucketName}
         standardAvailable={standardAvailable}
         hourlyConfig={hourlyAvailable ? hourlyConfig : null}
+        adminLifecycle={adminLifecycle}
         onSuccess={loadData}
       />
     </div>

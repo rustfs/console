@@ -70,6 +70,8 @@ for (const name of [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketNotifications",
+  "GetBucketLifecycle",
+  "ListTiers",
   "GetKvOverview",
   "VerifyKvEntryRead",
   "GetBucketQuotaStats",
@@ -127,6 +129,7 @@ for (const name of [
       "ListObjectEntries",
       "GetBucketSettings",
       "GetBucketNotifications",
+      "GetBucketLifecycle",
     ].includes(name)
   const resource = {
     GetPool: "pool",
@@ -375,6 +378,21 @@ for (const name of [
     assert.equal(SubscriptionRule.properties.readOnly.const, true)
     assert.deepEqual(NotificationRule.properties.kind.enum, ["QUEUE", "TOPIC", "LAMBDA"])
     assert.deepEqual(TargetChoice.required, ["name", "arn", "selectable"])
+  }
+  if (name === "GetBucketLifecycle") {
+    assert.equal(path, "/buckets/{bucket}/lifecycle")
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/BucketLifecycle",
+    )
+    const { BucketLifecycle } = spec.components.schemas
+    assert.deepEqual(BucketLifecycle.properties.sections.required, ["standard", "hourly", "versioning", "tiers"])
+    assert.equal(BucketLifecycle.properties.tierChoices.maxItems, 50)
+  }
+  if (name === "ListTiers") {
+    assert.equal(path, "/tiers")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/TierList")
+    assert.deepEqual(operation.parameters.find(({ name }) => name === "view")?.schema.enum, ["BASIC"])
   }
   if (name === "GetBucketSettings") {
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")

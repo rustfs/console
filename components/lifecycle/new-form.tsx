@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useEffectEvent, useCallback, useMemo } from "react"
+import { useState, useEffect, useEffectEvent, useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -25,6 +25,7 @@ import { useTiers, type TierRow } from "@/hooks/use-tiers"
 import { useMessage } from "@/lib/feedback/message"
 import { randomUUID } from "@/lib/functions"
 import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
+import type { BucketLifecycleRead } from "@/lib/admin-client"
 import {
   getHourlyLifecycleError,
   isPositiveLifecycleHours,
@@ -49,6 +50,7 @@ interface LifecycleNewFormProps {
   bucketName: string | null
   standardAvailable: boolean
   hourlyConfig: HourlyLifecycleConfiguration | null
+  adminLifecycle?: BucketLifecycleRead
   onSuccess?: () => void
 }
 
@@ -63,6 +65,7 @@ export function LifecycleNewForm({
   bucketName,
   standardAvailable,
   hourlyConfig,
+  adminLifecycle,
   onSuccess,
 }: LifecycleNewFormProps) {
   const { t } = useTranslation()
@@ -86,6 +89,8 @@ export function LifecycleNewForm({
   const [expiredDeleteMark, setExpiredDeleteMark] = useState(false)
   const [tags, setTags] = useState<Tag[]>([{ key: "", value: "" }])
   const [tiers, setTiers] = useState<Array<{ label: string; value: string; type: string }>>([])
+  const [tierPageToken, setTierPageToken] = useState<string>()
+  const tierReadVersion = useRef(0)
   const [tiersLoading, setTiersLoading] = useState(false)
   const [tiersError, setTiersError] = useState("")
   const [tiersReloadVersion, setTiersReloadVersion] = useState(0)
@@ -116,11 +121,26 @@ export function LifecycleNewForm({
   )
 
   const loadTiers = useCallback(async () => {
+    const read = ++tierReadVersion.current
+    setTierPageToken(undefined)
+    if (adminLifecycle) {
+      const rows = new Map(
+        [...adminLifecycle.tiers, ...adminLifecycle.referencedTiers].map(({ name, provider }) => [
+          name,
+          { label: name, value: name, type: provider },
+        ]),
+      )
+      setTiers([...rows.values()])
+      setTierPageToken(adminLifecycle.nextTiers ? adminLifecycle.nextTierPageToken : undefined)
+      setTiersLoading(false)
+      setTiersError(adminLifecycle.sections.tiers.state === "AVAILABLE" ? "" : t("Unable to load storage tiers."))
+      return
+    }
     setTiersLoading(true)
     setTiersError("")
     try {
       const res = await listTiers({ suppress403Redirect: true })
-      if (res) {
+      if (res && read === tierReadVersion.current) {
         const tierOptions = res.map((item: TierRow) => {
           const config = item[item.type] as { name?: string } | undefined
           return {
@@ -132,16 +152,52 @@ export function LifecycleNewForm({
         setTiers(tierOptions)
       }
     } catch {
+      if (read !== tierReadVersion.current) return
       setTiers([])
       setTiersError(t("Unable to load storage tiers."))
     } finally {
-      setTiersLoading(false)
+      if (read === tierReadVersion.current) setTiersLoading(false)
     }
-  }, [listTiers, t])
+  }, [adminLifecycle, listTiers, t])
+
+  const loadMoreTiers = async () => {
+    if (!adminLifecycle?.nextTiers || !tierPageToken || tiersLoading) return
+    const read = ++tierReadVersion.current
+    setTiersLoading(true)
+    try {
+      const page = await adminLifecycle.nextTiers(tierPageToken)
+      if (read !== tierReadVersion.current) return
+      setTiers((current) => {
+        const rows = new Map(current.map((row) => [row.value, row]))
+        for (const { name, provider } of page.tiers) rows.set(name, { label: name, value: name, type: provider })
+        return [...rows.values()]
+      })
+      setTierPageToken(page.nextPageToken)
+    } catch {
+      if (read === tierReadVersion.current) setTiersError(t("Unable to load storage tiers."))
+    } finally {
+      if (read === tierReadVersion.current) setTiersLoading(false)
+    }
+  }
 
   const loadVersioningStatus = useCallback(async () => {
     if (!bucketName) {
       setVersioningMode("unversioned")
+      return
+    }
+    if (adminLifecycle) {
+      const state = adminLifecycle.sections.versioning.state
+      const status =
+        adminLifecycle.versioning === "ENABLED"
+          ? "Enabled"
+          : adminLifecycle.versioning === "SUSPENDED"
+            ? "Suspended"
+            : undefined
+      setVersioningMode(getBucketVersioningMode(status))
+      setVersioningLoading(false)
+      setVersioningError(
+        state === "AVAILABLE" || state === "NOT_CONFIGURED" ? "" : t("Unable to load versioning status."),
+      )
       return
     }
     setVersioningLoading(true)
@@ -155,7 +211,7 @@ export function LifecycleNewForm({
     } finally {
       setVersioningLoading(false)
     }
-  }, [bucketName, getBucketVersioning, t])
+  }, [adminLifecycle, bucketName, getBucketVersioning, t])
 
   useEffect(() => {
     if (open && standardAvailable) void loadVersioningStatus()
@@ -163,6 +219,9 @@ export function LifecycleNewForm({
 
   useEffect(() => {
     if (open && standardAvailable && activeTab === "transition") void loadTiers()
+    return () => {
+      tierReadVersion.current += 1
+    }
   }, [open, standardAvailable, activeTab, loadTiers, tiersReloadVersion])
 
   useEffect(() => {
@@ -404,7 +463,10 @@ export function LifecycleNewForm({
                   variant="outline"
                   size="sm"
                   className="mt-2"
-                  onClick={() => setVersioningReloadVersion((value) => value + 1)}
+                  onClick={() => {
+                    if (adminLifecycle) onSuccess?.()
+                    else setVersioningReloadVersion((value) => value + 1)
+                  }}
                 >
                   {t("Refresh")}
                 </Button>
@@ -419,7 +481,10 @@ export function LifecycleNewForm({
                   variant="outline"
                   size="sm"
                   className="mt-2"
-                  onClick={() => setTiersReloadVersion((value) => value + 1)}
+                  onClick={() => {
+                    if (adminLifecycle) onSuccess?.()
+                    else setTiersReloadVersion((value) => value + 1)
+                  }}
                 >
                   {t("Refresh")}
                 </Button>
@@ -747,6 +812,11 @@ export function LifecycleNewForm({
                       </Select>
                     </FieldContent>
                     {tiersLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
+                    {tierPageToken && !tiersError ? (
+                      <Button type="button" variant="outline" size="sm" onClick={loadMoreTiers} disabled={tiersLoading}>
+                        {t("Load more")}
+                      </Button>
+                    ) : null}
                     <FieldError id="lifecycle-storage-type-error">{fieldErrors.storageType}</FieldError>
                   </Field>
                   {selectedTierType === "wasabi" ? (

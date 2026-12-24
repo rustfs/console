@@ -203,6 +203,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
     GetBucketNotifications: "/buckets/{bucket}/notifications",
+    GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
+    ListTiers: "/tiers",
     GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     VerifyKvEntryRead: "/buckets/{bucket}/kvEntries:verifyRead",
@@ -4207,4 +4209,96 @@ test("does not replay a versioning conflict or treat the wrong readback as saved
     await assert.rejects(client.saveBucketVersioning("photos", '"before"', "SUSPENDED"), error)
     assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=versioning"])
   }
+})
+
+const lifecycleOffer = {
+  ...capabilities,
+  methods: ["GetBucketLifecycle", "ListTiers"],
+  supportedViews: [{ method: "ListTiers", views: ["BASIC"] }],
+}
+const lifecycleRevision = "b2cc174c-2b76-409f-8e22-49099473daee"
+const lifecycleResponse = {
+  name: "buckets/photos/lifecycle",
+  sections: {
+    standard: { state: "AVAILABLE", etag: '"standard-1"' },
+    hourly: { state: "NOT_CONFIGURED", etag: `"${lifecycleRevision}"` },
+    versioning: { state: "AVAILABLE", etag: '"versioning-2"' },
+    tiers: { state: "AVAILABLE" },
+  },
+  standardRules: [
+    {
+      id: "archive",
+      status: "Enabled",
+      filter: { and: { tags: [{ key: "owner", value: "team" }], objectSizeGreaterThan: "9007199254740993" } },
+      transitions: [{ days: 30, storageClass: "archive-tier" }],
+    },
+  ],
+  hourly: { version: 1, revision: lifecycleRevision, rules: [] },
+  versioning: "ENABLED",
+  tierChoices: [{ name: "quick-tier", provider: "s3" }],
+  referencedTiers: [{ name: "archive-tier", provider: "rustfs" }],
+  nextTierPageToken: "opaque/next",
+}
+
+test("lifecycle reads the page once and follows the same BASIC tier cursor on request", async () => {
+  const next = { tiers: [{ name: "third-tier", provider: "s3" }] }
+  const { client, requests } = fixture(
+    [Response.json(lifecycleOffer), Response.json(lifecycleResponse), Response.json(next)],
+    "auto",
+    baseUrl,
+    "GetBucketLifecycle,ListTiers",
+  )
+  const result = await client.getBucketLifecycle("photos")
+  assert.ok(result?.nextTiers)
+  assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/buckets/photos/lifecycle`])
+  assert.equal(result.standardRules[0].Filter?.And?.ObjectSizeGreaterThan, "9007199254740993")
+  assert.equal(result.standardRules[0].Transitions?.[0].StorageClass, "archive-tier")
+  assert.equal(result.hourly?.revision, lifecycleRevision)
+  assert.equal(result.versioning, "ENABLED")
+  assert.deepEqual(result.referencedTiers, lifecycleResponse.referencedTiers)
+  assert.deepEqual(await result.nextTiers(result.nextTierPageToken!), { ...next, nextPageToken: undefined })
+  assert.equal(requests.at(-1), `${origin}/rustfs/admin/v5/tiers?view=BASIC&pageToken=opaque%2Fnext`)
+})
+
+test("lifecycle keeps forbidden sections separate and refuses an unexpected payload", async () => {
+  const denied = {
+    ...lifecycleResponse,
+    sections: {
+      ...lifecycleResponse.sections,
+      hourly: { state: "PERMISSION_DENIED" },
+      versioning: { state: "PERMISSION_DENIED" },
+      tiers: { state: "PERMISSION_DENIED" },
+    },
+    hourly: undefined,
+    versioning: undefined,
+    tierChoices: undefined,
+    referencedTiers: undefined,
+    nextTierPageToken: undefined,
+  }
+  const { client, requests } = fixture(
+    [
+      Response.json(lifecycleOffer),
+      Response.json({ ...denied, hourly: lifecycleResponse.hourly }),
+      Response.json(denied),
+    ],
+    "auto",
+    baseUrl,
+    "GetBucketLifecycle,ListTiers",
+  )
+  await assert.rejects(client.getBucketLifecycle("photos"), /Invalid hourly lifecycle section/)
+  const result = await client.getBucketLifecycle("photos")
+  assert.equal(result?.sections.hourly.state, "PERMISSION_DENIED")
+  assert.equal(result?.hourly, undefined)
+  assert.equal(result?.standardRules.length, 1)
+  assert.deepEqual(requests, [
+    probe,
+    `${origin}/rustfs/admin/v5/buckets/photos/lifecycle`,
+    `${origin}/rustfs/admin/v5/buckets/photos/lifecycle`,
+  ])
+})
+
+test("lifecycle discovery lets the page retain the native reads on an older server", async () => {
+  const { client, requests } = fixture([Response.json(capabilities)], "auto", baseUrl, "GetBucketLifecycle,ListTiers")
+  assert.equal(await client.getBucketLifecycle("photos"), undefined)
+  assert.deepEqual(requests, [probe])
 })

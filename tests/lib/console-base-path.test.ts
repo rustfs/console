@@ -22,6 +22,29 @@ function stubGlobal(t: TestContext, name: string, value: unknown) {
   })
 }
 
+function stubSession(t: TestContext, active: boolean) {
+  stubGlobal(t, "window", { location: { origin: serverHost } })
+  const storage = new Map([
+    ["auth.permanent", JSON.stringify({ AccessKeyId: "legacy-access", SecretAccessKey: "legacy-secret" })],
+  ])
+  if (active) {
+    storage.set(
+      "auth.credentials",
+      JSON.stringify({
+        AccessKeyId: "test-access",
+        SecretAccessKey: "test-secret",
+        SessionToken: "test-session",
+        Expiration: "2099-01-01T00:00:00Z",
+      }),
+    )
+  }
+  stubGlobal(t, "localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    removeItem: (key: string) => storage.delete(key),
+  })
+  return storage
+}
+
 test("console health checks use the configured base path", async (t) => {
   const fetchMock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }))
 
@@ -46,15 +69,17 @@ test("console health checks retain the root health fallback", async (t) => {
 })
 
 test("console version requests use the configured base path", async (t) => {
-  stubGlobal(t, "window", { location: { origin: serverHost } })
-  stubGlobal(t, "localStorage", {
-    getItem: (key: string) =>
-      key === "auth.permanent" ? JSON.stringify({ AccessKeyId: "test-access", SecretAccessKey: "test-secret" }) : null,
+  const storage = stubSession(t, true)
+  const fetchMock = t.mock.method(AwsClient.prototype, "fetch", async function (this: AwsClient) {
+    assert.equal(this.accessKeyId, "test-access")
+    assert.equal(this.sessionToken, "test-session")
+    return Response.json({ version: "test" })
   })
-  const fetchMock = t.mock.method(AwsClient.prototype, "fetch", async () => Response.json({ version: "test" }))
 
   assert.deepEqual(await fetchVersionConfigFromServer(serverHost), { version: "test" })
   assert.equal(fetchMock.mock.calls[0].arguments[0], `${serverHost}${basePath}/version`)
+  assert.equal(storage.has("auth.permanent"), false)
+  assert.equal(storage.has("auth.credentials"), true)
 })
 
 test("auto mode only requests the embedded Console version on its own origin", async (t) => {
@@ -64,17 +89,23 @@ test("auto mode only requests the embedded Console version on its own origin", a
     if (previous === undefined) delete process.env.NEXT_PUBLIC_ADMIN_API_MODE
     else process.env.NEXT_PUBLIC_ADMIN_API_MODE = previous
   })
-  stubGlobal(t, "window", { location: { origin: serverHost } })
-  stubGlobal(t, "localStorage", {
-    getItem: (key: string) =>
-      key === "auth.permanent" ? JSON.stringify({ AccessKeyId: "test-access", SecretAccessKey: "test-secret" }) : null,
-  })
+  const storage = stubSession(t, true)
   const fetchMock = t.mock.method(AwsClient.prototype, "fetch", async () => Response.json({ version: "test" }))
 
   assert.equal(await fetchVersionConfigFromServer("https://management.example.com"), null)
+  assert.equal(storage.has("auth.permanent"), false)
   assert.equal(fetchMock.mock.callCount(), 0)
   assert.deepEqual(await fetchVersionConfigFromServer(serverHost), { version: "test" })
   assert.equal(fetchMock.mock.callCount(), 1)
+})
+
+test("a legacy permanent key is removed without signing a version request", async (t) => {
+  const storage = stubSession(t, false)
+  const fetchMock = t.mock.method(AwsClient.prototype, "fetch", async () => Response.json({ version: "test" }))
+
+  assert.equal(await fetchVersionConfigFromServer(serverHost), null)
+  assert.equal(storage.has("auth.permanent"), false)
+  assert.equal(fetchMock.mock.callCount(), 0)
 })
 
 test("console login links retain the configured base path", (t) => {

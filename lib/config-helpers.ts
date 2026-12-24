@@ -31,7 +31,7 @@ export interface ServerHealthCheckResult {
 
 const STORAGE_KEY = "rustfs-server-host"
 const CREDENTIALS_KEY = "auth.credentials"
-const PERMANENT_CREDENTIALS_KEY = "auth.permanent"
+const LEGACY_PERMANENT_CREDENTIALS_KEY = "auth.permanent"
 const DEFAULT_REGION = "us-east-1"
 const API_PATH = "/rustfs/admin/v3"
 const CONSOLE_BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "/rustfs/console"
@@ -148,10 +148,8 @@ const isExpired = (expiration?: string) => {
 const getStoredSigningCredentials = (): {
   accessKeyId: string
   secretAccessKey: string
-  sessionToken?: string
+  sessionToken: string
 } | null => {
-  if (!isBrowser()) return null
-
   const stored = parseStoredJson<{
     AccessKeyId?: string
     SecretAccessKey?: string
@@ -167,18 +165,6 @@ const getStoredSigningCredentials = (): {
     }
   }
 
-  const permanent = parseStoredJson<{
-    AccessKeyId?: string
-    SecretAccessKey?: string
-  }>(localStorage.getItem(PERMANENT_CREDENTIALS_KEY))
-
-  if (permanent?.AccessKeyId && permanent?.SecretAccessKey) {
-    return {
-      accessKeyId: permanent.AccessKeyId,
-      secretAccessKey: permanent.SecretAccessKey,
-    }
-  }
-
   return null
 }
 
@@ -186,12 +172,11 @@ export const fetchVersionConfigFromServer = async (serverHost: string): Promise<
   const configUrl = `${serverHost}${VERSION_PATH}`
 
   try {
+    if (!isBrowser()) return null
+    localStorage.removeItem(LEGACY_PERMANENT_CREDENTIALS_KEY)
+
     // A separate management listener can serve Admin without the embedded Console.
-    if (
-      process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" &&
-      isBrowser() &&
-      new URL(serverHost).origin !== window.location.origin
-    ) {
+    if (process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" && new URL(serverHost).origin !== window.location.origin) {
       return null
     }
     const credentials = getStoredSigningCredentials()

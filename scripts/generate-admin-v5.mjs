@@ -97,8 +97,8 @@ for (const name of [
   const mfaChallenge = name === "BeginMfaChallenge"
   const quotaUpdate = name === "UpdateBucketQuota"
   const quotaClear = name === "ClearBucketQuota"
-  const tagsUpdate = name === "UpdateBucketSettings"
-  const tagsClear = name === "ClearBucketSetting"
+  const settingsUpdate = name === "UpdateBucketSettings"
+  const settingsClear = name === "ClearBucketSetting"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -106,9 +106,9 @@ for (const name of [
     accessKeySearch ||
     mfaChallenge ||
     quotaClear ||
-    tagsClear ||
+    settingsClear ||
     name === "CheckAccountPermissions"
-  const verb = quotaUpdate || tagsUpdate ? "patch" : usesPost ? "post" : "get"
+  const verb = quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -116,8 +116,8 @@ for (const name of [
   const bucket =
     quotaUpdate ||
     quotaClear ||
-    tagsUpdate ||
-    tagsClear ||
+    settingsUpdate ||
+    settingsClear ||
     kvPost ||
     objectPost ||
     [
@@ -224,19 +224,28 @@ for (const name of [
       const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
       assert.equal(mask?.required, quotaUpdate ? true : undefined)
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
-    } else if (tagsUpdate || tagsClear) {
-      assert.equal(path, tagsUpdate ? "/buckets/{bucket}/settings" : "/buckets/{bucket}/settings:clear")
-      assert.equal(schema.additionalProperties, false)
-      assert.deepEqual(schema.required, tagsUpdate ? ["name", "etag", "tags"] : ["section", "etag"])
+    } else if (settingsUpdate || settingsClear) {
+      assert.equal(path, settingsUpdate ? "/buckets/{bucket}/settings" : "/buckets/{bucket}/settings:clear")
+      const [tags, cors] = schema.oneOf.map(({ $ref }) => spec.components.schemas[$ref.split("/").at(-1)])
+      assert.equal(schema.oneOf.length, 2)
       const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
-      if (tagsUpdate) {
+      assert.equal(tags.additionalProperties, false)
+      assert.equal(cors.additionalProperties, false)
+      assert.equal(tags.properties.bindingEtag.$ref, "#/components/schemas/Etag")
+      assert.equal(cors.properties.bindingEtag, undefined)
+      if (settingsUpdate) {
         assert.equal(mask?.required, true)
-        assert.deepEqual(mask.schema.enum, ["tags"])
+        assert.deepEqual(mask.schema.enum, ["tags", "cors"])
+        assert.deepEqual(tags.required, ["name", "etag", "tags"])
+        assert.deepEqual(cors.required, ["name", "etag", "cors"])
+        assert.equal(cors.properties.cors.$ref, "#/components/schemas/BucketCors")
       } else {
         assert.equal(mask, undefined)
-        assert.deepEqual(schema.properties.section.enum, ["tags"])
+        assert.deepEqual(tags.required, ["section", "etag"])
+        assert.deepEqual(cors.required, ["section", "etag"])
+        assert.equal(tags.properties.section.const, "tags")
+        assert.equal(cors.properties.section.const, "cors")
       }
-      assert.equal(schema.properties.bindingEtag.$ref, "#/components/schemas/Etag")
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
@@ -388,7 +397,7 @@ for (const name of [
   }
   routes[name] = { method: verb.toUpperCase(), path: spec.servers[0].url + path }
   const schema = operation.responses["200"].content["application/json"].schema
-  const responseType = tagsUpdate || tagsClear ? "GetBucketSettingsResponse" : typeOf(schema)
+  const responseType = settingsUpdate || settingsClear ? "GetBucketSettingsResponse" : typeOf(schema)
   types.push(`export type ${name}Response = ${responseType}`)
 }
 const source = [

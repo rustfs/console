@@ -1701,6 +1701,95 @@ test("does not retry or fall back to a legacy tag write after a conflict or an u
   }
 })
 
+const corsEditCapabilities = { ...tagEditCapabilities, features: ["BUCKET_SETTINGS_CORS_WRITE"] }
+const corsConfig = { CORSRules: [{ AllowedOrigins: ["https://console.example"], AllowedMethods: ["GET"] }] }
+const emptyCors = { name: "buckets/photos/settings", sections: { cors: { state: "NOT_CONFIGURED", etag: '"empty"' } } }
+const savedCors = {
+  name: emptyCors.name,
+  sections: { cors: { state: "AVAILABLE", etag: '"saved"' } },
+  cors: { rules: [{ allowedOrigins: ["https://console.example"], allowedMethods: ["GET"] }] },
+}
+
+test("writes only CORS using the opened revision and reads just CORS to refresh", async () => {
+  const cleared = { name: emptyCors.name, sections: { cors: { state: "NOT_CONFIGURED", etag: '"cleared"' } } }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(corsEditCapabilities),
+      Response.json(emptyCors),
+      Response.json(savedCors),
+      Response.json(cleared),
+      Response.json(cleared),
+    ],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  if (settings?.view !== "all" || !settings.corsEtag) assert.fail("Missing CORS revision")
+  const saved = await client.saveBucketCors("photos", settings.corsEtag, corsConfig)
+  assert.deepEqual(saved, { state: "AVAILABLE", config: corsConfig, etag: '"saved"' })
+  if (!("etag" in saved)) assert.fail("Missing saved revision")
+  const clearedSetting = await client.saveBucketCors("photos", saved.etag, null)
+  assert.deepEqual(clearedSetting, { state: "NOT_CONFIGURED", config: null, etag: '"cleared"' })
+  assert.deepEqual(await client.getBucketCorsSettings("photos"), clearedSetting)
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl,
+    tagSettingsUrl + "?updateMask=cors",
+    tagSettingsUrl + ":clear",
+    tagSettingsUrl + "?sections=cors",
+  ])
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: emptyCors.name,
+    etag: '"empty"',
+    cors: { rules: [{ ...savedCors.cors.rules[0], allowedHeaders: [], exposeHeaders: [] }] },
+  })
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), { section: "cors", etag: '"saved"' })
+})
+
+test("keeps CORS read-only on a tag-only Admin v5 offer or when a settings write is disabled", async () => {
+  for (const offer of [tagEditCapabilities, { ...corsEditCapabilities, methods: tagEditMethods.slice(0, -1) }]) {
+    const { client, requests } = fixture(
+      [Response.json(offer), Response.json(emptyCors)],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    const settings = await client.getBucketSettings("photos", "all")
+    assert.deepEqual(settings?.view === "all" && settings.cors, { status: "fulfilled", value: null })
+    assert.equal(settings?.view === "all" ? settings.corsEtag : undefined, undefined)
+    await assert.rejects(client.saveBucketCors("photos", '"empty"', corsConfig), /editing is unavailable/)
+    assert.deepEqual(requests, [probe, tagSettingsUrl])
+  }
+})
+
+test("does not replay a failed conditional CORS request", async () => {
+  for (const [response, error] of [
+    [Response.json({ error: { code: "FAILED_PRECONDITION" } }, { status: 409 }), { status: 409 }],
+    [Response.json(savedCors, { status: 502 }), { status: 502 }],
+    [
+      Response.json({ ...savedCors, sections: { ...savedCors.sections, tags: { state: "NOT_CONFIGURED" } } }),
+      /Invalid bucket CORS settings/,
+    ],
+    [
+      Response.json({
+        ...savedCors,
+        cors: { rules: [{ allowedOrigins: ["https://other.example"], allowedMethods: ["GET"] }] },
+      }),
+      /Could not confirm saved/,
+    ],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(corsEditCapabilities), response],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    await assert.rejects(client.saveBucketCors("photos", '"empty"', corsConfig), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=cors"])
+  }
+})
+
 const detailBody = {
   ...target,
   revision: "generation",

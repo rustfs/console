@@ -1,6 +1,6 @@
 import type { GetBucketQuotaResponse, GetBucketSettingsResponse } from "./admin-v5-contract"
 import { parseUint64, validEtag, readTags, sectionState } from "./admin-values"
-import { normalizeBucketCorsConfig } from "./bucket-cors"
+import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
 import type { CacheTag } from "./kv-cache/settings"
 
 export interface BucketQuota {
@@ -36,6 +36,56 @@ export function readBucketTagSettings(
   const tags = readTags(value.tags)
   if (!tags.length) throw new Error("Missing bucket tags")
   return { state, tags, revision }
+}
+
+type BucketCorsSettings =
+  | { state: "AVAILABLE" | "NOT_CONFIGURED"; config: BucketCorsConfiguration | null; etag: string }
+  | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+function readCors({ rules }: NonNullable<GetBucketSettingsResponse["cors"]>) {
+  return normalizeBucketCorsConfig({
+    CORSRules: rules.map((rule) => ({
+      ID: rule.id,
+      AllowedOrigins: rule.allowedOrigins,
+      AllowedMethods: rule.allowedMethods,
+      AllowedHeaders: rule.allowedHeaders,
+      ExposeHeaders: rule.exposeHeaders,
+      MaxAgeSeconds: rule.maxAgeSeconds,
+    })),
+  })
+}
+
+export function readBucketCorsSettings(bucket: string, value: GetBucketSettingsResponse): BucketCorsSettings {
+  const section = value?.sections?.cors
+  if (
+    value?.name !== `buckets/${bucket}/settings` ||
+    !section ||
+    Object.keys(value.sections).some((key) => key !== "cors") ||
+    value.bindingEtag !== undefined
+  )
+    throw new Error("Invalid bucket CORS settings")
+  const state = sectionState(section)
+  if (state === "PERMISSION_DENIED" || state === "UNAVAILABLE") {
+    if (section.etag !== undefined || value.cors !== undefined) throw new Error("Invalid unreadable bucket CORS")
+    return { state }
+  }
+  if (section.stale || !validEtag(section.etag)) throw new Error("Invalid bucket CORS revision")
+  if (state === "NOT_CONFIGURED" && value.cors === undefined) return { state, config: null, etag: section.etag }
+  if (state === "AVAILABLE" && value.cors) return { state, config: readCors(value.cors), etag: section.etag }
+  throw new Error("Invalid bucket CORS state")
+}
+
+export function bucketCorsDocument(config: BucketCorsConfiguration) {
+  return {
+    rules: config.CORSRules.map((rule) => ({
+      allowedOrigins: rule.AllowedOrigins ?? [],
+      allowedMethods: rule.AllowedMethods ?? [],
+      allowedHeaders: rule.AllowedHeaders ?? [],
+      exposeHeaders: rule.ExposeHeaders ?? [],
+      id: rule.ID,
+      maxAgeSeconds: rule.MaxAgeSeconds,
+    })),
+  }
 }
 
 export function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota & { etag: string } {
@@ -119,18 +169,9 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
       },
     }
   })
-  const cors = setting("cors", ({ rules }) =>
-    normalizeBucketCorsConfig({
-      CORSRules: rules.map((rule) => ({
-        ID: rule.id,
-        AllowedOrigins: rule.allowedOrigins,
-        AllowedMethods: rule.allowedMethods,
-        AllowedHeaders: rule.allowedHeaders,
-        ExposeHeaders: rule.exposeHeaders,
-        MaxAgeSeconds: rule.maxAgeSeconds,
-      })),
-    }),
-  )
+  const cors = setting("cors", readCors)
+  const corsSection = value.sections.cors
+  const corsEtag = cors.status === "fulfilled" && validEtag(corsSection?.etag) ? corsSection.etag : undefined
   const objectLock = setting("objectLock", ({ enabled, defaultRetention: retention }) => {
     if (enabled !== true) throw new Error("Invalid object lock")
     if (
@@ -158,5 +199,5 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     if (value.sections.quota?.etag !== raw.etag) throw new Error("Mismatched quota revision")
     return readQuota(bucket, raw)
   })
-  return { view, policy, encryption, cors, tags, tagRevision, objectLock, versioning, quota }
+  return { view, policy, encryption, cors, corsEtag, tags, tagRevision, objectLock, versioning, quota }
 }

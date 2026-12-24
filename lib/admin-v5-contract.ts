@@ -990,16 +990,28 @@ export type GetBucketSettingsResponse = {
   bindingEtag?: string
 }
 
-export type UpdateBucketSettingsRequest = {
-  name: string
-  etag: string
-  bindingEtag?: string
-  tags: Array<{ key: string; value: string }>
-}
+export type UpdateBucketSettingsRequest =
+  | { name: string; etag: string; bindingEtag?: string; tags: Array<{ key: string; value: string }> }
+  | {
+      name: string
+      etag: string
+      cors: {
+        rules: Array<{
+          id?: string
+          allowedOrigins: Array<string>
+          allowedMethods: Array<string>
+          allowedHeaders?: Array<string>
+          exposeHeaders?: Array<string>
+          maxAgeSeconds?: number
+        }>
+      }
+    }
 
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 
-export type ClearBucketSettingRequest = { section: "tags"; etag: string; bindingEtag?: string }
+export type ClearBucketSettingRequest =
+  | { section: "tags"; etag: string; bindingEtag?: string }
+  | { section: "cors"; etag: string }
 
 export type ClearBucketSettingResponse = GetBucketSettingsResponse
 

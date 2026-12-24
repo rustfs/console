@@ -113,11 +113,14 @@ import {
 } from "./admin-directory"
 import {
   bucketSettings,
+  bucketCorsDocument,
+  readBucketCorsSettings,
   readBucketTagSettings,
   readQuota,
   type BucketQuota,
   type BucketTagRevision,
 } from "./admin-bucket-settings"
+import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
 import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
@@ -178,7 +181,7 @@ const optInMethods = [
   "GetRebalance",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
-const bucketTagMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
+const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
 type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
 interface AdminOptions {
@@ -748,11 +751,65 @@ export function createAdminClient(
           ])
         : undefined
     const settings = bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
-    return { ...settings, tagRevision: canWriteBucketTags(offer) ? settings.tagRevision : undefined }
+    const writable = canWriteBucketSettings(offer)
+    const tagRevision = writable ? settings.tagRevision : undefined
+    return settings.view === "kv"
+      ? { ...settings, tagRevision }
+      : { ...settings, tagRevision, corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined }
   }
 
-  function canWriteBucketTags(offer: GetApiCapabilitiesResponse) {
-    return bucketTagMethods.every((method) => enabled.includes(method) && advertised(offer, method))
+  function canWriteBucketSettings(offer: GetApiCapabilitiesResponse) {
+    return bucketSettingsWriteMethods.every((method) => enabled.includes(method) && advertised(offer, method))
+  }
+
+  function supportsCorsWrites(offer: GetApiCapabilitiesResponse) {
+    return offer.features?.includes("BUCKET_SETTINGS_CORS_WRITE") === true
+  }
+
+  async function getBucketCorsSettings(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings"))) throw new Error("Bucket CORS is unavailable")
+    const query = new URLSearchParams({ sections: "cors" })
+    return readBucketCorsSettings(bucket, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+  }
+
+  async function saveBucketCors(
+    bucket: string,
+    etag: string,
+    config: BucketCorsConfiguration | null,
+    request?: AbortSignal,
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid bucket CORS revision")
+    const offer = await capabilities()
+    if (!canWriteBucketSettings(offer) || !supportsCorsWrites(offer))
+      throw new Error("Bucket CORS editing is unavailable")
+    const cors = config ? bucketCorsDocument(normalizeBucketCorsConfig(config)) : null
+    const result: UpdateBucketSettingsResponse | ClearBucketSettingResponse = cors
+      ? await sendV5(adminV5.UpdateBucketSettings, {
+          bucket,
+          query: new URLSearchParams({ updateMask: "cors" }),
+          body: JSON.stringify({
+            name: `buckets/${bucket}/settings`,
+            etag,
+            cors,
+          } satisfies UpdateBucketSettingsRequest),
+          scope,
+        })
+      : await sendV5(adminV5.ClearBucketSetting, {
+          bucket,
+          body: JSON.stringify({ section: "cors", etag } satisfies ClearBucketSettingRequest),
+          scope,
+        })
+    const saved = readBucketCorsSettings(bucket, result)
+    if (
+      "etag" in saved &&
+      (saved.etag === etag || JSON.stringify(saved.config && bucketCorsDocument(saved.config)) !== JSON.stringify(cors))
+    )
+      throw new Error("Could not confirm saved bucket CORS")
+    return saved
   }
 
   async function getBucketTagSettings(bucket: string, requireBinding: boolean, request?: AbortSignal) {
@@ -774,7 +831,10 @@ export function createAdminClient(
     if (!validBucket(bucket) || !validEtag(etag) || (bindingEtag !== undefined && !validEtag(bindingEtag)))
       throw new Error("Invalid bucket tag revision")
     if (!validTags(tags)) throw new Error("Invalid bucket tag set")
-    if (!bucketTagMethods.every((method) => enabled.includes(method)) || !canWriteBucketTags(await capabilities()))
+    if (
+      !bucketSettingsWriteMethods.every((method) => enabled.includes(method)) ||
+      !canWriteBucketSettings(await capabilities())
+    )
       throw new Error("Bucket tag editing is unavailable")
     const result: UpdateBucketSettingsResponse | ClearBucketSettingResponse = tags.length
       ? await sendV5(adminV5.UpdateBucketSettings, {
@@ -1108,6 +1168,8 @@ export function createAdminClient(
     getBucketSettings,
     getBucketTagSettings,
     saveBucketTags,
+    getBucketCorsSettings,
+    saveBucketCors,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

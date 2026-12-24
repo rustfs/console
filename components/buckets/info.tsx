@@ -80,7 +80,14 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const bucketApi = useBucket()
-  const { getBucketQuotaConfig, saveBucketQuota, getBucketTagSettings, saveBucketTags } = useAdmin()
+  const {
+    getBucketQuotaConfig,
+    saveBucketQuota,
+    getBucketTagSettings,
+    saveBucketTags,
+    getBucketCorsSettings,
+    saveBucketCors,
+  } = useAdmin()
   const {
     getBucketSettings,
     getBucketPolicy,
@@ -107,8 +114,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const canDeleteBucketPolicy = legacy === true && canCapability("bucket.policy.delete", bucketContext)
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
   const canEditEncryption = legacy === true && canCapability("bucket.encryption.edit", bucketContext)
-  const canPutCors = legacy === true && canCapability("bucket.cors.edit", bucketContext)
-  const canDeleteCors = legacy === true && canAction("s3:DeleteBucketCors", bucketContext)
+  const [corsEtag, setCorsEtag] = React.useState<string>()
+  const corsWritable = legacy === true || corsEtag !== undefined
+  const canPutCors = corsWritable && canCapability("bucket.cors.edit", bucketContext)
+  const canDeleteCors = corsWritable && canAction("s3:DeleteBucketCors", bucketContext)
   const canEditCors = canPutCors || canDeleteCors
   const supportsChecks = permissionServiceStatus !== "unsupported"
   const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
@@ -152,7 +161,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (
       next === "quota"
         ? !canEditQuota
-        : (next === "tagging" ? !canEditTags : legacy !== true) ||
+        : (next === "tagging" ? !canEditTags : next === "cors" ? !canEditCors : legacy !== true) ||
           readErrors[next === "retention" ? "objectLock" : next]
     )
       return false
@@ -180,6 +189,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [kmsReloadVersion, setKmsReloadVersion] = React.useState(0)
 
   const [showCorsModal, setShowCorsModal] = React.useState(false)
+  const [corsEdit, setCorsEdit] = React.useState<{ bucket: string; save: typeof saveBucketCors; etag?: string }>()
+  const [corsReview, setCorsReview] = React.useState("")
+  const corsEditCurrent =
+    corsEdit?.bucket === bucketName && corsEdit.save === saveBucketCors && (legacy === true) === !corsEdit.etag
   const [corsFormEnabled, setCorsFormEnabled] = React.useState(false)
   const [corsFormContent, setCorsFormContent] = React.useState(stringifyBucketCorsConfig())
 
@@ -240,6 +253,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setLegacy(settings === undefined)
       if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
       setTagRevision(settings?.tagRevision)
+      setCorsEtag(settings?.corsEtag)
       const results = settings
         ? [
             settings.policy,
@@ -362,6 +376,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(false)
       setTagRevision(undefined)
+      setCorsEtag(undefined)
       const reason =
         (error as { status?: number })?.status === 403
           ? t("Access Denied")
@@ -398,6 +413,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setShowPolicyModal(false)
     setShowEncryptModal(false)
     setShowCorsModal(false)
+    setCorsEdit(undefined)
+    setCorsReview("")
     setShowTagModal(false)
     setTagEdit(undefined)
     setTagReview("")
@@ -577,39 +594,78 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   const openCorsModal = () => {
     if (!canEditCors || readErrors.cors || loading || mutation) return
+    setCorsEdit({ bucket: bucketName, save: saveBucketCors, etag: corsEtag })
+    setCorsReview("")
     setCorsFormEnabled(Boolean(corsConfig?.CORSRules?.length))
     setCorsFormContent(stringifyBucketCorsConfig(corsConfig))
     setShowCorsModal(true)
   }
 
-  const submitCors = async () => {
-    if (!canEditCors) return
-    if (!beginMutation("cors")) return
+  const updateCorsSection = (current: Awaited<ReturnType<typeof getBucketCorsSettings>> | undefined) => {
+    const readable = current && "etag" in current
+    setCorsConfig(readable ? current.config : null)
+    setCorsEtag(readable ? current.etag : undefined)
+    setReadErrors((errors) => ({
+      ...errors,
+      cors: readable
+        ? undefined
+        : current?.state === "PERMISSION_DENIED"
+          ? t("Access Denied")
+          : t("Unable to load this setting. Refresh before making changes."),
+    }))
+  }
 
+  const replaceCors = async (etag: string, next: BucketCorsConfiguration | null, signal?: AbortSignal) => {
     try {
-      if (!(await checkAction(corsFormEnabled ? "s3:PutBucketCors" : "s3:DeleteBucketCors", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      if (!corsFormEnabled) {
-        if (corsConfig?.CORSRules?.length) {
-          await bucketApi.deleteBucketCors(bucketName)
-        }
-      } else {
-        if (corsValidation.error || !corsValidation.config) {
-          message.error(corsValidation.error ?? t("Invalid CORS configuration"))
-          return
-        }
-
-        await bucketApi.putBucketCors(bucketName, corsValidation.config)
+      const saved = await saveBucketCors(bucketName, etag, next, signal)
+      if (signal?.aborted) return false
+      if (saved.state !== "UNAVAILABLE") {
+        updateCorsSection(saved)
+        return true
       }
+    } catch (error) {
+      if (signal?.aborted) return false
+      const status = (error as { status?: number })?.status
+      if (status === 400) throw error
+      if (status === 409) setCorsReview(t("Configuration changed. Refresh and try again."))
+    }
+    setCorsReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
+    const current = await getBucketCorsSettings(bucketName, signal).catch(() => undefined)
+    if (!signal?.aborted) updateCorsSection(current)
+    return false
+  }
 
+  const submitCors = async () => {
+    if (!corsEditCurrent || !corsEdit || corsReview) return
+    if (corsFormEnabled ? !canPutCors : !canDeleteCors || !corsConfig?.CORSRules?.length) return
+    if (corsFormEnabled && (corsValidation.error || !corsValidation.config)) {
+      message.error(corsValidation.error ?? t("Invalid CORS configuration"))
+      return
+    }
+    if (!beginMutation("cors")) return
+    const signal = requestRef.current?.signal
+    try {
+      const action = corsFormEnabled ? "s3:PutBucketCors" : "s3:DeleteBucketCors"
+      if (!(await checkAction(action, { bucket: bucketName }))) throw new Error(t("Permission required"))
+      if (signal?.aborted) return
+      const next = corsFormEnabled ? corsValidation.config : null
+      if (corsEdit.etag) {
+        if (!(await replaceCors(corsEdit.etag, next, signal))) return
+      } else if (next) {
+        await bucketApi.putBucketCors(bucketName, next)
+      } else {
+        await bucketApi.deleteBucketCors(bucketName)
+      }
+      if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowCorsModal(false)
-      await fetchData()
     } catch (err) {
-      message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      if (!signal?.aborted) message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      return
     } finally {
-      finishMutation()
+      if (!signal?.aborted) finishMutation()
     }
+    if (!corsEdit.etag) await fetchData()
   }
 
   const startTagEdit = () => {
@@ -1509,7 +1565,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       {/* CORS Modal */}
-      <Dialog open={showCorsModal} onOpenChange={(open) => !mutation && setShowCorsModal(open)}>
+      <Dialog open={showCorsModal && corsEditCurrent} onOpenChange={(open) => !mutation && setShowCorsModal(open)}>
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-2xl"
           showCloseButton={!mutation}
@@ -1557,6 +1613,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 {t("Disable Bucket CORS to remove the current cross-origin configuration.")}
               </FieldDescription>
             )}
+            {corsReview ? <FieldDescription role="alert">{corsReview}</FieldDescription> : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCorsModal(false)} disabled={mutation === "cors"}>
@@ -1566,6 +1623,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               onClick={submitCors}
               disabled={
                 mutation !== null ||
+                Boolean(corsReview) ||
                 (corsFormEnabled
                   ? !canPutCors || Boolean(corsValidation.error)
                   : !canDeleteCors || !corsConfig?.CORSRules?.length)

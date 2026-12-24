@@ -19,6 +19,7 @@ import {
   type GetStorageUnitsResponse,
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
+  type GetBucketMigrationStatusResponse,
   type GetTierDeletionCheckResponse,
   type SaveBucketLifecycleRuleRequest,
   type RemoveBucketLifecycleRuleRequest,
@@ -190,6 +191,7 @@ const optInMethods = [
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
+  "GetBucketMigrationStatus",
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
@@ -796,6 +798,15 @@ export function createAdminClient(
   async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
     if (!(await supports("GetTierDeletionCheck"))) return undefined
     return sendV5(adminV5.GetTierDeletionCheck, { id: tier })
+  }
+
+  async function getBucketMigrationStatus(
+    bucket: string,
+    view: "BASIC" | "MANAGEMENT",
+  ): Promise<GetBucketMigrationStatusResponse | undefined> {
+    if (!(await supports("GetBucketMigrationStatus", view))) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid migration bucket")
+    return sendV5(adminV5.GetBucketMigrationStatus, { bucket, query: new URLSearchParams({ view }) })
   }
 
   async function getBucketReplicationSnapshot(bucket: string, request: AbortSignal) {
@@ -1566,6 +1577,7 @@ export function createAdminClient(
     saveBucketObjectLock,
     getBucketVersioningSettings,
     saveBucketVersioning,
+    getBucketMigrationStatus,
     getBucketReplicationSnapshot,
     getBucketNotifications,
     saveBucketNotificationRule,

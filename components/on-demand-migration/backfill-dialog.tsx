@@ -32,14 +32,14 @@ import {
   migrationSourceChangeAllowed,
 } from "@/lib/on-demand-migration"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
-import type { OnDemandMigrationBackfillJob, OnDemandMigrationSkipExisting } from "@/types/on-demand-migration"
+import type { OnDemandMigrationJobView, OnDemandMigrationSkipExisting } from "@/types/on-demand-migration"
 
 interface BackfillDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   bucketName: string
   moduleEnabled: boolean
-  job: OnDemandMigrationBackfillJob | null
+  job: OnDemandMigrationJobView | null
   configUpdatedAt?: string
   onCancelRequested: (jobId: string) => void
   onChanged: () => void | Promise<void>

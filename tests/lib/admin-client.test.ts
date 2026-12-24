@@ -207,6 +207,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketNotifications: "/buckets/{bucket}/notifications",
     SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
     RemoveBucketNotificationRule: "/buckets/{bucket}/notifications:removeRule",
+    GetBucketMigration: "/buckets/{bucket}/migration",
+    GetBucketMigrationStatus: "/buckets/{bucket}/migrationStatus",
+    GetBucketBackfill: "/buckets/{bucket}/backfill",
     GetBucketReplication: "/buckets/{bucket}/replication",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
@@ -4716,4 +4719,42 @@ test("unused replication target deletion sends one bodyless conditional request 
     undefined,
   )
   assert.deepEqual(disabled.requests, [probe, path])
+})
+
+test("management migration status reads once and preserves an authorization failure", async () => {
+  const method = "GetBucketMigrationStatus"
+  const offer = {
+    name: "apiCapabilities",
+    apiVersion: "v5",
+    methods: [method],
+    supportedViews: [{ method, views: ["BASIC", "MANAGEMENT"] }],
+  }
+  const path = `${origin}/rustfs/admin/v5/buckets/photos/migrationStatus?view=MANAGEMENT`
+  const snapshot = { name: "buckets/photos/migrationStatus", configured: false }
+  const { client, requests } = fixture(
+    [
+      Response.json(offer),
+      Response.json(snapshot),
+      Response.json({ error: { code: 403, status: "PERMISSION_DENIED" } }, { status: 403 }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  assert.deepEqual(await client.getBucketMigrationStatus("photos", "MANAGEMENT"), snapshot)
+  await assert.rejects(client.getBucketMigrationStatus("photos", "MANAGEMENT"), { status: 403 })
+  assert.deepEqual(requests, [probe, path, path])
+})
+
+test("management migration falls back before the business request when the view is unavailable", async () => {
+  const method = "GetBucketMigrationStatus"
+  const offer = {
+    name: "apiCapabilities",
+    apiVersion: "v5",
+    methods: [method],
+    supportedViews: [{ method, views: ["BASIC"] }],
+  }
+  const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, method)
+  assert.equal(await client.getBucketMigrationStatus("photos", "MANAGEMENT"), undefined)
+  assert.deepEqual(requests, [probe])
 })

@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdminOptional, useApi } from "@/contexts/api-context"
+import { migrationStatus } from "@/lib/admin-migration"
 import type {
   OnDemandMigrationBackfillRequest,
   OnDemandMigrationBackfillResponse,
@@ -16,12 +17,20 @@ const requestOptions = { suppress403Redirect: true, dedupe: false } as const
 
 export function useOnDemandMigration() {
   const api = useApi()
+  const admin = useAdminOptional()
 
   return React.useMemo(
     () => ({
       getConfig: (bucket: string) => api.get(pathFor(bucket), requestOptions) as Promise<OnDemandMigrationGetResponse>,
-      getStatus: (bucket: string) =>
-        api.get(`${pathFor(bucket)}/status`, requestOptions) as Promise<OnDemandMigrationStatus>,
+      getStatus: async (bucket: string): Promise<OnDemandMigrationStatus> => {
+        const snapshot = await admin?.getBucketMigrationStatus(bucket, "BASIC")
+        if (snapshot) return migrationStatus(bucket, snapshot).status
+        return api.get(`${pathFor(bucket)}/status`, requestOptions) as Promise<OnDemandMigrationStatus>
+      },
+      getManagement: async (bucket: string) => {
+        const snapshot = await admin?.getBucketMigrationStatus(bucket, "MANAGEMENT")
+        return snapshot ? migrationStatus(bucket, snapshot, true) : undefined
+      },
       setConfig: (bucket: string, config: OnDemandMigrationConfig, dryRun = false) =>
         api.put(pathFor(bucket), config, {
           ...requestOptions,
@@ -42,6 +51,6 @@ export function useOnDemandMigration() {
           params: { op: "cancel" },
         }) as Promise<OnDemandMigrationBackfillResponse>,
     }),
-    [api],
+    [api, admin],
   )
 }

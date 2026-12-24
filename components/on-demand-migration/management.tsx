@@ -35,7 +35,9 @@ import {
   sumCounterValues,
 } from "@/lib/on-demand-migration"
 import type {
-  OnDemandMigrationBackfillJob,
+  OnDemandMigrationConfig,
+  OnDemandMigrationConfigView,
+  OnDemandMigrationJobView,
   OnDemandMigrationBackfillState,
   OnDemandMigrationGetResponse,
   OnDemandMigrationStatus,
@@ -83,19 +85,22 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     isAdmin,
     isLoading: permissionsLoading,
   } = usePermissions()
-  const { getConfig, getStatus, getBackfill, deleteConfig } = useOnDemandMigration()
-  const [configResponse, setConfigResponse] = React.useState<OnDemandMigrationGetResponse | null>(null)
+  const { getConfig, getStatus, getBackfill, getManagement, deleteConfig } = useOnDemandMigration()
+  const [configResponse, setConfigResponse] = React.useState<
+    OnDemandMigrationGetResponse | OnDemandMigrationConfigView | null
+  >(null)
   const [status, setStatus] = React.useState<OnDemandMigrationStatus | null>(null)
-  const [job, setJob] = React.useState<OnDemandMigrationBackfillJob | null>(null)
+  const [job, setJob] = React.useState<OnDemandMigrationJobView | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [refreshing, setRefreshing] = React.useState(false)
   const [loadError, setLoadError] = React.useState("")
   const [supported, setSupported] = React.useState<boolean | null>(null)
   const [accessDenied, setAccessDenied] = React.useState(false)
+  const [editConfig, setEditConfig] = React.useState<OnDemandMigrationConfig | null>(null)
   const [configDialogOpen, setConfigDialogOpen] = React.useState(false)
   const [backfillDialogOpen, setBackfillDialogOpen] = React.useState(false)
   const [cancelRequested, setCancelRequested] = React.useState<string | null>(null)
-  const [mutation, setMutation] = React.useState<"disable" | null>(null)
+  const [mutation, setMutation] = React.useState<"disable" | "edit" | null>(null)
   const requestVersionRef = React.useRef(0)
 
   const permissionsReady = hasResolvedAdmin && (isAdmin || hasFetchedPolicy) && !permissionsLoading
@@ -114,6 +119,20 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
       else setLoading(true)
 
       try {
+        const snapshot = await getManagement(bucketName)
+        if (version !== requestVersionRef.current) return
+        if (snapshot) {
+          setStatus(snapshot.status)
+          setConfigResponse(snapshot.config)
+          setJob(snapshot.job)
+          setCancelRequested((requested) =>
+            snapshot.job?.job_id === requested && !migrationSourceChangeAllowed(snapshot.job?.state) ? requested : null,
+          )
+          setSupported(true)
+          setAccessDenied(false)
+          setLoadError("")
+          return
+        }
         const nextStatus = await getStatus(bucketName)
         if (version !== requestVersionRef.current) return
         setSupported(true)
@@ -164,7 +183,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         }
       }
     },
-    [bucketName, canView, getBackfill, getConfig, getStatus, permissionsReady, cancelRequested],
+    [bucketName, canView, getBackfill, getConfig, getManagement, getStatus, permissionsReady, cancelRequested],
   )
 
   React.useEffect(() => {
@@ -229,6 +248,30 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     sourceLocked,
     t,
   ])
+
+  const openEdit = async () => {
+    if (!canEdit || mutation || sourceLocked || !configResponse) return
+    if ("bucket" in configResponse) {
+      setEditConfig(configResponse.config)
+      setConfigDialogOpen(true)
+      return
+    }
+
+    const version = requestVersionRef.current
+    setMutation("edit")
+    try {
+      const current = await getConfig(bucketName)
+      if (version !== requestVersionRef.current) return
+      if (current.updated_at !== configResponse.updated_at)
+        throw new Error(t("Configuration changed. Refresh and try again."))
+      setEditConfig(current.config)
+      setConfigDialogOpen(true)
+    } catch (error) {
+      if (version === requestVersionRef.current) message.error(getErrorMessage(error))
+    } finally {
+      setMutation(null)
+    }
+  }
 
   const confirmDisable = () => {
     if (!canEdit || mutation) return
@@ -437,7 +480,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
                     variant="outline"
                     size="sm"
                     className="min-h-11 sm:min-h-0"
-                    onClick={() => setConfigDialogOpen(true)}
+                    onClick={() => void openEdit()}
                     disabled={
                       !canEdit || sourceLocked || !configResponse || !status.module_enabled || Boolean(mutation)
                     }
@@ -566,7 +609,10 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
               <EmptyContent>
                 <Button
                   className="min-h-11 sm:min-h-0"
-                  onClick={() => setConfigDialogOpen(true)}
+                  onClick={() => {
+                    setEditConfig(null)
+                    setConfigDialogOpen(true)
+                  }}
                   disabled={!canEdit || sourceLocked || status?.module_enabled !== true}
                   title={!canEdit ? t("Requires admin:SetBucketOnDemandMigration") : undefined}
                 >
@@ -695,7 +741,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         open={configDialogOpen && canEdit}
         onOpenChange={setConfigDialogOpen}
         bucketName={bucketName}
-        config={configResponse?.config ?? null}
+        config={editConfig}
         moduleEnabled={status?.module_enabled === true}
         configUpdatedAt={configResponse?.updated_at}
         backfillActive={sourceLocked}

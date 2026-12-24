@@ -35,6 +35,9 @@ export const adminV5 = {
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
+  GetBucketMigration: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
+  GetBucketMigrationStatus: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migrationStatus" },
+  GetBucketBackfill: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/backfill" },
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
   RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
@@ -635,6 +638,108 @@ export type ListNotificationTargetsResponse = {
     canEdit?: boolean
   }
   moduleEnabled?: boolean
+}
+
+export type GetBucketMigrationResponse = {
+  name: string
+  bucketIncarnationId: string
+  configured: boolean
+  config: {
+    version: number
+    enabled: boolean
+    source: {
+      provider: string
+      endpoint: string | null
+      region: string
+      bucket: string
+      path_style: string
+      credentials: null
+      tls: Record<string, unknown>
+      azure?: { account: string; account_key: null; sas_token: null }
+    }
+    filter: Record<string, unknown>
+    policy: Record<string, unknown>
+  } | null
+  updatedAt: string | null
+}
+
+export type GetBucketMigrationStatusResponse = {
+  name: string
+  bucketIncarnationId: string
+  configured: boolean
+  enabled: boolean
+  moduleEnabled: boolean
+  provider: string | null
+  endpointHost: string | null
+  breaker: { state: string; openedAt: string | null } | null
+  counters: {
+    requestsTotal: Record<string, Record<string, string>>
+    pulledBytesTotal: string
+    pulledObjectsTotal: Record<string, string>
+    pullFailuresTotal: Record<string, string>
+    sourceLatency: { buckets: Array<{ leMs: string; count: string }>; count: string; sumMs: string }
+  } | null
+  lastSourceError: { class: string; at: string } | null
+  inflightPulls: string
+  queueDepth: string
+  updatedAt: string | null
+  backfill: {
+    runId: string
+    state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+    prefix: string | null
+    dryRun: boolean
+    listed: string
+    enqueued: string
+    pulled: string
+    skippedExisting: string
+    failed: string
+    bytes: string
+    startedAt: string
+    updatedAt: string
+    lastError: { class: string; at: string } | null
+  } | null
+  migration?: {
+    name: string
+    bucketIncarnationId: string
+    configured: boolean
+    config: {
+      version: number
+      enabled: boolean
+      source: {
+        provider: string
+        endpoint: string | null
+        region: string
+        bucket: string
+        path_style: string
+        credentials: null
+        tls: Record<string, unknown>
+        azure?: { account: string; account_key: null; sas_token: null }
+      }
+      filter: Record<string, unknown>
+      policy: Record<string, unknown>
+    } | null
+    updatedAt: string | null
+  }
+}
+
+export type GetBucketBackfillResponse = {
+  name: string
+  bucketIncarnationId: string
+  job: {
+    runId: string
+    state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+    prefix: string | null
+    dryRun: boolean
+    listed: string
+    enqueued: string
+    pulled: string
+    skippedExisting: string
+    failed: string
+    bytes: string
+    startedAt: string
+    updatedAt: string
+    lastError: { class: string; at: string } | null
+  }
 }
 
 export type GetBucketReplicationResponse = {

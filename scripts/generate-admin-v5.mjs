@@ -70,6 +70,9 @@ for (const name of [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "GetBucketMigration",
+  "GetBucketMigrationStatus",
+  "GetBucketBackfill",
   "GetBucketReplication",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
@@ -149,6 +152,9 @@ for (const name of [
       "GetKvOverview",
       "ListObjectEntries",
       "GetBucketSettings",
+      "GetBucketMigration",
+      "GetBucketMigrationStatus",
+      "GetBucketBackfill",
       "GetBucketReplication",
       "ListReplicationTargets",
       "GetBucketNotifications",
@@ -448,6 +454,11 @@ for (const name of [
     assert.equal(SubscriptionRule.properties.readOnly.type, "boolean")
     assert.deepEqual(NotificationRule.properties.kind.enum, ["QUEUE", "TOPIC", "LAMBDA"])
     assert.deepEqual(TargetChoice.required, ["name", "arn", "selectable"])
+  }
+  if (name === "GetBucketMigrationStatus") {
+    const view = operation.parameters.find((parameter) => parameter.name === "view")
+    assert.deepEqual(view?.schema.enum, ["BASIC", "MANAGEMENT"])
+    assert.equal(view.schema.default, "BASIC")
   }
   if (name === "GetBucketLifecycle") {
     assert.equal(path, "/buckets/{bucket}/lifecycle")

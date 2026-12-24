@@ -393,7 +393,8 @@ export function isOnDemandMigrationRouteMissing(error: unknown): boolean {
     candidate.status === 404 &&
     candidate.code !== "NoSuchConfiguration" &&
     candidate.code !== "NoSuchBackfillJob" &&
-    candidate.code !== "NoSuchBucket"
+    candidate.code !== "NoSuchBucket" &&
+    candidate.code !== "NOT_FOUND"
   )
 }
 

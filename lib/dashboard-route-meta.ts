@@ -17,6 +17,7 @@ export const MENU_CONTROLLED_DASHBOARD_ROUTES: readonly string[] = [
   "/replication",
   "/events",
   "/lifecycle",
+  "/s3-express",
   "/table-catalog",
   "/vectors",
   "/kv-cache",

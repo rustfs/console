@@ -20,6 +20,11 @@ export default [
     ],
   },
   {
+    label: "S3 Express",
+    to: "/s3-express",
+    icon: "ri:flashlight-line",
+  },
+  {
     label: "S3 Tables",
     to: "/table-catalog",
     icon: "ri:table-line",

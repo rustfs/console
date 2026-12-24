@@ -41,11 +41,22 @@ import { useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
+import {
+  createDirectoryBucket as createExpressDirectoryBucket,
+  parseDirectoryBucketName,
+  type MergedBucketRecord,
+} from "@/lib/s3-express"
+import { clearBucketKindCache, primeBucketKindCache } from "@/hooks/use-s3-express"
+
+export interface ListMergedBucketsOutput extends Omit<ListBucketsCommandOutput, "Buckets"> {
+  Buckets?: MergedBucketRecord[]
+  directoryBucketsLoaded?: boolean
+}
 
 const BUCKETS_CACHE_DURATION = 10000
-let listBucketsCache: ListBucketsCommandOutput | null = null
+let listBucketsCache: ListMergedBucketsOutput | null = null
 let listBucketsCacheTime = 0
-let listBucketsPromise: Promise<ListBucketsCommandOutput> | null = null
+let listBucketsPromise: Promise<ListMergedBucketsOutput> | null = null
 let listBucketsClient: S3Client | null = null
 
 export const invalidateBucketsCache = () => {
@@ -83,7 +94,36 @@ export function useBucket() {
         return listBucketsPromise
       }
 
-      const request = listAllBuckets((command) => client.send(command))
+      const request: Promise<ListMergedBucketsOutput> = (async () => {
+        // AWS S3 Console separation: General Purpose Buckets only calls ListBuckets
+        // (never mixing Directory Buckets, which live under dedicated /s3-express).
+        const generalPage = await listAllBuckets((command) => client.send(command))
+        const generalBuckets: MergedBucketRecord[] = (generalPage.Buckets ?? [])
+          .map((bucket): MergedBucketRecord | null => {
+            const name = bucket.Name?.trim()
+            if (!name) return null
+            const parsedLegacy = parseDirectoryBucketName(name)
+            return {
+              Name: name,
+              CreationDate: bucket.CreationDate,
+              BucketRegion: bucket.BucketRegion,
+              bucketKind: "general",
+              ...(parsedLegacy ? { legacyExpressSuffix: true } : {}),
+            }
+          })
+          .filter((item): item is MergedBucketRecord => item !== null)
+          .sort((a, b) => a.Name.localeCompare(b.Name))
+        primeBucketKindCache(generalBuckets)
+
+        return {
+          $metadata: generalPage.$metadata ?? {},
+          Owner: generalPage.Owner,
+          Prefix: generalPage.Prefix,
+          ContinuationToken: undefined,
+          Buckets: generalBuckets,
+          directoryBucketsLoaded: false,
+        }
+      })()
       listBucketsPromise = request
       try {
         const result = await request
@@ -113,6 +153,27 @@ export function useBucket() {
         }),
       )
       invalidateBucketsCache()
+      clearBucketKindCache(params.Bucket.trim())
+      return result
+    },
+    [client],
+  )
+
+  const createDirectoryBucket = useCallback(
+    async (params: { Bucket: string; ZoneId: string }) => {
+      const result = await createExpressDirectoryBucket(client, {
+        bucket: params.Bucket.trim(),
+        zoneId: params.ZoneId.trim(),
+      })
+      invalidateBucketsCache()
+      primeBucketKindCache([
+        {
+          Name: params.Bucket.trim(),
+          bucketKind: "directory",
+          zoneId: params.ZoneId.trim(),
+          bucketArn: result.BucketArn,
+        },
+      ])
       return result
     },
     [client],
@@ -129,6 +190,7 @@ export function useBucket() {
     async (bucket: string) => {
       const result = await client.send(new DeleteBucketCommand({ Bucket: bucket }))
       invalidateBucketsCache()
+      clearBucketKindCache(bucket)
       return result
     },
     [client],
@@ -434,6 +496,7 @@ export function useBucket() {
   return {
     listBuckets,
     createBucket,
+    createDirectoryBucket,
     headBucket,
     deleteBucket,
     getBucketTagging,

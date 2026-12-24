@@ -34,6 +34,7 @@ import {
 } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
+import type { BucketKind, MergedBucketRecord } from "@/lib/s3-express"
 import { BrowserContent } from "./content"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -43,6 +44,10 @@ interface BucketRow {
   Count?: number
   SizeBytes?: number
   IsPublic?: boolean
+  bucketKind?: BucketKind
+  zoneId?: string
+  bucketArn?: string
+  legacyExpressSuffix?: boolean
 }
 
 type BucketViewRow = BucketRow &
@@ -136,14 +141,18 @@ function BrowserBucketsPage() {
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
 
-        const buckets = ((response as { Buckets?: Array<{ Name?: string; CreationDate?: string }> })?.Buckets ?? [])
-          .map((item) => {
+        const buckets = ((response as { Buckets?: Array<Partial<MergedBucketRecord>> })?.Buckets ?? [])
+          .map((item): BucketRow | null => {
             const name = item?.Name
             if (!name) return null
 
             const bucketRow: BucketRow = {
               Name: name,
               CreationDate: normalizeDateToIso(item?.CreationDate),
+              bucketKind: item?.bucketKind ?? "general",
+              ...(item?.zoneId ? { zoneId: item.zoneId } : {}),
+              ...(item?.bucketArn ? { bucketArn: item.bucketArn } : {}),
+              ...(item?.legacyExpressSuffix ? { legacyExpressSuffix: true } : {}),
             }
 
             return bucketRow
@@ -156,13 +165,19 @@ function BrowserBucketsPage() {
 
         // Refresh invalidates in-flight permission checks. Wait for that
         // boundary before asking about policy visibility for the new rows.
-        setPolicyLoading(true)
-        if (options?.force) await fetchUserPolicy()
-        if (fetchId !== fetchIdRef.current) return
-        void loadPolicyStatus(
-          fetchId,
-          buckets.map((bucket) => bucket.Name),
-        )
+        const generalBucketNames = buckets
+          .filter((bucket) => bucket.bucketKind !== "directory")
+          .map((bucket) => bucket.Name)
+        if (generalBucketNames.length > 0) {
+          setPolicyLoading(true)
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
+          void loadPolicyStatus(fetchId, generalBucketNames)
+        } else {
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
+          setPolicyLoading(false)
+        }
       } catch (error) {
         if (fetchId !== fetchIdRef.current) return
         console.error("Failed to fetch buckets:", error)

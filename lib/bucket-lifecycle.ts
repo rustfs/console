@@ -43,7 +43,7 @@ export function buildLifecycleFilter(prefix: string, tags: LifecycleFilterTag[])
 }
 
 export function isValidLifecycleDays(params: {
-  tab: "expire" | "transition"
+  tab: "expire" | "transition" | "abort-mpu"
   versionType: string
   days: number | ""
   expiredDeleteMark: boolean
@@ -52,7 +52,7 @@ export function isValidLifecycleDays(params: {
   if (tab === "transition") {
     return typeof days === "number" && Number.isInteger(days) && days >= 0
   }
-  if (versionType === "current" && expiredDeleteMark && (days === "" || days === 0)) {
+  if (tab === "expire" && versionType === "current" && expiredDeleteMark && (days === "" || days === 0)) {
     return true
   }
   return typeof days === "number" && Number.isInteger(days) && days >= 1

@@ -49,6 +49,7 @@ interface LifecycleNewFormProps {
   bucketName: string | null
   standardAvailable: boolean
   hourlyConfig: HourlyLifecycleConfiguration | null
+  isDirectoryBucket?: boolean
   onSuccess?: () => void
 }
 
@@ -63,6 +64,7 @@ export function LifecycleNewForm({
   bucketName,
   standardAvailable,
   hourlyConfig,
+  isDirectoryBucket = false,
   onSuccess,
 }: LifecycleNewFormProps) {
   const { t } = useTranslation()
@@ -76,7 +78,7 @@ export function LifecycleNewForm({
   const { checkCapability } = usePermissions()
   const { listTiers } = useTiers()
 
-  const [activeTab, setActiveTab] = useState<"expire" | "transition">("expire")
+  const [activeTab, setActiveTab] = useState<"expire" | "transition" | "abort-mpu">("expire")
   const [versionType, setVersionType] = useState("current")
   const [days, setDays] = useState<number | "">(1)
   const [hours, setHours] = useState(1)
@@ -103,9 +105,12 @@ export function LifecycleNewForm({
   }>({})
 
   const hasVersionHistory = versioningMode !== "unversioned"
-  const hourlyExpiration = activeTab === "expire" && versionType === "current" && expirationUnit === "hours"
+  const effectiveHasVersionHistory = !isDirectoryBucket && hasVersionHistory
+  const hourlyExpiration =
+    !isDirectoryBucket && activeTab === "expire" && versionType === "current" && expirationUnit === "hours"
   const sourceAvailable = hourlyExpiration ? !!hourlyConfig : standardAvailable
-  const waitingForVersioning = !hourlyExpiration && (versioningLoading || Boolean(versioningError))
+  const waitingForVersioning =
+    !isDirectoryBucket && !hourlyExpiration && (versioningLoading || Boolean(versioningError))
 
   const versionOptions = useMemo(
     () => [
@@ -158,19 +163,19 @@ export function LifecycleNewForm({
   }, [bucketName, getBucketVersioning, t])
 
   useEffect(() => {
-    if (open && standardAvailable) void loadVersioningStatus()
-  }, [open, standardAvailable, loadVersioningStatus, versioningReloadVersion])
+    if (open && standardAvailable && !isDirectoryBucket) void loadVersioningStatus()
+  }, [open, standardAvailable, isDirectoryBucket, loadVersioningStatus, versioningReloadVersion])
 
   useEffect(() => {
-    if (open && standardAvailable && activeTab === "transition") void loadTiers()
-  }, [open, standardAvailable, activeTab, loadTiers, tiersReloadVersion])
+    if (open && standardAvailable && !isDirectoryBucket && activeTab === "transition") void loadTiers()
+  }, [open, standardAvailable, isDirectoryBucket, activeTab, loadTiers, tiersReloadVersion])
 
   useEffect(() => {
-    if (!hasVersionHistory) {
+    if (!effectiveHasVersionHistory) {
       setVersionType("current")
       setExpiredDeleteMark(false)
     }
-  }, [hasVersionHistory])
+  }, [effectiveHasVersionHistory])
 
   const resetForm = useEffectEvent(() => {
     setActiveTab("expire")
@@ -226,19 +231,23 @@ export function LifecycleNewForm({
       errors.storageType = t("Please select storage type")
     }
 
-    const incompleteTagIndex = findIncompleteLifecycleTag(tags)
+    const incompleteTagIndex = isDirectoryBucket ? -1 : findIncompleteLifecycleTag(tags)
     if (incompleteTagIndex >= 0) {
       errors.tags = tags[incompleteTagIndex].key.trim() ? t("Please enter tag value") : t("Please enter key name")
     }
-    if (!hourlyExpiration && activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
-      errors.deleteMarker = `${t("Delete Marker Handling")}: ${t("Tags")} ${t("Unsupported")}`
+    if (!isDirectoryBucket && !hourlyExpiration) {
+      if (activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
+        errors.deleteMarker = `${t("Delete Marker Handling")}: ${t("Tags")} ${t("Unsupported")}`
+      }
     }
 
     setFieldErrors(errors)
     const firstErrorId = errors.days
       ? activeTab === "transition"
         ? "lifecycle-transition-days"
-        : "lifecycle-expire-days"
+        : activeTab === "abort-mpu"
+          ? "lifecycle-abort-mpu-days"
+          : "lifecycle-expire-days"
       : errors.storageType
         ? "lifecycle-storage-type"
         : errors.tags && incompleteTagIndex >= 0
@@ -300,7 +309,7 @@ export function LifecycleNewForm({
           }
         }
 
-        const filter = buildLifecycleFilter(prefix, tags)
+        const filter = isDirectoryBucket ? { Prefix: prefix } : buildLifecycleFilter(prefix, tags)
         const baseId = randomUUID()
         const baseRule: Record<string, unknown> = {
           ID: baseId,
@@ -311,8 +320,17 @@ export function LifecycleNewForm({
         const daysValue = days === "" ? 0 : Number(days)
         let newRules: Record<string, unknown>[]
 
-        if (activeTab === "expire") {
-          if (versionType === "non-current") {
+        if (activeTab === "abort-mpu") {
+          newRules = [
+            {
+              ID: `${baseId}-abort-mpu`,
+              Status: "Enabled",
+              Filter: filter,
+              AbortIncompleteMultipartUpload: { DaysAfterInitiation: daysValue },
+            },
+          ]
+        } else if (activeTab === "expire") {
+          if (versionType === "non-current" && !isDirectoryBucket) {
             newRules = [buildNoncurrentVersionExpirationRule(baseId, daysValue, filter, expiredDeleteMark)]
           } else {
             newRules = buildCurrentVersionExpirationRules(baseId, daysValue, filter, expiredDeleteMark)
@@ -427,19 +445,23 @@ export function LifecycleNewForm({
             ) : null}
             <Tabs
               value={activeTab}
-              onValueChange={(v) => setActiveTab(v as "expire" | "transition")}
+              onValueChange={(v) => setActiveTab(v as "expire" | "transition" | "abort-mpu")}
               className="flex flex-col gap-4"
             >
               <TabsList className="justify-start overflow-x-auto overflow-y-hidden">
                 <TabsTrigger value="expire">{t("Expiration")}</TabsTrigger>
-                <TabsTrigger value="transition" disabled={!standardAvailable}>
-                  {t("Transition")}
-                </TabsTrigger>
+                {isDirectoryBucket ? (
+                  <TabsTrigger value="abort-mpu">{t("Abort Incomplete Multipart Upload")}</TabsTrigger>
+                ) : (
+                  <TabsTrigger value="transition" disabled={!standardAvailable}>
+                    {t("Transition")}
+                  </TabsTrigger>
+                )}
               </TabsList>
 
               <TabsContent value="expire" className="mt-0 space-y-6">
                 <div className="space-y-4">
-                  {standardAvailable && hasVersionHistory && (
+                  {standardAvailable && effectiveHasVersionHistory && (
                     <Field>
                       <FieldLabel>{t("Object Version")}</FieldLabel>
                       <FieldContent>
@@ -493,7 +515,7 @@ export function LifecycleNewForm({
                           className="w-32"
                           placeholder={t(hourlyExpiration ? "Hours" : "Days")}
                         />
-                        {versionType === "current" && (hourlyConfig || hourlyExpiration) ? (
+                        {!isDirectoryBucket && versionType === "current" && (hourlyConfig || hourlyExpiration) ? (
                           <Select
                             value={expirationUnit}
                             onValueChange={(value) => {
@@ -543,70 +565,72 @@ export function LifecycleNewForm({
                       </FieldContent>
                     </Field>
 
-                    <div className="space-y-3" aria-invalid={Boolean(fieldErrors.tags)}>
-                      <div className="flex items-center justify-between">
-                        <FieldLabel className="text-sm font-medium">{t("Tags")}</FieldLabel>
-                        <Button type="button" variant="outline" size="sm" onClick={addTag} disabled={submitting}>
-                          <RiAddLine className="size-4" aria-hidden />
-                          {t("Add Tag")}
-                        </Button>
-                      </div>
-                      {tags.length > 0 && (
-                        <div className="space-y-3">
-                          {tags.map((tag, index) => (
-                            <div key={index} className="grid gap-2 md:grid-cols-2 md:items-center md:gap-4">
-                              <Input
-                                id={`lifecycle-expire-tag-key-${index}`}
-                                name={`lifecycle-expire-tag-key-${index}`}
-                                value={tag.key}
-                                onChange={(e) => updateTag(index, "key", e.target.value)}
-                                aria-label={`${t("Tag Name")} ${index + 1}`}
-                                aria-invalid={
-                                  Boolean(fieldErrors.tags) && Boolean(tag.key.trim()) !== Boolean(tag.value.trim())
-                                }
-                                aria-describedby={fieldErrors.tags ? "lifecycle-expire-tags-error" : undefined}
-                                autoComplete="off"
-                                placeholder={t("Tag Name")}
-                                spellCheck={false}
-                              />
-                              <div className="flex items-center gap-2">
+                    {!isDirectoryBucket ? (
+                      <div className="space-y-3" aria-invalid={Boolean(fieldErrors.tags)}>
+                        <div className="flex items-center justify-between">
+                          <FieldLabel className="text-sm font-medium">{t("Tags")}</FieldLabel>
+                          <Button type="button" variant="outline" size="sm" onClick={addTag} disabled={submitting}>
+                            <RiAddLine className="size-4" aria-hidden />
+                            {t("Add Tag")}
+                          </Button>
+                        </div>
+                        {tags.length > 0 && (
+                          <div className="space-y-3">
+                            {tags.map((tag, index) => (
+                              <div key={index} className="grid gap-2 md:grid-cols-2 md:items-center md:gap-4">
                                 <Input
-                                  id={`lifecycle-expire-tag-value-${index}`}
-                                  name={`lifecycle-expire-tag-value-${index}`}
-                                  value={tag.value}
-                                  onChange={(e) => updateTag(index, "value", e.target.value)}
-                                  aria-label={`${t("Tag Value")} ${index + 1}`}
+                                  id={`lifecycle-expire-tag-key-${index}`}
+                                  name={`lifecycle-expire-tag-key-${index}`}
+                                  value={tag.key}
+                                  onChange={(e) => updateTag(index, "key", e.target.value)}
+                                  aria-label={`${t("Tag Name")} ${index + 1}`}
                                   aria-invalid={
                                     Boolean(fieldErrors.tags) && Boolean(tag.key.trim()) !== Boolean(tag.value.trim())
                                   }
                                   aria-describedby={fieldErrors.tags ? "lifecycle-expire-tags-error" : undefined}
                                   autoComplete="off"
-                                  placeholder={t("Tag Value")}
-                                  className="flex-1"
+                                  placeholder={t("Tag Name")}
                                   spellCheck={false}
                                 />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  className="text-destructive"
-                                  disabled={tags.length === 1 || submitting}
-                                  aria-label={`${t("Delete")} ${t("Tag Name")} ${index + 1}`}
-                                  onClick={() => removeTag(index)}
-                                >
-                                  <RiDeleteBinLine className="size-4" aria-hidden />
-                                </Button>
+                                <div className="flex items-center gap-2">
+                                  <Input
+                                    id={`lifecycle-expire-tag-value-${index}`}
+                                    name={`lifecycle-expire-tag-value-${index}`}
+                                    value={tag.value}
+                                    onChange={(e) => updateTag(index, "value", e.target.value)}
+                                    aria-label={`${t("Tag Value")} ${index + 1}`}
+                                    aria-invalid={
+                                      Boolean(fieldErrors.tags) && Boolean(tag.key.trim()) !== Boolean(tag.value.trim())
+                                    }
+                                    aria-describedby={fieldErrors.tags ? "lifecycle-expire-tags-error" : undefined}
+                                    autoComplete="off"
+                                    placeholder={t("Tag Value")}
+                                    className="flex-1"
+                                    spellCheck={false}
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    className="text-destructive"
+                                    disabled={tags.length === 1 || submitting}
+                                    aria-label={`${t("Delete")} ${t("Tag Name")} ${index + 1}`}
+                                    onClick={() => removeTag(index)}
+                                  >
+                                    <RiDeleteBinLine className="size-4" aria-hidden />
+                                  </Button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      <FieldError id="lifecycle-expire-tags-error">{fieldErrors.tags}</FieldError>
-                    </div>
+                            ))}
+                          </div>
+                        )}
+                        <FieldError id="lifecycle-expire-tags-error">{fieldErrors.tags}</FieldError>
+                      </div>
+                    ) : null}
                   </div>
                 </details>
 
-                {hasVersionHistory && !hourlyExpiration && (
+                {effectiveHasVersionHistory && !hourlyExpiration && (
                   <details>
                     <summary className="cursor-pointer text-sm font-medium text-primary">
                       {t("Advanced Settings")}
@@ -644,7 +668,7 @@ export function LifecycleNewForm({
                   </details>
                 )}
 
-                {hasVersionHistory && versionType === "current" ? (
+                {effectiveHasVersionHistory && versionType === "current" ? (
                   <Alert>
                     <AlertTitle>{t("Warning")}</AlertTitle>
                     <AlertDescription>
@@ -663,6 +687,56 @@ export function LifecycleNewForm({
                 days >= 1 ? (
                   <p className="text-sm text-muted-foreground">{t("2 lifecycle rules will be created.")}</p>
                 ) : null}
+              </TabsContent>
+
+              <TabsContent value="abort-mpu" className="mt-0 space-y-6">
+                <div className="space-y-4">
+                  <Field>
+                    <FieldLabel htmlFor="lifecycle-abort-mpu-days">{t("Days After Initiation")}</FieldLabel>
+                    <FieldDescription>
+                      {t("Abort incomplete multipart uploads after the specified number of days.")}
+                    </FieldDescription>
+                    <FieldContent>
+                      <div className="flex items-center gap-3">
+                        <Input
+                          id="lifecycle-abort-mpu-days"
+                          name="lifecycle-abort-mpu-days"
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          aria-label={t("Days After Initiation")}
+                          aria-invalid={Boolean(fieldErrors.days)}
+                          aria-describedby={fieldErrors.days ? "lifecycle-abort-mpu-days-error" : undefined}
+                          value={days}
+                          onChange={(e) => {
+                            setDays(Number(e.target.value))
+                            setFieldErrors((current) => ({ ...current, days: undefined }))
+                          }}
+                          className="w-32"
+                          placeholder={t("Days")}
+                        />
+                        <span className="text-sm text-muted-foreground">{t("Days After")}</span>
+                      </div>
+                    </FieldContent>
+                    <FieldError id="lifecycle-abort-mpu-days-error">{fieldErrors.days}</FieldError>
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="lifecycle-abort-mpu-prefix">{t("Prefix")}</FieldLabel>
+                    <FieldContent>
+                      <Input
+                        id="lifecycle-abort-mpu-prefix"
+                        name="lifecycle-abort-mpu-prefix"
+                        value={prefix}
+                        onChange={(e) => setPrefix(e.target.value)}
+                        autoComplete="off"
+                        placeholder={t("Please enter prefix")}
+                        spellCheck={false}
+                        dir="ltr"
+                      />
+                    </FieldContent>
+                  </Field>
+                </div>
               </TabsContent>
 
               <TabsContent value="transition" className="mt-0 space-y-6">

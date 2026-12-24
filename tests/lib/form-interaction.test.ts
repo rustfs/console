@@ -13,7 +13,7 @@ import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "
 const key = Symbol.for("console-login-interaction")
 type Props = { children?: React.ReactNode; [name: string]: unknown }
 type Mock = (...args: never[]) => unknown
-const pass = ({ children }: Props) => React.createElement("div", null, children)
+const pass = ({ children }: Props = {}) => React.createElement("div", null, children)
 
 async function load(file: string) {
   const source = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {

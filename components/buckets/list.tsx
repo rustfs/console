@@ -19,6 +19,7 @@ import { normalizeDateToIso } from "@/lib/safe-date"
 import { getAccountBucketDisplayUsage } from "@/lib/account-bucket-usage"
 import { BucketNameCell, type BucketNameRow } from "@/components/buckets/name-cell"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
+import type { BucketKind, MergedBucketRecord } from "@/lib/s3-express"
 import type { ColumnDef } from "@tanstack/react-table"
 
 export interface BucketListRow {
@@ -27,6 +28,10 @@ export interface BucketListRow {
   Count?: number
   SizeBytes?: number
   IsPublic?: boolean
+  bucketKind?: BucketKind
+  zoneId?: string
+  bucketArn?: string
+  legacyExpressSuffix?: boolean
 }
 
 type BucketListViewRow = BucketListRow &
@@ -112,14 +117,18 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
         const response = await listBuckets(options)
         if (fetchId !== fetchIdRef.current) return
 
-        const buckets = ((response as { Buckets?: Array<{ Name?: string; CreationDate?: string }> })?.Buckets ?? [])
-          .map((item) => {
+        const buckets = ((response as { Buckets?: Array<Partial<MergedBucketRecord>> })?.Buckets ?? [])
+          .map((item): BucketListRow | null => {
             const name = item?.Name
             if (!name) return null
 
             return {
               Name: name,
               CreationDate: normalizeDateToIso(item?.CreationDate),
+              bucketKind: item?.bucketKind ?? "general",
+              ...(item?.zoneId ? { zoneId: item.zoneId } : {}),
+              ...(item?.bucketArn ? { bucketArn: item.bucketArn } : {}),
+              ...(item?.legacyExpressSuffix ? { legacyExpressSuffix: true } : {}),
             }
           })
           .filter((bucket): bucket is BucketListRow => bucket !== null)
@@ -127,13 +136,21 @@ export function BucketList({ title, emptyDescription, getBucketHref }: BucketLis
 
         setData(buckets)
 
-        const bucketNames = buckets.map((bucket) => bucket.Name)
+        const generalBucketNames = buckets
+          .filter((bucket) => bucket.bucketKind !== "directory")
+          .map((bucket) => bucket.Name)
         // Refresh invalidates in-flight permission checks. Wait for that
         // boundary before asking about policy visibility for the new rows.
-        setPolicyLoading(true)
-        if (options?.force) await fetchUserPolicy()
-        if (fetchId !== fetchIdRef.current) return
-        void loadPolicyStatus(fetchId, bucketNames)
+        if (generalBucketNames.length > 0) {
+          setPolicyLoading(true)
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
+          void loadPolicyStatus(fetchId, generalBucketNames)
+        } else {
+          if (options?.force) await fetchUserPolicy()
+          if (fetchId !== fetchIdRef.current) return
+          setPolicyLoading(false)
+        }
       } catch {
         if (fetchId !== fetchIdRef.current) return
         setData([])

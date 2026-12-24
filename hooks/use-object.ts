@@ -25,6 +25,14 @@ import { useS3 } from "@/contexts/s3-context"
 import { transferObject, type ObjectTransferAuthorization } from "@/lib/object-transfer"
 import { encodeObjectCopySource } from "@/lib/object-rename"
 import { decodeS3UrlEncodedObjectList, decodeS3UrlEncodedObjectVersions } from "@/lib/s3-object-encoding"
+import {
+  DIRECTORY_SESSION_TTL_SECONDS,
+  appendDirectoryObject,
+  getCachedBucketKind,
+  isValidAccessPointAlias,
+  isValidDirectoryBucketName,
+  renameDirectoryObject,
+} from "@/lib/s3-express"
 
 function attachIncludeDeletedHeader(command: ListObjectsV2Command) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,13 +59,18 @@ export function useObject(bucket: string) {
 
   const getSignedUrlFn = useCallback(
     async (key: string, expiresIn = 3600, responseContentDisposition?: string, versionId?: string) => {
+      const cachedKind = getCachedBucketKind(bucket)
+      const isDirectory = cachedKind
+        ? cachedKind.bucketKind === "directory"
+        : isValidDirectoryBucketName(bucket) || isValidAccessPointAlias(bucket)
+      const effectiveExpiresIn = isDirectory ? Math.min(expiresIn, DIRECTORY_SESSION_TTL_SECONDS) : expiresIn
       const command = new GetObjectCommand({
         Bucket: bucket,
         Key: key,
         ResponseContentDisposition: responseContentDisposition,
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
       })
-      return getSignedUrl(client, command, { expiresIn })
+      return getSignedUrl(client, command, { expiresIn: effectiveExpiresIn })
     },
     [client, bucket],
   )
@@ -100,13 +113,50 @@ export function useObject(bucket: string) {
   )
 
   const renameObject = useCallback(
-    (sourceKey: string, targetKey: string, authorize: ObjectTransferAuthorization) =>
-      transferObject(
+    async (
+      sourceKey: string,
+      targetKey: string,
+      authorizeOrOptions?:
+        | ObjectTransferAuthorization
+        | {
+            isDirectoryBucket?: boolean
+            overwriteGuard?: boolean
+            ifMatch?: string
+            clientToken?: string
+          },
+    ) => {
+      if (authorizeOrOptions && typeof authorizeOrOptions === "object" && authorizeOrOptions.isDirectoryBucket) {
+        return renameDirectoryObject(client, {
+          bucket,
+          sourceKey,
+          targetKey,
+          ifNoneMatch: authorizeOrOptions.overwriteGuard === false ? undefined : "*",
+          ifMatch: authorizeOrOptions.ifMatch,
+          clientToken: authorizeOrOptions.clientToken,
+        })
+      }
+
+      const authorize = typeof authorizeOrOptions === "function" ? authorizeOrOptions : undefined
+      return transferObject(
         client,
         { mode: "move", sourceBucket: bucket, sourceKey, targetBucket: bucket, targetKey },
         undefined,
         authorize,
-      ),
+      )
+    },
+    [client, bucket],
+  )
+
+  const appendObject = useCallback(
+    async (key: string, body: Uint8Array | Blob | string, writeOffsetBytes: number, contentType?: string) => {
+      return appendDirectoryObject(client, {
+        bucket,
+        key,
+        body,
+        writeOffsetBytes,
+        contentType,
+      })
+    },
     [client, bucket],
   )
 
@@ -330,6 +380,7 @@ export function useObject(bucket: string) {
   return {
     headObject,
     putObject,
+    appendObject,
     deleteObject,
     renameObject,
     restoreObjectVersion,

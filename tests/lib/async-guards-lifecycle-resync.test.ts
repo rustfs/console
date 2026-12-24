@@ -134,6 +134,8 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
       if (name === "useMessage") return feedback
       if (name === "useDialog") return dialog
       if (name === "useS3") return s3Client
+      if (name === "useAuth") return { credentials: null }
+      if (name === "useBucketKind") return { isDirectoryBucket: false }
       if (name === "useCapabilityChecks") return
       if (name === "usePermissions") return permissions
       if (name === "useObject") return objectApi
@@ -142,6 +144,7 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
       if (name === "Dialog") return props.open ? passthrough(props) : null
       if (
         name === "ObjectVersions" ||
+        name === "ObjectAppendDialog" ||
         name === "DateTimePicker" ||
         name === "CopyInput" ||
         name === "CopyButton" ||
@@ -230,6 +233,7 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
       if (name === "useMessage") return feedback
       if (name === "useTasks") return emptyTasks
       if (name === "useBucket") return bucketApi
+      if (name === "useBucketKind") return { isDirectoryBucket: false }
       if (name === "usePermissions") return permissions
       if (name === "useObject") return objectApi
       const props = (args[0] ?? {}) as Props

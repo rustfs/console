@@ -9,19 +9,24 @@ export function BucketSettingsSection({
   id,
   title,
   description,
+  badge,
   children,
 }: {
   id: string
   title: React.ReactNode
   description?: React.ReactNode
+  badge?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
     <section id={id} aria-labelledby={`${id}-heading`} className="scroll-mt-24 space-y-5">
       <div className="space-y-1">
-        <h2 id={`${id}-heading`} className="font-heading text-base font-semibold tracking-tight">
-          {title}
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id={`${id}-heading`} className="font-heading text-base font-semibold tracking-tight">
+            {title}
+          </h2>
+          {badge}
+        </div>
         {description ? <p className="max-w-2xl text-sm text-muted-foreground">{description}</p> : null}
       </div>
       <div className="divide-y border-t">{children}</div>

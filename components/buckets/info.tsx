@@ -10,7 +10,7 @@ import {
   type QuotaUnit,
 } from "@/lib/bucket-quota-display"
 import type { BucketQuota } from "@/lib/admin-client"
-import type { BucketTagRevision } from "@/lib/admin-bucket-settings"
+import type { BucketEncryptionRevision, BucketEncryptionWrite, BucketTagRevision } from "@/lib/admin-bucket-settings"
 import { validTags } from "@/lib/kv-cache/settings"
 import { SectionNavigation } from "@/components/section-navigation"
 import * as React from "react"
@@ -87,6 +87,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     saveBucketTags,
     getBucketCorsSettings,
     saveBucketCors,
+    getBucketEncryptionSettings,
+    saveBucketEncryption,
   } = useAdmin()
   const {
     getBucketSettings,
@@ -113,7 +115,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const canPutBucketPolicy = legacy === true && canCapability("bucket.policy.put", bucketContext)
   const canDeleteBucketPolicy = legacy === true && canCapability("bucket.policy.delete", bucketContext)
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
-  const canEditEncryption = legacy === true && canCapability("bucket.encryption.edit", bucketContext)
+  const [encryptionRevision, setEncryptionRevision] = React.useState<BucketEncryptionRevision>()
+  const canEditEncryption =
+    (legacy === true || Boolean(encryptionRevision)) && canCapability("bucket.encryption.edit", bucketContext)
   const [corsEtag, setCorsEtag] = React.useState<string>()
   const corsWritable = legacy === true || corsEtag !== undefined
   const canPutCors = corsWritable && canCapability("bucket.cors.edit", bucketContext)
@@ -161,8 +165,13 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (
       next === "quota"
         ? !canEditQuota
-        : (next === "tagging" ? !canEditTags : next === "cors" ? !canEditCors : legacy !== true) ||
-          readErrors[next === "retention" ? "objectLock" : next]
+        : (next === "tagging"
+            ? !canEditTags
+            : next === "cors"
+              ? !canEditCors
+              : next === "encryption"
+                ? !canEditEncryption
+                : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
     )
       return false
     mutationRef.current = next
@@ -181,6 +190,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [policyFormError, setPolicyFormError] = React.useState("")
 
   const [showEncryptModal, setShowEncryptModal] = React.useState(false)
+  const [encryptionEdit, setEncryptionEdit] = React.useState<{
+    bucket: string
+    save: typeof saveBucketEncryption
+    revision?: BucketEncryptionRevision
+  }>()
+  const [encryptionReview, setEncryptionReview] = React.useState("")
+  const encryptionEditCurrent =
+    encryptionEdit?.bucket === bucketName &&
+    encryptionEdit.save === saveBucketEncryption &&
+    (legacy === true) === !encryptionEdit.revision
   const [encryptFormType, setEncryptFormType] = React.useState("disabled")
   const [encryptFormKmsKeyId, setEncryptFormKmsKeyId] = React.useState("")
   const [kmsKeyOptions, setKmsKeyOptions] = React.useState<{ label: string; value: string }[]>([])
@@ -254,6 +273,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
       setTagRevision(settings?.tagRevision)
       setCorsEtag(settings?.corsEtag)
+      setEncryptionRevision(settings?.encryptionRevision)
       const results = settings
         ? [
             settings.policy,
@@ -377,6 +397,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setLegacy(false)
       setTagRevision(undefined)
       setCorsEtag(undefined)
+      setEncryptionRevision(undefined)
       const reason =
         (error as { status?: number })?.status === 403
           ? t("Access Denied")
@@ -412,6 +433,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   React.useEffect(() => {
     setShowPolicyModal(false)
     setShowEncryptModal(false)
+    setEncryptionEdit(undefined)
+    setEncryptionReview("")
     setShowCorsModal(false)
     setCorsEdit(undefined)
     setCorsReview("")
@@ -494,6 +517,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   const openEncryptModal = () => {
     if (!canEditEncryption || readErrors.encryption || loading || mutation) return
+    setEncryptionEdit({ bucket: bucketName, save: saveBucketEncryption, revision: encryptionRevision })
+    setEncryptionReview("")
     setKmsKeyError("")
     setKmsKeyOptions([])
     const enc = encryption as {
@@ -550,46 +575,87 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
   }, [showEncryptModal, encryptFormType, getKeyList, kmsReloadVersion, t])
 
+  const updateEncryptionSection = (current: Awaited<ReturnType<typeof getBucketEncryptionSettings>> | undefined) => {
+    const readable = current && "etag" in current
+    setEncryption(readable ? current.config : null)
+    setEncryptionRevision(
+      readable && (current.state === "NOT_CONFIGURED" || current.writable)
+        ? { etag: current.etag, config: current.writable ?? null }
+        : undefined,
+    )
+    setReadErrors((errors) => ({
+      ...errors,
+      encryption: readable
+        ? undefined
+        : current?.state === "PERMISSION_DENIED"
+          ? t("Access Denied")
+          : t("Unable to load this setting. Refresh before making changes."),
+    }))
+  }
+
+  const replaceEncryption = async (etag: string, config: BucketEncryptionWrite | null, signal?: AbortSignal) => {
+    try {
+      const saved = await saveBucketEncryption(bucketName, etag, config, signal)
+      if (signal?.aborted) return false
+      if (saved.state !== "UNAVAILABLE") {
+        updateEncryptionSection(saved)
+        return true
+      }
+    } catch (error) {
+      if (signal?.aborted) return false
+      const status = (error as { status?: number })?.status
+      if (status === 400) throw error
+      if (status === 409) setEncryptionReview(t("Configuration changed. Refresh and try again."))
+    }
+    setEncryptionReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
+    const current = await getBucketEncryptionSettings(bucketName, signal).catch(() => undefined)
+    if (!signal?.aborted) updateEncryptionSection(current)
+    return false
+  }
+
   const submitEncrypt = async () => {
+    if (!encryptionEditCurrent || !encryptionEdit || encryptionReview || !encryptFormType) return
     if (encryptFormType === "SSE-KMS" && (kmsKeyLoading || kmsKeyError)) return
     if (!beginMutation("encryption")) return
+    const signal = requestRef.current?.signal
     try {
       if (!(await checkCapability("bucket.encryption.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
-      if (encryptFormType === "disabled") {
+      if (signal?.aborted) return
+      if (encryptFormType === "SSE-KMS" && !encryptFormKmsKeyId) {
+        message.error(t("Please select a KMS key for SSE-KMS encryption"))
+        return
+      }
+      const sseAlgorithm = encryptFormType === "SSE-KMS" ? "aws:kms" : "AES256"
+      const kmsMasterKeyId = sseAlgorithm === "aws:kms" ? encryptFormKmsKeyId : undefined
+      if (encryptionEdit.revision) {
+        const [first, ...otherRules] = encryptionEdit.revision.config?.rules ?? []
+        const config: BucketEncryptionWrite | null =
+          encryptFormType === "disabled"
+            ? null
+            : {
+                rules: [{ ...first, sseAlgorithm, kmsMasterKeyId }, ...otherRules],
+              }
+        if (!(await replaceEncryption(encryptionEdit.revision.etag, config, signal))) return
+      } else if (encryptFormType === "disabled") {
         await bucketApi.deleteBucketEncryption(bucketName)
-      } else if (encryptFormType === "SSE-KMS") {
-        if (!encryptFormKmsKeyId) {
-          message.error(t("Please select a KMS key for SSE-KMS encryption"))
-          return
-        }
-        await bucketApi.putBucketEncryption(bucketName, {
-          Rules: [
-            {
-              ApplyServerSideEncryptionByDefault: {
-                SSEAlgorithm: "aws:kms",
-                KMSMasterKeyID: encryptFormKmsKeyId,
-              },
-            },
-          ],
-        })
       } else {
         await bucketApi.putBucketEncryption(bucketName, {
           Rules: [
-            {
-              ApplyServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" },
-            },
+            { ApplyServerSideEncryptionByDefault: { SSEAlgorithm: sseAlgorithm, KMSMasterKeyID: kmsMasterKeyId } },
           ],
         })
       }
+      if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowEncryptModal(false)
-      await fetchData()
     } catch (err) {
-      message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      if (!signal?.aborted) message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      return
     } finally {
-      finishMutation()
+      if (!signal?.aborted) finishMutation()
     }
+    if (!encryptionEdit.revision) await fetchData()
   }
 
   const openCorsModal = () => {
@@ -1456,7 +1522,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       {/* Encryption Modal */}
-      <Dialog open={showEncryptModal} onOpenChange={(open) => !mutation && setShowEncryptModal(open)}>
+      <Dialog
+        open={showEncryptModal && encryptionEditCurrent}
+        onOpenChange={(open) => !mutation && setShowEncryptModal(open)}
+      >
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-md"
           showCloseButton={!mutation}
@@ -1545,6 +1614,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 ) : null}
               </Field>
             )}
+            {encryptionReview ? <FieldDescription role="alert">{encryptionReview}</FieldDescription> : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowEncryptModal(false)} disabled={mutation === "encryption"}>
@@ -1554,6 +1624,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               onClick={submitEncrypt}
               disabled={
                 mutation !== null ||
+                Boolean(encryptionReview) ||
                 (encryptFormType === "SSE-KMS" && (kmsKeyLoading || Boolean(kmsKeyError) || !encryptFormKmsKeyId))
               }
             >

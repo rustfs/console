@@ -1790,6 +1790,108 @@ test("does not replay a failed conditional CORS request", async () => {
   }
 })
 
+const encryptionEditCapabilities = { ...corsEditCapabilities, features: ["BUCKET_SETTINGS_ENCRYPTION_WRITE"] }
+const emptyEncryption = {
+  name: "buckets/photos/settings",
+  sections: { encryption: { state: "NOT_CONFIGURED", etag: '"empty"' } },
+}
+const encryptionConfig = {
+  rules: [{ sseAlgorithm: "aws:kms" as const, bucketKeyEnabled: false, blockedEncryptionTypes: ["SSE-C"] }],
+}
+const savedEncryption = {
+  name: emptyEncryption.name,
+  sections: { encryption: { state: "AVAILABLE", etag: '"saved"' } },
+  encryption: { rules: [{ ...encryptionConfig.rules[0], kmsMasterKeyId: "default-key" }] },
+}
+
+test("writes only encryption at the loaded revision and accepts the resolved KMS key", async () => {
+  const cleared = { ...emptyEncryption, sections: { encryption: { state: "NOT_CONFIGURED", etag: '"cleared"' } } }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(encryptionEditCapabilities),
+      Response.json(emptyEncryption),
+      Response.json(savedEncryption),
+      Response.json(cleared),
+      Response.json(cleared),
+    ],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  if (settings?.view !== "all" || !settings.encryptionRevision) assert.fail("Missing encryption revision")
+  const saved = await client.saveBucketEncryption("photos", settings.encryptionRevision.etag, encryptionConfig)
+  assert.ok("etag" in saved)
+  assert.equal(
+    saved.config?.ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault?.KMSMasterKeyID,
+    "default-key",
+  )
+  assert.equal(saved.config?.ServerSideEncryptionConfiguration.Rules[0].BucketKeyEnabled, false)
+  assert.deepEqual(saved.config?.ServerSideEncryptionConfiguration.Rules[0].BlockedEncryptionTypes, ["SSE-C"])
+  const clearedSetting = await client.saveBucketEncryption("photos", saved.etag, null)
+  assert.deepEqual(clearedSetting, { state: "NOT_CONFIGURED", config: null, etag: '"cleared"' })
+  assert.deepEqual(await client.getBucketEncryptionSettings("photos"), clearedSetting)
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl,
+    tagSettingsUrl + "?updateMask=encryption",
+    tagSettingsUrl + ":clear",
+    tagSettingsUrl + "?sections=encryption",
+  ])
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: emptyEncryption.name,
+    etag: '"empty"',
+    encryption: encryptionConfig,
+  })
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), { section: "encryption", etag: '"saved"' })
+})
+
+test("leaves encryption read-only with an older offer or unsupported stored rules", async () => {
+  for (const [offer, response] of [
+    [corsEditCapabilities, savedEncryption],
+    [{ ...encryptionEditCapabilities, methods: tagEditMethods.slice(0, -1) }, savedEncryption],
+    [encryptionEditCapabilities, { ...savedEncryption, encryption: { rules: [{ sseAlgorithm: "aws:kms:dsse" }] } }],
+    [
+      encryptionEditCapabilities,
+      { ...savedEncryption, encryption: { rules: [{ blockedEncryptionTypes: ["SSE-C"] }] } },
+    ],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(offer), Response.json(response)],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    const settings = await client.getBucketSettings("photos", "all")
+    assert.equal(settings?.view === "all" && settings.encryption.status, "fulfilled")
+    assert.equal(settings?.view === "all" ? settings.encryptionRevision : undefined, undefined)
+    assert.deepEqual(requests, [probe, tagSettingsUrl])
+  }
+})
+
+test("does not retry a failed encryption write or accept a receipt with missing rule fields", async () => {
+  for (const [response, error] of [
+    [Response.json({ error: { code: "FAILED_PRECONDITION" } }, { status: 409 }), { status: 409 }],
+    [Response.json(savedEncryption, { status: 502 }), { status: 502 }],
+    [
+      Response.json({
+        ...savedEncryption,
+        encryption: { rules: [{ sseAlgorithm: "aws:kms", kmsMasterKeyId: "default-key" }] },
+      }),
+      /Could not confirm saved bucket encryption/,
+    ],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(encryptionEditCapabilities), response],
+      "auto",
+      baseUrl,
+      tagEditMethods.join(","),
+    )
+    await assert.rejects(client.saveBucketEncryption("photos", '"empty"', encryptionConfig), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=encryption"])
+  }
+})
+
 const detailBody = {
   ...target,
   revision: "generation",

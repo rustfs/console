@@ -1006,12 +1006,25 @@ export type UpdateBucketSettingsRequest =
         }>
       }
     }
+  | {
+      name: string
+      etag: string
+      encryption: {
+        rules: Array<{
+          sseAlgorithm: "AES256" | "aws:kms"
+          kmsMasterKeyId?: string
+          bucketKeyEnabled?: boolean
+          blockedEncryptionTypes?: Array<string>
+        }>
+      }
+    }
 
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 
 export type ClearBucketSettingRequest =
   | { section: "tags"; etag: string; bindingEtag?: string }
   | { section: "cors"; etag: string }
+  | { section: "encryption"; etag: string }
 
 export type ClearBucketSettingResponse = GetBucketSettingsResponse
 

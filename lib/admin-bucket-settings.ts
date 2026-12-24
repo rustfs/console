@@ -1,4 +1,8 @@
-import type { GetBucketQuotaResponse, GetBucketSettingsResponse } from "./admin-v5-contract"
+import type {
+  GetBucketQuotaResponse,
+  GetBucketSettingsResponse,
+  UpdateBucketSettingsRequest,
+} from "./admin-v5-contract"
 import { parseUint64, validEtag, readTags, sectionState } from "./admin-values"
 import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
 import type { CacheTag } from "./kv-cache/settings"
@@ -88,6 +92,102 @@ export function bucketCorsDocument(config: BucketCorsConfiguration) {
   }
 }
 
+export type BucketEncryptionWrite = Extract<UpdateBucketSettingsRequest, { encryption: unknown }>["encryption"]
+
+function readEncryption({ rules }: NonNullable<GetBucketSettingsResponse["encryption"]>) {
+  if (!Array.isArray(rules) || !rules.length) throw new Error("Missing encryption settings")
+  return {
+    ServerSideEncryptionConfiguration: {
+      Rules: rules.map((rule) => {
+        if (
+          rule.sseAlgorithm === undefined
+            ? !Array.isArray(rule.blockedEncryptionTypes)
+            : !["AES256", "aws:kms", "aws:kms:dsse"].includes(rule.sseAlgorithm)
+        )
+          throw new Error("Invalid encryption settings")
+        if (
+          (rule.kmsMasterKeyId !== undefined && typeof rule.kmsMasterKeyId !== "string") ||
+          (rule.bucketKeyEnabled !== undefined && typeof rule.bucketKeyEnabled !== "boolean") ||
+          (rule.blockedEncryptionTypes !== undefined &&
+            (!Array.isArray(rule.blockedEncryptionTypes) ||
+              rule.blockedEncryptionTypes.some((type) => typeof type !== "string")))
+        )
+          throw new Error("Invalid encryption rule fields")
+        return {
+          ApplyServerSideEncryptionByDefault: rule.sseAlgorithm
+            ? { SSEAlgorithm: rule.sseAlgorithm, KMSMasterKeyID: rule.kmsMasterKeyId }
+            : undefined,
+          BucketKeyEnabled: rule.bucketKeyEnabled,
+          BlockedEncryptionTypes: rule.blockedEncryptionTypes,
+        }
+      }),
+    },
+  }
+}
+
+type BucketEncryptionConfig = ReturnType<typeof readEncryption>
+type BucketEncryptionSettings =
+  | {
+      state: "AVAILABLE" | "NOT_CONFIGURED"
+      config: BucketEncryptionConfig | null
+      etag: string
+      writable?: BucketEncryptionWrite
+    }
+  | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+export type BucketEncryptionRevision = { etag: string; config: BucketEncryptionWrite | null }
+
+function writableEncryption(
+  config: NonNullable<GetBucketSettingsResponse["encryption"]>,
+): BucketEncryptionWrite | undefined {
+  if (Object.keys(config).some((key) => key !== "rules")) return undefined
+  const rules: BucketEncryptionWrite["rules"] = []
+  for (const rule of config.rules) {
+    const { sseAlgorithm, kmsMasterKeyId, bucketKeyEnabled, blockedEncryptionTypes } = rule
+    if (
+      Object.keys(rule).some(
+        (key) => !["sseAlgorithm", "kmsMasterKeyId", "bucketKeyEnabled", "blockedEncryptionTypes"].includes(key),
+      )
+    )
+      return undefined
+    if (sseAlgorithm !== "AES256" && sseAlgorithm !== "aws:kms") return undefined
+    if (sseAlgorithm === "AES256" && kmsMasterKeyId) return undefined
+    rules.push({ sseAlgorithm, kmsMasterKeyId, bucketKeyEnabled, blockedEncryptionTypes })
+  }
+  return { rules }
+}
+
+export function readBucketEncryptionSettings(
+  bucket: string,
+  value: GetBucketSettingsResponse,
+): BucketEncryptionSettings {
+  const section = value?.sections?.encryption
+  if (
+    value?.name !== `buckets/${bucket}/settings` ||
+    !section ||
+    Object.keys(value.sections).some((key) => key !== "encryption") ||
+    value.bindingEtag !== undefined
+  )
+    throw new Error("Invalid bucket encryption settings")
+  const state = sectionState(section)
+  if (state === "PERMISSION_DENIED" || state === "UNAVAILABLE") {
+    if (section.etag !== undefined || value.encryption !== undefined)
+      throw new Error("Invalid unreadable bucket encryption")
+    return { state }
+  }
+  if (section.stale || !validEtag(section.etag)) throw new Error("Invalid bucket encryption revision")
+  if (state === "NOT_CONFIGURED" && value.encryption === undefined) return { state, config: null, etag: section.etag }
+  if (state === "AVAILABLE" && value.encryption) {
+    return {
+      state,
+      config: readEncryption(value.encryption),
+      etag: section.etag,
+      writable: writableEncryption(value.encryption),
+    }
+  }
+  throw new Error("Invalid bucket encryption state")
+}
+
 export function readQuota(bucket: string, value: GetBucketQuotaResponse): BucketQuota & { etag: string } {
   if (
     value?.name !== `buckets/${bucket}/quota` ||
@@ -147,28 +247,13 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
       throw new Error("Missing KV binding")
     return { view, policy, tags, tagRevision, bindingEtag: value.bindingEtag }
   }
-  const encryption = setting("encryption", ({ rules }) => {
-    if (!Array.isArray(rules) || !rules.length) throw new Error("Missing encryption settings")
-    return {
-      ServerSideEncryptionConfiguration: {
-        Rules: rules.map((rule) => {
-          if (
-            rule.sseAlgorithm === undefined
-              ? !Array.isArray(rule.blockedEncryptionTypes)
-              : !["AES256", "aws:kms", "aws:kms:dsse"].includes(rule.sseAlgorithm)
-          )
-            throw new Error("Invalid encryption settings")
-          return {
-            ApplyServerSideEncryptionByDefault: rule.sseAlgorithm
-              ? { SSEAlgorithm: rule.sseAlgorithm, KMSMasterKeyID: rule.kmsMasterKeyId }
-              : undefined,
-            BucketKeyEnabled: rule.bucketKeyEnabled,
-            BlockedEncryptionTypes: rule.blockedEncryptionTypes,
-          }
-        }),
-      },
-    }
-  })
+  const encryption = setting("encryption", readEncryption)
+  const encryptionEtag = value.sections.encryption?.etag
+  const writable = encryption.status === "fulfilled" && value.encryption ? writableEncryption(value.encryption) : null
+  const encryptionRevision =
+    encryption.status === "fulfilled" && validEtag(encryptionEtag) && writable !== undefined
+      ? { etag: encryptionEtag, config: writable }
+      : undefined
   const cors = setting("cors", readCors)
   const corsSection = value.sections.cors
   const corsEtag = cors.status === "fulfilled" && validEtag(corsSection?.etag) ? corsSection.etag : undefined
@@ -199,5 +284,17 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     if (value.sections.quota?.etag !== raw.etag) throw new Error("Mismatched quota revision")
     return readQuota(bucket, raw)
   })
-  return { view, policy, encryption, cors, corsEtag, tags, tagRevision, objectLock, versioning, quota }
+  return {
+    view,
+    policy,
+    encryption,
+    encryptionRevision,
+    cors,
+    corsEtag,
+    tags,
+    tagRevision,
+    objectLock,
+    versioning,
+    quota,
+  }
 }

@@ -115,9 +115,11 @@ import {
   bucketSettings,
   bucketCorsDocument,
   readBucketCorsSettings,
+  readBucketEncryptionSettings,
   readBucketTagSettings,
   readQuota,
   type BucketQuota,
+  type BucketEncryptionWrite,
   type BucketTagRevision,
 } from "./admin-bucket-settings"
 import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
@@ -755,7 +757,15 @@ export function createAdminClient(
     const tagRevision = writable ? settings.tagRevision : undefined
     return settings.view === "kv"
       ? { ...settings, tagRevision }
-      : { ...settings, tagRevision, corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined }
+      : {
+          ...settings,
+          tagRevision,
+          corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined,
+          encryptionRevision:
+            writable && offer.features?.includes("BUCKET_SETTINGS_ENCRYPTION_WRITE")
+              ? settings.encryptionRevision
+              : undefined,
+        }
   }
 
   function canWriteBucketSettings(offer: GetApiCapabilitiesResponse) {
@@ -809,6 +819,64 @@ export function createAdminClient(
       (saved.etag === etag || JSON.stringify(saved.config && bucketCorsDocument(saved.config)) !== JSON.stringify(cors))
     )
       throw new Error("Could not confirm saved bucket CORS")
+    return saved
+  }
+
+  async function getBucketEncryptionSettings(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings")))
+      throw new Error("Bucket encryption is unavailable")
+    const query = new URLSearchParams({ sections: "encryption" })
+    return readBucketEncryptionSettings(bucket, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+  }
+
+  async function saveBucketEncryption(
+    bucket: string,
+    etag: string,
+    encryption: BucketEncryptionWrite | null,
+    request?: AbortSignal,
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid bucket encryption revision")
+    const offer = await capabilities()
+    if (!canWriteBucketSettings(offer) || !offer.features?.includes("BUCKET_SETTINGS_ENCRYPTION_WRITE"))
+      throw new Error("Bucket encryption editing is unavailable")
+    const result: UpdateBucketSettingsResponse | ClearBucketSettingResponse = encryption
+      ? await sendV5(adminV5.UpdateBucketSettings, {
+          bucket,
+          query: new URLSearchParams({ updateMask: "encryption" }),
+          body: JSON.stringify({
+            name: `buckets/${bucket}/settings`,
+            etag,
+            encryption,
+          } satisfies UpdateBucketSettingsRequest),
+          scope,
+        })
+      : await sendV5(adminV5.ClearBucketSetting, {
+          bucket,
+          body: JSON.stringify({ section: "encryption", etag } satisfies ClearBucketSettingRequest),
+          scope,
+        })
+    const saved = readBucketEncryptionSettings(bucket, result)
+    if ("etag" in saved) {
+      const rules = saved.writable?.rules
+      const matches = encryption
+        ? rules?.length === encryption.rules.length &&
+          encryption.rules.every((rule, index) => {
+            const stored = rules[index]
+            return (
+              stored.sseAlgorithm === rule.sseAlgorithm &&
+              (stored.kmsMasterKeyId === rule.kmsMasterKeyId ||
+                (index === 0 && rule.sseAlgorithm === "aws:kms" && !rule.kmsMasterKeyId && !!stored.kmsMasterKeyId)) &&
+              stored.bucketKeyEnabled === rule.bucketKeyEnabled &&
+              JSON.stringify(stored.blockedEncryptionTypes) === JSON.stringify(rule.blockedEncryptionTypes)
+            )
+          })
+        : saved.state === "NOT_CONFIGURED"
+      if (saved.etag === etag || !matches) throw new Error("Could not confirm saved bucket encryption")
+    }
     return saved
   }
 
@@ -1170,6 +1238,8 @@ export function createAdminClient(
     saveBucketTags,
     getBucketCorsSettings,
     saveBucketCors,
+    getBucketEncryptionSettings,
+    saveBucketEncryption,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

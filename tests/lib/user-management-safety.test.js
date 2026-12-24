@@ -56,17 +56,3 @@ test("nested user access key dialogs use one scroll container and fail closed wh
   assert.match(source, /Boolean\(loadError\) \|\| accessKey !== row\?\.accessKey/)
   assert.doesNotMatch(source, /max-h-\[(?:80|60)vh\]/)
 })
-
-test("user access key list resets ownership state and ignores late responses", () => {
-  const source = read("components/user/edit/access-keys.tsx")
-
-  assert.match(source, /const requestVersionRef = React\.useRef\(0\)/)
-  assert.match(source, /const activeUserRef = React\.useRef\(userName\)/)
-  assert.match(source, /requestId !== requestVersionRef\.current/)
-  assert.match(source, /activeUserRef\.current !== targetUser/)
-  assert.match(source, /setData\(\[\]\)/)
-  assert.match(source, /setSearchTerm\(""\)/)
-  assert.match(source, /setEditRow\(null\)/)
-  assert.match(source, /const \[loadedUserName, setLoadedUserName\] = React\.useState\(""\)/)
-  assert.match(source, /const \[loadError, setLoadError\] = React\.useState\(""\)/)
-})

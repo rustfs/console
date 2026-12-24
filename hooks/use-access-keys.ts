@@ -49,6 +49,7 @@ export function useAccessKeys() {
 
   return {
     listServiceAccounts: admin.listServiceAccounts,
+    listUserServiceAccounts: admin.listUserServiceAccounts,
     createServiceAccount,
     deleteServiceAccount,
     createServiceAccountCreds,

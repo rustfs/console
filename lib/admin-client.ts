@@ -12,6 +12,7 @@ import {
   type GetStorageUnitsResponse,
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
+  type ListServiceAccountsResponse,
   type VerifyKvEntryReadRequest,
   type VerifyKvEntryReadResponse,
 } from "./admin-v5-contract"
@@ -71,6 +72,7 @@ import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
 import { accountSnapshot, permissionBody } from "./admin-account"
+import { buildListUserServiceAccountsRequest } from "./user-service-account-api"
 import {
   directoryId,
   directoryQuery,
@@ -445,6 +447,8 @@ export function createAdminClient(
   function directoryReader<Value, Row>(adapter: {
     method: "ListUsers" | "ListGroups" | "ListPolicies" | "ListServiceAccounts"
     path: string
+    params?: Record<string, string>
+    query?: (query: DirectoryQuery) => URLSearchParams
     page: (value: Value) => DirectoryPage<Row>
     legacy: (value: unknown) => Row[]
   }): DirectoryReader<Row> {
@@ -455,16 +459,33 @@ export function createAdminClient(
       scope.throwIfAborted()
       if (!supported) {
         if (query.pageToken !== undefined) throw new Error("Directory capability changed")
-        const value = await legacy.get(adapter.path, { ...legacyOptions, signal: scope })
+        const value = await legacy.get(adapter.path, { ...legacyOptions, params: adapter.params, signal: scope })
         scope.throwIfAborted()
         return { server: false, rows: adapter.legacy(value) }
       }
       if (query.orderBy && (adapter.method !== "ListUsers" || !["name", "name desc"].includes(query.orderBy)))
         throw new Error("Invalid directory order")
-      const page = adapter.page(await read(adminV5[adapter.method], { query: directoryQuery(query), scope }))
+      const page = adapter.page(
+        await read(adminV5[adapter.method], { query: (adapter.query ?? directoryQuery)(query), scope }),
+      )
       checkPage(query, page.rows.length, page.nextPageToken)
       return page
     }
+  }
+
+  function listUserServiceAccounts(user: string, query: DirectoryQuery, request?: AbortSignal) {
+    const { url: path, params } = buildListUserServiceAccountsRequest(user)
+    return directoryReader({
+      ...serviceAccountDirectory,
+      path,
+      params,
+      query: (input) => {
+        const params = directoryQuery(input)
+        params.set("parent", `users/${directoryId(user)}`)
+        return params
+      },
+      page: (value: ListServiceAccountsResponse) => serviceAccountDirectory.page(value, user),
+    })(query, request)
   }
 
   async function getServiceAccountForEdit(name: string) {
@@ -858,6 +879,7 @@ export function createAdminClient(
     listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers: directoryReader(userDirectory),
     listServiceAccounts: directoryReader(serviceAccountDirectory),
+    listUserServiceAccounts,
     getServiceAccountForEdit,
     listGroups: directoryReader(groupDirectory),
     listPolicies: directoryReader(policyDirectory),

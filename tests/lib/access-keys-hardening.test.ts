@@ -5,6 +5,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import type { DirectoryPage, DirectoryServiceAccount } from "../../lib/admin-directory.ts"
 
 type Props = {
   children?: React.ReactNode
@@ -33,7 +34,9 @@ function moduleUrl(path: string) {
     .replace(/import\s+dayjs\s+from "dayjs"/g, `import dayjs from "${import.meta.resolve("dayjs")}"`)
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
-      if (
+      if (path === "components/user/edit/access-keys.tsx" && specifier === "@/hooks/use-directory-page") {
+        url = moduleUrl("hooks/use-directory-page.ts")
+      } else if (
         specifier.startsWith("@/components/") ||
         specifier.startsWith("@/hooks/") ||
         specifier.startsWith("@/contexts/") ||
@@ -213,10 +216,13 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
   assert.equal(updates[1].payload.newPolicy, customPolicy)
 })
 
-test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolicy when impliedPolicy is true, and displays epoch-0/9999 as '-'", async (t) => {
+test("UserEditAccessKeys preserves legacy edits and discards list requests when switching users", async (t) => {
   const { browser, container, root } = setupDom(t)
   const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
   const inputs = new Map<string, (value: unknown) => void>()
+  const deletes: string[] = []
+  let confirmDelete: (() => Promise<void>) | undefined
+  let search: Props | undefined
   type MockTableProps = {
     data: Array<Record<string, unknown>>
     columns: Array<{
@@ -228,6 +234,8 @@ test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolic
   const tableRef: { current: MockTableProps | null } = { current: null }
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
 
+  type Page = DirectoryPage<DirectoryServiceAccount>
+  let bobRequest: { signal: AbortSignal; resolve: (page: Page) => void } | undefined
   const rows = [
     { accessKey: "KEY_EPOCH", expiration: "1970-01-01T00:00:00Z", accountStatus: "on", name: "k1", description: "" },
     { accessKey: "KEY_9999", expiration: "9999-01-01T00:00:00.000Z", accountStatus: "on", name: "k2", description: "" },
@@ -236,21 +244,33 @@ test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolic
 
   const translation = { t: (key: string) => key }
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
-  const dialog = { error: () => {}, warning: () => {} }
+  const dialog = {
+    error: ({ onPositiveClick }: { onPositiveClick: () => Promise<void> }) => {
+      confirmDelete = onPositiveClick
+    },
+    warning: () => {},
+  }
   const permissions = {
     userInfo: { account_name: "alice" },
     canCapability: () => false,
     mayCapability: () => false,
-    canAction: () => false,
+    canAction: (action: string) => action === "admin:ListServiceAccounts",
     checkAction: async () => false,
     checkCapability: async () => false,
   }
   const usersApi = {
-    listAllUserServiceAccounts: async () => ({ accounts: rows }),
     createAUserServiceAccount: async () => ({}),
   }
   const policiesApi = { getPolicyByUserName: async () => ({ Version: "2012-10-17", Statement: [] }) }
   const accessKeysApi = {
+    listUserServiceAccounts: async (user: string, _query: unknown, signal: AbortSignal): Promise<Page> => {
+      if (user === "alice") return { server: false, rows }
+      if (user === "bob")
+        return new Promise((resolve) => {
+          bobRequest = { signal, resolve }
+        })
+      return { server: true, rows: [{ ...rows[0], accessKey: "KEY_CHARLIE" }] }
+    },
     getServiceAccount: async () => ({
       impliedPolicy: true,
       policy: null,
@@ -262,7 +282,9 @@ test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolic
     updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
       updates.push({ accessKey, payload })
     },
-    deleteServiceAccount: async () => {},
+    deleteServiceAccount: async (key: string) => {
+      deletes.push(key)
+    },
   }
 
   const mocks = {
@@ -322,16 +344,24 @@ test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolic
           props.children,
         )
       }
-      if (name === "UserNotice" || name === "SearchInput" || specifier === "@remixicon/react") return null
+      if (name === "SearchInput") {
+        search = props
+        return null
+      }
+      if (name === "UserNotice" || specifier === "@remixicon/react") return null
       if (specifier.startsWith("@/components/")) return passthrough(props)
       throw new Error(`Unexpected mock ${specifier}:${name}`)
     },
   }
 
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
-  await React.act(async () => {
-    root.render(React.createElement(UserEditAccessKeys, { userName: "alice" }))
-  })
+  async function renderUser(userName: string) {
+    await React.act(async () => root.render(React.createElement(UserEditAccessKeys, { userName })))
+    await React.act(async () => {
+      await new Promise((resolve) => browser.setTimeout(resolve, 0))
+    })
+  }
+  await renderUser("alice")
 
   // Expiration display for epoch-0 and 9999 sentinels must be "-"
   const expirationCol = tableRef.current?.columns.find((col) => col.accessorKey === "expiration")
@@ -366,6 +396,31 @@ test("UserEditAccessKeys clears expiration with epoch-0 sentinel, omits newPolic
   assert.equal(updates[0].accessKey, "KEY_FUTURE")
   assert.equal("newPolicy" in updates[0].payload, false, "must omit newPolicy when impliedPolicy is true")
   assert.equal(updates[0].payload.newExpiration, "1970-01-01T00:00:00Z")
+
+  await renderUser("alice")
+  const deleteButton = Array.from(container.querySelectorAll('[data-row="KEY_FUTURE"] button')).find(
+    (button) => button.textContent === "Delete",
+  )
+  assert.ok(deleteButton)
+  await React.act(async () => deleteButton.dispatchEvent(new browser.Event("click", { bubbles: true })))
+  assert.ok(confirmDelete)
+  await React.act(async () => search?.onChange?.("KEY_FUTURE"))
+  assert.equal(container.querySelectorAll("[data-row]").length, 1)
+
+  await renderUser("bob")
+  assert.ok(bobRequest)
+  assert.equal(search?.value, "")
+  assert.equal(container.querySelectorAll("[data-row]").length, 0)
+  await renderUser("charlie")
+  assert.equal(bobRequest.signal.aborted, true)
+  await React.act(async () => bobRequest?.resolve({ server: true, rows }))
+  assert.deepEqual(
+    Array.from(container.querySelectorAll("[data-row]"), (row) => row.getAttribute("data-row")),
+    ["KEY_CHARLIE"],
+  )
+  await renderUser("alice")
+  await confirmDelete()
+  assert.deepEqual(deletes, [])
 })
 
 test("DashboardAuthGuard allows /access-keys for authenticated regular IAM user without admin scopes", async (t) => {

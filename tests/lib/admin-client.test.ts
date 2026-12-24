@@ -3294,3 +3294,60 @@ test("service account pages and detail stay on their discovered read paths", asy
   assert.equal(await old.client.getServiceAccountForEdit(id), undefined)
   assert.deepEqual(old.requests, [baseUrl + "/list-service-accounts"])
 })
+
+test("managed access keys bind v5 pages and any v3 fallback to the selected user", async () => {
+  const user = "alice +%2F"
+  const method = "ListServiceAccounts"
+  const summary = {
+    name: "serviceAccounts/managed-key",
+    accessKey: "managed-key",
+    parent: `users/${user}`,
+    enabled: true,
+    impliedPolicy: true,
+  }
+  const row = { accessKey: "managed-key", expiration: null, name: "", description: "", accountStatus: "on" }
+  const { client, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods: [method] }),
+      Response.json({ serviceAccounts: [summary], nextPageToken: "next" }),
+      new Response(null, { status: 403 }),
+      Response.json({ serviceAccounts: [{ ...summary, parent: "users/bob" }] }),
+    ],
+    "auto",
+    baseUrl,
+    method,
+  )
+  assert.deepEqual(await client.listUserServiceAccounts(user, { pageSize: 1 }), {
+    rows: [row],
+    nextPageToken: "next",
+    server: true,
+  })
+  await assert.rejects(client.listUserServiceAccounts(user, { pageSize: 1, pageToken: "next" }), { status: 403 })
+  await assert.rejects(client.listUserServiceAccounts(user, { pageSize: 1 }), /Mismatched service account parent/)
+  assert.deepEqual(
+    requests.slice(1).map((url) => {
+      const { pathname, searchParams } = new URL(url)
+      return [pathname, searchParams.get("parent"), searchParams.get("pageToken")]
+    }),
+    [
+      ["/proxy/rustfs/admin/v5/serviceAccounts", `users/${user}`, null],
+      ["/proxy/rustfs/admin/v5/serviceAccounts", `users/${user}`, "next"],
+      ["/proxy/rustfs/admin/v5/serviceAccounts", `users/${user}`, null],
+    ],
+  )
+
+  const old = fixture(
+    [Response.json({ ...capabilities, methods: [] }), Response.json({ accounts: [row] })],
+    "auto",
+    baseUrl,
+    method,
+  )
+  assert.deepEqual(await old.client.listUserServiceAccounts(user, { pageSize: 50 }), { rows: [row], server: false })
+  await assert.rejects(
+    old.client.listUserServiceAccounts(user, { pageSize: 50, pageToken: "next" }),
+    /capability changed/,
+  )
+  assert.equal(old.requests.length, 2)
+  assert.equal(new URL(old.requests[1]).searchParams.get("user"), user)
+  assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v3/list-service-accounts")
+})

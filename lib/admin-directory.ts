@@ -236,9 +236,13 @@ function serviceAccountSummary(row: ListServiceAccountsResponse["serviceAccounts
 export const serviceAccountDirectory = {
   method: "ListServiceAccounts",
   path: "/list-service-accounts",
-  page(value: ListServiceAccountsResponse): DirectoryPage<DirectoryServiceAccount> {
+  page(value: ListServiceAccountsResponse, parent?: string): DirectoryPage<DirectoryServiceAccount> {
     if (!Array.isArray(value?.serviceAccounts)) throw new Error("Invalid service account list")
-    const rows = value.serviceAccounts.map(serviceAccountSummary)
+    const rows = value.serviceAccounts.map((row) => {
+      const summary = serviceAccountSummary(row)
+      if (parent !== undefined && row.parent !== `users/${parent}`) throw new Error("Mismatched service account parent")
+      return summary
+    })
     if (new Set(rows.map((row) => row.accessKey)).size !== rows.length) throw new Error("Repeated service account")
     return { server: true, rows, nextPageToken: value.nextPageToken }
   },

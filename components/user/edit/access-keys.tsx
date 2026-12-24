@@ -14,8 +14,11 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { SearchInput } from "@/components/search-input"
 import { DateTimePicker } from "@/components/datetime-picker"
 import { DataTable } from "@/components/data-table/data-table"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { UserNotice, type CredentialsData } from "@/components/user/notice"
 import { useDataTable } from "@/hooks/use-data-table"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import type { DirectoryQuery } from "@/lib/admin-directory"
 import { useUsers } from "@/hooks/use-users"
 import { useAccessKeys } from "@/hooks/use-access-keys"
 import { userKeyCreationCapability } from "@/lib/user-service-account-api"
@@ -767,8 +770,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, mayCapability, canAction, userInfo, checkAction } = usePermissions()
-  const { listAllUserServiceAccounts } = useUsers()
-  const { deleteServiceAccount } = useAccessKeys()
+  const { listUserServiceAccounts, deleteServiceAccount } = useAccessKeys()
 
   const isSelf = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
   const canList = userName === userInfo?.account_name || canAction("admin:ListServiceAccounts")
@@ -776,95 +778,66 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const canEditAccessKey = isSelf || canCapability("accessKeys.edit")
   const canDeleteAccessKey = isSelf || canCapability("accessKeys.delete")
 
-  const [data, setData] = React.useState<AccessKeyRow[]>([])
-  const [loading, setLoading] = React.useState(false)
-  const [loadError, setLoadError] = React.useState("")
-  const [loadedUserName, setLoadedUserName] = React.useState("")
   const [searchTerm, setSearchTerm] = React.useState("")
+  const read = React.useCallback(
+    (query: DirectoryQuery, request: AbortSignal) => listUserServiceAccounts(userName, query, request),
+    [listUserServiceAccounts, userName],
+  )
+  const page = useDirectoryPage(read, { enabled: Boolean(userName) && canList, search: searchTerm })
+  const { rows, error, pending, refresh, server } = page
   const [newDialogOpen, setNewDialogOpen] = React.useState(false)
   const [editDialogOpen, setEditDialogOpen] = React.useState(false)
   const [editRow, setEditRow] = React.useState<AccessKeyRow | null>(null)
   const [noticeOpen, setNoticeOpen] = React.useState(false)
   const [noticeData, setNoticeData] = React.useState<CredentialsData | null>(null)
-  const requestVersionRef = React.useRef(0)
-  const activeUserRef = React.useRef(userName)
-
-  const loadAccounts = React.useCallback(async () => {
-    const targetUser = userName
-    const requestId = ++requestVersionRef.current
-    if (!targetUser || !canList) {
-      setData([])
-      setLoadError("")
-      setLoadedUserName("")
-      setLoading(false)
-      return
-    }
-
-    setLoadError("")
-    setLoading(true)
-    try {
-      const response = (await listAllUserServiceAccounts(targetUser)) as { accounts?: AccessKeyRow[] }
-      if (requestId !== requestVersionRef.current || activeUserRef.current !== targetUser) return
-      setData(response?.accounts ?? [])
-      setLoadedUserName(targetUser)
-    } catch (error) {
-      if (requestId !== requestVersionRef.current || activeUserRef.current !== targetUser) return
-      console.error(error)
-      setLoadError((error as Error)?.message || t("Get Data Failed"))
-    } finally {
-      if (requestId === requestVersionRef.current && activeUserRef.current === targetUser) setLoading(false)
-    }
-  }, [canList, listAllUserServiceAccounts, t, userName])
+  const deleteScopeRef = React.useRef<AbortSignal | null>(null)
 
   React.useEffect(() => {
-    activeUserRef.current = userName
-    requestVersionRef.current += 1
-    setData([])
-    setLoadedUserName("")
+    const scope = new AbortController()
+    deleteScopeRef.current = scope.signal
     setSearchTerm("")
-    setLoadError("")
     setNewDialogOpen(false)
     setEditDialogOpen(false)
     setEditRow(null)
     setNoticeOpen(false)
     setNoticeData(null)
-    void loadAccounts()
-
-    return () => {
-      requestVersionRef.current += 1
-    }
-  }, [loadAccounts, userName])
+    return () => scope.abort()
+  }, [userName])
 
   const filteredData = React.useMemo(() => {
-    if (loadedUserName !== userName) return []
-    if (!searchTerm) return data
-    const term = searchTerm.toLowerCase()
-    return data.filter((row) => row.accessKey.toLowerCase().includes(term))
-  }, [data, loadedUserName, searchTerm, userName])
+    const term = searchTerm.trim().toLowerCase()
+    if (server || !term) return rows
+    return rows.filter((row) => row.accessKey.toLowerCase().includes(term))
+  }, [rows, searchTerm, server])
 
   const handleDelete = React.useCallback(
     (row: AccessKeyRow) => {
-      const targetUser = userName
+      const scope = deleteScopeRef.current
+      if (!scope) return
       dialog.error({
         title: t("Warning"),
         content: t("Are you sure you want to delete this key?"),
         positiveText: t("Confirm"),
         negativeText: t("Cancel"),
         onPositiveClick: async () => {
-          if (activeUserRef.current !== targetUser) return
+          if (scope.aborted) return
           try {
-            if (!isSelf && !(await checkAction("admin:RemoveServiceAccount"))) throw new Error(t("Access Denied"))
+            const allowed = isSelf || (await checkAction("admin:RemoveServiceAccount"))
+            if (scope.aborted) return
+            if (!allowed) throw new Error(t("Access Denied"))
             await deleteServiceAccount(row.accessKey)
+            if (scope.aborted) return
             message.success(t("Delete Success"))
-            await loadAccounts()
+            refresh()
           } catch (error) {
+            if (scope.aborted) return
             console.error(error)
             message.error((error as Error)?.message || t("Delete Failed"))
           }
         },
       })
     },
-    [checkAction, deleteServiceAccount, dialog, isSelf, loadAccounts, message, t, userName],
+    [checkAction, deleteServiceAccount, dialog, isSelf, message, refresh, t],
   )
 
   const columns = React.useMemo<ColumnDef<AccessKeyRow>[]>(
@@ -935,7 +908,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
 
   const { table } = useDataTable<AccessKeyRow>({
     data: filteredData,
-    columns,
+    columns: server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
     getRowId: (row) => row.accessKey,
     disablePagination: true,
   })
@@ -947,8 +920,8 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
 
   const handleNoticeClose = React.useCallback(() => {
     setNoticeData(null)
-    void loadAccounts()
-  }, [loadAccounts])
+    refresh()
+  }, [refresh])
 
   return (
     <div className="space-y-3">
@@ -970,13 +943,15 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         ) : null}
       </div>
 
-      {!canList ? null : loadError ? (
+      {canList && server && <CursorPagination {...page} />}
+
+      {!canList ? null : error ? (
         <div
           className="flex flex-col items-center justify-center gap-3 border border-dashed p-6 text-center"
           role="alert"
         >
-          <p className="max-w-md text-sm text-destructive">{loadError}</p>
-          <Button type="button" variant="outline" onClick={() => void loadAccounts()}>
+          <p className="max-w-md text-sm text-destructive">{t("Get Data Failed")}</p>
+          <Button type="button" variant="outline" onClick={refresh}>
             <RiRefreshLine className="size-4" aria-hidden />
             {t("Refresh")}
           </Button>
@@ -985,9 +960,11 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         <DataTable
           table={table}
           caption={t("Access Keys")}
-          isLoading={loading || loadedUserName !== userName}
-          emptyTitle={t("No Access Keys")}
-          emptyDescription={t("Create a new access key to get started.")}
+          isLoading={pending}
+          emptyTitle={searchTerm.trim() ? t("No results found") : t("No Access Keys")}
+          emptyDescription={
+            searchTerm.trim() ? t("Try adjusting your search terms") : t("Create a new access key to get started.")
+          }
           tableClass="min-w-full"
         />
       )}
@@ -996,7 +973,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         open={newDialogOpen}
         onOpenChange={setNewDialogOpen}
         userName={userName}
-        onSuccess={loadAccounts}
+        onSuccess={refresh}
         onNotice={handleNotice}
       />
 
@@ -1005,7 +982,7 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
         onOpenChange={setEditDialogOpen}
         userName={userName}
         row={editRow}
-        onSuccess={loadAccounts}
+        onSuccess={refresh}
       />
 
       <UserNotice

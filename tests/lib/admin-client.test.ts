@@ -4030,3 +4030,106 @@ test("access key metadata errors never trigger a legacy retry or a different res
   assert.equal(requests.length, 5)
   assert.ok(requests.every((url) => url.includes("/rustfs/admin/v5/")))
 })
+
+const objectLockEditMethods = ["GetBucketSettings", "UpdateBucketSettings"]
+const objectLockEditCapabilities = {
+  ...capabilities,
+  methods: objectLockEditMethods,
+  features: ["BUCKET_SETTINGS_OBJECT_LOCK_WRITE"],
+}
+const objectLockRetention = { mode: "GOVERNANCE", days: 7 } as const
+const objectLockWithoutRetention = {
+  name: "buckets/photos/settings",
+  sections: { objectLock: { state: "AVAILABLE", etag: '"before"' } },
+  objectLock: { enabled: true },
+}
+const objectLockWithRetention = {
+  ...objectLockWithoutRetention,
+  sections: { objectLock: { state: "AVAILABLE", etag: '"saved"' } },
+  objectLock: { enabled: true, defaultRetention: objectLockRetention },
+}
+
+test("sets and removes default retention through conditional PATCH", async () => {
+  const { client, requests, options } = fixture(
+    [
+      Response.json(objectLockEditCapabilities),
+      Response.json(objectLockWithoutRetention),
+      Response.json(objectLockWithRetention),
+      Response.json({
+        ...objectLockWithoutRetention,
+        sections: { objectLock: { state: "AVAILABLE", etag: '"removed"' } },
+      }),
+    ],
+    "auto",
+    baseUrl,
+    objectLockEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  assert.equal(settings?.view === "all" && settings.objectLockEtag, '"before"')
+  const saved = await client.saveBucketObjectLock("photos", '"before"', objectLockRetention)
+  assert.ok(saved.state === "AVAILABLE")
+  assert.equal(saved.configuration.ObjectLockConfiguration.Rule?.DefaultRetention.Days, 7)
+  const removed = await client.saveBucketObjectLock("photos", saved.etag, undefined)
+  assert.ok(removed.state === "AVAILABLE")
+  assert.equal(removed.configuration.ObjectLockConfiguration.ObjectLockEnabled, "Enabled")
+  assert.equal(removed.configuration.ObjectLockConfiguration.Rule, undefined)
+  assert.deepEqual(requests, [
+    probe,
+    tagSettingsUrl,
+    tagSettingsUrl + "?updateMask=objectLock",
+    tagSettingsUrl + "?updateMask=objectLock",
+  ])
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+    name: objectLockWithoutRetention.name,
+    etag: '"before"',
+    objectLock: { enabled: true, defaultRetention: objectLockRetention },
+  })
+  assert.deepEqual(JSON.parse(String(options[3]?.body)), {
+    name: objectLockWithoutRetention.name,
+    etag: '"saved"',
+    objectLock: { enabled: true },
+  })
+})
+
+test("keeps Object Lock read-only without explicit write discovery", async () => {
+  const { client, requests } = fixture(
+    [Response.json(policyEditCapabilities), Response.json(objectLockWithRetention)],
+    "auto",
+    baseUrl,
+    tagEditMethods.join(","),
+  )
+  const settings = await client.getBucketSettings("photos", "all")
+  assert.ok(settings?.view === "all")
+  assert.equal(settings.objectLock.status, "fulfilled")
+  assert.equal(settings.objectLockEtag, undefined)
+  await assert.rejects(client.saveBucketObjectLock("photos", '"saved"', objectLockRetention), /editing is unavailable/)
+  assert.deepEqual(requests, [probe, tagSettingsUrl])
+})
+
+test("does not replay a conflicted or unconfirmed Object Lock write", async () => {
+  for (const [response, error] of [
+    [Response.json({ error: { code: "ABORTED", reason: "ETAG_MISMATCH" } }, { status: 409 }), { status: 409 }],
+    [Response.json({}, { status: 502 }), { status: 502 }],
+    [
+      Response.json({ ...objectLockWithRetention, objectLock: { enabled: true } }),
+      /Could not confirm saved Object Lock settings/,
+    ],
+    [
+      Response.json({
+        ...objectLockWithRetention,
+        sections: { objectLock: { state: "UNKNOWN" } },
+        objectLock: undefined,
+      }),
+      /Invalid object lock section/,
+    ],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(objectLockEditCapabilities), response],
+      "auto",
+      baseUrl,
+      objectLockEditMethods.join(","),
+    )
+    await assert.rejects(client.saveBucketObjectLock("photos", '"before"', objectLockRetention), error)
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?updateMask=objectLock"])
+  }
+})

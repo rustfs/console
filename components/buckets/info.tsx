@@ -68,6 +68,13 @@ type BucketMutation = "policy" | "encryption" | "cors" | "tagging" | "versioning
 
 const UNAVAILABLE = Symbol("unavailable")
 
+type LockConfigurationView = {
+  ObjectLockConfiguration?: {
+    ObjectLockEnabled?: string
+    Rule?: { DefaultRetention?: { Mode?: string; Days?: number; Years?: number } }
+  }
+}
+
 function bucketPolicyType(policy: string | null, bucket: string): BucketPolicyType | "custom" {
   if (!policy) return "private"
   try {
@@ -107,6 +114,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     saveBucketEncryption,
     getBucketPolicySettings,
     saveBucketPolicy,
+    getBucketObjectLockSettings,
+    saveBucketObjectLock,
   } = useAdmin()
   const {
     getBucketSettings,
@@ -147,7 +156,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
   const canEditTags = (legacy === true || Boolean(tagRevision)) && canCapability("bucket.tag.edit", bucketContext)
   const canEditVersioning = legacy === true && canCapability("bucket.versioning.edit", bucketContext)
-  const canEditObjectLock = legacy === true && canCapability("bucket.objectLock.edit", bucketContext)
+  const [objectLockEtag, setObjectLockEtag] = React.useState<string>()
+  const canEditObjectLock =
+    (legacy === true || Boolean(objectLockEtag)) && canCapability("bucket.objectLock.edit", bucketContext)
 
   const [policy, setPolicy] = React.useState<string | null>(null)
   const [policyType, setPolicyType] = React.useState<BucketPolicyType | "custom">("private")
@@ -160,6 +171,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [retentionMode, setRetentionMode] = React.useState<string | null>(null)
   const [retentionPeriod, setRetentionPeriod] = React.useState<number | null>(null)
   const [retentionUnit, setRetentionUnit] = React.useState<string | null>(null)
+  const applyObjectLock = React.useCallback((value: LockConfigurationView | null) => {
+    const configuration = value?.ObjectLockConfiguration
+    const enabled = configuration?.ObjectLockEnabled === "Enabled"
+    const rule = enabled ? configuration?.Rule?.DefaultRetention : undefined
+    setObjectLock(enabled)
+    setRetentionMode(rule?.Mode ?? null)
+    setRetentionPeriod(rule?.Days ?? rule?.Years ?? null)
+    setRetentionUnit(rule?.Years ? "Years" : rule?.Days ? "Days" : null)
+  }, [])
   const [loading, setLoading] = React.useState(true)
   const [loaded, setLoaded] = React.useState<{ bucket: string; reader: typeof getBucketSettings }>()
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
@@ -193,7 +213,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 ? !canEditEncryption
                 : next === "policy"
                   ? !canEditBucketPolicy
-                  : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
+                  : next === "retention"
+                    ? !canEditObjectLock
+                    : legacy !== true) || readErrors[next === "retention" ? "objectLock" : next]
     )
       return false
     mutationRef.current = next
@@ -275,6 +297,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [quotaFormError, setQuotaFormError] = React.useState("")
 
   const [showRetentionModal, setShowRetentionModal] = React.useState(false)
+  const [retentionEdit, setRetentionEdit] = React.useState<{
+    bucket: string
+    save: typeof saveBucketObjectLock
+    etag?: string
+  }>()
+  const retentionEditCurrent =
+    retentionEdit?.bucket === bucketName &&
+    retentionEdit.save === saveBucketObjectLock &&
+    (legacy === true) === !retentionEdit.etag
+  const [retentionReview, setRetentionReview] = React.useState("")
   const [retentionFormMode, setRetentionFormMode] = React.useState("GOVERNANCE")
   const [retentionFormUnit, setRetentionFormUnit] = React.useState("Days")
   const [retentionPeriodInput, setRetentionPeriodInput] = React.useState("")
@@ -307,6 +339,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setPolicyRevision(settings?.policyRevision)
       setCorsEtag(settings?.corsEtag)
       setEncryptionRevision(settings?.encryptionRevision)
+      setObjectLockEtag(settings?.objectLockEtag)
       const results = settings
         ? [
             settings.policy,
@@ -355,7 +388,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         "tagging",
         null,
       )
-      const lockResp = readSetting<Record<string, unknown> | null>(results[4], "objectLock", "objectLock", null)
+      const lockResp = readSetting<LockConfigurationView | null>(results[4], "objectLock", "objectLock", null)
       const verResp = readSetting<{ Status?: string } | null>(results[5], "versioning", null, null)
       const quotaResp = readSetting<BucketQuota | null>(results[6], "quota", null, null)
 
@@ -378,33 +411,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         )
       }
 
-      if (lockResp !== UNAVAILABLE) {
-        const lockCfg = lockResp as {
-          ObjectLockConfiguration?: {
-            ObjectLockEnabled?: string
-            Rule?: { DefaultRetention?: { Mode?: string; Days?: number; Years?: number } }
-          }
-        }
-        const lockEnabled = lockCfg?.ObjectLockConfiguration?.ObjectLockEnabled === "Enabled"
-        setObjectLock(lockEnabled)
-
-        if (lockEnabled) {
-          const rule = lockCfg?.ObjectLockConfiguration?.Rule?.DefaultRetention
-          if (rule) {
-            setRetentionMode(rule.Mode ?? null)
-            setRetentionPeriod(rule.Days ?? rule.Years ?? null)
-            setRetentionUnit(rule.Years ? "Years" : rule.Days ? "Days" : null)
-          } else {
-            setRetentionMode(null)
-            setRetentionPeriod(null)
-            setRetentionUnit(null)
-          }
-        } else {
-          setRetentionMode(null)
-          setRetentionPeriod(null)
-          setRetentionUnit(null)
-        }
-      }
+      if (lockResp !== UNAVAILABLE) applyObjectLock(lockResp)
 
       if (verResp !== UNAVAILABLE) setVersioning(verResp?.Status ?? null)
       if (quotaResp !== UNAVAILABLE) setQuotaInfo(quotaResp)
@@ -417,6 +424,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setPolicyRevision(undefined)
       setCorsEtag(undefined)
       setEncryptionRevision(undefined)
+      setObjectLockEtag(undefined)
       const reason =
         (error as { status?: number })?.status === 403
           ? t("Access Denied")
@@ -435,6 +443,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (requestVersion === requestVersionRef.current) setLoading(false)
     }
   }, [
+    applyObjectLock,
     bucketName,
     supportsChecks,
     checkAction,
@@ -467,6 +476,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setQuotaReview(undefined)
     setQuotaReloadUnconfirmed(false)
     setShowRetentionModal(false)
+    setRetentionEdit(undefined)
+    setRetentionReview("")
     setDeleteTagIndex(null)
     setPendingVersioning(null)
     setVersioningError("")
@@ -1083,42 +1094,91 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setRetentionFormUnit(retentionUnit ?? "Days")
     setRetentionPeriodInput(retentionPeriod != null ? String(retentionPeriod) : "")
     setRetentionFormError("")
+    setRetentionReview("")
+    setRetentionEdit({ bucket: bucketName, save: saveBucketObjectLock, etag: objectLockEtag })
     setShowRetentionModal(true)
   }
 
+  const updateRetentionSection = (current: Awaited<ReturnType<typeof getBucketObjectLockSettings>> | undefined) => {
+    const available = current?.state === "AVAILABLE"
+    applyObjectLock(available ? current.configuration : null)
+    setObjectLockEtag(available ? current.etag : undefined)
+    setReadErrors((errors) => ({
+      ...errors,
+      objectLock:
+        available || current?.state === "NOT_CONFIGURED"
+          ? undefined
+          : current?.state === "PERMISSION_DENIED"
+            ? t("Access Denied")
+            : t("Unable to load this setting. Refresh before making changes."),
+    }))
+  }
+
   const submitRetention = async () => {
-    if (!canEditObjectLock) return
+    if (!canEditObjectLock || !retentionEditCurrent || !retentionEdit || retentionReview) return
     const mode = retentionFormMode
     const unit = retentionFormUnit
     const period = Number(retentionPeriodInput)
-    if (!Number.isSafeInteger(period) || period <= 0) {
+    if (
+      (mode !== "GOVERNANCE" && mode !== "COMPLIANCE") ||
+      !Number.isSafeInteger(period) ||
+      period <= 0 ||
+      period > (unit === "Days" ? 36500 : 100)
+    ) {
       setRetentionFormError(t("Please fill in complete retention information"))
       document.getElementById("bucket-retention-period")?.focus()
       return
     }
     setRetentionFormError("")
     if (!beginMutation("retention")) return
+    const requestVersion = requestVersionRef.current
+    const signal = requestRef.current?.signal
+    let v5WriteAttempted = false
+    let refreshLegacy = false
     try {
       if (!(await checkCapability("bucket.objectLock.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
-      await bucketApi.putObjectLockConfiguration(bucketName, {
-        ObjectLockEnabled: "Enabled",
-        Rule: {
-          DefaultRetention: {
-            Mode: mode,
-            Days: unit === "Days" ? period : undefined,
-            Years: unit === "Years" ? period : undefined,
+      if (requestVersion !== requestVersionRef.current) return
+      const days = unit === "Days" ? period : undefined
+      const years = unit === "Years" ? period : undefined
+      const { etag } = retentionEdit
+      if (etag) {
+        v5WriteAttempted = true
+        const saved = await saveBucketObjectLock(bucketName, etag, { mode, days, years }, signal)
+        if (requestVersion !== requestVersionRef.current) return
+        if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved Object Lock settings")
+        updateRetentionSection(saved)
+      } else {
+        await bucketApi.putObjectLockConfiguration(bucketName, {
+          ObjectLockEnabled: "Enabled",
+          Rule: {
+            DefaultRetention: { Mode: mode, Days: days, Years: years },
           },
-        },
-      })
+        })
+        refreshLegacy = true
+      }
+      if (requestVersion !== requestVersionRef.current) return
       message.success(t("Edit Success"))
       setShowRetentionModal(false)
-      await fetchData()
     } catch (err) {
-      message.error(`${t("Edit Failed")}: ${(err as Error).message}`)
+      if (requestVersion !== requestVersionRef.current) return
+      const error = err as Error & { status?: number; reason?: string }
+      const conflict = error.status === 409 && error.reason === "ETAG_MISMATCH"
+      if (v5WriteAttempted && (conflict || !error.status || error.status >= 500)) {
+        setRetentionReview(
+          t(
+            conflict
+              ? "Configuration changed. Refresh and try again."
+              : "Unable to load this setting. Refresh before making changes.",
+          ),
+        )
+        const current = await getBucketObjectLockSettings(bucketName, signal).catch(() => undefined)
+        if (requestVersion === requestVersionRef.current) updateRetentionSection(current)
+      } else message.error(`${t("Edit Failed")}: ${error.message}`)
     } finally {
-      finishMutation()
+      if (requestVersion === requestVersionRef.current) finishMutation()
     }
+    if (refreshLegacy && requestVersion === requestVersionRef.current) await fetchData()
   }
 
   const policyLabel =
@@ -1935,7 +1995,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       </Dialog>
 
       {/* Retention Modal */}
-      <Dialog open={showRetentionModal} onOpenChange={(open) => !mutation && setShowRetentionModal(open)}>
+      <Dialog
+        open={showRetentionModal && retentionEditCurrent}
+        onOpenChange={(open) => !mutation && setShowRetentionModal(open)}
+      >
         <DialogContent
           className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:max-w-md"
           showCloseButton={!mutation}
@@ -2052,7 +2115,15 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
             <Button variant="outline" onClick={() => setShowRetentionModal(false)} disabled={mutation === "retention"}>
               {t("Cancel")}
             </Button>
-            <Button onClick={submitRetention} disabled={mutation !== null || !retentionPeriodInput}>
+            {retentionReview && (
+              <p role="alert" className="text-destructive text-sm">
+                {retentionReview}
+              </p>
+            )}
+            <Button
+              onClick={submitRetention}
+              disabled={mutation !== null || !canEditObjectLock || !retentionPeriodInput || Boolean(retentionReview)}
+            >
               {mutation === "retention" ? <Spinner className="size-4" aria-label={t("Loading")} /> : null}
               {t("Save Retention")}
             </Button>

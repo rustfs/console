@@ -1019,6 +1019,14 @@ export type UpdateBucketSettingsRequest =
       }
     }
   | { name: string; etag: string; bindingEtag?: string; policy: Record<string, unknown> }
+  | {
+      name: string
+      etag: string
+      objectLock: {
+        enabled: true
+        defaultRetention?: { mode: "GOVERNANCE" | "COMPLIANCE"; days?: number; years?: number }
+      }
+    }
 
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 

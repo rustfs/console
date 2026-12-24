@@ -116,11 +116,13 @@ import {
   bucketCorsDocument,
   readBucketCorsSettings,
   readBucketEncryptionSettings,
+  readBucketObjectLockSettings,
   readBucketPolicySettings,
   readBucketTagSettings,
   readQuota,
   type BucketQuota,
   type BucketEncryptionWrite,
+  type BucketDefaultRetention,
   type BucketPolicyRevision,
   type BucketTagRevision,
 } from "./admin-bucket-settings"
@@ -766,6 +768,7 @@ export function createAdminClient(
           tagRevision,
           policyRevision,
           corsEtag: writable && supportsCorsWrites(offer) ? settings.corsEtag : undefined,
+          objectLockEtag: canWriteBucketObjectLock(offer) ? settings.objectLockEtag : undefined,
           encryptionRevision:
             writable && offer.features?.includes("BUCKET_SETTINGS_ENCRYPTION_WRITE")
               ? settings.encryptionRevision
@@ -775,6 +778,15 @@ export function createAdminClient(
 
   function canWriteBucketSettings(offer: GetApiCapabilitiesResponse) {
     return bucketSettingsWriteMethods.every((method) => enabled.includes(method) && advertised(offer, method))
+  }
+
+  function canWriteBucketObjectLock(offer: GetApiCapabilitiesResponse) {
+    return (
+      offer.features?.includes("BUCKET_SETTINGS_OBJECT_LOCK_WRITE") === true &&
+      (["GetBucketSettings", "UpdateBucketSettings"] as const).every(
+        (method) => enabled.includes(method) && advertised(offer, method),
+      )
+    )
   }
 
   function supportsCorsWrites(offer: GetApiCapabilitiesResponse) {
@@ -938,6 +950,50 @@ export function createAdminClient(
         saved.state !== (policy === null ? "NOT_CONFIGURED" : "AVAILABLE"))
     )
       throw new Error("Could not confirm saved bucket policy")
+    return saved
+  }
+
+  async function getBucketObjectLockSettings(bucket: string, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !(await supports("GetBucketSettings"))) throw new Error("Object Lock is unavailable")
+    const query = new URLSearchParams({ sections: "objectLock" })
+    return readBucketObjectLockSettings(bucket, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+  }
+
+  async function saveBucketObjectLock(
+    bucket: string,
+    etag: string,
+    defaultRetention: BucketDefaultRetention | undefined,
+    request?: AbortSignal,
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid object lock revision")
+    if (!canWriteBucketObjectLock(await capabilities())) throw new Error("Object Lock editing is unavailable")
+    const body = {
+      name: `buckets/${bucket}/settings`,
+      etag,
+      objectLock: { enabled: true, defaultRetention },
+    } satisfies UpdateBucketSettingsRequest
+    const result: UpdateBucketSettingsResponse = await sendV5(adminV5.UpdateBucketSettings, {
+      bucket,
+      query: new URLSearchParams({ updateMask: "objectLock" }),
+      body: JSON.stringify(body),
+      scope,
+    })
+    const saved = readBucketObjectLockSettings(bucket, result)
+    if (saved.state === "NOT_CONFIGURED") throw new Error("Could not confirm saved Object Lock settings")
+    if (saved.state === "AVAILABLE") {
+      const retention = saved.configuration.ObjectLockConfiguration.Rule?.DefaultRetention
+      if (
+        saved.etag === etag ||
+        retention?.Mode !== defaultRetention?.mode ||
+        retention?.Days !== defaultRetention?.days ||
+        retention?.Years !== defaultRetention?.years
+      )
+        throw new Error("Could not confirm saved Object Lock settings")
+    }
     return saved
   }
 
@@ -1303,6 +1359,8 @@ export function createAdminClient(
     saveBucketEncryption,
     getBucketPolicySettings,
     saveBucketPolicy,
+    getBucketObjectLockSettings,
+    saveBucketObjectLock,
     getBucketNotifications,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

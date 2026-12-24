@@ -15,6 +15,8 @@ export interface BucketQuota {
 
 export type BucketTagRevision = { etag: string; bindingEtag?: string }
 export type BucketPolicyRevision = { etag: string; bindingEtag?: string }
+type BucketObjectLock = NonNullable<GetBucketSettingsResponse["objectLock"]>
+export type BucketDefaultRetention = NonNullable<BucketObjectLock["defaultRetention"]>
 type BucketPolicySettings =
   | { state: "AVAILABLE" | "NOT_CONFIGURED"; policy: string; revision: BucketPolicyRevision }
   | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
@@ -49,6 +51,61 @@ export function readBucketPolicySettings(
   if (state === "NOT_CONFIGURED" && value.policy === undefined) return { state, policy: "", revision }
   if (state !== "AVAILABLE" || value.policy == null) throw new Error("Invalid bucket policy state")
   return { state, policy: readPolicyDocument(value.policy), revision }
+}
+
+function readObjectLock({ enabled, defaultRetention: retention }: BucketObjectLock) {
+  if (enabled !== true) throw new Error("Invalid object lock")
+  if (
+    retention !== undefined &&
+    (!retention ||
+      !["GOVERNANCE", "COMPLIANCE"].includes(retention.mode) ||
+      (retention.days === undefined) === (retention.years === undefined) ||
+      !Number.isSafeInteger(retention.days ?? retention.years) ||
+      (retention.days ?? retention.years ?? 0) < 1 ||
+      (retention.days ?? 0) > 36500 ||
+      (retention.years ?? 0) > 100)
+  )
+    throw new Error("Invalid object lock retention")
+  return {
+    ObjectLockConfiguration: {
+      ObjectLockEnabled: "Enabled",
+      Rule: retention
+        ? { DefaultRetention: { Mode: retention.mode, Days: retention.days, Years: retention.years } }
+        : undefined,
+    },
+  }
+}
+
+type BucketObjectLockSettings =
+  | { state: "AVAILABLE"; etag: string; configuration: ReturnType<typeof readObjectLock> }
+  | { state: "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" }
+
+export function readBucketObjectLockSettings(
+  bucket: string,
+  value: GetBucketSettingsResponse,
+): BucketObjectLockSettings {
+  const section = value?.sections?.objectLock
+  if (
+    value?.name !== `buckets/${bucket}/settings` ||
+    !section ||
+    Object.keys(value.sections).some((key) => key !== "objectLock") ||
+    value.bindingEtag !== undefined
+  )
+    throw new Error("Invalid object lock settings")
+  const state = sectionState(section)
+  if (state === "AVAILABLE") {
+    if (section.stale || !validEtag(section.etag) || value.objectLock == null)
+      throw new Error("Invalid object lock revision")
+    return { state, etag: section.etag, configuration: readObjectLock(value.objectLock) }
+  }
+  if (
+    state === "UNSUPPORTED" ||
+    state === "UNKNOWN" ||
+    value.objectLock !== undefined ||
+    (state === "NOT_CONFIGURED" ? section.stale || !validEtag(section.etag) : section.etag !== undefined)
+  )
+    throw new Error("Invalid object lock section")
+  return { state }
 }
 
 type BucketTagSettings =
@@ -298,25 +355,12 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
   const cors = setting("cors", readCors)
   const corsSection = value.sections.cors
   const corsEtag = cors.status === "fulfilled" && validEtag(corsSection?.etag) ? corsSection.etag : undefined
-  const objectLock = setting("objectLock", ({ enabled, defaultRetention: retention }) => {
-    if (enabled !== true) throw new Error("Invalid object lock")
-    if (
-      retention &&
-      (!["GOVERNANCE", "COMPLIANCE"].includes(retention.mode) ||
-        (retention.days === undefined) === (retention.years === undefined) ||
-        !Number.isSafeInteger(retention.days ?? retention.years) ||
-        (retention.days ?? retention.years ?? 0) < 1)
-    )
-      throw new Error("Invalid object lock retention")
-    return {
-      ObjectLockConfiguration: {
-        ObjectLockEnabled: "Enabled",
-        Rule: retention
-          ? { DefaultRetention: { Mode: retention.mode, Days: retention.days, Years: retention.years } }
-          : undefined,
-      },
-    }
-  })
+  const objectLock = setting("objectLock", readObjectLock)
+  const lockEtag = value.sections.objectLock?.etag
+  const objectLockEtag =
+    objectLock.status === "fulfilled" && value.objectLock?.enabled === true && validEtag(lockEtag)
+      ? lockEtag
+      : undefined
   const versioning = setting("versioning", (status) => {
     if (status !== "ENABLED" && status !== "SUSPENDED") throw new Error("Invalid versioning status")
     return { Status: status === "ENABLED" ? "Enabled" : "Suspended" }
@@ -336,6 +380,7 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     tags,
     tagRevision,
     objectLock,
+    objectLockEtag,
     versioning,
     quota,
   }

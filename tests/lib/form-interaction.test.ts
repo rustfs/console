@@ -29,6 +29,7 @@ async function load(file: string) {
       if (
         specifier === "@/hooks/use-resource" ||
         specifier === "@/lib/mfa" ||
+        (file.includes("oidc-callback") && (specifier === "@/lib/oidc" || specifier === "@/lib/routes")) ||
         specifier === "@/lib/sts-error" ||
         specifier === "@/lib/kv-cache/entries" ||
         specifier.startsWith("@/lib/vectors/")
@@ -60,9 +61,14 @@ const { SiteReplicationNewForm } = await load("../../components/site-replication
 const { ObjectUploadPicker } = await load("../../components/object/upload-picker.tsx")
 const { default: ConfigPage } = await load("../../app/(auth)/config/page.tsx")
 const { default: LoginPage } = await load("../../app/(auth)/auth/login/page.tsx")
+const { default: OidcCallbackPage } = await load("../../app/(auth)/auth/oidc-callback/page.tsx")
 
-async function mount(t: TestContext, component: React.ReactElement, overrides: Record<string, unknown>) {
-  const browser = new Window()
+async function mount(
+  t: TestContext,
+  component: React.ReactElement,
+  overrides: Record<string, unknown>,
+  browser = new Window(),
+) {
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = Object.keys(globals).map(
     (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
@@ -754,6 +760,63 @@ test("a data endpoint outage keeps the second-factor form open for retry", async
   assert.match(ui.props.secondFactor?.error ?? "", /data endpoint/)
   assert.equal(ui.props.secondFactor?.submitting, false)
   assert.deepEqual(ui.routes, [])
+})
+
+test("the OIDC callback clears the address before passing credentials to the session", async (t) => {
+  const path = "/rustfs/console/auth/oidc-callback/?source=login"
+  const params = new URLSearchParams({
+    accessKey: "temp-user",
+    secretKey: "example-secret",
+    sessionToken: "example-session",
+    expiration: "2099-01-01T00:00:00Z",
+    redirect: "/buckets",
+  })
+  const browser = new Window({ url: "https://console.example.test" + path + "#" + params })
+  browser.history.replaceState({ navigation: "existing" }, "")
+  const routes: string[] = []
+  const router = { replace: (route: string) => routes.push(route) }
+  const login = t.mock.fn(async (credentials: { SessionToken: string }) => {
+    assert.equal(browser.location.hash, "")
+    assert.equal(browser.location.pathname + browser.location.search, path)
+    assert.deepEqual(browser.history.state, { navigation: "existing" })
+    assert.equal(credentials.SessionToken, "example-session")
+  })
+  await mount(
+    t,
+    React.createElement(React.StrictMode, null, React.createElement(OidcCallbackPage)),
+    {
+      useAuth: () => ({ loginWithStsCredentials: login, isAuthenticated: true }),
+      useRouter: () => router,
+      useMessage: () => ({ error: assert.fail, success: () => {} }),
+    },
+    browser,
+  )
+  assert.equal(login.mock.callCount(), 1)
+  assert.deepEqual(routes, ["/buckets"])
+})
+
+test("an invalid OIDC callback clears the fragment before returning to login", async (t) => {
+  const browser = new Window({ url: "https://console.example.test/auth/oidc-callback/#accessKey=incomplete" })
+  const routes: string[] = []
+  const login = t.mock.fn(async () => {})
+  const router = {
+    replace: (route: string) => {
+      assert.equal(browser.location.hash, "")
+      routes.push(route)
+    },
+  }
+  await mount(
+    t,
+    React.createElement(OidcCallbackPage),
+    {
+      useAuth: () => ({ loginWithStsCredentials: login, isAuthenticated: false }),
+      useRouter: () => router,
+      useMessage: () => ({ error: () => {} }),
+    },
+    browser,
+  )
+  assert.equal(login.mock.callCount(), 0)
+  assert.deepEqual(routes, ["/auth/login"])
 })
 
 test("object lock and versioning change together, and a pending bucket creation cannot be dismissed", async (t) => {

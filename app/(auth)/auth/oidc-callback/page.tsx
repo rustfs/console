@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
 import { useMessage } from "@/lib/feedback/message"
@@ -17,12 +17,14 @@ export default function OidcCallbackPage() {
   const [credentialsSet, setCredentialsSet] = useState(false)
   const redirectPath = useRef("/")
 
-  // Step 1: Parse hash and store credentials
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (processed.current) return
     processed.current = true
 
-    const hash = window.location.hash
+    const { hash, pathname, search } = window.location
+    if (hash) {
+      window.history.replaceState(window.history.state, "", pathname + search)
+    }
     const credentials = parseOidcCallback(hash)
 
     if (!credentials) {

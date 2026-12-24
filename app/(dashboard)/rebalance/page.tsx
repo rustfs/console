@@ -7,6 +7,7 @@ import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAlertLine, RiPauseCircleLine, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
+import { PoolReadBoundary } from "@/components/pools/operation-snapshot"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { PoolsOverviewCard } from "@/components/pools/overview"
@@ -65,6 +66,14 @@ function formatCleanupWarnings(pool: PoolSummary) {
 }
 
 export default function RebalancePage() {
+  return (
+    <PoolReadBoundary mode="rebalance">
+      <NativeRebalancePage />
+    </PoolReadBoundary>
+  )
+}
+
+function NativeRebalancePage() {
   const { t } = useTranslation()
   const { canAccessPath, checkAction } = usePermissions()
   const readPools = canAccessPath("/pool-expand")

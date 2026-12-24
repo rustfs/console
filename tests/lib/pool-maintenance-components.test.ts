@@ -52,7 +52,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/native-select": ["NativeSelect", "NativeSelectOption"],
   "@/hooks/use-data-table": ["useDataTable"],
   "@/components/data-table/data-table": ["DataTable"],
-  "@/contexts/api-context": ["useApi"],
+  "@/contexts/api-context": ["useApi", "useAdmin"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
@@ -121,16 +121,22 @@ const wizardUrl = moduleUrl("components/pools/expansion-wizard.tsx", {
   "@/components/pools/expansion-report": moduleUrl("components/pools/expansion-report.tsx", guideModules),
   "@/components/pools/expansion-topology": moduleUrl("components/pools/expansion-topology.tsx"),
 })
+const snapshotUrl = moduleUrl("components/pools/operation-snapshot.tsx", {
+  "./operation-details": moduleUrl("components/pools/operation-details.tsx"),
+})
 const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-expansion": expansionHookUrl,
   ...guideModules,
   "@/components/pools/expansion-wizard": wizardUrl,
 })
 const rebalancePageUrl = moduleUrl("app/(dashboard)/rebalance/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-operations": hookUrl,
   "@/components/pools/overview": overviewUrl,
 })
 const decommissionPageUrl = moduleUrl("app/(dashboard)/pool-decommission/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-operations": hookUrl,
 })
 
@@ -485,6 +491,7 @@ async function mountTest(
     NativeSelectOption: passthrough("option"),
     useApi: () => api,
     usePermissions: () => permissions,
+    useAdmin: () => ({}),
     useActionChecks: () => {},
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),

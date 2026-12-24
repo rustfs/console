@@ -1,0 +1,311 @@
+"use client"
+
+import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useTranslation } from "react-i18next"
+import { Page } from "@/components/page"
+import { PageHeader } from "@/components/page-header"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { useAdmin } from "@/contexts/api-context"
+import { usePermissions } from "@/hooks/use-permissions"
+import { useResource } from "@/hooks/use-resource"
+import type { AdminClient } from "@/lib/admin-client"
+import type { PoolPage, PoolReads } from "@/lib/admin-pools"
+import type { ListDecommissionsResponse, ListPoolsResponse } from "@/lib/admin-v5-contract"
+import {
+  Maintenance,
+  PoolFacts,
+  PoolRows,
+  RebalanceState,
+  Retirement,
+  RunDetails,
+  SectionValue,
+} from "./operation-details"
+
+const titles = { expand: "Pool Expansion", decommission: "Pool Decommission", rebalance: "Rebalance" } as const
+type Mode = keyof typeof titles
+type BoundaryProps = { mode: Mode; children: ReactNode }
+const pageSize = 50
+
+function Problem({ error, retry }: { error: unknown; retry?: () => void }) {
+  const { t } = useTranslation()
+  const denied = !!error && typeof error === "object" && "status" in error && error.status === 403
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+      {denied ? t("Access Denied") : t("Some resources could not be loaded.")}
+      {retry && (
+        <Button variant="outline" size="sm" onClick={retry}>
+          {t("Retry")}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+// Only this boundary can mount the native workflow. It never receives rows,
+// cursors, confirmations, or revisions from the read-only projection.
+export function PoolReadBoundary({ mode, children }: BoundaryProps) {
+  const { selectPoolReads } = useAdmin()
+  if (!selectPoolReads) return children
+  return (
+    <SelectReads mode={mode} select={selectPoolReads}>
+      {children}
+    </SelectReads>
+  )
+}
+
+function SelectReads({
+  mode,
+  children,
+  select,
+}: BoundaryProps & { select: NonNullable<AdminClient["selectPoolReads"]> }) {
+  const { t } = useTranslation()
+  const { canAccessPath, hasPendingChecks } = usePermissions()
+  const pools = mode !== "rebalance" || canAccessPath("/pool-expand")
+  const pending = !pools && hasPendingChecks("/pool-expand")
+  const load = useCallback(() => select(pools ? "OPERATIONS" : undefined, mode === "rebalance"), [select, pools, mode])
+  const { data, error, loading, reload } = useResource(pending ? null : load)
+  const [management, setManagement] = useState<PoolReads>()
+  if (pending || loading) return <p role="status">{t("Loading…")}</p>
+  if (error) return <Problem error={error} retry={reload} />
+  if (!data || management === data) return children
+  return <Snapshot reads={data} mode={mode} manage={() => setManagement(data)} />
+}
+
+type SnapshotProps = { reads: PoolReads; mode: Mode; manage: () => void }
+
+function Snapshot(props: SnapshotProps) {
+  const { t } = useTranslation()
+  const { reads, mode } = props
+  const [pages, setPages] = useState<PoolPage[]>([{ pageSize }])
+  const page = pages[pages.length - 1]
+  const list = reads.listPools
+  const load = useCallback((signal: AbortSignal) => list!(page, signal), [list, page])
+  const { data, loading, error, reload } = useResource(list ? load : null)
+  const refresh = () => setPages([{ pageSize }])
+  if (loading || error)
+    return (
+      <Page>
+        <PageHeader>
+          <h1 className="text-2xl font-bold">{t(titles[mode])}</h1>
+        </PageHeader>
+        {loading ? <p role="status">{t("Loading…")}</p> : <Problem error={error} retry={refresh} />}
+      </Page>
+    )
+  const next = data?.nextPageToken
+  return (
+    <SnapshotContent {...props} page={data} refresh={refresh} reload={reload}>
+      {list && (
+        <div className="flex flex-wrap justify-end gap-2">
+          {pages.length > 1 && (
+            <Button variant="outline" onClick={() => setPages(pages.slice(0, -1))}>
+              {t("Previous Page")}
+            </Button>
+          )}
+          {next &&
+            (pages.some((p) => p.pageToken === next) ? (
+              <Problem error retry={refresh} />
+            ) : (
+              <Button
+                variant="outline"
+                onClick={() => setPages([...pages, { pageSize, pageToken: next, snapshotEtag: data.snapshotEtag }])}
+              >
+                {t("Next Page")}
+              </Button>
+            ))}
+        </div>
+      )}
+    </SnapshotContent>
+  )
+}
+
+type DrillDown = { pool: string } | { records: true; pageToken?: string }
+
+function SnapshotContent({
+  reads,
+  mode,
+  manage,
+  page,
+  refresh,
+  reload,
+  children,
+}: SnapshotProps & {
+  page?: ListPoolsResponse
+  refresh: () => void
+  reload: () => void
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
+  const { canAction, checkAction } = usePermissions()
+  const action = mode === "rebalance" ? "admin:Rebalance" : "admin:Decommission"
+  const allowed = canAction(action)
+  const [checking, setChecking] = useState(false)
+  const [denied, setDenied] = useState(false)
+  const [detail, setDetail] = useState<DrillDown>()
+  const [tracking, setTracking] = useState(false)
+  const direct = !page || tracking
+  const run = useResource(direct && reads.getRebalance ? reads.getRebalance : null)
+  const summary = direct ? run.data : page.rebalance
+  const showTask = !!reads.getRebalance && !!summary && !page?.rebalanceStatus?.stale
+  const moving = showTask && (summary?.state === "RUNNING" || summary?.state === "STOPPING")
+  const retiring =
+    mode === "decommission" &&
+    !page?.decommissionStatus?.stale &&
+    page?.pools.some((row) => {
+      const state = row.decommission?.progress.state
+      return state === "RUNNING" || state === "QUEUED"
+    })
+  const reloadRun = run.reload
+  useEffect(() => {
+    if (detail || checking || (!moving && !retiring)) return
+    const timeout = setTimeout(() => {
+      if (retiring) reload()
+      else if (direct) reloadRun()
+      else setTracking(true)
+    }, 5000)
+    return () => clearTimeout(timeout)
+  }, [detail, checking, moving, retiring, direct, reload, reloadRun])
+
+  const loadDetail = useCallback(
+    async (signal: AbortSignal) => {
+      if (detail && "pool" in detail && reads.getPool) return reads.getPool(detail.pool, signal)
+      if (detail && "records" in detail && reads.listDecommissions)
+        return reads.listDecommissions({ pageSize, pageToken: detail.pageToken }, signal)
+    },
+    [detail, reads],
+  )
+  const record = useResource(detail ? loadDetail : null)
+  const maintenance = page?.maintenance && !page.maintenanceStatus?.stale
+  const records = page?.decommissionStatus?.state === "AVAILABLE" && !page.decommissionStatus.stale
+  const safePools = !page || (page.pools.length > 0 && maintenance && (mode === "expand" || records))
+  const safeRun =
+    mode !== "rebalance" || (summary && summary.state !== "UNKNOWN" && (direct || !page?.rebalanceStatus?.stale))
+  const canManage = allowed && safePools && safeRun && !denied && !detail && !run.error
+  const refetch = page ? refresh : reloadRun
+  async function enter() {
+    if (!canManage || checking) return
+    setChecking(true)
+    if (await checkAction(action).catch(() => false)) manage()
+    else {
+      setDenied(true)
+      setChecking(false)
+    }
+  }
+  return (
+    <Page>
+      <PageHeader
+        actions={
+          <>
+            <Button variant="outline" disabled={checking || run.loading} onClick={refetch}>
+              {t("Refresh")}
+            </Button>
+            {canManage && (
+              <Button disabled={checking} onClick={() => void enter()}>
+                {t("Manage")}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <h1 className="text-2xl font-bold">{t(titles[mode])}</h1>
+        <Badge variant="outline">{t("Read only")}</Badge>
+      </PageHeader>
+      {denied && <p role="alert">{t("Access Denied")}</p>}
+      <dl className="grid gap-4 border-y py-4 text-sm sm:grid-cols-3">
+        {page && (
+          <>
+            <div>
+              <dt className="mb-1 text-muted-foreground">{t("Maintenance")}</dt>
+              <dd>
+                <Maintenance page={page} />
+              </dd>
+            </div>
+            <div>
+              <dt className="mb-1 text-muted-foreground">{t("Decommission")}</dt>
+              <dd>
+                <SectionValue status={page.decommissionStatus} />
+                {mode === "decommission" && records && reads.listDecommissions && (
+                  <Button variant="link" size="sm" disabled={checking} onClick={() => setDetail({ records: true })}>
+                    {t("Details")}
+                  </Button>
+                )}
+              </dd>
+            </div>
+          </>
+        )}
+        <div>
+          <dt className="mb-1 text-muted-foreground">{t("Rebalance")}</dt>
+          <dd>
+            {run.loading ? (
+              <span role="status">{t("Loading…")}</span>
+            ) : run.error ? (
+              <Problem error={run.error} retry={reloadRun} />
+            ) : (
+              <RebalanceState status={direct ? undefined : page.rebalanceStatus} run={summary} />
+            )}
+            {showTask && !direct && (
+              <Button variant="link" size="sm" disabled={checking} onClick={() => setTracking(true)}>
+                {t("Details")}
+              </Button>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {run.data && <RunDetails run={run.data} />}
+      {detail && (
+        <section className="min-w-0 space-y-3 text-sm" aria-label={t("Details")}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="min-w-0 font-medium break-all">
+              {"pool" in detail ? detail.pool : t("Current Pool Decommission Status")}
+            </h2>
+            <Button variant="outline" size="sm" onClick={() => setDetail(undefined)}>
+              {t("Close")}
+            </Button>
+          </div>
+          {record.loading && <span role="status">{t("Loading…")}</span>}
+          {!!record.error && <Problem error={record.error} retry={record.reload} />}
+          {record.data &&
+            ("decommissions" in record.data ? (
+              <RecordDetails page={record.data} next={(token) => setDetail({ records: true, pageToken: token })} />
+            ) : (
+              <PoolFacts row={record.data} />
+            ))}
+        </section>
+      )}
+      {page && (
+        <PoolRows
+          page={page}
+          showProgress={!direct}
+          onDetails={reads.getPool && !checking ? (pool) => setDetail({ pool }) : undefined}
+        />
+      )}
+      {!checking && children}
+    </Page>
+  )
+}
+
+function RecordDetails({ page, next }: { page: ListDecommissionsResponse; next: (token: string) => void }) {
+  const { t } = useTranslation()
+  const token = page.nextPageToken
+  return (
+    <>
+      {page.decommissions.length === 0 && <p>{t("No Data")}</p>}
+      {page.decommissions.map((record) => (
+        <div key={record.name} className="space-y-1">
+          <code className="text-xs break-all">{record.name}</code>
+          {record.pools.map((pool) => (
+            <p key={pool} className="font-mono text-xs break-all">
+              {pool}
+            </p>
+          ))}
+          <Retirement record={record} />
+        </div>
+      ))}
+      {token && (
+        <Button variant="outline" onClick={() => next(token)}>
+          {t("Next Page")}
+        </Button>
+      )}
+    </>
+  )
+}

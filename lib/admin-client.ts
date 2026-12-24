@@ -36,6 +36,7 @@ import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
 import {
   checkPage,
+  pageQuery,
   bucketPage,
   bucketQuery,
   objectPage,
@@ -44,6 +45,17 @@ import {
   type BucketQuery,
   type ObjectReader,
 } from "./admin-listings"
+import {
+  poolId,
+  poolQuery,
+  readPool,
+  readPoolPage,
+  readDecommissions,
+  readMaintenance,
+  readRebalance,
+  type PoolReads,
+  type PoolView,
+} from "./admin-pools"
 import { clusterIdentity, readRunningStatus, statusMethods, type StatusSection } from "./admin-status"
 
 import {
@@ -114,6 +126,11 @@ const optInMethods = [
   "CheckVectorKeys",
   "QueryVectorsByKey",
   "VerifyKvEntryRead",
+  "ListPools",
+  "GetPool",
+  "GetPoolMaintenance",
+  "ListDecommissions",
+  "GetRebalance",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 type ReadMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
 
@@ -246,6 +263,7 @@ export function createAdminClient(
     if ((route.method === "POST") !== (body !== undefined)) throw new Error("Invalid Admin read body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
+      .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(/\{(?:user|group|policy|provider)\}/, () => encodeURIComponent(directoryId(id ?? "")))
@@ -324,7 +342,7 @@ export function createAdminClient(
 
   function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: ReadMethod, view?: string) {
     const views = supportedViews?.find((item) => item.method === method)
-    const defaultView = method === "GetAccount" || method === "GetUser" ? "BASIC" : "FULL"
+    const defaultView = method === "GetAccount" || method === "GetUser" || method === "ListPools" ? "BASIC" : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
   }
 
@@ -504,6 +522,58 @@ export function createAdminClient(
 
   async function selectObjectEntries() {
     return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+  }
+
+  async function getPoolMaintenance(request: AbortSignal) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("GetPoolMaintenance"))) return undefined
+    return readMaintenance(await read(adminV5.GetPoolMaintenance, { scope }))
+  }
+
+  // Select once, before dispatch. A later capability change cannot switch a page,
+  // a cursor or an in-progress operation back to the native management workflow.
+  async function selectPoolReads(view: PoolView | undefined, rebalance: boolean): Promise<PoolReads | undefined> {
+    if (!(view && enabled.includes("ListPools")) && !(rebalance && enabled.includes("GetRebalance"))) return undefined
+    const offer = await capabilities()
+    const available = (name: ReadMethod) => enabled.includes(name) && advertised(offer, name)
+    async function scopeFor(request: AbortSignal, name: ReadMethod) {
+      const scope = AbortSignal.any([signal, request])
+      scope.throwIfAborted()
+      if (!(await supports(name, name === "ListPools" ? view : undefined)))
+        throw new Error("Pool read capability changed")
+      return scope
+    }
+    const reads: PoolReads = {}
+    if (rebalance && available("GetRebalance")) {
+      reads.getRebalance = async (request) =>
+        readRebalance(await read(adminV5.GetRebalance, { scope: await scopeFor(request, "GetRebalance") }))
+    }
+    if (view && enabled.includes("ListPools") && advertised(offer, "ListPools", view)) {
+      reads.listPools = async (page, request) => {
+        const query = poolQuery(view, page)
+        const scope = await scopeFor(request, "ListPools")
+        return readPoolPage(view, page, await read(adminV5.ListPools, { scope, query }))
+      }
+      if (available("GetPool")) {
+        reads.getPool = async (id, request) => {
+          const scope = await scopeFor(request, "GetPool")
+          return readPool(await read(adminV5.GetPool, { id, scope }), id)
+        }
+      }
+      if (available("ListDecommissions")) {
+        reads.listDecommissions = async (page, request) => {
+          const query = pageQuery(page)
+          if (page.pool !== undefined) {
+            poolId(page.pool)
+            query.set("pool", page.pool)
+          }
+          const scope = await scopeFor(request, "ListDecommissions")
+          return readDecommissions(page, await read(adminV5.ListDecommissions, { scope, query }))
+        }
+      }
+    }
+    return reads.listPools || reads.getRebalance ? reads : undefined
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {
@@ -788,6 +858,8 @@ export function createAdminClient(
     selectObjectEntries,
     getBucketSettings,
     getBucketNotifications,
+    getPoolMaintenance,
+    selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,
     inspectObject,
     searchObjectVersions,
     getRunningStatus,

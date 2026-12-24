@@ -3153,5 +3153,12 @@
   "Running buckets": "الحاويات قيد المعالجة",
   "Failed data": "البيانات الفاشلة",
   "Abort Incomplete Multipart Upload": "إلغاء الرفع متعدد الأجزاء غير المكتمل",
-  "Delete Marker": "علامة الحذف"
+  "Delete Marker": "علامة الحذف",
+  "Manage": "إدارة",
+  "Commit pending": "في انتظار الاعتماد",
+  "Historical pools": "مجموعات التخزين السابقة",
+  "Pending terminal reload": "إعادة التحميل النهائية معلّقة",
+  "Stop propagation failures": "حالات فشل تعميم أمر الإيقاف",
+  "Terminal reload failures": "حالات فشل إعادة التحميل النهائية",
+  "Not participating": "غير مشارك"
 }

@@ -3153,5 +3153,12 @@
   "Running buckets": "Выполняющиеся бакеты",
   "Failed data": "Данные с ошибками",
   "Abort Incomplete Multipart Upload": "Прервать незавершённую составную загрузку",
-  "Delete Marker": "Маркер удаления"
+  "Delete Marker": "Маркер удаления",
+  "Manage": "Управление",
+  "Commit pending": "Ожидается фиксация",
+  "Historical pools": "Прежние пулы",
+  "Pending terminal reload": "Ожидается итоговая перезагрузка",
+  "Stop propagation failures": "Ошибки передачи команды остановки",
+  "Terminal reload failures": "Ошибки итоговой перезагрузки",
+  "Not participating": "Не участвует"
 }

@@ -3153,5 +3153,12 @@
   "Running buckets": "実行中のバケット",
   "Failed data": "失敗したデータ",
   "Abort Incomplete Multipart Upload": "未完了のマルチパートアップロードを中止",
-  "Delete Marker": "削除マーカー"
+  "Delete Marker": "削除マーカー",
+  "Manage": "管理",
+  "Commit pending": "コミット待ち",
+  "Historical pools": "過去のプール",
+  "Pending terminal reload": "最終再読み込み待ち",
+  "Stop propagation failures": "停止指示の伝達失敗数",
+  "Terminal reload failures": "最終再読み込みの失敗数",
+  "Not participating": "不参加"
 }

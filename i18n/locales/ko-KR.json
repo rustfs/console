@@ -3153,5 +3153,12 @@
   "Running buckets": "실행 중인 버킷",
   "Failed data": "실패한 데이터",
   "Abort Incomplete Multipart Upload": "미완료 멀티파트 업로드 중단",
-  "Delete Marker": "삭제 마커"
+  "Delete Marker": "삭제 마커",
+  "Manage": "관리",
+  "Commit pending": "커밋 대기 중",
+  "Historical pools": "이전 풀",
+  "Pending terminal reload": "최종 새로고침 대기 중",
+  "Stop propagation failures": "중지 전파 실패 수",
+  "Terminal reload failures": "최종 새로고침 실패 수",
+  "Not participating": "참여하지 않음"
 }

@@ -109,6 +109,11 @@ test("all generated read routes use the selected management origin and reverse-p
     GetAccountMfa: "/account/mfa",
     GetAccountUsage: "/account/usage",
     CheckAccountPermissions: "/account:checkPermissions",
+    ListPools: "/pools",
+    GetPool: "/pools/{pool}",
+    GetPoolMaintenance: "/poolMaintenance",
+    ListDecommissions: "/decommissions",
+    GetRebalance: "/rebalance",
     GetStorageUnits: "/storageUnits",
     GetModuleSwitches: "/moduleSwitches",
     ListUsers: "/users",
@@ -2984,4 +2989,259 @@ test("failed and expired by-key pages never retry from the beginning or outlive 
   session.abort()
   await assert.rejects(query.load("old"), { name: "AbortError" })
   assert.deepEqual(requests, [probe, ...statuses.map(() => vectorQueryUrl)])
+})
+
+const poolMethods = "ListPools,GetPool,GetPoolMaintenance,ListDecommissions,GetRebalance"
+const poolOffer = {
+  ...capabilities,
+  methods: poolMethods.split(","),
+  supportedViews: [{ method: "ListPools", views: ["BASIC", "OPERATIONS"] }],
+}
+const poolName = "pools/" + "a".repeat(64)
+const poolRow = {
+  name: poolName,
+  state: "CONFIGURED",
+  etag: '"layout"',
+  stripeWidth: 4,
+  erasureSets: 1,
+  standardParity: 2,
+  rrsParity: 1,
+}
+const windowStatus = {
+  name: "poolMaintenance",
+  pools: [poolName],
+  active: true,
+  mode: "EXPAND",
+  owner: "a***",
+  pendingCommit: true,
+  etag: '"window"',
+}
+const availablePoolSection = { state: "AVAILABLE" }
+const poolOverview = {
+  snapshotEtag: '"topology"',
+  pools: [poolRow],
+  maintenanceStatus: { ...availablePoolSection, etag: windowStatus.etag },
+  maintenance: windowStatus,
+  decommissionStatus: availablePoolSection,
+  rebalanceStatus: { state: "PERMISSION_DENIED" },
+}
+const pastPool = "pools/history-" + "1".repeat(64)
+const stopRecord = {
+  name: "rebalance",
+  state: "STOPPING",
+  poolBinding: "HISTORICAL",
+  pendingTerminalReload: true,
+  pools: [{ pool: pastPool, state: "STOPPING", movedBytes: "18446744073709551615" }],
+  stopPropagation: { stopFailureCount: 0, terminalReloadFailureCount: 3 },
+}
+const retirement = {
+  name: "decommissions/" + "b".repeat(64),
+  pools: [poolName],
+  etag: '"record"',
+  progress: { state: "RUNNING", completed: "0", total: "9007199254740993" },
+}
+const poolBase = origin + "/rustfs/admin/v5"
+
+test("pool methods require an explicit opt-in and the operations view before dispatch", async () => {
+  const signal = new AbortController().signal
+  for (const old of [
+    fixture([], "legacy", baseUrl, poolMethods),
+    fixture([Response.json(poolOffer)]),
+    fixture([], "auto", baseUrl, ""),
+  ]) {
+    assert.equal(old.client.selectPoolReads, undefined)
+    assert.equal(await old.client.getPoolMaintenance(signal), undefined)
+    assert.ok(old.requests.every((request) => request === probe))
+  }
+  const { client, requests } = fixture(
+    [Response.json({ ...poolOffer, supportedViews: undefined }), Response.json({ pools: [poolRow] })],
+    "auto",
+    baseUrl,
+    "ListPools",
+  )
+  assert.equal(await client.selectPoolReads!("OPERATIONS", true), undefined)
+  const basic = await client.selectPoolReads!("BASIC", false)
+  assert.equal(basic?.getPool, undefined)
+  assert.equal(basic?.listDecommissions, undefined)
+  assert.equal(basic?.getRebalance, undefined)
+  assert.equal(await client.getPoolMaintenance(signal), undefined)
+  const page = await basic!.listPools!({ pageSize: 1, search: 'x "y"' }, signal)
+  assert.equal(page.pools[0].totalBytes, undefined)
+  assert.deepEqual(requests, [
+    probe,
+    poolBase + "/pools?pageSize=1&view=BASIC&filter=name%20%3A%20%22x%20%5C%22y%5C%22%22",
+  ])
+})
+
+test("one operations page, stable pool details and independent maintenance, task and record reads", async () => {
+  const signal = new AbortController().signal
+  const { client, requests, options } = fixture(
+    [
+      poolOffer,
+      { ...poolOverview, nextPageToken: "A+/=" },
+      { ...poolRow, totalBytes: "9007199254740993", usedBytes: "0" },
+      windowStatus,
+      { decommissions: [retirement], nextPageToken: "B+/=" },
+      { decommissions: [] },
+      stopRecord,
+      { ...poolOverview, pools: [] },
+    ].map((value) => Response.json(value)),
+    "auto",
+    baseUrl,
+    poolMethods,
+  )
+  const read = await client.selectPoolReads!("OPERATIONS", true)
+  assert.deepEqual(requests, [probe])
+  const page = await read!.listPools!({ pageSize: 50 }, signal)
+  assert.equal(page.rebalance, undefined)
+  assert.equal(page.maintenance?.pendingCommit, true)
+  assert.equal(page.pools[0].usedBytes, undefined)
+  assert.equal(requests.length, 2)
+  const pool = await read!.getPool!(page.pools[0].name, signal)
+  assert.equal(pool.totalBytes, "9007199254740993")
+  assert.equal(pool.usedBytes, "0")
+  assert.deepEqual(await client.getPoolMaintenance(signal), windowStatus)
+  const first = await read!.listDecommissions!({ pageSize: 1, pool: poolName }, signal)
+  assert.deepEqual(first.decommissions, [retirement])
+  await read!.listDecommissions!({ pageSize: 1, pool: poolName, pageToken: first.nextPageToken }, signal)
+  assert.deepEqual(await read!.getRebalance!(signal), stopRecord)
+  await read!.listPools!({ pageSize: 25, pageToken: page.nextPageToken, snapshotEtag: page.snapshotEtag }, signal)
+  const filter = "&pool=" + encodeURIComponent(poolName)
+  assert.deepEqual(requests, [
+    probe,
+    ...[
+      "/pools?pageSize=50&view=OPERATIONS",
+      "/" + poolName,
+      "/poolMaintenance",
+      "/decommissions?pageSize=1" + filter,
+      "/decommissions?pageSize=1&pageToken=B%2B%2F%3D" + filter,
+      "/rebalance",
+      "/pools?pageSize=25&pageToken=A%2B%2F%3D&view=OPERATIONS",
+    ].map((path) => poolBase + path),
+  ])
+  assert.ok(options.every((init) => init?.method === "GET" && !init.body))
+})
+
+test("rebalance-only identities never need pool or maintenance access", async () => {
+  for (const [view, methods] of [
+    [undefined, poolMethods],
+    ["OPERATIONS", "GetRebalance"],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(poolOffer), Response.json(stopRecord)],
+      "auto",
+      baseUrl,
+      methods,
+    )
+    const read = await client.selectPoolReads!(view, true)
+    assert.equal(read?.listPools, undefined)
+    assert.equal(read?.getPool, undefined)
+    assert.equal(read?.listDecommissions, undefined)
+    assert.deepEqual(await read!.getRebalance!(new AbortController().signal), stopRecord)
+    assert.deepEqual(requests, [probe, poolBase + "/rebalance"])
+  }
+})
+
+test("unknown and historical IDs cannot address live pools; cursors require the exact topology", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(poolOffer),
+      Response.json({ ...poolOverview, snapshotEtag: '"replaced"' }),
+      Response.json({ ...poolRow, name: "pools/" + "0".repeat(64) }),
+      Response.json({ decommissions: [{ ...retirement, pools: [] }] }),
+    ],
+    "auto",
+    baseUrl,
+    poolMethods,
+  )
+  const read = await client.selectPoolReads!("OPERATIONS", false)
+  const signal = new AbortController().signal
+  for (const name of ["pool-1", "1", "pools/0", poolName + "/..", pastPool, poolName.toUpperCase()]) {
+    await assert.rejects(read!.getPool!(name, signal))
+    await assert.rejects(read!.listDecommissions!({ pageSize: 1, pool: name }, signal))
+  }
+  await assert.rejects(read!.listPools!({ pageSize: 1, pageToken: "next" }, signal))
+  assert.deepEqual(requests, [probe])
+  await assert.rejects(
+    read!.listPools!({ pageSize: 1, pageToken: "next", snapshotEtag: poolOverview.snapshotEtag }, signal),
+  )
+  await assert.rejects(read!.getPool!(poolName, signal))
+  await assert.rejects(read!.listDecommissions!({ pageSize: 1, pool: poolName }, signal))
+  assert.equal(requests.length, 4)
+})
+
+test("bad or rejected pool reads never switch endpoints, synthesize idle states or replay page one", async () => {
+  const signal = new AbortController().signal
+  for (const invalid of [
+    { ...poolOverview, snapshotEtag: undefined },
+    { ...poolOverview, maintenance: undefined },
+    { ...poolOverview, maintenanceStatus: { state: "UNAVAILABLE" } },
+    { ...poolOverview, maintenanceStatus: { ...availablePoolSection, etag: '"new"' } },
+    { ...poolOverview, rebalance: stopRecord },
+    { ...poolOverview, pools: [poolRow, poolRow] },
+    { ...poolOverview, pools: [{ ...poolRow, totalBytes: "18446744073709551616" }] },
+    { ...poolOverview, pools: [{ ...poolRow, stripeWidth: 0 }] },
+    {
+      ...poolOverview,
+      pools: [{ ...poolRow, rebalanceProgress: stopRecord.pools[0] }],
+      rebalanceStatus: availablePoolSection,
+      rebalance: stopRecord,
+    },
+    {
+      ...poolOverview,
+      pools: [{ ...poolRow, decommission: retirement }],
+      decommissionStatus: { state: "UNAVAILABLE" },
+    },
+    { ...poolOverview, nextPageToken: "cursor" },
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(poolOffer), Response.json(invalid)],
+      "auto",
+      baseUrl,
+      poolMethods,
+    )
+    const read = await client.selectPoolReads!("OPERATIONS", true)
+    await assert.rejects(
+      read!.listPools!({ pageSize: 50, pageToken: "cursor", snapshotEtag: poolOverview.snapshotEtag }, signal),
+    )
+    assert.equal(requests.length, 2)
+  }
+  for (const status of [400, 401, 403, 404, 503]) {
+    const { client, requests } = fixture(
+      [Response.json(poolOffer), ...Array.from({ length: 3 }, () => new Response(null, { status }))],
+      "auto",
+      baseUrl,
+      poolMethods,
+    )
+    const read = await client.selectPoolReads!("OPERATIONS", true)
+    await assert.rejects(read!.listPools!({ pageSize: 50 }, signal), { status })
+    await assert.rejects(read!.getRebalance!(signal), { status })
+    await assert.rejects(client.getPoolMaintenance(signal), { status })
+    assert.equal(requests.length, 4)
+    assert.ok(requests.every((request) => request.startsWith(poolBase)))
+  }
+})
+
+test("pool readers abort with the session and reject malformed propagation counts or missing reload state", async () => {
+  const signal = new AbortController().signal
+  const bad = [
+    { ...stopRecord, pendingTerminalReload: undefined },
+    { ...stopRecord, stopPropagation: { stopFailureCount: 1 } },
+    { ...stopRecord, poolBinding: "CURRENT" },
+    { ...stopRecord, pools: [{ pool: pastPool, state: "RUNNING", movedBytes: 0 }] },
+  ]
+  const { client, requests, session } = fixture(
+    [poolOffer, ...bad].map((value) => Response.json(value)),
+    "auto",
+    baseUrl,
+    poolMethods,
+  )
+  const read = await client.selectPoolReads!("OPERATIONS", true)
+  for (const [index] of bad.entries()) {
+    await assert.rejects(read!.getRebalance!(signal), `invalid rebalance response ${index + 1}`)
+  }
+  session.abort()
+  await assert.rejects(read!.getPool!(poolName, signal), { name: "AbortError" })
+  await assert.rejects(read!.listPools!({ pageSize: 5 }, signal), { name: "AbortError" })
+  assert.equal(requests.length, bad.length + 1)
 })

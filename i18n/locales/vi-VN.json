@@ -3153,5 +3153,12 @@
   "Running buckets": "Thùng chứa đang chạy",
   "Failed data": "Dữ liệu gặp lỗi",
   "Abort Incomplete Multipart Upload": "Hủy tải lên nhiều phần chưa hoàn tất",
-  "Delete Marker": "Dấu xóa"
+  "Delete Marker": "Dấu xóa",
+  "Manage": "Quản lý",
+  "Commit pending": "Đang chờ xác nhận",
+  "Historical pools": "Nhóm lưu trữ trước đây",
+  "Pending terminal reload": "Đang chờ tải lại lần cuối",
+  "Stop propagation failures": "Số lần truyền lệnh dừng thất bại",
+  "Terminal reload failures": "Số lần tải lại cuối thất bại",
+  "Not participating": "Không tham gia"
 }

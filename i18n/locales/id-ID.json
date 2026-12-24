@@ -3153,5 +3153,12 @@
   "Running buckets": "Bucket berjalan",
   "Failed data": "Data yang gagal",
   "Abort Incomplete Multipart Upload": "Batalkan Unggahan Multipart Tidak Lengkap",
-  "Delete Marker": "Penanda Hapus"
+  "Delete Marker": "Penanda Hapus",
+  "Manage": "Kelola",
+  "Commit pending": "Menunggu penerapan",
+  "Historical pools": "Pool sebelumnya",
+  "Pending terminal reload": "Menunggu pemuatan ulang akhir",
+  "Stop propagation failures": "Kegagalan penyebaran perintah berhenti",
+  "Terminal reload failures": "Kegagalan pemuatan ulang akhir",
+  "Not participating": "Tidak berpartisipasi"
 }

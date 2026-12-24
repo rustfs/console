@@ -3153,5 +3153,12 @@
   "Running buckets": "Buckets em execução",
   "Failed data": "Dados com falha",
   "Abort Incomplete Multipart Upload": "Cancelar upload multiparte incompleto",
-  "Delete Marker": "Marcador de exclusão"
+  "Delete Marker": "Marcador de exclusão",
+  "Manage": "Gerenciar",
+  "Commit pending": "Confirmação pendente",
+  "Historical pools": "Pools anteriores",
+  "Pending terminal reload": "Recarga final pendente",
+  "Stop propagation failures": "Falhas na propagação da parada",
+  "Terminal reload failures": "Falhas na recarga final",
+  "Not participating": "Não participa"
 }

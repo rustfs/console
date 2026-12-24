@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { RiNotification3Line, RiServerLine, RiStackLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useAdmin } from "@/contexts/api-context"
 import { useSystem } from "@/hooks/use-system"
 import { usePoolOperations } from "@/hooks/use-pool-operations"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -56,6 +57,7 @@ export function ConsoleNotices() {
 function CurrentNotices({ info, maintenance, close }: { info: boolean; maintenance: boolean; close: () => void }) {
   const { t } = useTranslation()
   const { getSystemInfo } = useSystem()
+  const { getPoolMaintenance } = useAdmin()
   const { getMaintenanceStatus } = usePoolOperations()
   const { canAccessPath } = usePermissions()
   const [revision, setRevision] = useState(0)
@@ -66,13 +68,15 @@ function CurrentNotices({ info, maintenance, close }: { info: boolean; maintenan
     const requests: Promise<Notice | null>[] = []
     if (maintenance)
       requests.push(
-        getMaintenanceStatus().then((status) => {
-          if (!status.active) return null
-          const removal = status.mode === "decommission"
+        getPoolMaintenance(controller.signal).then(async (snapshot) => {
+          controller.signal.throwIfAborted()
+          const status = snapshot ?? (await getMaintenanceStatus())
+          if (!status.active && !status.pendingCommit) return null
+          const removal = status.mode === "decommission" || status.mode === "DECOMMISSION"
           return {
             label: t("Pool Management"),
             href: removal ? "/pool-decommission" : "/pool-expand",
-            message: t("Maintenance mode is active"),
+            message: status.pendingCommit ? t("Commit pending") : t("Maintenance mode is active"),
           }
         }),
       )
@@ -91,7 +95,7 @@ function CurrentNotices({ info, maintenance, close }: { info: boolean; maintenan
       if (!controller.signal.aborted) setResults(values)
     })
     return () => controller.abort()
-  }, [info, maintenance, getMaintenanceStatus, getSystemInfo, revision, t])
+  }, [info, maintenance, getPoolMaintenance, getMaintenanceStatus, getSystemInfo, revision, t])
 
   if (!results)
     return (

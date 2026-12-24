@@ -3153,5 +3153,12 @@
   "Running buckets": "Compartiments en cours",
   "Failed data": "Données en échec",
   "Abort Incomplete Multipart Upload": "Abandonner l’envoi partitionné incomplet",
-  "Delete Marker": "Marqueur de suppression"
+  "Delete Marker": "Marqueur de suppression",
+  "Manage": "Gérer",
+  "Commit pending": "Validation en attente",
+  "Historical pools": "Anciens pools",
+  "Pending terminal reload": "Rechargement final en attente",
+  "Stop propagation failures": "Échecs de propagation de l’arrêt",
+  "Terminal reload failures": "Échecs du rechargement final",
+  "Not participating": "Ne participe pas"
 }

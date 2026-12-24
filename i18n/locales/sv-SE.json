@@ -3153,5 +3153,12 @@
   "Running buckets": "Körande bucketar",
   "Failed data": "Misslyckade data",
   "Abort Incomplete Multipart Upload": "Avbryt ofullständig flerdelad uppladdning",
-  "Delete Marker": "Borttagningsmarkör"
+  "Delete Marker": "Borttagningsmarkör",
+  "Manage": "Hantera",
+  "Commit pending": "Väntar på bekräftelse",
+  "Historical pools": "Tidigare pooler",
+  "Pending terminal reload": "Väntar på slutlig omläsning",
+  "Stop propagation failures": "Fel vid spridning av stoppkommando",
+  "Terminal reload failures": "Fel vid slutlig omläsning",
+  "Not participating": "Deltar inte"
 }

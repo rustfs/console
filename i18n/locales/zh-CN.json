@@ -3153,5 +3153,12 @@
   "Running buckets": "处理中的存储桶",
   "Failed data": "失败数据量",
   "Abort Incomplete Multipart Upload": "中止未完成的分片上传",
-  "Delete Marker": "删除标记"
+  "Delete Marker": "删除标记",
+  "Manage": "管理",
+  "Commit pending": "待提交",
+  "Historical pools": "历史存储池",
+  "Pending terminal reload": "等待最终重载",
+  "Stop propagation failures": "停止指令传递失败次数",
+  "Terminal reload failures": "最终重载失败次数",
+  "Not participating": "未参与"
 }

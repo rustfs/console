@@ -3153,5 +3153,12 @@
   "Running buckets": "Running buckets",
   "Failed data": "Failed data",
   "Abort Incomplete Multipart Upload": "Abort Incomplete Multipart Upload",
-  "Delete Marker": "Delete Marker"
+  "Delete Marker": "Delete Marker",
+  "Manage": "Manage",
+  "Commit pending": "Commit pending",
+  "Historical pools": "Historical pools",
+  "Pending terminal reload": "Pending terminal reload",
+  "Stop propagation failures": "Stop propagation failures",
+  "Terminal reload failures": "Terminal reload failures",
+  "Not participating": "Not participating"
 }

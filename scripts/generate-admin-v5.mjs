@@ -41,6 +41,11 @@ for (const name of [
   "GetAccountMfa",
   "GetAccountUsage",
   "CheckAccountPermissions",
+  "ListPools",
+  "GetPool",
+  "GetPoolMaintenance",
+  "ListDecommissions",
+  "GetRebalance",
   "GetStorageUnits",
   "GetModuleSwitches",
   "ListUsers",
@@ -93,6 +98,7 @@ for (const name of [
       "GetBucketNotifications",
     ].includes(name)
   const resource = {
+    GetPool: "pool",
     GetUser: "user",
     GetUserMfa: "user",
     GetGroup: "group",
@@ -115,6 +121,17 @@ for (const name of [
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
+  }
+  if (name === "ListPools" || name === "ListDecommissions") {
+    const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    assert.equal(parameters.get("pageToken")?.type, "string")
+    assert.equal(parameters.get("pageSize")?.type, "integer")
+    assert.equal(parameters.get("pageSize").default, 50)
+    if (name === "ListPools") {
+      assert.deepEqual(parameters.get("view")?.enum, ["BASIC", "OPERATIONS"])
+      assert.equal(parameters.get("view").default, "BASIC")
+      assert.equal(parameters.get("filter")?.type, "string")
+    } else assert.equal(parameters.get("pool")?.type, "string")
   }
   if (name === "GetUser") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")

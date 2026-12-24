@@ -8,6 +8,11 @@ export const adminV5 = {
   GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
   GetAccountUsage: { method: "GET", path: "/rustfs/admin/v5/account/usage" },
   CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
+  ListPools: { method: "GET", path: "/rustfs/admin/v5/pools" },
+  GetPool: { method: "GET", path: "/rustfs/admin/v5/pools/{pool}" },
+  GetPoolMaintenance: { method: "GET", path: "/rustfs/admin/v5/poolMaintenance" },
+  ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
+  GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
@@ -144,6 +149,152 @@ export type CheckAccountPermissionsRequest = {
 
 export type CheckAccountPermissionsResponse = {
   results: Array<{ id: string; decision: "ALLOWED" | "DENIED" | "UNKNOWN"; potential?: boolean }>
+}
+
+export type ListPoolsResponse = {
+  pools: Array<{
+    name: string
+    state: "CONFIGURED" | "DECOMMISSIONING" | "DECOMMISSIONED" | "BLOCKED" | "UNKNOWN"
+    totalBytes?: string
+    usedBytes?: string
+    erasureSets: number
+    stripeWidth: number
+    standardParity: number
+    rrsParity: number
+    etag: string
+    decommission?: {
+      name: string
+      pools: Array<string>
+      progress: {
+        state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
+        completed?: string
+        total?: string
+        lastError?: { field: string; reason: string; message?: string }
+        updateTime?: string
+      }
+      etag: string
+    }
+    rebalanceProgress?: {
+      pool: string
+      state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedBytes?: string
+      lastError?: { field: string; reason: string; message?: string }
+    }
+  }>
+  nextPageToken?: string
+  snapshotEtag?: string
+  maintenanceStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  maintenance?: {
+    name: "poolMaintenance"
+    active: boolean
+    pools: Array<string>
+    etag: string
+    mode?: "EXPAND" | "DECOMMISSION"
+    owner?: string
+    pendingCommit: boolean
+  }
+  rebalanceStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  rebalance?: {
+    state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
+    pendingTerminalReload: boolean
+  }
+  decommissionStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+}
+
+export type GetPoolResponse = {
+  name: string
+  state: "CONFIGURED" | "DECOMMISSIONING" | "DECOMMISSIONED" | "BLOCKED" | "UNKNOWN"
+  totalBytes?: string
+  usedBytes?: string
+  erasureSets: number
+  stripeWidth: number
+  standardParity: number
+  rrsParity: number
+  etag: string
+  decommission?: {
+    name: string
+    pools: Array<string>
+    progress: {
+      state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
+      completed?: string
+      total?: string
+      lastError?: { field: string; reason: string; message?: string }
+      updateTime?: string
+    }
+    etag: string
+  }
+  rebalanceProgress?: {
+    pool: string
+    state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+    movedBytes?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+}
+
+export type GetPoolMaintenanceResponse = {
+  name: "poolMaintenance"
+  active: boolean
+  pools: Array<string>
+  etag: string
+  mode?: "EXPAND" | "DECOMMISSION"
+  owner?: string
+  pendingCommit: boolean
+}
+
+export type ListDecommissionsResponse = {
+  decommissions: Array<{
+    name: string
+    pools: Array<string>
+    progress: {
+      state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
+      completed?: string
+      total?: string
+      lastError?: { field: string; reason: string; message?: string }
+      updateTime?: string
+    }
+    etag: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetRebalanceResponse = {
+  name: "rebalance"
+  state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
+  pendingTerminalReload: boolean
+  pools: Array<{
+    pool: string
+    state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+    movedBytes?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }>
+  poolBinding?: "CURRENT" | "HISTORICAL"
+  stopPropagation?: {
+    stopFailureCount: number
+    terminalReloadFailureCount: number
+    stopAttemptTime?: string
+    terminalReloadAttemptTime?: string
+  }
 }
 
 export type GetStorageUnitsResponse = {

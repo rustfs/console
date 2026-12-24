@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdminOptional, useApi } from "@/contexts/api-context"
 
 export interface TierConfig {
   name?: string
@@ -78,6 +78,7 @@ export interface ManualTransitionJobResponse {
 
 export function useTiers() {
   const api = useApi()
+  const admin = useAdminOptional()
 
   const addTiers = useCallback(
     async (data: Record<string, unknown>) => {
@@ -113,9 +114,11 @@ export function useTiers() {
 
   const checkTierDeletion = useCallback(
     async (name: string): Promise<unknown> => {
+      const check = await admin?.getTierDeletionCheck(name)
+      if (check !== undefined) return check
       return api.get(`/tier/${encodeURIComponent(name)}/deletion-check`, { suppress403Redirect: true })
     },
-    [api],
+    [admin, api],
   )
 
   const retryTierCleanup = useCallback(

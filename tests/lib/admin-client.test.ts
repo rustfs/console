@@ -205,6 +205,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketNotifications: "/buckets/{bucket}/notifications",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     ListTiers: "/tiers",
+    GetTierDeletionCheck: "/tiers/{tier}/deletionCheck",
     GetPolicy: "/policies/{policy}",
     GetKvOverview: "/buckets/{bucket}/kvOverview",
     VerifyKvEntryRead: "/buckets/{bucket}/kvEntries:verifyRead",
@@ -4368,4 +4369,30 @@ test("tier management falls back only before requesting the advertised statistic
   )
   await assert.rejects(denied.client.listTiersWithStats(query), { status: 403 })
   assert.deepEqual(denied.requests, [probe, `${origin}/rustfs/admin/v5/tiers?pageSize=50&view=WITH_STATS`])
+})
+
+test("tier deletion checks use the advertised route and keep failures on that route", async () => {
+  const offer = { ...tiersStatsOffer, methods: [...tiersStatsOffer.methods, "GetTierDeletionCheck"] }
+  const check = {
+    tierName: "COLD+2026",
+    proofComplete: false,
+    scanStatus: "stopped_after_blocker",
+    reasons: [{ kind: "LIFECYCLE_REFERENCE" }],
+    remote: { state: "not_checked" },
+  }
+  const path = `${origin}/rustfs/admin/v5/tiers/COLD%2B2026/deletionCheck`
+  const { client, requests } = fixture(
+    [Response.json(offer), Response.json(check), Response.json({}, { status: 403 })],
+    "auto",
+    baseUrl,
+    "GetTierDeletionCheck",
+  )
+
+  assert.deepEqual(await client.getTierDeletionCheck(check.tierName), check)
+  await assert.rejects(client.getTierDeletionCheck(check.tierName), { status: 403 })
+  assert.deepEqual(requests, [probe, path, path])
+
+  const old = fixture([Response.json(tiersStatsOffer)], "auto", baseUrl, "GetTierDeletionCheck")
+  assert.equal(await old.client.getTierDeletionCheck(check.tierName), undefined)
+  assert.deepEqual(old.requests, [probe])
 })

@@ -72,6 +72,7 @@ for (const name of [
   "GetBucketNotifications",
   "GetBucketLifecycle",
   "ListTiers",
+  "GetTierDeletionCheck",
   "GetKvOverview",
   "VerifyKvEntryRead",
   "GetBucketQuotaStats",
@@ -133,6 +134,7 @@ for (const name of [
     ].includes(name)
   const resource = {
     GetPool: "pool",
+    GetTierDeletionCheck: "tier",
     GetUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
@@ -393,6 +395,13 @@ for (const name of [
     assert.equal(path, "/tiers")
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/TierList")
     assert.deepEqual(operation.parameters.find(({ name }) => name === "view")?.schema.enum, ["BASIC", "WITH_STATS"])
+  }
+  if (name === "GetTierDeletionCheck") {
+    assert.equal(path, "/tiers/{tier}/deletionCheck")
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/TierDeletionCheck",
+    )
   }
   if (name === "GetBucketSettings") {
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")

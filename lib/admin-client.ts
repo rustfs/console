@@ -19,6 +19,7 @@ import {
   type GetStorageUnitsResponse,
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
+  type GetTierDeletionCheckResponse,
   type ListServiceAccountsResponse,
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
@@ -183,6 +184,7 @@ const optInMethods = [
   "GetBucketNotifications",
   "GetBucketLifecycle",
   "ListTiers",
+  "GetTierDeletionCheck",
   "CheckVectorKeys",
   "QueryVectorsByKey",
   "VerifyKvEntryRead",
@@ -305,12 +307,14 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount)\}/, () =>
+      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier)\}/, () =>
         encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
-    // The owning KV node has up to 30 seconds to verify the complete entry.
-    const timeout = route === adminV5.VerifyKvEntryRead ? 35_000 : 10_000
+    // Allow the server to report incomplete work after its own deadline.
+    let timeout = 10_000
+    if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
+    if (route === adminV5.GetTierDeletionCheck) timeout = 15_000
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(timeout)])
     const response = await transport.fetch(url, {
       method: route.method,
@@ -749,6 +753,11 @@ export function createAdminClient(
     const query = directoryQuery(page)
     query.set("view", "WITH_STATS")
     return tierStatsPage(page, await sendV5(adminV5.ListTiers, { scope, query }))
+  }
+
+  async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
+    if (!(await supports("GetTierDeletionCheck"))) return undefined
+    return sendV5(adminV5.GetTierDeletionCheck, { id: tier })
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {
@@ -1446,6 +1455,7 @@ export function createAdminClient(
     getBucketNotifications,
     getBucketLifecycle,
     listTiersWithStats,
+    getTierDeletionCheck,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,
     inspectObject,

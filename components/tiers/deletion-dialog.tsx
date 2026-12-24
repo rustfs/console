@@ -85,19 +85,23 @@ export function TierDeletionDialog({
     }
   }, [checkAction, checkTierDeletion, tierName, t])
 
-  React.useEffect(() => {
-    pending.current = false
-    setRetryStatus("")
-    setDeleteError(originalError)
+  const startInitialCheck = React.useEffectEvent(() => {
     if (initialCheck !== undefined) {
       setCheck(initialCheck)
       setBusy(false)
       setError(initialCheck ? "" : t("The deletion check was incomplete. Recheck before deleting."))
     } else void runCheck()
+  })
+
+  React.useEffect(() => {
+    pending.current = false
+    setRetryStatus("")
+    setDeleteError(originalError)
+    startInitialCheck()
     return () => {
       generation.current += 1
     }
-  }, [runCheck, originalError, initialCheck, t])
+  }, [tierName, originalError, initialCheck])
 
   const retryCleanup = async () => {
     if (pending.current || !check?.reasons.includes("CLEANUP_PENDING")) return

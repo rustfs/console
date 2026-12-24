@@ -38,6 +38,7 @@ export const adminV5 = {
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   GetBucketLifecycle: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle" },
   ListTiers: { method: "GET", path: "/rustfs/admin/v5/tiers" },
+  GetTierDeletionCheck: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/deletionCheck" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   VerifyKvEntryRead: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
@@ -764,6 +765,21 @@ export type ListTiersResponse = {
     nodesExpected: number
     activityComplete: boolean
   }
+}
+
+export type GetTierDeletionCheckResponse = {
+  tierName: string
+  proofComplete: boolean
+  scanStatus: "complete" | "stopped_after_blocker" | "incomplete"
+  reasons: Array<{
+    kind:
+      | "LIFECYCLE_REFERENCE"
+      | "LIVE_TRANSITIONED_VERSION"
+      | "CLEANUP_PENDING"
+      | "TRANSITION_PENDING"
+      | "PROOF_INCOMPLETE"
+  }>
+  remote: { state: "not_checked" }
 }
 
 export type GetKvOverviewResponse = {

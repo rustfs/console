@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Gönderilen önek",
   "TLS connection failed": "TLS bağlantısı başarısız oldu",
   "Table bucket name": "Tablo kovasının adı",
+  "Target details unavailable": "Hedef ayrıntıları yüklenemedi.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Hedef ayrıntıları kullanılamıyor. Kuralları mevcut hedefleriyle yönetmeye devam edebilirsiniz.",
   "Target tier is required.": "Hedef katman gerekli.",
   "The deletion check was incomplete. Recheck before deleting.": "Silme denetimi tamamlanmadı. Silmeden önce yeniden denetleyin.",

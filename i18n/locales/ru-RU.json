@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Переданный префикс",
   "TLS connection failed": "Ошибка подключения TLS",
   "Table bucket name": "Имя бакета таблиц",
+  "Target details unavailable": "Не удалось загрузить сведения о цели.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Сведения о цели недоступны. Правилами можно управлять с текущими назначениями.",
   "Target tier is required.": "Укажите целевой уровень хранения.",
   "The deletion check was incomplete. Recheck before deleting.": "Проверка возможности удаления не завершена. Повторите её перед удалением.",

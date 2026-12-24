@@ -22,9 +22,10 @@ function typeOf(schema) {
   if (schema.type === "integer" || schema.type === "number") return "number"
   if (schema.type === "array") return `Array<${typeOf(schema.items)}>`
   assert.equal(schema.type, "object")
-  if (!schema.properties && schema.additionalProperties)
-    return `Record<string, ${schema.additionalProperties === true ? "unknown" : typeOf(schema.additionalProperties)}>`
-  if (!schema.properties && schema.additionalProperties === false) return "Record<string, never>"
+  if (!schema.properties) {
+    if (schema.additionalProperties === false) return "Record<string, never>"
+    return `Record<string, ${schema.additionalProperties && schema.additionalProperties !== true ? typeOf(schema.additionalProperties) : "unknown"}>`
+  }
   const fields = Object.entries(schema.properties).map(([name, field]) => {
     const optional = schema.required?.includes(name) ? "" : "?"
     return `${JSON.stringify(name)}${optional}: ${typeOf(field)}`
@@ -69,6 +70,8 @@ for (const name of [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "GetBucketReplication",
+  "ListReplicationTargets",
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
@@ -139,6 +142,8 @@ for (const name of [
       "GetKvOverview",
       "ListObjectEntries",
       "GetBucketSettings",
+      "GetBucketReplication",
+      "ListReplicationTargets",
       "GetBucketNotifications",
       "GetBucketLifecycle",
     ].includes(name)
@@ -205,6 +210,7 @@ for (const name of [
       "ListAuditTargets",
       "ListNotificationTargets",
       "ListServiceAccounts",
+      "ListReplicationTargets",
     ].includes(name)
   ) {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))

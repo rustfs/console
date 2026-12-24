@@ -3,9 +3,9 @@
 import { useAdmin } from "@/contexts/api-context"
 import { useResource } from "./use-resource"
 
-export function useRuntimeCapabilities() {
+export function useRuntimeCapabilities(enabled = true) {
   const { getRuntimeCapabilities } = useAdmin()
-  const { data, error, loading, reload } = useResource(getRuntimeCapabilities)
+  const { data, error, loading, reload } = useResource(enabled ? getRuntimeCapabilities : null)
   return {
     capabilities: data?.capabilities ?? null,
     discoveryDenied: data?.discoveryDenied ?? false,

@@ -35,6 +35,8 @@ export const adminV5 = {
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
+  GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
+  ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
   RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
@@ -631,6 +633,89 @@ export type ListNotificationTargetsResponse = {
     canEdit?: boolean
   }
   moduleEnabled?: boolean
+}
+
+export type GetBucketReplicationResponse = {
+  name: string
+  rules: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  targets: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  capabilities: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  ruleEntries?: Array<{
+    ruleId: string
+    rule: {
+      id?: string
+      status: string
+      priority?: number
+      prefix?: string
+      filter?: {
+        prefix?: string
+        tag?: { key?: string; value?: string }
+        and?: { prefix?: string; tags?: Array<{ key?: string; value?: string }> }
+      }
+      destination: { bucket: string; storageClass?: string }
+      deleteMarkerReplication?: { status?: string }
+      deleteReplication?: { status?: string }
+      existingObjectReplication?: { status?: string }
+    }
+    readOnly: boolean
+    targetArn?: string
+  }>
+  targetChoices?: Array<{
+    name: string
+    arn: string
+    source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    state: "UNKNOWN"
+    etag: string
+    referenceCount?: number
+    options?: { replicationSync: boolean }
+  }>
+  referencedTargets?: Array<{
+    name: string
+    arn: string
+    source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    state: "UNKNOWN"
+    etag: string
+    referenceCount?: number
+    options?: { replicationSync: boolean }
+  }>
+  role?: string
+  replicationCapabilities?: Record<string, unknown>
+  supportedActions?: Array<string>
+  nextTargetPageToken?: string
+}
+
+export type ListReplicationTargetsResponse = {
+  replicationTargets: Array<{
+    name: string
+    arn: string
+    source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    state: "UNKNOWN"
+    etag: string
+    referenceCount?: number
+    options?: { replicationSync: boolean }
+  }>
+  nextPageToken?: string
 }
 
 export type GetBucketNotificationsResponse = {

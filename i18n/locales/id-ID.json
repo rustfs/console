@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Prefiks yang dikirim",
   "TLS connection failed": "Koneksi TLS gagal",
   "Table bucket name": "Nama bucket tabel",
+  "Target details unavailable": "Detail target tidak dapat dimuat.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Detail tujuan tidak tersedia. Anda tetap dapat mengelola aturan dengan tujuan yang ada.",
   "Target tier is required.": "Tier tujuan wajib diisi.",
   "The deletion check was incomplete. Recheck before deleting.": "Pemeriksaan penghapusan belum selesai. Periksa kembali sebelum menghapus.",

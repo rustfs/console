@@ -2943,6 +2943,7 @@
   "Submitted prefix": "本次提交的前缀",
   "TLS connection failed": "TLS 连接失败",
   "Table bucket name": "表桶名称",
+  "Target details unavailable": "无法加载目标详情",
   "Target details unavailable. You can still manage rules with their existing destinations.": "无法获取目标详情。仍可使用现有目标管理复制规则。",
   "Target tier is required.": "请输入目标存储层。",
   "The deletion check was incomplete. Recheck before deleting.": "删除检查未完成，删除前请重新检查。",

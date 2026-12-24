@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Submitted prefix",
   "TLS connection failed": "TLS connection failed",
   "Table bucket name": "Table bucket name",
+  "Target details unavailable": "Target details unavailable",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Target details unavailable. You can still manage rules with their existing destinations.",
   "Target tier is required.": "Target tier is required.",
   "The deletion check was incomplete. Recheck before deleting.": "The deletion check was incomplete. Recheck before deleting.",

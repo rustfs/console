@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
+import type { ReplicationReadRule } from "@/lib/admin-replication"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
 import { useRuntimeCapabilities } from "@/hooks/use-runtime-capabilities"
 import { ReplicationNewForm } from "@/components/replication/new-form"
@@ -28,7 +30,7 @@ import {
 import { isSiteReplicationRule, replicationTargetChoices, unchangedRuleIndex } from "@/lib/bucket-replication-rules"
 import type { ColumnDef } from "@tanstack/react-table"
 
-type ReplicationRule = EditableReplicationRule
+type ReplicationRule = ReplicationReadRule
 
 interface BucketReplicationTabProps {
   bucketName: string
@@ -40,8 +42,21 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, canAction, checkCapability, checkAction, hasPendingChecks, retryPermissions } =
-    usePermissions()
+  const { getBucketReplicationSnapshot } = useAdmin()
+  const [protocol, setProtocol] = React.useState<"v5" | "legacy">()
+  const [snapshot, setSnapshot] = React.useState<Awaited<ReturnType<typeof getBucketReplicationSnapshot>>>()
+  const [nextPageToken, setNextPageToken] = React.useState<string>()
+  const [loadingTargets, setLoadingTargets] = React.useState(false)
+  const [targetPageError, setTargetPageError] = React.useState(false)
+  const {
+    canCapability,
+    canAction,
+    checkCapability,
+    checkAction,
+    hasFetchedPolicy,
+    hasPendingChecks,
+    retryPermissions,
+  } = usePermissions()
   useActionChecks([
     { action: "s3:GetReplicationConfiguration", context: { bucket: bucketName } },
     { action: "s3:PutReplicationConfiguration", context: { bucket: bucketName } },
@@ -53,7 +68,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     discoveryDenied,
     error: capabilitiesError,
     reload: reloadCapabilities,
-  } = useRuntimeCapabilities()
+  } = useRuntimeCapabilities(protocol === "legacy")
   const {
     getBucketReplication,
     putBucketReplication,
@@ -70,12 +85,16 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     capabilities?.replication.remoteTargets.status.reason ??
     capabilitiesError ??
     t("Unable to load replication rules. Refresh before making changes.")
-  const canReadRules = canAction("s3:GetReplicationConfiguration", replicationContext)
-  const canReadTargets =
-    canReadRules && remoteTargetsSupported && canAction("admin:GetBucketTarget", replicationContext)
-  const canWriteTargets = canReadTargets && canAction("admin:SetBucketTarget", replicationContext)
+  const canReadRules = hasFetchedPolicy && canAction("s3:GetReplicationConfiguration", replicationContext)
+  const targetAccess = canReadRules && canAction("admin:GetBucketTarget", replicationContext)
+  const legacyTargets = protocol === "legacy" && remoteTargetsSupported && targetAccess
+  const canReadTargets = legacyTargets || (protocol === "v5" && targetAccess && snapshot?.targetState === "AVAILABLE")
+  const canWriteTargets = legacyTargets && canAction("admin:SetBucketTarget", replicationContext)
   const canEditReplication =
-    canReadRules && canCapability("bucket.replication.edit", replicationContext) && replicationSupported
+    protocol === "legacy" &&
+    canReadRules &&
+    canCapability("bucket.replication.edit", replicationContext) &&
+    replicationSupported
   const [targetError, setTargetError] = React.useState(false)
   const [role, setRole] = React.useState("")
   const [data, setData] = React.useState<ReplicationRule[]>([])
@@ -90,6 +109,8 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     target: RemoteReplicationTarget | null
   } | null>(null)
   const requestVersionRef = React.useRef(0)
+  const readRequest = React.useRef<AbortController>(undefined)
+  const pagingRequest = React.useRef<symbol>(undefined)
   const normalizedRules = React.useMemo(() => normalizeReplicationRulesForRolelessConfig(data, role), [data, role])
   const targetChoices = React.useMemo(
     () => replicationTargetChoices(normalizedRules, canReadTargets ? targets : []),
@@ -102,58 +123,122 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
 
   const loadData = React.useCallback(async () => {
     const requestVersion = ++requestVersionRef.current
+    readRequest.current?.abort()
+    const request = new AbortController()
+    readRequest.current = request
+    const isCurrent = () => requestVersion === requestVersionRef.current
+    setSnapshot(undefined)
+    setNextPageToken(undefined)
+    setTargetError(false)
+    setTargetPageError(false)
+    setLoadingTargets(false)
+    pagingRequest.current = undefined
+    setTargets([])
     if (!canReadRules) {
       setData([])
-      setTargets([])
+      setRole("")
       setEditing(null)
       setNewFormOpen(false)
       setLoading(false)
       return
     }
     setLoading(true)
-    setTargetError(false)
-    setTargets([])
+    setLoadError("")
+    let legacy = false
     try {
+      const read = await getBucketReplicationSnapshot(bucketName, request.signal)
+      if (!isCurrent()) return
+      if (read) {
+        setProtocol("v5")
+        setSnapshot(read)
+        setNextPageToken(read.nextPageToken)
+        setData(read.rules)
+        setRole(read.role)
+        setTargets(read.targets)
+        setTargetError(!["AVAILABLE", "PERMISSION_DENIED"].includes(read.targetState))
+        if (read.ruleState === "AVAILABLE" || read.ruleState === "NOT_CONFIGURED") return
+        if (read.ruleState === "PERMISSION_DENIED") {
+          setLoadError(t("Permission required"))
+          return
+        }
+        throw new Error("Replication rules are unavailable")
+      }
+      legacy = true
+      setProtocol("legacy")
       const res = await getBucketReplication(bucketName)
-      if (requestVersion !== requestVersionRef.current) return
+      if (!isCurrent()) return
       setData(res?.ReplicationConfiguration?.Rules ?? [])
       setRole(res?.ReplicationConfiguration?.Role?.trim() ?? "")
-      setLoadError("")
     } catch (error) {
-      if (requestVersion !== requestVersionRef.current) return
+      if (!isCurrent()) return
       setData([])
       setRole("")
-      if (!isMissingBucketConfiguration(error, "replication")) {
+      if (!legacy || !isMissingBucketConfiguration(error, "replication")) {
         setLoadError(t("Unable to load replication rules. Refresh before making changes."))
-        setLoading(false)
-        return
       }
-      setLoadError("")
+    } finally {
+      if (isCurrent()) setLoading(false)
     }
-    setLoading(false)
-    if (!canReadTargets) return
+  }, [bucketName, canReadRules, getBucketReplication, getBucketReplicationSnapshot, t])
+
+  React.useEffect(() => {
+    if (!legacyTargets || loading || loadError) return
+    const requestVersion = requestVersionRef.current
+    let cancelled = false
+    const isCurrent = () => !cancelled && requestVersion === requestVersionRef.current
+    listRemoteReplicationTargets(bucketName)
+      .then((targetList) => {
+        if (!isCurrent()) return
+        if (!Array.isArray(targetList)) throw new Error("Invalid target list")
+        setTargets(targetList)
+      })
+      .catch(() => {
+        if (isCurrent()) setTargetError(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bucketName, legacyTargets, listRemoteReplicationTargets, loading, loadError])
+
+  const loadMoreTargets = async () => {
+    if (!canReadTargets || !snapshot?.nextTargets || !nextPageToken || pagingRequest.current) return
+    const requestVersion = requestVersionRef.current
+    const pageRequest = Symbol()
+    pagingRequest.current = pageRequest
+    setLoadingTargets(true)
+    setTargetPageError(false)
     try {
-      const targetList = await listRemoteReplicationTargets(bucketName)
+      const page = await snapshot.nextTargets(nextPageToken)
       if (requestVersion !== requestVersionRef.current) return
-      if (!Array.isArray(targetList)) throw new Error("Invalid target list")
-      setTargets(targetList)
+      setTargets((current) =>
+        Array.from(new Map([...current, ...page.targets].map((target) => [target.arn, target])).values()),
+      )
+      setNextPageToken(page.nextPageToken)
     } catch {
-      if (requestVersion === requestVersionRef.current) setTargetError(true)
+      if (requestVersion === requestVersionRef.current) setTargetPageError(true)
+    } finally {
+      if (pagingRequest.current === pageRequest) {
+        pagingRequest.current = undefined
+        setLoadingTargets(false)
+      }
     }
-  }, [bucketName, canReadRules, canReadTargets, getBucketReplication, listRemoteReplicationTargets, t])
+  }
 
   const targetForRule = React.useCallback(
     (rule: ReplicationRule) =>
       canReadTargets
-        ? (targets.find((target) => target.arn && target.arn === (role || rule.Destination?.Bucket)) ?? null)
+        ? (targets.find(
+            (target) => target.arn && target.arn === (rule.targetArn ?? (role || rule.Destination?.Bucket)),
+          ) ?? null)
         : null,
     [canReadTargets, role, targets],
   )
 
   React.useEffect(() => {
-    loadData()
+    void loadData()
     return () => {
       requestVersionRef.current += 1
+      readRequest.current?.abort()
     }
   }, [loadData])
 
@@ -297,7 +382,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       {
         id: "Filter",
         header: () => t("Prefix"),
-        cell: ({ row }) => <span>{row.original.Filter?.And?.Prefix || row.original.Filter?.Prefix || "-"}</span>,
+        cell: ({ row }) => (
+          <span>{row.original.Filter?.And?.Prefix || row.original.Filter?.Prefix || row.original.Prefix || "-"}</span>
+        ),
       },
       {
         id: "destination-endpoint",
@@ -326,7 +413,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         header: () => t("Mode"),
         cell: ({ row }) => {
           const target = targetForRule(row.original)
-          if (!target) return <span>-</span>
+          if (target?.replicationSync === undefined) return <span>-</span>
           return <Badge variant="outline">{target.replicationSync ? t("Synchronous") : t("Asynchronous")}</Badge>
         },
       },
@@ -378,7 +465,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const { table } = useDataTable<ReplicationRule>({
     data: canReadRules ? data : [],
     columns,
-    getRowId: (row) => row.ID ?? JSON.stringify(row),
+    getRowId: (row) => row.ruleId ?? row.ID ?? JSON.stringify(row),
   })
 
   if (!canReadRules) {
@@ -430,7 +517,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       <Button
         variant="outline"
         onClick={() => {
-          void reloadCapabilities()
+          if (protocol === "legacy") reloadCapabilities()
           void loadData()
         }}
         disabled={loading || mutatingRuleId !== null}
@@ -459,16 +546,18 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         </Alert>
       ) : null}
 
-      {(capabilitiesError && !capabilities) || (capabilities && !replicationSupported) ? (
+      {protocol === "legacy" && ((capabilitiesError && !capabilities) || (capabilities && !replicationSupported)) ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Replication rules unavailable")}</AlertTitle>
           <AlertDescription>{replicationSupportMessage}</AlertDescription>
         </Alert>
       ) : null}
 
-      {targetError && canReadTargets ? (
+      {targetError && targetAccess ? (
         <p className="text-sm text-muted-foreground" role="status">
-          {t("Target details unavailable. You can still manage rules with their existing destinations.")}
+          {protocol === "v5"
+            ? t("Target details unavailable")
+            : t("Target details unavailable. You can still manage rules with their existing destinations.")}
         </p>
       ) : null}
       {!loadError ? (
@@ -494,7 +583,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           </div>
         ) : (
           data.map((rule) => {
-            const identity = rule.ID ?? JSON.stringify(rule)
+            const identity = rule.ruleId ?? rule.ID ?? JSON.stringify(rule)
             const target = targetForRule(rule)
             const bucket = getReplicationDestinationBucket(rule.Destination?.Bucket, target?.targetbucket)
             return (
@@ -522,7 +611,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
                   </div>
                   <div>
                     <dt className="text-xs text-muted-foreground">{t("Prefix")}</dt>
-                    <dd className="break-all">{rule.Filter?.And?.Prefix || rule.Filter?.Prefix || "-"}</dd>
+                    <dd className="break-all">
+                      {rule.Filter?.And?.Prefix || rule.Filter?.Prefix || rule.Prefix || "-"}
+                    </dd>
                   </div>
                 </dl>
                 {isSiteReplicationRule(rule) ? (
@@ -559,7 +650,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         )}
       </div>
 
-      {unusedTargets.length > 0 ? (
+      {unusedTargets.length > 0 || (canReadTargets && snapshot?.nextTargets && nextPageToken) ? (
         <section className="divide-y border bg-card" aria-labelledby="unused-targets">
           <h2 id="unused-targets" className="px-4 py-3 font-medium">
             {t("Unused replication targets")}
@@ -583,6 +674,18 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
               </div>
             )
           })}
+          {canReadTargets && snapshot?.nextTargets && nextPageToken ? (
+            <div className="space-y-2 p-4">
+              {targetPageError ? (
+                <p role="alert" className="text-sm text-muted-foreground">
+                  {t("Target details unavailable")}
+                </p>
+              ) : null}
+              <Button type="button" variant="outline" onClick={loadMoreTargets} disabled={loadingTargets}>
+                {t(loadingTargets ? "Loading" : targetPageError ? "Retry" : "Load more")}
+              </Button>
+            </div>
+          ) : null}
         </section>
       ) : null}
       {newFormOpen && canEditReplication ? (

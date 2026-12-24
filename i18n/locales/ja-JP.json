@@ -2943,6 +2943,7 @@
   "Submitted prefix": "送信したプレフィックス",
   "TLS connection failed": "TLS 接続に失敗しました",
   "Table bucket name": "テーブルバケット名",
+  "Target details unavailable": "ターゲットの詳細を読み込めませんでした。",
   "Target details unavailable. You can still manage rules with their existing destinations.": "レプリケーション先の詳細を取得できません。既存の送信先を使ってルールを管理できます。",
   "Target tier is required.": "移行先のストレージ階層を指定してください。",
   "The deletion check was incomplete. Recheck before deleting.": "削除の確認が完了しませんでした。削除前にもう一度確認してください。",

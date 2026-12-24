@@ -2943,6 +2943,7 @@
   "Submitted prefix": "البادئة المُرسلة",
   "TLS connection failed": "فشل اتصال TLS",
   "Table bucket name": "اسم حاوية الجداول",
+  "Target details unavailable": "تعذّر تحميل تفاصيل الوجهة.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "تفاصيل الوجهة غير متاحة. لا يزال بإمكانك إدارة القواعد باستخدام وجهاتها الحالية.",
   "Target tier is required.": "طبقة التخزين المستهدفة مطلوبة.",
   "The deletion check was incomplete. Recheck before deleting.": "لم يكتمل التحقق من إمكانية الحذف. تحقق مجددًا قبل الحذف.",

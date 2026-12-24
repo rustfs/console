@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Skickat prefix",
   "TLS connection failed": "TLS-anslutningen misslyckades",
   "Table bucket name": "Namn på tabellbucket",
+  "Target details unavailable": "Det gick inte att läsa in målinformationen.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Målinformation saknas. Du kan fortfarande hantera regler med deras befintliga mål.",
   "Target tier is required.": "Ange målnivå för lagringen.",
   "The deletion check was incomplete. Recheck before deleting.": "Borttagningskontrollen slutfördes inte. Kontrollera igen innan du tar bort.",

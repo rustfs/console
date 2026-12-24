@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Tiền tố đã gửi",
   "TLS connection failed": "Kết nối TLS không thành công",
   "Table bucket name": "Tên thùng chứa bảng",
+  "Target details unavailable": "Không thể tải thông tin đích.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Không có thông tin chi tiết về đích. Bạn vẫn có thể quản lý quy tắc với các đích hiện có.",
   "Target tier is required.": "Cần nhập tầng đích.",
   "The deletion check was incomplete. Recheck before deleting.": "Quá trình kiểm tra trước khi xóa chưa hoàn tất. Hãy kiểm tra lại trước khi xóa.",

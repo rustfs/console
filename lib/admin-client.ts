@@ -39,6 +39,7 @@ import {
   type RuntimeCapabilitiesNormalization,
 } from "./runtime-capabilities"
 import { replicationDiscoveryDenied } from "./bucket-replication-rules"
+import { bucketReplicationSnapshot, replicationTargetPage } from "./admin-replication"
 import {
   readModuleSwitches,
   readLegacyModuleSwitches,
@@ -188,6 +189,8 @@ const optInMethods = [
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
+  "GetBucketReplication",
+  "ListReplicationTargets",
   "GetBucketLifecycle",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
@@ -789,6 +792,26 @@ export function createAdminClient(
   async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
     if (!(await supports("GetTierDeletionCheck"))) return undefined
     return sendV5(adminV5.GetTierDeletionCheck, { id: tier })
+  }
+
+  async function getBucketReplicationSnapshot(bucket: string, request: AbortSignal) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!enabled.includes("GetBucketReplication")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "GetBucketReplication")) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid replication bucket")
+    const result = bucketReplicationSnapshot(bucket, await sendV5(adminV5.GetBucketReplication, { bucket, scope }))
+    async function nextTargets(pageToken: string) {
+      scope.throwIfAborted()
+      if (!pageToken || !(await supports("ListReplicationTargets")))
+        throw new Error("Replication target capability changed")
+      const query = new URLSearchParams({ pageToken })
+      const page = await sendV5(adminV5.ListReplicationTargets, { bucket, query, scope })
+      return replicationTargetPage(bucket, page, pageToken)
+    }
+    const canContinue = enabled.includes("ListReplicationTargets") && advertised(offer, "ListReplicationTargets")
+    return { ...result, nextTargets: canContinue ? nextTargets : undefined }
   }
 
   async function getBucketNotifications(bucket: string, request?: AbortSignal) {
@@ -1507,6 +1530,7 @@ export function createAdminClient(
     saveBucketObjectLock,
     getBucketVersioningSettings,
     saveBucketVersioning,
+    getBucketReplicationSnapshot,
     getBucketNotifications,
     saveBucketNotificationRule,
     removeBucketNotificationRule,

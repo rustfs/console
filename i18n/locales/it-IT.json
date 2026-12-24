@@ -2943,6 +2943,7 @@
   "Submitted prefix": "Prefisso inviato",
   "TLS connection failed": "Connessione TLS non riuscita",
   "Table bucket name": "Nome del bucket di tabelle",
+  "Target details unavailable": "Impossibile caricare i dettagli della destinazione.",
   "Target details unavailable. You can still manage rules with their existing destinations.": "Dettagli della destinazione non disponibili. Puoi gestire le regole con le destinazioni esistenti.",
   "Target tier is required.": "È richiesto un livello di destinazione.",
   "The deletion check was incomplete. Recheck before deleting.": "Verifica incompleta. Ripetila prima di eliminare.",

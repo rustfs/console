@@ -207,6 +207,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketNotifications: "/buckets/{bucket}/notifications",
     SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
     RemoveBucketNotificationRule: "/buckets/{bucket}/notifications:removeRule",
+    GetBucketReplication: "/buckets/{bucket}/replication",
+    ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
     RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
@@ -4574,4 +4576,41 @@ test("tier deletion checks use the advertised route and keep failures on that ro
   const old = fixture([Response.json(tiersStatsOffer)], "auto", baseUrl, "GetTierDeletionCheck")
   assert.equal(await old.client.getTierDeletionCheck(check.tierName), undefined)
   assert.deepEqual(old.requests, [probe])
+})
+
+test("replication reads one snapshot and continues a target page only on request", async () => {
+  const options = "GetBucketReplication,ListReplicationTargets"
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods: options.split(",") }
+  const bucket = "photos"
+  const path = `${origin}/rustfs/admin/v5/buckets/${bucket}/replication`
+  const { client, requests } = fixture(
+    [
+      Response.json(offer),
+      Response.json({
+        name: `buckets/${bucket}/replication`,
+        rules: { state: "NOT_CONFIGURED", etag: `"${"a".repeat(64)}"` },
+        targets: { state: "AVAILABLE" },
+        capabilities: { state: "PERMISSION_DENIED" },
+        targetChoices: [],
+        nextTargetPageToken: "opaque/next",
+      }),
+      Response.json({ replicationTargets: [] }),
+    ],
+    "auto",
+    baseUrl,
+    options,
+  )
+  const result = await client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
+  assert.ok(result?.nextTargets)
+  assert.deepEqual(requests, [probe, path])
+  assert.deepEqual(await result.nextTargets("opaque/next"), { targets: [], nextPageToken: undefined })
+  assert.equal(requests.at(-1), `${path}Targets?pageToken=opaque%2Fnext`)
+})
+
+test("replication negotiates fallback before the first business request", async () => {
+  const methods = "GetBucketReplication,ListReplicationTargets"
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods: [] }
+  const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, methods)
+  assert.equal(await client.getBucketReplicationSnapshot("photos", new AbortController().signal), undefined)
+  assert.deepEqual(requests, [probe])
 })

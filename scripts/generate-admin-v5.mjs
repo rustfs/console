@@ -41,6 +41,7 @@ const types = []
 for (const name of [
   "GetApiCapabilities",
   "GetOperation",
+  "CancelOperation",
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
@@ -55,6 +56,7 @@ for (const name of [
   "GetPoolMaintenance",
   "ListDecommissions",
   "GetRebalance",
+  "GetKmsRekeyStatus",
   "GetStorageUnits",
   "GetModuleSwitches",
   "ListUsers",
@@ -124,6 +126,7 @@ for (const name of [
   const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
   const replicationRemove = name === "RemoveBucketReplicationRule"
   const replicationSave = name === "SaveBucketReplicationRule"
+  const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
   const targetDelete = name === "DeleteReplicationTarget"
   const usesPost =
@@ -139,6 +142,7 @@ for (const name of [
     replicationRemove ||
     replicationSave ||
     backfillCancel ||
+    operationCancel ||
     name === "CheckAccountPermissions"
   const verb = targetDelete ? "delete" : quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
@@ -174,6 +178,7 @@ for (const name of [
     ].includes(name)
   const resource = {
     GetOperation: "operation",
+    CancelOperation: "operation",
     GetPool: "pool",
     GetTierDeletionCheck: "tier",
     GetUser: "user",
@@ -274,6 +279,14 @@ for (const name of [
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)
+  } else if (operationCancel) {
+    assert.equal(path, "/operations/{operation}:cancel")
+    assert.ok(!operation.requestBody.required)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.additionalProperties, false)
+    assert.equal(request.properties.requestId.format, "uuid")
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema

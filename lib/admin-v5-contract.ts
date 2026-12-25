@@ -3,6 +3,7 @@
 export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
   GetOperation: { method: "GET", path: "/rustfs/admin/v5/operations/{operation}" },
+  CancelOperation: { method: "POST", path: "/rustfs/admin/v5/operations/{operation}:cancel" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
@@ -17,6 +18,7 @@ export const adminV5 = {
   GetPoolMaintenance: { method: "GET", path: "/rustfs/admin/v5/poolMaintenance" },
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
+  GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
@@ -93,19 +95,48 @@ export type GetOperationResponse = {
   done: boolean
   metadata: {
     target: string
-    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED"
-    createTime: string
+    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    createTime?: string
     updateTime?: string
     resultsAvailable: boolean
     cancelable: boolean
   }
-  response?: {
-    state: "SUCCEEDED" | "PARTIAL"
-    steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
-    ruleId: string
-  } & { targetArn: string }
+  response?:
+    | ({
+        state: "SUCCEEDED" | "PARTIAL"
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+        ruleId: string
+      } & { targetArn: string })
+    | {
+        name: "rebalance"
+        operation?: string
+        state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
+        pendingTerminalReload: boolean
+        pools: Array<{
+          pool: string
+          state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+          movedBytes?: string
+          lastError?: { field: string; reason: string; message?: string }
+        }>
+        poolBinding?: "CURRENT" | "HISTORICAL"
+        stopPropagation?: {
+          stopFailureCount: number
+          terminalReloadFailureCount: number
+          stopAttemptTime?: string
+          terminalReloadAttemptTime?: string
+        }
+      }
+    | {
+        name: "kms/rekeyStatus"
+        operation: string
+        progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
+      }
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
+
+export type CancelOperationRequest = { requestId?: string }
+
+export type CancelOperationResponse = Record<string, never>
 
 export type GetBucketQuotaResponse = {
   name: string
@@ -353,6 +384,7 @@ export type ListDecommissionsResponse = {
 
 export type GetRebalanceResponse = {
   name: "rebalance"
+  operation?: string
   state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
   pendingTerminalReload: boolean
   pools: Array<{
@@ -368,6 +400,12 @@ export type GetRebalanceResponse = {
     stopAttemptTime?: string
     terminalReloadAttemptTime?: string
   }
+}
+
+export type GetKmsRekeyStatusResponse = {
+  name: "kms/rekeyStatus"
+  operation: string
+  progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
 }
 
 export type GetStorageUnitsResponse = {

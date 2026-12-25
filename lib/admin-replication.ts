@@ -68,7 +68,11 @@ export function replicationOperationId(name: string) {
   return id
 }
 
-export function replicationOperation(name: string, value: GetOperationResponse, bucket?: string) {
+type ReplicationOperation = Omit<GetOperationResponse, "response"> & {
+  response?: Extract<GetOperationResponse["response"], { ruleId: string }>
+}
+
+export function replicationOperation(name: string, value: GetOperationResponse, bucket?: string): ReplicationOperation {
   const metadata = value?.metadata
   const target =
     typeof metadata?.target === "string" ? metadata.target.match(/^buckets\/([^/]+)\/replication$/)?.[1] : undefined
@@ -82,30 +86,32 @@ export function replicationOperation(name: string, value: GetOperationResponse, 
     typeof metadata.cancelable !== "boolean"
   )
     throw new Error("Invalid replication operation binding")
+  const { response, ...operation } = value
   if (!value.done) {
-    if (!["PENDING", "RUNNING"].includes(metadata.state) || value.response !== undefined || value.error !== undefined)
+    if (!["PENDING", "RUNNING"].includes(metadata.state) || response !== undefined || value.error !== undefined)
       throw new Error("Invalid pending replication operation")
+    return operation
   } else if (metadata.state === "FAILED") {
-    if (
-      value.response !== undefined ||
-      !Number.isInteger(value.error?.code) ||
-      typeof value.error?.message !== "string"
-    )
+    if (response !== undefined || !Number.isInteger(value.error?.code) || typeof value.error?.message !== "string")
       throw new Error("Invalid failed replication operation")
+    return operation
   } else if (
     !["SUCCEEDED", "PARTIAL"].includes(metadata.state) ||
     value.error !== undefined ||
-    value.response?.state !== metadata.state ||
-    typeof value.response.ruleId !== "string" ||
-    !value.response.ruleId ||
-    typeof value.response.targetArn !== "string" ||
-    !value.response.targetArn ||
-    !Array.isArray(value.response.steps) ||
-    !value.response.steps.some((step) => step?.step === "SAVE_RULE" && step.state === "SUCCEEDED")
+    !response ||
+    typeof response !== "object" ||
+    !("ruleId" in response) ||
+    response.state !== metadata.state ||
+    typeof response.ruleId !== "string" ||
+    !response.ruleId ||
+    typeof response.targetArn !== "string" ||
+    !response.targetArn ||
+    !Array.isArray(response.steps) ||
+    !response.steps.some((step) => step?.step === "SAVE_RULE" && step.state === "SUCCEEDED")
   ) {
     throw new Error("Invalid replication operation result")
   }
-  return value
+  return { ...operation, response }
 }
 
 const states = new Set(["AVAILABLE", "NOT_CONFIGURED", "PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED"])

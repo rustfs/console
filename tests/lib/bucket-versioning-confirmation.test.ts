@@ -109,8 +109,10 @@ async function mountBucket(
     objectLock?: boolean
     canEdit?: boolean
     readError?: "versioning" | "objectLock"
+    canEditQuota?: boolean
     pendingRead?: Promise<unknown>
     readSettings?: AdminClient["getBucketSettings"]
+    readQuotaConfig?: AdminClient["getBucketQuotaConfig"]
     readVersioning?: AdminClient["getBucketVersioningSettings"]
     writeVersioning?: AdminClient["saveBucketVersioning"]
   } = {},
@@ -170,6 +172,7 @@ async function mountBucket(
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
     useAdmin: () => ({
+      getBucketQuotaConfig: options.readQuotaConfig,
       getBucketVersioningSettings: options.readVersioning,
       saveBucketVersioning: options.writeVersioning,
     }),
@@ -178,8 +181,9 @@ async function mountBucket(
     usePermissions: () => ({
       canAction: () => false,
       permissionServiceStatus: "unsupported",
-      quotaEditMode: "legacy",
-      canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
+      quotaEditMode: options.canEditQuota ? "v5" : "legacy",
+      canCapability: (capability: string) =>
+        capability === "bucket.versioning.edit" ? canEdit : capability === "bucket.quota.edit" && options.canEditQuota,
       checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
     }),
     SectionNavigation: () => null,
@@ -429,6 +433,53 @@ test("a failed settings projection never loads seven native defaults or enables 
   assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
   assert.equal(view.versionSwitch(), null)
   assert.match(view.container.textContent, /Access Denied/)
+})
+
+test("an unavailable quota projection blocks editing while the versioning control remains enabled", async (t) => {
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          quota: { state: "UNAVAILABLE" },
+          objectLock: { state: "NOT_CONFIGURED", etag: '"lock"' },
+          versioning: { state: "AVAILABLE", etag: '"versioning"' },
+        },
+        versioning: "ENABLED",
+      }),
+  })
+  const quota = view.container.querySelector('[data-setting="Bucket Quota"]')
+  assert.match(quota?.textContent ?? "", /Unavailable/)
+  assert.equal(Boolean(quota?.querySelector('[aria-label="Edit Bucket Quota"]')), false)
+  assert.equal(view.versionSwitch()?.disabled, false)
+})
+
+test("a quota configuration editor can open after the full quota view denies access", async (t) => {
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => ({
+    quota: null,
+    size: null,
+    etag: '"quota"',
+  }))
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readQuotaConfig,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: { quota: { state: "PERMISSION_DENIED" } },
+      }),
+  })
+  const quota = view.container.querySelector('[data-setting="Bucket Quota"]')
+  assert.match(quota?.textContent ?? "", /Access Denied/)
+  const editButton = [...(quota?.querySelectorAll("button") ?? [])].find(
+    (button) => button.getAttribute("aria-label") === "Edit Bucket Quota",
+  )
+  await view.click(editButton ?? null)
+  assert.deepEqual(
+    readQuotaConfig.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket"]],
+  )
 })
 
 test("a conflicting v5 confirmation reads only versioning and requires a new confirmation", async (t) => {

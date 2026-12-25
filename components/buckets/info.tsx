@@ -185,17 +185,22 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setRetentionUnit(rule?.Years ? "Years" : rule?.Days ? "Days" : null)
   }, [])
   const [loading, setLoading] = React.useState(true)
-  const [loaded, setLoaded] = React.useState<{ bucket: string; reader: typeof getBucketSettings }>()
+  const [loaded, setLoaded] = React.useState<{
+    bucket: string
+    reader: typeof getBucketSettings
+    quotaReadDenied: boolean
+  }>()
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
   const quotaV5 = quotaEditMode === "v5"
   const canEditQuota =
     canCapability("bucket.quota.edit", bucketContext) &&
-    (quotaV5 ||
-      (quotaEditMode === "legacy" &&
+    (quotaV5
+      ? !readErrors.quota || loaded?.quotaReadDenied
+      : quotaEditMode === "legacy" &&
         legacy === true &&
         !quotaInfo?.etag &&
         !readErrors.quota &&
-        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota))))
+        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota)))
   const [pendingVersioning, setPendingVersioning] = React.useState<{
     bucket: string
     save: typeof saveBucketVersioning
@@ -404,7 +409,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       )
       const lockResp = readSetting<LockConfigurationView | null>(results[4], "objectLock", "objectLock", null)
       const verResp = readSetting<{ Status?: string } | null>(results[5], "versioning", null, null)
-      const quotaResp = readSetting<BucketQuota | null>(results[6], "quota", null, null)
+      const quotaResult = results[6]
+      const quotaResp = readSetting<BucketQuota | null>(quotaResult, "quota", null, null)
 
       if (p !== UNAVAILABLE) {
         const policyStr = (p as { Policy?: string } | null)?.Policy ?? null
@@ -430,7 +436,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (verResp !== UNAVAILABLE) setVersioning(verResp?.Status ?? null)
       if (quotaResp !== UNAVAILABLE) setQuotaInfo(quotaResp)
       setReadErrors(nextErrors)
-      setLoaded({ bucket: bucketName, reader: getBucketSettings })
+      setLoaded({
+        bucket: bucketName,
+        reader: getBucketSettings,
+        quotaReadDenied: quotaResult.status === "rejected" && quotaResult.reason?.status === 403,
+      })
     } catch (error) {
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(false)
@@ -440,10 +450,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setEncryptionRevision(undefined)
       setObjectLockEtag(undefined)
       setVersioningEtag(undefined)
-      const reason =
-        (error as { status?: number })?.status === 403
-          ? t("Access Denied")
-          : t("Unable to load this setting. Refresh before making changes.")
+      const accessDenied = (error as { status?: number })?.status === 403
+      const reason = accessDenied
+        ? t("Access Denied")
+        : t("Unable to load this setting. Refresh before making changes.")
       setReadErrors({
         policy: reason,
         encryption: reason,
@@ -453,7 +463,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         versioning: reason,
         quota: reason,
       })
-      setLoaded({ bucket: bucketName, reader: getBucketSettings })
+      setLoaded({ bucket: bucketName, reader: getBucketSettings, quotaReadDenied: accessDenied })
     } finally {
       if (requestVersion === requestVersionRef.current) setLoading(false)
     }

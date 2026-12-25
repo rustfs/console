@@ -46,6 +46,9 @@ for (const name of [
   "GetUpload",
   "DeleteUpload",
   "WriteUpload",
+  "CreateIamExport",
+  "GetArtifact",
+  "DownloadArtifact",
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
@@ -136,6 +139,8 @@ for (const name of [
   const createUpload = name === "CreateUpload"
   const deleteUpload = name === "DeleteUpload"
   const writeUpload = name === "WriteUpload"
+  const createIamExport = name === "CreateIamExport"
+  const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -151,6 +156,7 @@ for (const name of [
     backfillCancel ||
     operationCancel ||
     createUpload ||
+    createIamExport ||
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
@@ -198,6 +204,8 @@ for (const name of [
     GetUpload: "upload",
     DeleteUpload: "upload",
     WriteUpload: "upload",
+    GetArtifact: "artifact",
+    DownloadArtifact: "artifact",
     GetPool: "pool",
     GetTierDeletionCheck: "tier",
     GetUser: "user",
@@ -303,6 +311,13 @@ for (const name of [
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
     assert.equal(request.$ref, "#/components/schemas/UploadBinding")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
+  } else if (createIamExport) {
+    assert.equal(path, "/iamExports")
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/CreateIamExportRequest")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (deleteUpload) {
     assert.equal(path, "/uploads/{upload}")
@@ -609,6 +624,17 @@ for (const name of [
     const view = parameters.get(listings ? "view" : "deletedView")
     assert.deepEqual(view.enum, listings ? ["BASIC", "FULL", "CATALOG"] : ["HIDE", "SHOW", "ONLY"])
     assert.equal(view.default, listings ? "FULL" : "HIDE")
+  }
+  if (downloadArtifact) {
+    assert.equal(path, "/{artifact}")
+    assert.deepEqual(operation.servers, [{ url: "/rustfs/admin/media/v5/artifacts" }])
+    assert.deepEqual(operation.responses["200"].content, {
+      "application/zip": { schema: { type: "string", format: "binary" } },
+    })
+    assert.equal(operation.responses.default.$ref, "#/components/responses/Error")
+    routes[name] = { method: "GET", path: operation.servers[0].url + path }
+    types.push("export type DownloadArtifactResponse = Uint8Array")
+    continue
   }
   const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
   if (!writeUpload) assert.equal(operation.servers, undefined)

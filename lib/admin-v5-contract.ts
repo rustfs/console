@@ -8,6 +8,9 @@ export const adminV5 = {
   GetUpload: { method: "GET", path: "/rustfs/admin/v5/uploads/{upload}" },
   DeleteUpload: { method: "DELETE", path: "/rustfs/admin/v5/uploads/{upload}" },
   WriteUpload: { method: "PUT", path: "/rustfs/admin/media/v5/uploads/{upload}" },
+  CreateIamExport: { method: "POST", path: "/rustfs/admin/v5/iamExports" },
+  GetArtifact: { method: "GET", path: "/rustfs/admin/v5/artifacts/{artifact}" },
+  DownloadArtifact: { method: "GET", path: "/rustfs/admin/media/v5/artifacts/{artifact}" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
@@ -135,6 +138,7 @@ export type GetOperationResponse = {
         operation: string
         progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
       }
+    | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
@@ -171,6 +175,73 @@ export type DeleteUploadResponse = Record<string, never>
 export type WriteUploadRequest = Uint8Array
 
 export type WriteUploadResponse = { name: string; sizeBytes: string; sha256: string; state: "READY" }
+
+export type CreateIamExportRequest = {
+  include?: Array<
+    | "policies.json"
+    | "users.json"
+    | "groups.json"
+    | "svcaccts.json"
+    | "user_mappings.json"
+    | "group_mappings.json"
+    | "stsuser_mappings.json"
+  >
+}
+
+export type CreateIamExportResponse = {
+  name: string
+  done: boolean
+  metadata: {
+    target: string
+    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    createTime?: string
+    updateTime?: string
+    resultsAvailable: boolean
+    cancelable: boolean
+  }
+  response?:
+    | ({
+        state: "SUCCEEDED" | "PARTIAL"
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+        ruleId: string
+      } & { targetArn: string })
+    | {
+        name: "rebalance"
+        operation?: string
+        state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
+        pendingTerminalReload: boolean
+        pools: Array<{
+          pool: string
+          state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+          movedBytes?: string
+          lastError?: { field: string; reason: string; message?: string }
+        }>
+        poolBinding?: "CURRENT" | "HISTORICAL"
+        stopPropagation?: {
+          stopFailureCount: number
+          terminalReloadFailureCount: number
+          stopAttemptTime?: string
+          terminalReloadAttemptTime?: string
+        }
+      }
+    | {
+        name: "kms/rekeyStatus"
+        operation: string
+        progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
+      }
+    | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+  error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+}
+
+export type GetArtifactResponse = {
+  name: string
+  mediaType: "application/zip"
+  sizeBytes: string
+  sha256: string
+  expireTime: string
+}
+
+export type DownloadArtifactResponse = Uint8Array
 
 export type GetBucketQuotaResponse = {
   name: string

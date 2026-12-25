@@ -220,6 +220,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetUpload: "/uploads/{upload}",
     DeleteUpload: "/uploads/{upload}",
     WriteUpload: "/uploads/{upload}",
+    CreateIamExport: "/iamExports",
+    GetArtifact: "/artifacts/{artifact}",
+    DownloadArtifact: "/artifacts/{artifact}",
     SaveBucketReplicationRule: "/buckets/{bucket}/replication:saveRule",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
@@ -250,7 +253,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
     QueryVectorsByKey: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:queryByKey",
   }
-  for (const management of [origin, "https://management.example.test"]) {
+  for (const management of [origin, "https://management.example.test/proxy"]) {
     const api = new ApiClient(
       { fetch: async () => assert.fail("No request expected") },
       {
@@ -259,8 +262,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
-      if (name === "WriteUpload") {
-        assert.equal(method, "PUT")
+      if (name === "WriteUpload" || name === "DownloadArtifact") {
+        assert.equal(method, name === "WriteUpload" ? "PUT" : "GET")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
         continue
       }
@@ -289,6 +292,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelBucketBackfill",
           "CancelOperation",
           "CreateUpload",
+          "CreateIamExport",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -315,6 +319,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     },
   )
   assert.throws(() => invalid.resolveUrl(adminV5.WriteUpload.path), /Invalid management endpoint/)
+  assert.throws(() => invalid.resolveUrl(adminV5.DownloadArtifact.path), /Invalid management endpoint/)
 })
 
 test("auto probes once per session, deduplicates reads, and retains exact uint64 values", async () => {

@@ -961,6 +961,16 @@ for (const [action, route] of [
   })
 }
 
+test("a sole admin:ServerInfo grant reaches the scanner page without granting unrelated management actions", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: (check) => ({ decision: check.action === "admin:ServerInfo" ? "allowed" : "denied" }),
+  })
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(mounted.permissions.canAccessPath("/scanner"), true)
+  assert.equal(mounted.permissions.canAccessPath("/on-demand-migration"), false)
+  assert.equal(mounted.permissions.canAccessPath("/rebalance"), false)
+})
+
 for (const [scope, result, expected] of [
   ["*", { decision: "unknown", potential: true }, true],
   ["*/*", { decision: "unknown", potential: true }, true],

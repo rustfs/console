@@ -216,6 +216,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketReplication: "/buckets/{bucket}/replication",
     GetOperation: "/operations/{operation}",
     CancelOperation: "/operations/{operation}:cancel",
+    CreateUpload: "/uploads",
+    GetUpload: "/uploads/{upload}",
+    DeleteUpload: "/uploads/{upload}",
+    WriteUpload: "/uploads/{upload}",
     SaveBucketReplicationRule: "/buckets/{bucket}/replication:saveRule",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
@@ -255,7 +259,12 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
-      if (name === "DeleteReplicationTarget") {
+      if (name === "WriteUpload") {
+        assert.equal(method, "PUT")
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
+        continue
+      }
+      if (name === "DeleteReplicationTarget" || name === "DeleteUpload") {
         assert.equal(method, "DELETE")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -279,6 +288,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "SaveBucketReplicationRule",
           "CancelBucketBackfill",
           "CancelOperation",
+          "CreateUpload",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -298,6 +308,13 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
   }
   assert.deepEqual(Object.keys(adminV5).sort(), Object.keys(routes).sort())
+  const invalid = new ApiClient(
+    { fetch: async () => assert.fail("No request expected") },
+    {
+      baseUrl: `${origin}/rustfs/s3/`,
+    },
+  )
+  assert.throws(() => invalid.resolveUrl(adminV5.WriteUpload.path), /Invalid management endpoint/)
 })
 
 test("auto probes once per session, deduplicates reads, and retains exact uint64 values", async () => {

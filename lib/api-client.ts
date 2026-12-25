@@ -3,7 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
-import { adminEndpoint } from "./permission-endpoint"
+import { adminEndpoint, isAdminV5Path } from "./permission-endpoint"
 import { logger } from "./logger"
 
 type ApiRequestInit = RequestInit & { body?: BodyInit | null; aws?: Record<string, unknown> }
@@ -65,7 +65,9 @@ export class ApiClient {
   }
 
   resolveUrl(url: string): string {
-    if (this.config?.baseUrl && /^\/rustfs\/admin\/v[45]\//.test(url)) return adminEndpoint(this.config.baseUrl, url)
+    if (this.config?.baseUrl && (url.startsWith("/rustfs/admin/v4/") || isAdminV5Path(url))) {
+      return adminEndpoint(this.config.baseUrl, url)
+    }
     return new URL(url, this.config?.baseUrl).toString()
   }
 

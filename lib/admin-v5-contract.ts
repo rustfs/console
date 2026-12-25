@@ -4,6 +4,10 @@ export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
   GetOperation: { method: "GET", path: "/rustfs/admin/v5/operations/{operation}" },
   CancelOperation: { method: "POST", path: "/rustfs/admin/v5/operations/{operation}:cancel" },
+  CreateUpload: { method: "POST", path: "/rustfs/admin/v5/uploads" },
+  GetUpload: { method: "GET", path: "/rustfs/admin/v5/uploads/{upload}" },
+  DeleteUpload: { method: "DELETE", path: "/rustfs/admin/v5/uploads/{upload}" },
+  WriteUpload: { method: "PUT", path: "/rustfs/admin/media/v5/uploads/{upload}" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
@@ -137,6 +141,36 @@ export type GetOperationResponse = {
 export type CancelOperationRequest = { requestId?: string }
 
 export type CancelOperationResponse = Record<string, never>
+
+export type CreateUploadRequest = { purpose: "IAM_IMPORT"; target: "iamImports"; sizeBytes: string; sha256: string }
+
+export type CreateUploadResponse = {
+  name: string
+  purpose: "IAM_IMPORT"
+  target: "iamImports"
+  sizeBytes: string
+  sha256: string
+  state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
+  expireTime: string
+  etag: string
+}
+
+export type GetUploadResponse = {
+  name: string
+  purpose: "IAM_IMPORT"
+  target: "iamImports"
+  sizeBytes: string
+  sha256: string
+  state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
+  expireTime: string
+  etag: string
+}
+
+export type DeleteUploadResponse = Record<string, never>
+
+export type WriteUploadRequest = Uint8Array
+
+export type WriteUploadResponse = { name: string; sizeBytes: string; sha256: string; state: "READY" }
 
 export type GetBucketQuotaResponse = {
   name: string

@@ -42,6 +42,10 @@ for (const name of [
   "GetApiCapabilities",
   "GetOperation",
   "CancelOperation",
+  "CreateUpload",
+  "GetUpload",
+  "DeleteUpload",
+  "WriteUpload",
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
@@ -129,6 +133,9 @@ for (const name of [
   const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
   const targetDelete = name === "DeleteReplicationTarget"
+  const createUpload = name === "CreateUpload"
+  const deleteUpload = name === "DeleteUpload"
+  const writeUpload = name === "WriteUpload"
   const usesPost =
     objectPost ||
     vectorPost ||
@@ -143,8 +150,17 @@ for (const name of [
     replicationSave ||
     backfillCancel ||
     operationCancel ||
+    createUpload ||
     name === "CheckAccountPermissions"
-  const verb = targetDelete ? "delete" : quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
+  const verb = writeUpload
+    ? "put"
+    : targetDelete || deleteUpload
+      ? "delete"
+      : quotaUpdate || settingsUpdate
+        ? "patch"
+        : usesPost
+          ? "post"
+          : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -179,6 +195,9 @@ for (const name of [
   const resource = {
     GetOperation: "operation",
     CancelOperation: "operation",
+    GetUpload: "upload",
+    DeleteUpload: "upload",
+    WriteUpload: "upload",
     GetPool: "pool",
     GetTierDeletionCheck: "tier",
     GetUser: "user",
@@ -279,6 +298,27 @@ for (const name of [
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)
+  } else if (createUpload) {
+    assert.equal(path, "/uploads")
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/UploadBinding")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
+  } else if (deleteUpload) {
+    assert.equal(path, "/uploads/{upload}")
+    assert.equal(operation.requestBody, undefined)
+    assert.ok(
+      operation.parameters.some(({ name, in: where, required }) => name === "etag" && where === "query" && required),
+    )
+  } else if (writeUpload) {
+    assert.equal(path, "/uploads/{upload}")
+    assert.deepEqual(operation.servers, [{ url: "/rustfs/admin/media/v5" }])
+    assert.equal(operation.requestBody.required, true)
+    assert.deepEqual(operation.requestBody.content, {
+      "application/octet-stream": { schema: { type: "string", format: "binary" } },
+    })
+    assert.equal(operation.responses["default"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = Uint8Array`)
   } else if (operationCancel) {
     assert.equal(path, "/operations/{operation}:cancel")
     assert.ok(!operation.requestBody.required)
@@ -570,7 +610,9 @@ for (const name of [
     assert.deepEqual(view.enum, listings ? ["BASIC", "FULL", "CATALOG"] : ["HIDE", "SHOW", "ONLY"])
     assert.equal(view.default, listings ? "FULL" : "HIDE")
   }
-  routes[name] = { method: verb.toUpperCase(), path: spec.servers[0].url + path }
+  const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
+  if (!writeUpload) assert.equal(operation.servers, undefined)
+  routes[name] = { method: verb.toUpperCase(), path: base + path }
   const schema = operation.responses[replicationSave ? "202" : "200"].content["application/json"].schema
   const responseType = replicationSave
     ? "GetOperationResponse"

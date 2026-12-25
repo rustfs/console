@@ -1,9 +1,13 @@
+export function isAdminV5Path(path: string): boolean {
+  return path.startsWith("/rustfs/admin/v5/") || path.startsWith("/rustfs/admin/media/v5/")
+}
+
 /** Keep the configured management origin and proxy prefix when selecting another Admin version. */
 export function adminEndpoint(apiBase: string, path: string): string {
   const url = new URL(apiBase)
   const legacy = /\/rustfs\/admin\/v3\/?$/
   if (
-    path.startsWith("/rustfs/admin/v5/") &&
+    isAdminV5Path(path) &&
     (!["https:", "http:"].includes(url.protocol) ||
       url.username ||
       url.password ||

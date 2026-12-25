@@ -3,6 +3,8 @@
 export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
   GetOperation: { method: "GET", path: "/rustfs/admin/v5/operations/{operation}" },
+  ListOperations: { method: "GET", path: "/rustfs/admin/v5/operations" },
+  ListOperationResults: { method: "GET", path: "/rustfs/admin/v5/operations/{operation}/results" },
   CancelOperation: { method: "POST", path: "/rustfs/admin/v5/operations/{operation}:cancel" },
   CreateUpload: { method: "POST", path: "/rustfs/admin/v5/uploads" },
   GetUpload: { method: "GET", path: "/rustfs/admin/v5/uploads/{upload}" },
@@ -140,6 +142,68 @@ export type GetOperationResponse = {
       }
     | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+}
+
+export type ListOperationsResponse = {
+  operations: Array<{
+    name: string
+    done: boolean
+    metadata: {
+      target: string
+      state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+      createTime?: string
+      updateTime?: string
+      resultsAvailable: boolean
+      cancelable: boolean
+    }
+    response?:
+      | ({
+          state: "SUCCEEDED" | "PARTIAL"
+          steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+          ruleId: string
+        } & { targetArn: string })
+      | {
+          name: "rebalance"
+          operation?: string
+          state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
+          pendingTerminalReload: boolean
+          pools: Array<{
+            pool: string
+            state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+            movedBytes?: string
+            lastError?: { field: string; reason: string; message?: string }
+          }>
+          poolBinding?: "CURRENT" | "HISTORICAL"
+          stopPropagation?: {
+            stopFailureCount: number
+            terminalReloadFailureCount: number
+            stopAttemptTime?: string
+            terminalReloadAttemptTime?: string
+          }
+        }
+      | {
+          name: "kms/rekeyStatus"
+          operation: string
+          progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
+        }
+      | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }>
+  nextPageToken?: string
+}
+
+export type ListOperationResultsResponse = {
+  results: Array<{
+    name: string
+    sequence: string
+    inputIndex?: number
+    target?: string
+    state: "SUCCEEDED" | "FAILED" | "UNCONFIRMED"
+    retryable: boolean
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+    updateTime?: string
+  }>
+  nextPageToken?: string
 }
 
 export type CancelOperationRequest = { requestId?: string }

@@ -36,11 +36,11 @@ function typeOf(schema) {
   return `{ ${fields.join("; ")} }`
 }
 
-const routes = {}
-const types = []
-for (const name of [
+const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
+  "ListOperations",
+  "ListOperationResults",
   "CancelOperation",
   "CreateUpload",
   "GetUpload",
@@ -119,7 +119,29 @@ for (const name of [
   "SearchObjectVersions",
   "CheckVectorKeys",
   "QueryVectorsByKey",
-]) {
+]
+
+const httpMethods = new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"])
+const openApiOperationNames = []
+for (const [path, item] of Object.entries(spec.paths)) {
+  for (const [method, operation] of Object.entries(item)) {
+    if (!httpMethods.has(method)) continue
+    assert.ok(
+      typeof operation?.operationId === "string" && operation.operationId,
+      `Missing operationId for ${method} ${path}`,
+    )
+    openApiOperationNames.push(operation.operationId)
+  }
+}
+assert.deepEqual(
+  openApiOperationNames.sort(),
+  [...operationNames].sort(),
+  "Admin v5 operation inventory differs from OpenAPI",
+)
+
+const routes = {}
+const types = []
+for (const name of operationNames) {
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
@@ -200,6 +222,7 @@ for (const name of [
     ].includes(name)
   const resource = {
     GetOperation: "operation",
+    ListOperationResults: "operation",
     CancelOperation: "operation",
     GetUpload: "upload",
     DeleteUpload: "upload",
@@ -536,6 +559,12 @@ for (const name of [
   if (name === "GetOperation") {
     assert.equal(path, "/operations/{operation}")
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
+  }
+  if (name === "ListOperations" || name === "ListOperationResults") {
+    const list = name === "ListOperations"
+    assert.equal(path, list ? "/operations" : "/operations/{operation}/results")
+    const schema = list ? "OperationList" : "OperationResultList"
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, `#/components/schemas/${schema}`)
   }
   if (name === "GetAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")

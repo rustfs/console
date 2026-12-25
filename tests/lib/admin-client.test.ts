@@ -215,6 +215,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     CancelBucketBackfill: "/buckets/{bucket}/backfill:cancel",
     GetBucketReplication: "/buckets/{bucket}/replication",
     GetOperation: "/operations/{operation}",
+    ListOperations: "/operations",
+    ListOperationResults: "/operations/{operation}/results",
     CancelOperation: "/operations/{operation}:cancel",
     CreateUpload: "/uploads",
     GetUpload: "/uploads/{upload}",

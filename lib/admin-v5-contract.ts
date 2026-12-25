@@ -2,6 +2,7 @@
 
 export const adminV5 = {
   GetApiCapabilities: { method: "GET", path: "/rustfs/admin/v5/apiCapabilities" },
+  GetOperation: { method: "GET", path: "/rustfs/admin/v5/operations/{operation}" },
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
@@ -40,6 +41,7 @@ export const adminV5 = {
   GetBucketBackfill: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/backfill" },
   CancelBucketBackfill: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel" },
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
+  SaveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule" },
   RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
   DeleteReplicationTarget: { method: "DELETE", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}" },
@@ -84,6 +86,25 @@ export type GetApiCapabilitiesResponse = {
   methods: Array<string>
   supportedViews?: Array<{ method: string; views: Array<string> }>
   features?: Array<string>
+}
+
+export type GetOperationResponse = {
+  name: string
+  done: boolean
+  metadata: {
+    target: string
+    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED"
+    createTime: string
+    updateTime?: string
+    resultsAvailable: boolean
+    cancelable: boolean
+  }
+  response?: {
+    state: "SUCCEEDED" | "PARTIAL"
+    steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+    ruleId: string
+  } & { targetArn: string }
+  error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
 export type GetBucketQuotaResponse = {
@@ -834,6 +855,59 @@ export type GetBucketReplicationResponse = {
   supportedActions?: Array<string>
   nextTargetPageToken?: string
 }
+
+export type SaveBucketReplicationRuleRequest = {
+  intent: "CREATE" | "UPDATE"
+  requestId: string
+  etag: string
+  ruleId?: string
+  rule: {
+    id?: string
+    status: "Enabled" | "Disabled"
+    priority?: number
+    prefix?: string
+    filter?: {
+      prefix?: string
+      tag?: { key: string; value: string }
+      and?: { prefix?: string; tags?: Array<{ key: string; value: string }> }
+    }
+    destination?: { storageClass?: "STANDARD" }
+    deleteMarkerReplication?: { status?: "Enabled" | "Disabled" }
+    deleteReplication?: { status: "Enabled" | "Disabled" }
+    existingObjectReplication?: { status: "Enabled" | "Disabled" }
+  }
+  destination: {
+    target?: string
+    newTarget?: {
+      source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
+      credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
+      options?: {
+        replicationSync?: boolean
+        bandwidthLimit?: number
+        disableProxy?: boolean
+        skipTlsVerify?: boolean
+        caCertPem?: string
+        path?: string
+      }
+    } & Record<"source" | "credentials", unknown>
+    targetPatch?: {
+      source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
+      credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
+      options?: {
+        replicationSync?: boolean
+        bandwidthLimit?: number
+        disableProxy?: boolean
+        skipTlsVerify?: boolean
+        caCertPem?: string
+        path?: string
+      }
+    }
+    targetEtag?: string
+    confirmSharedChange?: boolean
+  }
+}
+
+export type SaveBucketReplicationRuleResponse = GetOperationResponse
 
 export type RemoveBucketReplicationRuleRequest = { ruleId: string; etag: string }
 

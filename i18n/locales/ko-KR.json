@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "IAM 가져오기에서 완료되지 않은 항목을 확인하세요",
   "Rule deleted. Review the unused target before removing it.": "규칙을 삭제했습니다. 사용하지 않는 대상을 제거하기 전에 확인하세요.",
   "Rule deleted locally. Some sites still need the update.": "규칙이 로컬에서 삭제되었습니다. 일부 사이트에는 아직 업데이트가 전달되지 않았습니다.",
+  "Rule saved locally. Some sites still need the update.": "규칙이 로컬에 저장되었습니다. 일부 사이트에는 아직 업데이트가 전달되지 않았습니다.",
   "Runtime": "런타임",
   "RustFS reads missing objects from this source.": "RustFS는 로컬에 없는 객체를 이 원본에서 읽습니다.",
   "STS policies": "STS 정책",

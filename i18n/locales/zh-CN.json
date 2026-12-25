@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "IAM 导入未全部完成，请核对结果",
   "Rule deleted. Review the unused target before removing it.": "规则已删除。请单独确认是否移除未使用的复制目标。",
   "Rule deleted locally. Some sites still need the update.": "本地规则已删除，部分站点尚未收到更新。",
+  "Rule saved locally. Some sites still need the update.": "本地规则已保存，部分站点尚未收到更新。",
   "Runtime": "运行时",
   "RustFS reads missing objects from this source.": "RustFS 从这个来源读取本地缺失的对象。",
   "STS policies": "STS 策略",

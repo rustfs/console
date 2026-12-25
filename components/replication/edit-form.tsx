@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -34,6 +34,7 @@ import { buildBucketReplicationTlsPayload, type BucketReplicationTlsMode } from 
 import { bytesToBandwidth, remoteTargetBandwidthLimit } from "@/lib/bucket-replication-target"
 import { replicationFilter, unchangedRuleIndex, isSiteReplicationRule } from "@/lib/bucket-replication-rules"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
+import { replicationRuleInput, replicationSaveAttempt, type SaveReplicationRule } from "@/lib/admin-replication"
 
 export interface RemoteReplicationTarget {
   arn?: string
@@ -63,6 +64,7 @@ export interface EditableReplicationRule {
   ID?: string
   Status?: string
   Priority?: number
+  Prefix?: string
   Filter?: {
     Prefix?: string
     Tag?: { Key?: string; Value?: string }
@@ -82,6 +84,9 @@ interface ReplicationEditFormProps {
   sharedTarget: boolean
   rule: EditableReplicationRule | null
   target: RemoteReplicationTarget | null
+  ruleId?: string
+  v5TargetArn?: string
+  saveRule?: SaveReplicationRule
   onSuccess?: () => void
 }
 
@@ -105,10 +110,14 @@ export function ReplicationEditForm({
   sharedTarget,
   rule,
   target,
+  ruleId,
+  v5TargetArn,
+  saveRule,
   onSuccess,
 }: ReplicationEditFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const attempt = useRef<ReturnType<typeof replicationSaveAttempt>>(undefined)
   const { canAction, checkAction, checkCapability } = usePermissions()
   useActionChecks([
     { action: "admin:GetBucketTarget", context: { bucket: bucketName ?? undefined } },
@@ -214,7 +223,7 @@ export function ReplicationEditForm({
     "caCertPem",
   ].every(canEditTargetField)
   const [targetSaved, setTargetSaved] = useState(false)
-  const targetArn = role || rule?.Destination?.Bucket
+  const targetArn = v5TargetArn ?? (role || rule?.Destination?.Bucket)
   const [modifyTarget, setModifyTarget] = useState(false)
   const targetEditable = Boolean(
     target?.arn &&
@@ -352,6 +361,38 @@ export function ReplicationEditForm({
         !(await checkCapability("bucket.replication.edit", { bucket: bucketName }))
       )
         throw new Error(t("Permission required"))
+      if (saveRule) {
+        if (!ruleId) throw new Error(t("Configuration changed. Refresh and try again."))
+        const draft = {
+          intent: "UPDATE" as const,
+          ruleId,
+          rule: replicationRuleInput({
+            ...rule,
+            Priority: canEditBucketField("Rule.Priority") ? parseInt(level) || 1 : rule.Priority,
+            Filter: filter,
+            ExistingObjectReplication:
+              existingObject || rule.ExistingObjectReplication
+                ? { Status: existingObject ? "Enabled" : "Disabled" }
+                : undefined,
+            DeleteMarkerReplication:
+              expiredDeleteMark || rule.DeleteMarkerReplication
+                ? { Status: expiredDeleteMark ? "Enabled" : "Disabled" }
+                : undefined,
+            DeleteReplication:
+              replicateDelete || rule.DeleteReplication
+                ? { Status: replicateDelete ? "Enabled" : "Disabled" }
+                : undefined,
+          }),
+          destination: { target: `buckets/${bucketName}/replicationTargets/${targetArn}` },
+        }
+        attempt.current = replicationSaveAttempt(draft, attempt.current)
+        const state = await saveRule(draft, attempt.current.id)
+        if (state === "PARTIAL") message.warning(t("Rule saved locally. Some sites still need the update."))
+        else message.success(t("Update Success"))
+        onSuccess?.()
+        onOpenChange(false)
+        return
+      }
       if (editingTarget && target && (credsOp || syncOp || bandwidthOp)) {
         const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
         const config: Record<string, unknown> = {
@@ -464,7 +505,10 @@ export function ReplicationEditForm({
       onSuccess?.()
       onOpenChange(false)
     } catch (error) {
-      let errorMessage = (error as Error).message || t("Save failed")
+      let errorMessage =
+        saveRule && (error as { status?: number }).status === 409
+          ? t("Configuration changed. Refresh and try again.")
+          : (error as Error).message || t("Save failed")
       if (remoteTargetSaved || targetSaved) {
         errorMessage = `${errorMessage}. ${t("The target was saved. Retry the rule without creating another target.")}`
       }

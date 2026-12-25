@@ -1,6 +1,13 @@
 import type { EditableReplicationRule, RemoteReplicationTarget } from "@/components/replication/edit-form"
-import type { GetBucketReplicationResponse, ListReplicationTargetsResponse } from "./admin-v5-contract"
+import type {
+  GetBucketReplicationResponse,
+  GetOperationResponse,
+  ListReplicationTargetsResponse,
+  SaveBucketReplicationRuleRequest,
+} from "./admin-v5-contract"
+import { validBucket } from "./admin-listings"
 import { validEtag } from "./admin-values"
+import { randomUUID } from "./functions"
 
 export type ReplicationReadRule = EditableReplicationRule & {
   ruleId?: string
@@ -9,6 +16,97 @@ export type ReplicationReadRule = EditableReplicationRule & {
   Prefix?: string
 }
 type Target = ListReplicationTargetsResponse["replicationTargets"][number]
+type SaveRule = SaveBucketReplicationRuleRequest["rule"]
+export type ReplicationSaveDraft = Omit<SaveBucketReplicationRuleRequest, "etag" | "requestId">
+export type SaveReplicationRule = (draft: ReplicationSaveDraft, requestId: string) => Promise<"SUCCEEDED" | "PARTIAL">
+
+export function replicationSaveAttempt(draft: ReplicationSaveDraft, previous?: { body: string; id: string }) {
+  const body = JSON.stringify(draft)
+  return previous?.body === body ? previous : { body, id: randomUUID() }
+}
+
+export function replicationRuleInput(rule: EditableReplicationRule): SaveRule {
+  const status = (value?: string) => {
+    if (value !== "Enabled" && value !== "Disabled") throw new Error("Invalid replication rule status")
+    return value
+  }
+  const tag = (value: { Key?: string; Value?: string }) => {
+    if (!value.Key || value.Value === undefined) throw new Error("Invalid replication filter tag")
+    return { key: value.Key, value: value.Value }
+  }
+  const filter = rule.Filter
+  const storageClass = rule.Destination?.StorageClass
+  if (storageClass && storageClass !== "STANDARD") throw new Error("Unsupported replication storage class")
+  return {
+    id: rule.ID,
+    status: status(rule.Status),
+    priority: rule.Priority,
+    prefix: rule.Prefix,
+    filter: filter && {
+      prefix: filter.Prefix,
+      tag: filter.Tag && tag(filter.Tag),
+      and: filter.And && { prefix: filter.And.Prefix, tags: filter.And.Tags?.map(tag) },
+    },
+    destination: storageClass === "STANDARD" ? { storageClass } : undefined,
+    deleteMarkerReplication: rule.DeleteMarkerReplication && {
+      status:
+        rule.DeleteMarkerReplication.Status === undefined ? undefined : status(rule.DeleteMarkerReplication.Status),
+    },
+    deleteReplication: rule.DeleteReplication && { status: status(rule.DeleteReplication.Status) },
+    existingObjectReplication: rule.ExistingObjectReplication && {
+      status: status(rule.ExistingObjectReplication.Status),
+    },
+  }
+}
+
+const replicationOperationName =
+  /^operations\/(save-replication-rule-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/
+
+export function replicationOperationId(name: string) {
+  const id = typeof name === "string" && replicationOperationName.exec(name)?.[1]
+  if (!id) throw new Error("Invalid replication operation name")
+  return id
+}
+
+export function replicationOperation(name: string, value: GetOperationResponse, bucket?: string) {
+  const metadata = value?.metadata
+  const target =
+    typeof metadata?.target === "string" ? metadata.target.match(/^buckets\/([^/]+)\/replication$/)?.[1] : undefined
+  if (
+    value?.name !== name ||
+    typeof value.done !== "boolean" ||
+    !target ||
+    !validBucket(target) ||
+    (bucket !== undefined && target !== bucket) ||
+    typeof metadata.resultsAvailable !== "boolean" ||
+    typeof metadata.cancelable !== "boolean"
+  )
+    throw new Error("Invalid replication operation binding")
+  if (!value.done) {
+    if (!["PENDING", "RUNNING"].includes(metadata.state) || value.response !== undefined || value.error !== undefined)
+      throw new Error("Invalid pending replication operation")
+  } else if (metadata.state === "FAILED") {
+    if (
+      value.response !== undefined ||
+      !Number.isInteger(value.error?.code) ||
+      typeof value.error?.message !== "string"
+    )
+      throw new Error("Invalid failed replication operation")
+  } else if (
+    !["SUCCEEDED", "PARTIAL"].includes(metadata.state) ||
+    value.error !== undefined ||
+    value.response?.state !== metadata.state ||
+    typeof value.response.ruleId !== "string" ||
+    !value.response.ruleId ||
+    typeof value.response.targetArn !== "string" ||
+    !value.response.targetArn ||
+    !Array.isArray(value.response.steps) ||
+    !value.response.steps.some((step) => step?.step === "SAVE_RULE" && step.state === "SUCCEEDED")
+  ) {
+    throw new Error("Invalid replication operation result")
+  }
+  return value
+}
 
 const states = new Set(["AVAILABLE", "NOT_CONFIGURED", "PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED"])
 
@@ -85,9 +183,16 @@ export function bucketReplicationSnapshot(bucket: string, response: GetBucketRep
         Prefix: rule.prefix,
         Filter: rule.filter && {
           Prefix: rule.filter.prefix,
-          And: rule.filter.and && { Prefix: rule.filter.and.prefix },
+          Tag: rule.filter.tag && { Key: rule.filter.tag.key, Value: rule.filter.tag.value },
+          And: rule.filter.and && {
+            Prefix: rule.filter.and.prefix,
+            Tags: rule.filter.and.tags?.map((tag) => ({ Key: tag.key, Value: tag.value })),
+          },
         },
         Destination: { Bucket: rule.destination.bucket, StorageClass: rule.destination.storageClass },
+        DeleteMarkerReplication: rule.deleteMarkerReplication && { Status: rule.deleteMarkerReplication.status },
+        DeleteReplication: rule.deleteReplication && { Status: rule.deleteReplication.status },
+        ExistingObjectReplication: rule.existingObjectReplication && { Status: rule.existingObjectReplication.status },
       }
     })
   } else if (response.ruleEntries !== undefined || response.role !== undefined) {

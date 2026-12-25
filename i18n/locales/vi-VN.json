@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "Kiểm tra quá trình nhập IAM chưa hoàn tất",
   "Rule deleted. Review the unused target before removing it.": "Đã xóa quy tắc. Hãy kiểm tra đích không còn sử dụng trước khi xóa.",
   "Rule deleted locally. Some sites still need the update.": "Quy tắc đã được xóa cục bộ. Một số trang vẫn chưa nhận được bản cập nhật.",
+  "Rule saved locally. Some sites still need the update.": "Quy tắc đã được lưu cục bộ. Một số trang vẫn chưa nhận được bản cập nhật.",
   "Runtime": "Môi trường thực thi",
   "RustFS reads missing objects from this source.": "RustFS đọc các đối tượng còn thiếu từ nguồn này.",
   "STS policies": "Chính sách STS",

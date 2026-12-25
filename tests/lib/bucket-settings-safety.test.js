@@ -319,7 +319,8 @@ test("replication controls fail closed on missing capabilities and preserve targ
   assert.doesNotMatch(replicationFormSource, /expiration: "0001-01-01T00:00:00Z"/)
   assert.doesNotMatch(replicationFormSource, /SseKmsEncryptedObjects/)
   assert.match(replicationTabSource, /useRuntimeCapabilities\(protocol === "legacy"\)/)
-  assert.match(replicationTabSource, /!canEditReplication/)
+  assert.match(replicationTabSource, /!canEditRule\(row\.original\) && !canRemoveRule\(row\.original\)/)
+  assert.match(replicationTabSource, /rule\.targetArn && rule\.readOnly === false/)
   assert.match(replicationTabSource, /Replication rules unavailable/)
 })
 

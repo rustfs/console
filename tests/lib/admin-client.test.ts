@@ -10,6 +10,7 @@ import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
 import { adminV5, type SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
 import { newStandardAdminRule } from "@/lib/admin-lifecycle"
+import { replicationRuleInput, replicationSaveAttempt } from "@/lib/admin-replication"
 import { buildLifecycleFilter, buildNoncurrentVersionExpirationRule } from "@/lib/bucket-lifecycle"
 import { createStorageUnitStore } from "@/lib/storage-unit-settings"
 import type { KvClient } from "@/lib/kv-cache/client"
@@ -212,6 +213,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketBackfill: "/buckets/{bucket}/backfill",
     CancelBucketBackfill: "/buckets/{bucket}/backfill:cancel",
     GetBucketReplication: "/buckets/{bucket}/replication",
+    GetOperation: "/operations/{operation}",
+    SaveBucketReplicationRule: "/buckets/{bucket}/replication:saveRule",
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
     DeleteReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
@@ -271,6 +274,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "SaveBucketNotificationRule",
           "RemoveBucketNotificationRule",
           "RemoveBucketReplicationRule",
+          "SaveBucketReplicationRule",
           "CancelBucketBackfill",
           "ClearBucketQuota",
           "ClearBucketSetting",
@@ -4808,4 +4812,162 @@ test("backfill cancellation binds one run and preserves conflicts and permission
   const disabled = fixture([Response.json({ ...offer, methods: [] })], "auto", baseUrl, method)
   assert.equal(await disabled.client.cancelBucketBackfill("photos", runId), undefined)
   assert.deepEqual(disabled.requests, [probe])
+})
+
+test("replication save accepts a 202 receipt and reads its signed operation separately", async () => {
+  const requestId = "c8fe7ab0-27a0-4ff4-95be-2d99bd6422a4"
+  const name = `operations/save-replication-rule-${requestId}`
+  const arn = "arn:rustfs:replication::site:archive"
+  const input = {
+    intent: "CREATE" as const,
+    requestId,
+    etag: '"replication-revision"',
+    rule: { status: "Enabled" as const },
+    destination: { target: `buckets/photos/replicationTargets/${arn}` },
+  }
+  const methods = ["GetOperation", "SaveBucketReplicationRule"]
+  const offer = { ...capabilities, methods }
+  const pending = {
+    name,
+    done: false,
+    metadata: {
+      target: "buckets/photos/replication",
+      state: "PENDING",
+      createTime: "2026-12-24T00:00:00Z",
+      resultsAvailable: false,
+      cancelable: false,
+    },
+  }
+  const terminal = {
+    ...pending,
+    done: true,
+    metadata: { ...pending.metadata, state: "SUCCEEDED" },
+    response: {
+      state: "SUCCEEDED",
+      ruleId: "rule-id",
+      targetArn: arn,
+      steps: [{ step: "SAVE_RULE", state: "SUCCEEDED" }],
+    },
+  }
+  const savePath = `${origin}/rustfs/admin/v5/buckets/photos/replication:saveRule`
+  const operationPath = `${origin}/rustfs/admin/v5/${name}`
+  const { client, requests, options } = fixture(
+    [
+      Response.json(offer),
+      Response.json(pending, { status: 202 }),
+      Response.json(terminal),
+      Response.json({ ...terminal, name: `${name}a` }),
+      Response.json(pending),
+      Response.json({ error: { code: 409, status: "ABORTED" } }, { status: 409 }),
+    ],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  assert.deepEqual(await client.saveBucketReplicationRule("photos", input), pending)
+  assert.deepEqual(await client.getOperation(name), terminal)
+  await assert.rejects(client.getOperation(name), /operation binding/)
+  await assert.rejects(client.getOperation(`${name}\/results`), /operation name/)
+  await assert.rejects(client.saveBucketReplicationRule("photos", input), /Expected an Admin API JSON response/)
+  await assert.rejects(client.saveBucketReplicationRule("photos", input), { status: 409 })
+  assert.deepEqual(requests, [probe, savePath, operationPath, operationPath, savePath, savePath])
+  assert.equal(options[1]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), input)
+  assert.equal(options[2]?.method, "GET")
+  assert.equal(options[2]?.body, undefined)
+
+  for (const [configured, advertised] of [
+    [methods, ["SaveBucketReplicationRule"]],
+    [["SaveBucketReplicationRule"], methods],
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json({ ...offer, methods: advertised })],
+      "auto",
+      baseUrl,
+      configured.join(","),
+    )
+    assert.equal(await client.saveBucketReplicationRule("photos", input), undefined)
+    assert.deepEqual(requests, [probe])
+  }
+})
+
+test("replication form retries the same revision and request before reading its terminal receipt", async () => {
+  const bucket = "photos"
+  const arn = "arn:rustfs:replication::site:archive"
+  const path = `${origin}/rustfs/admin/v5/buckets/${bucket}/replication`
+  const etag = '"replication-revision"'
+  const draft = {
+    intent: "UPDATE" as const,
+    ruleId: "current-rule",
+    rule: replicationRuleInput({
+      ID: "current-rule",
+      Status: "Disabled",
+      Filter: { And: { Prefix: "images/", Tags: [{ Key: "share", Value: "yes" }] } },
+      DeleteReplication: { Status: "Enabled" },
+    }),
+    destination: { target: `buckets/${bucket}/replicationTargets/${arn}` },
+  }
+  const attempt = replicationSaveAttempt(draft)
+  const retry = replicationSaveAttempt(draft, attempt)
+  assert.equal(retry.id, attempt.id)
+  assert.notEqual(replicationSaveAttempt({ ...draft, ruleId: "other-rule" }, attempt).id, attempt.id)
+
+  const name = `operations/save-replication-rule-${attempt.id}`
+  const pending = {
+    name,
+    done: false,
+    metadata: { target: `buckets/${bucket}/replication`, state: "PENDING", resultsAvailable: false, cancelable: false },
+  }
+  const methods = ["GetBucketReplication", "GetOperation", "SaveBucketReplicationRule"]
+  const { client, requests, options } = fixture(
+    [
+      Response.json({ ...capabilities, methods }),
+      Response.json({
+        name: `buckets/${bucket}/replication`,
+        rules: { state: "NOT_CONFIGURED", etag },
+        targets: { state: "PERMISSION_DENIED" },
+        capabilities: { state: "PERMISSION_DENIED" },
+      }),
+      new Response(null, { status: 503 }),
+      Response.json(pending, { status: 202 }),
+      Response.json({
+        ...pending,
+        done: true,
+        metadata: { ...pending.metadata, state: "PARTIAL" },
+        response: {
+          state: "PARTIAL",
+          ruleId: draft.ruleId,
+          targetArn: arn,
+          steps: [{ step: "SAVE_RULE", state: "SUCCEEDED" }],
+        },
+      }),
+    ],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const snapshot = await client.getBucketReplicationSnapshot(bucket, new AbortController().signal)
+  assert.ok(snapshot?.saveRule)
+  await assert.rejects(snapshot.saveRule(draft, attempt.id), { status: 503 })
+  assert.equal(await snapshot.saveRule(draft, retry.id), "PARTIAL")
+  assert.deepEqual(requests, [probe, path, path + ":saveRule", path + ":saveRule", `${origin}/rustfs/admin/v5/${name}`])
+  assert.equal(options[2]?.body, options[3]?.body)
+  const request = JSON.parse(String(options[3]?.body))
+  assert.equal(request.etag, etag)
+  assert.deepEqual(request.rule.filter.and, { prefix: "images/", tags: [{ key: "share", value: "yes" }] })
+  assert.equal(request.rule.deleteReplication.status, "Enabled")
+})
+
+test("replication forms choose legacy before reading rules when either save method is rolled back", async () => {
+  const methods = ["GetBucketReplication", "SaveBucketReplicationRule", "GetOperation"]
+  for (const disabled of methods.slice(1)) {
+    const { client, requests } = fixture(
+      [Response.json({ ...capabilities, methods: methods.filter((method) => method !== disabled) })],
+      "auto",
+      baseUrl,
+      methods.join(","),
+    )
+    assert.equal(await client.getBucketReplicationSnapshot("photos", new AbortController().signal), undefined)
+    assert.deepEqual(requests, [probe])
+  }
 })

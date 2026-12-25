@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "Revisar a importação incompleta do IAM",
   "Rule deleted. Review the unused target before removing it.": "Regra excluída. Revise o destino sem uso antes de removê-lo.",
   "Rule deleted locally. Some sites still need the update.": "A regra foi excluída localmente. Alguns sites ainda precisam receber a atualização.",
+  "Rule saved locally. Some sites still need the update.": "A regra foi salva localmente. Alguns sites ainda precisam receber a atualização.",
   "Runtime": "Ambiente de execução",
   "RustFS reads missing objects from this source.": "O RustFS lê os objetos ausentes desta origem.",
   "STS policies": "Políticas do STS",

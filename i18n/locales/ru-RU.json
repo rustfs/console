@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "Проверьте незавершённые операции импорта IAM",
   "Rule deleted. Review the unused target before removing it.": "Правило удалено. Проверьте неиспользуемую цель перед удалением.",
   "Rule deleted locally. Some sites still need the update.": "Правило удалено локально. Некоторые сайты ещё не получили обновление.",
+  "Rule saved locally. Some sites still need the update.": "Правило сохранено локально. Некоторые сайты ещё не получили обновление.",
   "Runtime": "Среда выполнения",
   "RustFS reads missing objects from this source.": "RustFS считывает отсутствующие объекты из этого источника.",
   "STS policies": "Политики STS",

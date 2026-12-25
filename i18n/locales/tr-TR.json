@@ -2928,6 +2928,7 @@
   "Review the incomplete IAM import": "Tamamlanmamış IAM içe aktarma işlemini inceleyin",
   "Rule deleted. Review the unused target before removing it.": "Kural silindi. Kullanılmayan hedefi kaldırmadan önce inceleyin.",
   "Rule deleted locally. Some sites still need the update.": "Kural yerel olarak silindi. Bazı siteler henüz güncellemeyi almadı.",
+  "Rule saved locally. Some sites still need the update.": "Kural yerel olarak kaydedildi. Bazı siteler henüz güncellemeyi almadı.",
   "Runtime": "Çalışma zamanı",
   "RustFS reads missing objects from this source.": "RustFS eksik nesneleri bu kaynaktan okur.",
   "STS policies": "STS politikaları",

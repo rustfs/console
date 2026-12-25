@@ -21,7 +21,10 @@ function typeOf(schema) {
   if (schema.type === "string" || schema.type === "boolean") return schema.type
   if (schema.type === "integer" || schema.type === "number") return "number"
   if (schema.type === "array") return `Array<${typeOf(schema.items)}>`
-  assert.equal(schema.type, "object")
+  if (Object.keys(schema).length === 1 && schema.required?.length) {
+    return `Record<${schema.required.map((name) => JSON.stringify(name)).join(" | ")}, unknown>`
+  }
+  assert.equal(schema.type, "object", `Unsupported contract schema: ${JSON.stringify(schema)}`)
   if (!schema.properties) {
     if (schema.additionalProperties === false) return "Record<string, never>"
     return `Record<string, ${schema.additionalProperties && schema.additionalProperties !== true ? typeOf(schema.additionalProperties) : "unknown"}>`
@@ -37,6 +40,7 @@ const routes = {}
 const types = []
 for (const name of [
   "GetApiCapabilities",
+  "GetOperation",
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
@@ -75,6 +79,7 @@ for (const name of [
   "GetBucketBackfill",
   "CancelBucketBackfill",
   "GetBucketReplication",
+  "SaveBucketReplicationRule",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
   "DeleteReplicationTarget",
@@ -118,6 +123,7 @@ for (const name of [
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
   const notificationWrite = name === "SaveBucketNotificationRule" || name === "RemoveBucketNotificationRule"
   const replicationRemove = name === "RemoveBucketReplicationRule"
+  const replicationSave = name === "SaveBucketReplicationRule"
   const backfillCancel = name === "CancelBucketBackfill"
   const targetDelete = name === "DeleteReplicationTarget"
   const usesPost =
@@ -131,6 +137,7 @@ for (const name of [
     lifecycleWrite ||
     notificationWrite ||
     replicationRemove ||
+    replicationSave ||
     backfillCancel ||
     name === "CheckAccountPermissions"
   const verb = targetDelete ? "delete" : quotaUpdate || settingsUpdate ? "patch" : usesPost ? "post" : "get"
@@ -146,6 +153,7 @@ for (const name of [
     lifecycleWrite ||
     notificationWrite ||
     replicationRemove ||
+    replicationSave ||
     backfillCancel ||
     targetDelete ||
     kvPost ||
@@ -165,6 +173,7 @@ for (const name of [
       "GetBucketLifecycle",
     ].includes(name)
   const resource = {
+    GetOperation: "operation",
     GetPool: "pool",
     GetTierDeletionCheck: "tier",
     GetUser: "user",
@@ -367,6 +376,13 @@ for (const name of [
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/BucketBackfill",
       )
+    } else if (replicationSave) {
+      assert.equal(path, "/buckets/{bucket}/replication:saveRule")
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, ["intent", "requestId", "etag", "rule", "destination"])
+      assert.equal(schema.properties.requestId.format, "uuid")
+      assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+      assert.equal(operation.responses["202"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     } else if (replicationRemove) {
       assert.equal(path, "/buckets/{bucket}/replication:removeRule")
       assert.equal(schema.additionalProperties, false)
@@ -448,6 +464,10 @@ for (const name of [
       ])
     }
     types.push(`export type ${name}Request = ${typeOf(request)}`)
+  }
+  if (name === "GetOperation") {
+    assert.equal(path, "/operations/{operation}")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
   }
   if (name === "GetAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
@@ -538,8 +558,12 @@ for (const name of [
     assert.equal(view.default, listings ? "FULL" : "HIDE")
   }
   routes[name] = { method: verb.toUpperCase(), path: spec.servers[0].url + path }
-  const schema = operation.responses["200"].content["application/json"].schema
-  const responseType = settingsUpdate || settingsClear ? "GetBucketSettingsResponse" : typeOf(schema)
+  const schema = operation.responses[replicationSave ? "202" : "200"].content["application/json"].schema
+  const responseType = replicationSave
+    ? "GetOperationResponse"
+    : settingsUpdate || settingsClear
+      ? "GetBucketSettingsResponse"
+      : typeOf(schema)
   types.push(`export type ${name}Response = ${responseType}`)
 }
 const source = [

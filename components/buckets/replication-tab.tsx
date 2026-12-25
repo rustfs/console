@@ -14,11 +14,7 @@ import type { ReplicationReadRule } from "@/lib/admin-replication"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
 import { useRuntimeCapabilities } from "@/hooks/use-runtime-capabilities"
 import { ReplicationNewForm } from "@/components/replication/new-form"
-import {
-  ReplicationEditForm,
-  type EditableReplicationRule,
-  type RemoteReplicationTarget,
-} from "@/components/replication/edit-form"
+import { ReplicationEditForm, type RemoteReplicationTarget } from "@/components/replication/edit-form"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import {
@@ -92,13 +88,17 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const canSetTarget = canAction("admin:SetBucketTarget", replicationContext)
   const deleteTarget = snapshot?.deleteTarget
   const canWriteTargets = legacyTargets && canSetTarget
-  const canEditReplication =
+  const saveRule = protocol === "v5" ? snapshot?.saveRule : undefined
+  const canEditLegacyReplication =
     protocol === "legacy" &&
     canReadRules &&
     canCapability("bucket.replication.edit", replicationContext) &&
     replicationSupported
+  const canSaveReplication =
+    Boolean(saveRule) && canReadRules && canAction("s3:PutReplicationConfiguration", replicationContext)
   const [targetError, setTargetError] = React.useState(false)
   const [role, setRole] = React.useState("")
+  const canCreateTarget = canWriteTargets || (canSaveReplication && targetAccess && canSetTarget && !role)
   const [data, setData] = React.useState<ReplicationRule[]>([])
   const [targets, setTargets] = React.useState<RemoteReplicationTarget[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -106,13 +106,21 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const [mutatingRuleId, setMutatingRuleId] = React.useState<string | null>(null)
   const canRemoveRule = React.useCallback(
     (rule: ReplicationRule) =>
-      protocol === "v5" ? Boolean(snapshot?.removeRule && rule.ruleId && rule.readOnly === false) : canEditReplication,
-    [canEditReplication, protocol, snapshot],
+      protocol === "v5"
+        ? Boolean(snapshot?.removeRule && rule.ruleId && rule.readOnly === false)
+        : canEditLegacyReplication,
+    [canEditLegacyReplication, protocol, snapshot],
+  )
+  const canEditRule = React.useCallback(
+    (rule: ReplicationRule) =>
+      canEditLegacyReplication ||
+      (canSaveReplication && Boolean(rule.ruleId && rule.targetArn && rule.readOnly === false)),
+    [canEditLegacyReplication, canSaveReplication],
   )
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const [reuseTarget, setReuseTarget] = React.useState(false)
   const [editing, setEditing] = React.useState<{
-    rule: EditableReplicationRule
+    rule: ReplicationRule
     target: RemoteReplicationTarget | null
   } | null>(null)
   const requestVersionRef = React.useRef(0)
@@ -460,12 +468,12 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         cell: ({ row }) => {
           if (isSiteReplicationRule(row.original))
             return <Badge variant="outline">{t("Managed by site replication")}</Badge>
-          if (!canEditReplication && !canRemoveRule(row.original))
+          if (!canEditRule(row.original) && !canRemoveRule(row.original))
             return <span className="text-muted-foreground">{t("Read-only")}</span>
           const target = targetForRule(row.original)
           return (
             <div className="flex items-center gap-2">
-              {canEditReplication ? (
+              {canEditRule(row.original) ? (
                 <Button
                   variant="outline"
                   size="sm"
@@ -499,7 +507,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         },
       },
     ],
-    [canEditReplication, canRemoveRule, confirmDelete, loadError, loading, mutatingRuleId, role, t, targetForRule],
+    [canEditRule, canRemoveRule, confirmDelete, loadError, loading, mutatingRuleId, role, t, targetForRule],
   )
 
   const { table } = useDataTable<ReplicationRule>({
@@ -530,9 +538,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   }
   const actions = (
     <>
-      {canEditReplication && targetChoices.length > 0 ? (
+      {(canEditLegacyReplication || canSaveReplication) && targetChoices.length > 0 ? (
         <Button
-          variant={canWriteTargets ? "outline" : "default"}
+          variant={canCreateTarget ? "outline" : "default"}
           onClick={() => {
             setReuseTarget(true)
             setNewFormOpen(true)
@@ -542,7 +550,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           {t("Reuse a target")}
         </Button>
       ) : null}
-      {canEditReplication && canWriteTargets ? (
+      {(canEditLegacyReplication || canSaveReplication) && canCreateTarget ? (
         <Button
           onClick={() => {
             setReuseTarget(false)
@@ -658,9 +666,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
                 </dl>
                 {isSiteReplicationRule(rule) ? (
                   <Badge variant="outline">{t("Managed by site replication")}</Badge>
-                ) : canEditReplication || canRemoveRule(rule) ? (
+                ) : canEditRule(rule) || canRemoveRule(rule) ? (
                   <div className="space-y-2">
-                    {canEditReplication ? (
+                    {canEditRule(rule) ? (
                       <Button
                         variant="outline"
                         className="min-h-11 w-full whitespace-normal break-all"
@@ -736,10 +744,11 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           ) : null}
         </section>
       ) : null}
-      {newFormOpen && canEditReplication ? (
+      {newFormOpen && (canEditLegacyReplication || canSaveReplication) ? (
         <ReplicationNewForm
           choices={targetChoices}
-          allowNewTarget={canWriteTargets && !reuseTarget}
+          allowNewTarget={canCreateTarget && !reuseTarget}
+          saveRule={saveRule}
           open={newFormOpen}
           onOpenChange={setNewFormOpen}
           bucketName={bucketName}
@@ -747,7 +756,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         />
       ) : null}
 
-      {editing && canEditReplication ? (
+      {editing && canEditRule(editing.rule) ? (
         <ReplicationEditForm
           open={editing !== null}
           onOpenChange={(nextOpen) => {
@@ -755,6 +764,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           }}
           bucketName={bucketName}
           rule={editing.rule}
+          ruleId={editing.rule.ruleId}
+          v5TargetArn={editing.rule.targetArn}
+          saveRule={saveRule}
           role={role}
           target={canWriteTargets ? editing.target : null}
           sharedTarget={normalizedRules.filter((item) => item.Destination?.Bucket === editing.target?.arn).length > 1}

@@ -27,6 +27,7 @@ import {
   type SaveBucketNotificationRuleRequest,
   type RemoveBucketNotificationRuleRequest,
   type RemoveBucketReplicationRuleResponse,
+  type SaveBucketReplicationRuleRequest,
   type ListServiceAccountsResponse,
   type SearchAccessKeysRequest,
   type VerifyKvEntryReadRequest,
@@ -42,7 +43,13 @@ import {
   type RuntimeCapabilitiesNormalization,
 } from "./runtime-capabilities"
 import { replicationDiscoveryDenied } from "./bucket-replication-rules"
-import { bucketReplicationSnapshot, replicationTargetPage } from "./admin-replication"
+import {
+  bucketReplicationSnapshot,
+  replicationOperation,
+  replicationOperationId,
+  replicationTargetPage,
+  type SaveReplicationRule,
+} from "./admin-replication"
 import {
   readModuleSwitches,
   readLegacyModuleSwitches,
@@ -195,6 +202,8 @@ const optInMethods = [
   "GetBucketMigrationStatus",
   "CancelBucketBackfill",
   "GetBucketReplication",
+  "GetOperation",
+  "SaveBucketReplicationRule",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
   "DeleteReplicationTarget",
@@ -326,7 +335,7 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target)\}/, () =>
+      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation)\}/, () =>
         encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -358,7 +367,11 @@ export function createAdminClient(
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }
-    if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")) {
+    const expectedStatus = route === adminV5.SaveBucketReplicationRule ? 202 : 200
+    if (
+      response.status !== expectedStatus ||
+      !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")
+    ) {
       throw new Error("Expected an Admin API JSON response")
     }
     const value = await response.json()
@@ -818,12 +831,38 @@ export function createAdminClient(
     return cancelledBackfill(bucket, runId, result)
   }
 
+  async function getOperation(name: string, request?: AbortSignal) {
+    if (!(await supports("GetOperation"))) return undefined
+    const id = replicationOperationId(name)
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    return replicationOperation(name, await sendV5(adminV5.GetOperation, { id, scope }))
+  }
+
+  async function saveBucketReplicationRule(
+    bucket: string,
+    input: SaveBucketReplicationRuleRequest,
+    request?: AbortSignal,
+  ) {
+    if (!enabled.includes("SaveBucketReplicationRule") || !enabled.includes("GetOperation")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "SaveBucketReplicationRule") || !advertised(offer, "GetOperation")) return undefined
+    if (!validBucket(bucket) || !validEtag(input.etag)) throw new Error("Invalid replication rule revision")
+    const name = `operations/save-replication-rule-${input.requestId}`
+    replicationOperationId(name)
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    const receipt = await sendV5(adminV5.SaveBucketReplicationRule, { bucket, body: JSON.stringify(input), scope })
+    return replicationOperation(name, receipt, bucket)
+  }
+
   async function getBucketReplicationSnapshot(bucket: string, request: AbortSignal) {
     const scope = AbortSignal.any([signal, request])
     scope.throwIfAborted()
     if (!enabled.includes("GetBucketReplication")) return undefined
     const offer = await capabilities()
     if (!advertised(offer, "GetBucketReplication")) return undefined
+    const saveEnabled = enabled.includes("SaveBucketReplicationRule") && enabled.includes("GetOperation")
+    if (saveEnabled && (!advertised(offer, "SaveBucketReplicationRule") || !advertised(offer, "GetOperation")))
+      return undefined
     if (!validBucket(bucket)) throw new Error("Invalid replication bucket")
     const result = bucketReplicationSnapshot(bucket, await sendV5(adminV5.GetBucketReplication, { bucket, scope }))
     async function nextTargets(pageToken: string) {
@@ -843,6 +882,22 @@ export function createAdminClient(
     const canContinue = enabled.includes("ListReplicationTargets") && advertised(offer, "ListReplicationTargets")
     const canRemove =
       enabled.includes("RemoveBucketReplicationRule") && advertised(offer, "RemoveBucketReplicationRule")
+    const canSave = saveEnabled && validEtag(result.ruleEtag)
+    const saveRule: SaveReplicationRule = async (draft, requestId) => {
+      const etag = result.ruleEtag
+      if (!validEtag(etag)) throw new Error("Replication rule revision is unavailable")
+      const operationScope = AbortSignal.any([scope, AbortSignal.timeout(30_000)])
+      let receipt = await saveBucketReplicationRule(bucket, { ...draft, etag, requestId }, operationScope)
+      if (!receipt) throw new Error("Replication save capability changed")
+      while (!receipt.done) {
+        const current = await getOperation(receipt.name, operationScope)
+        if (!current) throw new Error("Replication operation capability changed")
+        receipt = replicationOperation(receipt.name, current, bucket)
+        if (!receipt.done) await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+      if (!receipt.response) throw new Error(receipt.error?.message ?? "Replication save failed")
+      return receipt.response.state
+    }
     async function removeRule(ruleId: string) {
       scope.throwIfAborted()
       const etag = result.ruleEtag
@@ -867,6 +922,7 @@ export function createAdminClient(
       nextTargets: canContinue ? nextTargets : undefined,
       removeRule: canRemove ? removeRule : undefined,
       deleteTarget: canDeleteTarget ? deleteTarget : undefined,
+      saveRule: canSave ? saveRule : undefined,
     }
   }
 
@@ -1588,6 +1644,8 @@ export function createAdminClient(
     saveBucketVersioning,
     getBucketMigrationStatus,
     cancelBucketBackfill,
+    getOperation,
+    saveBucketReplicationRule,
     getBucketReplicationSnapshot,
     getBucketNotifications,
     saveBucketNotificationRule,

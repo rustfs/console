@@ -80,6 +80,9 @@ const operationNames = [
   "GetSiteResync",
   "GetSiteReplication",
   "GetSiteReplicationStatus",
+  "GetSiteReplicationMetadata",
+  "GetSiteRepairStatus",
+  "GetSiteRemovalCapabilities",
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
@@ -127,6 +130,18 @@ const operationNames = [
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
   "GetBucketLifecycle",
+  "GetHourlyLifecycle",
+  "UpdateHourlyLifecycle",
+  "GetBucketUsage",
+  "GetIntegrityReadiness",
+  "GetBucketIntegrityInventory",
+  "GetIntegrityJob",
+  "GetBucketDurability",
+  "UpdateBucketDurability",
+  "ResetBucketDurability",
+  "GetBucketEtagConfig",
+  "UpdateBucketEtagConfig",
+  "ResetBucketEtagConfig",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
   "ListTiers",
@@ -177,6 +192,11 @@ assert.deepEqual(
 
 const routes = {}
 const types = []
+const bucketConfigPaths = {
+  BucketDurability: "durability",
+  BucketEtagConfig: "etagConfig",
+  HourlyLifecycle: "hourlyLifecycle",
+}
 const groupActions = {
   AddGroupMembers: "addMembers",
   RemoveGroupMembers: "removeMembers",
@@ -184,6 +204,9 @@ const groupActions = {
   DisableGroup: "disable",
 }
 for (const name of operationNames) {
+  const configPath = bucketConfigPaths[name.replace(/^(Get|Update|Reset)/, "")]
+  const configUpdate = configPath && name.startsWith("Update")
+  const configReset = configPath && name.startsWith("Reset")
   const groupAction = groupActions[name]
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions" || name === "ModifyObjectTags"
   const zip = name === "CreateObjectZipDownload"
@@ -214,6 +237,7 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    configReset ||
     objectJob ||
     migrationReset ||
     startBackfill ||
@@ -242,7 +266,7 @@ for (const name of operationNames) {
     ? "put"
     : bucketDelete || targetDelete || deleteUpload
       ? "delete"
-      : quotaUpdate || settingsUpdate || migrationUpdate
+      : quotaUpdate || settingsUpdate || migrationUpdate || configUpdate
         ? "patch"
         : usesPost
           ? "post"
@@ -252,6 +276,10 @@ for (const name of operationNames) {
   const [[path, entry]] = entries
   const operation = entry[verb]
   const bucket =
+    !!configPath ||
+    name === "GetBucketIntegrityInventory" ||
+    name === "GetBucketUsage" ||
+    name === "GetIntegrityJob" ||
     name === "CreateObjectDeletion" ||
     migrationUpdate ||
     migrationReset ||
@@ -322,13 +350,66 @@ for (const name of operationNames) {
       assert.equal(segment.schema.maxLength, 63)
     }
   } else {
-    const segments = targetDelete ? ["{bucket}", "{target}"] : parameter ? ["{" + parameter + "}"] : []
+    const segments = targetDelete
+      ? ["{bucket}", "{target}"]
+      : name === "GetIntegrityJob"
+        ? ["{bucket}", "{job}"]
+        : parameter
+          ? ["{" + parameter + "}"]
+          : []
     assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], segments)
   }
   if (resource) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
+  }
+  if (configPath) {
+    assert.equal(path, "/buckets/{bucket}/" + configPath + (configReset ? ":reset" : ""))
+    const queries = operation.parameters.filter((parameter) => parameter.in === "query")
+    assert.deepEqual(
+      queries.map((parameter) => parameter.name),
+      configUpdate ? ["updateMask", "requestId"] : [],
+    )
+    if (configUpdate) {
+      assert.equal(queries[0].required, true)
+      assert.equal(queries[0].schema.const, configPath === "hourlyLifecycle" ? "rules" : "mode")
+      assert.ok(!queries[1].required)
+      assert.equal(queries[1].schema.format, "uuid")
+    }
+  }
+  if (name === "GetIntegrityJob") {
+    const job = operation.parameters.find((parameter) => parameter.in === "path" && parameter.name === "job")
+    assert.equal(job.required, true)
+    assert.equal(job.schema.format, "uuid")
+  }
+  if (name === "GetBucketIntegrityInventory" || name === "GetBucketUsage") {
+    const usage = name === "GetBucketUsage"
+    assert.equal(path, usage ? "/buckets/{bucket}/usage" : "/buckets/{bucket}/integrityInventory")
+    const queries = operation.parameters.filter((p) => p.in === "query")
+    assert.deepEqual(
+      queries.map((p) => p.name),
+      usage ? ["prefix", "maxEntries"] : ["prefix"],
+    )
+    assert.ok(queries.every((p) => !p.required))
+    assert.equal(queries[0].schema.maxLength, 1024)
+    if (usage) assert.deepEqual(queries[1].schema, { type: "integer", minimum: 1, maximum: 10000, default: 1000 })
+  }
+  if (name === "GetIntegrityReadiness") {
+    assert.equal(path, "/integrityReadiness")
+    assert.deepEqual(operation.parameters ?? [], [])
+  }
+  if (
+    name === "GetSiteReplicationMetadata" ||
+    name === "GetSiteRepairStatus" ||
+    name === "GetSiteRemovalCapabilities"
+  ) {
+    const parameters = operation.parameters ?? []
+    assert.deepEqual(
+      parameters.map((p) => [p.name, p.in, !!p.required, p.schema.type]),
+      name === "GetSiteRemovalCapabilities" ? [] : [["site", "query", false, "string"]],
+    )
+    assert.equal(operation.requestBody, undefined)
   }
   if (diagnosticReads.includes(name)) {
     assert.equal(operation.requestBody, undefined)
@@ -530,9 +611,18 @@ for (const name of operationNames) {
   } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
-    if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
-    const schema = accessKeySearch ? request : spec.components.schemas[name + "Request"]
-    if (objectJob) {
+    const schemaName = name === "UpdateHourlyLifecycle" ? "HourlyLifecycleResource" : name + "Request"
+    if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
+    const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
+    if (configUpdate || configReset) {
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(
+        schema.required,
+        configReset ? ["etag"] : ["name", "etag", configPath === "hourlyLifecycle" ? "rules" : "mode"],
+      )
+      assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
+      if (configReset) assert.equal(schema.properties.requestId.format, "uuid")
+    } else if (objectJob) {
       const deletion = name === "CreateObjectDeletion"
       assert.equal(path, deletion ? "/buckets/{bucket}/objectDeletions" : "/objectTransfers")
       const parameters = operation.parameters.filter((p) => p.in === "query")

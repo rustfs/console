@@ -839,6 +839,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetSiteResync: "/siteResyncs/{resync}",
     GetSiteReplication: "/siteReplication",
     GetSiteReplicationStatus: "/siteReplication/status",
+    GetSiteReplicationMetadata: "/siteReplication/metadata",
+    GetSiteRepairStatus: "/siteReplication/repairStatus",
+    GetSiteRemovalCapabilities: "/siteReplication/removalCapabilities",
     GetKms: "/kms",
     GetKmsStatus: "/kms/status",
     GetKmsConfig: "/kms/config",
@@ -897,6 +900,18 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
     DeleteReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
+    GetHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
+    UpdateHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
+    GetBucketUsage: "/buckets/{bucket}/usage",
+    GetIntegrityReadiness: "/integrityReadiness",
+    GetBucketIntegrityInventory: "/buckets/{bucket}/integrityInventory",
+    GetIntegrityJob: "/buckets/{bucket}/integrityJobs/{job}",
+    GetBucketDurability: "/buckets/{bucket}/durability",
+    UpdateBucketDurability: "/buckets/{bucket}/durability",
+    ResetBucketDurability: "/buckets/{bucket}/durability:reset",
+    GetBucketEtagConfig: "/buckets/{bucket}/etagConfig",
+    UpdateBucketEtagConfig: "/buckets/{bucket}/etagConfig",
+    ResetBucketEtagConfig: "/buckets/{bucket}/etagConfig:reset",
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
     RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
     ListTiers: "/tiers",
@@ -946,7 +961,16 @@ test("generated routes use the selected management origin and reverse-proxy pref
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
       }
-      if (name === "UpdateBucketQuota" || name === "UpdateBucketSettings" || name === "UpdateBucketMigration") {
+      if (
+        [
+          "UpdateBucketQuota",
+          "UpdateBucketSettings",
+          "UpdateBucketMigration",
+          "UpdateBucketDurability",
+          "UpdateBucketEtagConfig",
+          "UpdateHourlyLifecycle",
+        ].includes(name)
+      ) {
         assert.equal(method, "PATCH")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -960,6 +984,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateObjectDeletion",
           "CreateObjectTransfer",
           "ResetBucketMigration",
+          "ResetBucketDurability",
+          "ResetBucketEtagConfig",
           "StartBucketBackfill",
           "SearchObjectVersions",
           "SearchAccessKeys",

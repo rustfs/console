@@ -41,6 +41,9 @@ export const adminV5 = {
   GetSiteResync: { method: "GET", path: "/rustfs/admin/v5/siteResyncs/{resync}" },
   GetSiteReplication: { method: "GET", path: "/rustfs/admin/v5/siteReplication" },
   GetSiteReplicationStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/status" },
+  GetSiteReplicationMetadata: { method: "GET", path: "/rustfs/admin/v5/siteReplication/metadata" },
+  GetSiteRepairStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/repairStatus" },
+  GetSiteRemovalCapabilities: { method: "GET", path: "/rustfs/admin/v5/siteReplication/removalCapabilities" },
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsConfig: { method: "GET", path: "/rustfs/admin/v5/kms/config" },
@@ -88,6 +91,18 @@ export const adminV5 = {
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
   RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
   GetBucketLifecycle: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle" },
+  GetHourlyLifecycle: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle" },
+  UpdateHourlyLifecycle: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/hourlyLifecycle" },
+  GetBucketUsage: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/usage" },
+  GetIntegrityReadiness: { method: "GET", path: "/rustfs/admin/v5/integrityReadiness" },
+  GetBucketIntegrityInventory: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/integrityInventory" },
+  GetIntegrityJob: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}" },
+  GetBucketDurability: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/durability" },
+  UpdateBucketDurability: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/durability" },
+  ResetBucketDurability: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/durability:reset" },
+  GetBucketEtagConfig: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/etagConfig" },
+  UpdateBucketEtagConfig: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/etagConfig" },
+  ResetBucketEtagConfig: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/etagConfig:reset" },
   SaveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule" },
   RemoveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule" },
   ListTiers: { method: "GET", path: "/rustfs/admin/v5/tiers" },
@@ -194,6 +209,13 @@ export type GetOperationResponse = {
         }
       }
     | {
+        completed: string
+        failed: string
+        failures?: Array<{ field: string; reason: string; message?: string }>
+        artifact?: string
+        planId?: string
+      }
+    | {
         name: "rebalance"
         operation?: string
         state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -283,6 +305,13 @@ export type ListOperationsResponse = {
             updatedAt: string
             lastError: { class: string; at: string } | null
           }
+        }
+      | {
+          completed: string
+          failed: string
+          failures?: Array<{ field: string; reason: string; message?: string }>
+          artifact?: string
+          planId?: string
         }
       | {
           name: "rebalance"
@@ -435,6 +464,13 @@ export type CreateIamExportResponse = {
           updatedAt: string
           lastError: { class: string; at: string } | null
         }
+      }
+    | {
+        completed: string
+        failed: string
+        failures?: Array<{ field: string; reason: string; message?: string }>
+        artifact?: string
+        planId?: string
       }
     | {
         name: "rebalance"
@@ -928,6 +964,30 @@ export type GetSiteReplicationStatusResponse = {
   }>
   drift?: Array<{ field: string; reason: string; message?: string }>
   nextPageToken?: string
+}
+
+export type GetSiteReplicationMetadataResponse = {
+  name: "siteReplication/metadata"
+  revision: string
+  sampleTime?: string
+}
+
+export type GetSiteRepairStatusResponse = {
+  name: "siteReplication/repairStatus"
+  progress: {
+    state: "DISABLED" | "IDLE" | "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "UNKNOWN"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  operation?: string
+}
+
+export type GetSiteRemovalCapabilitiesResponse = {
+  name: "siteReplication/removalCapabilities"
+  supported: boolean
+  blockers?: Array<{ field: string; reason: string; message?: string }>
 }
 
 export type GetKmsResponse = {
@@ -1967,6 +2027,119 @@ export type GetBucketLifecycleResponse = {
   referencedTiers?: Array<{ name: string; provider: string }>
   nextTierPageToken?: string
 }
+
+export type GetHourlyLifecycleResponse = {
+  name: string
+  etag: string
+  rules: Array<{
+    id: string
+    enabled: boolean
+    expireHours: number
+    prefix?: string
+    tags?: Array<{ key: string; value: string }>
+    objectSizeGreaterThan?: string
+    objectSizeLessThan?: string
+  }>
+}
+
+export type UpdateHourlyLifecycleRequest = {
+  name: string
+  etag: string
+  rules: Array<{
+    id: string
+    enabled: boolean
+    expireHours: number
+    prefix?: string
+    tags?: Array<{ key: string; value: string }>
+    objectSizeGreaterThan?: string
+    objectSizeLessThan?: string
+  }>
+}
+
+export type UpdateHourlyLifecycleResponse = {
+  name: string
+  etag: string
+  rules: Array<{
+    id: string
+    enabled: boolean
+    expireHours: number
+    prefix?: string
+    tags?: Array<{ key: string; value: string }>
+    objectSizeGreaterThan?: string
+    objectSizeLessThan?: string
+  }>
+}
+
+export type GetBucketUsageResponse = {
+  name: string
+  sampleTime?: string
+  entries: Array<{ prefix: string; sizeBytes?: string; objects?: string }>
+  truncated: boolean
+}
+
+export type GetIntegrityReadinessResponse = {
+  name: "integrityReadiness"
+  ready: boolean
+  blockers: Array<{ field: string; reason: string; message?: string }>
+}
+
+export type GetBucketIntegrityInventoryResponse = {
+  name: string
+  sampleTime?: string
+  missingCount?: string
+  scope?: "BUCKET" | "PREFIX" | "BUCKET_FIRST_100_VERSIONS" | "PREFIX_FIRST_100_VERSIONS"
+}
+
+export type GetIntegrityJobResponse = {
+  name: string
+  mode: "AUDIT" | "MIGRATE"
+  progress: {
+    state: "PAUSED" | "RUNNING" | "PAUSE_REQUESTED" | "CANCEL_REQUESTED" | "CANCELLED" | "COMPLETED" | "FAILED"
+    completed: string
+    total: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+}
+
+export type GetBucketDurabilityResponse = {
+  name: string
+  mode: "strict" | "file-sync" | "relaxed" | "none" | "legacy-off"
+  inherited: boolean
+  etag: string
+}
+
+export type UpdateBucketDurabilityRequest = {
+  name: string
+  etag: string
+  mode: "strict" | "file-sync" | "relaxed" | "none"
+}
+
+export type UpdateBucketDurabilityResponse = {
+  name: string
+  mode: "strict" | "file-sync" | "relaxed" | "none" | "legacy-off"
+  inherited: boolean
+  etag: string
+}
+
+export type ResetBucketDurabilityRequest = { etag: string; requestId?: string }
+
+export type ResetBucketDurabilityResponse = {
+  name: string
+  mode: "strict" | "file-sync" | "relaxed" | "none" | "legacy-off"
+  inherited: boolean
+  etag: string
+}
+
+export type GetBucketEtagConfigResponse = { name: string; mode: "md5" | "xxh3"; inherited: boolean; etag: string }
+
+export type UpdateBucketEtagConfigRequest = { name: string; etag: string; mode: "md5" | "xxh3" }
+
+export type UpdateBucketEtagConfigResponse = { name: string; mode: "md5" | "xxh3"; inherited: boolean; etag: string }
+
+export type ResetBucketEtagConfigRequest = { etag: string; requestId?: string }
+
+export type ResetBucketEtagConfigResponse = { name: string; mode: "md5" | "xxh3"; inherited: boolean; etag: string }
 
 export type SaveBucketLifecycleRuleRequest = {
   kind: "STANDARD" | "HOURLY"

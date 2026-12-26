@@ -12,6 +12,9 @@ import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import { ObjectJobDialog } from "@/components/object/job-dialog"
+import type { ObjectJob } from "@/lib/admin-object-jobs"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -55,7 +58,9 @@ export function ObjectVersions({
   const message = useMessage()
   const dialog = useDialog()
   const { listObjectVersions, deleteObject, restoreObjectVersion } = useObject(bucketName)
-  const { searchObjectVersions } = useAdmin()
+  const { searchObjectVersions, getObjectDeletion } = useAdmin()
+  const { names: kvBuckets } = useKvDirectory()
+  const [deletion, setDeletion] = React.useState<{ bucket: string; object: string; job: ObjectJob }>()
   const { canCapability, checkCapability, hasPendingChecks } = usePermissions()
   const client = useS3()
 
@@ -213,18 +218,51 @@ export function ObjectVersions({
           message.error(t("Access Denied"))
           return
         }
+        if (kvBuckets.has(bucketName)) {
+          message.error(t("Access Denied"))
+          return
+        }
+        const submit = await getObjectDeletion()
+        if (submit) {
+          const job = await submit(bucketName, {
+            scope: "EXACT",
+            object: objectKey,
+            versionId,
+            confirm: true,
+            allVersions: false,
+          })
+          setDeletion({ bucket: bucketName, object: objectKey, job })
+          return
+        }
         await deleteObject(objectKey, versionId)
         message.success(t("Delete Success"))
         await fetchVersions()
         onRefreshParent()
       } catch (err) {
-        message.error((err as Error)?.message ?? t("Delete Failed"))
+        message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Delete Failed"))
       } finally {
         setDeletingVersionId(null)
       }
     },
-    [bucketName, checkCapability, deleteObject, objectKey, message, t, fetchVersions, onRefreshParent],
+    [
+      bucketName,
+      checkCapability,
+      deleteObject,
+      getObjectDeletion,
+      kvBuckets,
+      objectKey,
+      message,
+      t,
+      fetchVersions,
+      onRefreshParent,
+    ],
   )
+  function finishDeletion(success: boolean) {
+    setDeletion(undefined)
+    if (success) message.success(t("Delete Success"))
+    void fetchVersions()
+    onRefreshParent()
+  }
 
   const restoreVersion = React.useCallback(
     (row: VersionRow) => {
@@ -414,6 +452,15 @@ export function ObjectVersions({
 
   return (
     <Dialog open={visible} onOpenChange={(open) => !open && onClose()} disablePointerDismissal>
+      {visible && deletion?.bucket === bucketName && deletion.object === objectKey && (
+        <ObjectJobDialog
+          key={deletion.job.name}
+          initial={deletion.job}
+          title={t("Delete")}
+          onSuccess={() => finishDeletion(true)}
+          onClose={() => finishDeletion(false)}
+        />
+      )}
       <DialogContent className="max-h-[85dvh] sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>{t("Object Versions")}</DialogTitle>

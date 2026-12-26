@@ -65,7 +65,11 @@ import { useBucket } from "@/hooks/use-bucket"
 import { useLocalStorage } from "@/hooks/use-local-storage"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { isForceCleanupTarget, type CapabilityCheck } from "@/lib/permission-capabilities"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import { ObjectJobDialog } from "@/components/object/job-dialog"
+import type { ObjectJob } from "@/lib/admin-object-jobs"
+import type { CreateObjectDeletionRequest } from "@/lib/admin-v5-contract"
 import { useMessage } from "@/lib/feedback/message"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
@@ -186,6 +190,8 @@ export function ObjectList({
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const api = useApi()
+  const { getObjectDeletion, getObjectTransfer } = useAdmin()
+  const { names: kvBuckets } = useKvDirectory()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning, getObjectZipDownload } = useBucket()
   const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
@@ -212,6 +218,35 @@ export function ObjectList({
   const [versioningEnabledBucket, setVersioningEnabledBucket] = React.useState<string | null>(null)
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
   const [deleteDialogKeys, setDeleteDialogKeys] = React.useState<string[]>([])
+  const partialSelection = React.useRef(false)
+  const [deleteOffer, setDeleteOffer] = React.useState<{
+    source: typeof getObjectDeletion
+    submit?: Awaited<ReturnType<typeof getObjectDeletion>>
+    failed?: boolean
+  }>()
+  const [activeJob, setActiveJob] = React.useState<{
+    scope: string
+    job: ObjectJob
+    title: string
+    success: string
+    remaining?: string[]
+  }>()
+  React.useEffect(() => {
+    if (!deleteDialogOpen || deleteOffer) return
+    let active = true
+    getObjectDeletion().then(
+      (submit) => {
+        if (active) setDeleteOffer({ source: getObjectDeletion, submit })
+      },
+      () => {
+        if (active) setDeleteOffer({ source: getObjectDeletion, failed: true })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [deleteDialogOpen, deleteOffer, getObjectDeletion])
+  const removal = deleteOffer?.source === getObjectDeletion ? deleteOffer : undefined
   const actionScope = `${bucket}\0${path}`
   const actionScopeRef = React.useRef(actionScope)
   React.useEffect(() => {
@@ -299,7 +334,7 @@ export function ObjectList({
     }),
     ...(deleteDialogForVersionedBucket
       ? deleteDialogKeys
-          .filter((key) => rowsByKey.get(key)?.type !== "prefix")
+          .filter((key) => removal?.submit || rowsByKey.get(key)?.type !== "prefix")
           .flatMap<CapabilityCheck>((key) => [
             { capability: "objects.version.list", context: { bucket, prefix: key } },
             { capability: "objects.version.delete", context: { bucket, objectKey: key } },
@@ -675,6 +710,8 @@ export function ObjectList({
   const openDeleteDialog = React.useCallback(
     (keys: string[], trigger: HTMLElement | null = null) => {
       actionTriggerRef.current = trigger
+      partialSelection.current = false
+      setDeleteOffer(undefined)
       setDeleteDialogKeys(keys)
       setDeleteDialogScope(actionScope)
       setDeleteAllVersions(false)
@@ -959,15 +996,42 @@ export function ObjectList({
             : canCapability("objects.download", { bucket, objectKey: key, authType: "REST-HEADER" }),
         )
       : checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false))
+  const hasFolder = deleteDialogKeys.some((key) => rowsByKey.get(key)?.type === "prefix")
+  const legacyFolder = deleteDialogForVersionedBucket && hasFolder && removal && !removal.failed && !removal.submit
   const canDeleteAllVersions =
     deleteDialogForVersionedBucket &&
+    !!removal &&
+    !removal.failed &&
+    !legacyFolder &&
     deleteDialogKeys.length > 0 &&
-    deleteDialogKeys.every((key) =>
-      rowsByKey.get(key)?.type === "prefix"
-        ? canCapability("objects.forceCleanup", { bucket, objectKey: key })
-        : canCapability("objects.version.list", { bucket, prefix: key }) &&
-          mayCapability("objects.version.delete", { bucket, objectKey: key }),
+    deleteDialogKeys.every(
+      (key) =>
+        canCapability("objects.version.list", { bucket, prefix: key }) &&
+        mayCapability("objects.version.delete", { bucket, objectKey: key }),
     )
+  // A deletion job owns either explicit keys or exactly one displayed prefix.
+  const firstKey = deleteDialogKeys[0]
+  const deletingFolder = rowsByKey.get(firstKey)?.type === "prefix"
+  const confirmKeys = !removal?.submit
+    ? deleteDialogKeys
+    : deletingFolder || deleteAllVersions || firstKey?.endsWith("/")
+      ? deleteDialogKeys.slice(0, 1)
+      : deleteDialogKeys.filter((key) => rowsByKey.get(key)?.type === "object" && !key.endsWith("/")).slice(0, 1000)
+
+  function finishObjectJob(success: boolean) {
+    setActiveJob(undefined)
+    if (!activeJob || activeJob.scope !== actionScope) return
+    if (success) message.success(activeJob.success)
+    if (success && activeJob.remaining?.length) {
+      partialSelection.current = true
+      setDeleteDialogKeys(activeJob.remaining)
+      setDeleteAllVersions(false)
+      setDeleteDialogOpen(true)
+      return
+    }
+    table.resetRowSelection()
+    resetAndFetchObjects()
+  }
 
   const downloadMultiple = async () => {
     if (!zip || preparingZip.current) return
@@ -1071,6 +1135,25 @@ export function ObjectList({
         return
       }
       if (actionScopeRef.current !== renameDialogScope) return
+      if (kvBuckets.has(bucket)) {
+        message.error(t("Access Denied"))
+        return
+      }
+      const move = await getObjectTransfer()
+      if (actionScopeRef.current !== renameDialogScope) return
+      if (move) {
+        const job = await move({
+          mode: "MOVE",
+          source: { bucket, object: renameSourceKey },
+          destination: { bucket, object: targetKey },
+        })
+        if (actionScopeRef.current !== renameDialogScope) return
+        setRenameDialogOpen(false)
+        setRenameSourceKey("")
+        setRenameName("")
+        setActiveJob({ scope: actionScope, job, title: t("Rename Object"), success: t("Object renamed") })
+        return
+      }
       await renameObject(renameSourceKey, targetKey, async (checks) => {
         if (actionScopeRef.current !== renameDialogScope) return false
         const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
@@ -1099,21 +1182,45 @@ export function ObjectList({
   }
 
   const handleConfirmDelete = async () => {
-    if (deleteCheckRef.current || deleteDialogScope !== actionScope || !deleteDialogKeys.length) return
+    if (
+      deleteCheckRef.current ||
+      deleteDialogScope !== actionScope ||
+      !removal ||
+      removal.failed ||
+      !confirmKeys.length
+    )
+      return
     deleteCheckRef.current = true
     setCheckingDelete(true)
     try {
-      const keys = [...deleteDialogKeys]
+      const keys = [...confirmKeys]
+      if (
+        kvBuckets.has(bucket) ||
+        deleteDialogKeys.some((key) => !rowsByKey.has(key)) ||
+        new Set(deleteDialogKeys).size !== deleteDialogKeys.length
+      ) {
+        message.error(t("Delete Failed"))
+        return
+      }
+      if (deleteAllVersions && hasFolder && !removal.submit) {
+        message.error(
+          t(
+            "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.",
+          ),
+        )
+        return
+      }
       if (deleteAllVersions && !canDeleteAllVersions) {
         message.error(t("Access Denied"))
         return
       }
       const checks = await Promise.all(
         keys.map((key) => {
-          if (rowsByKey.get(key)?.type === "prefix") {
-            return deleteAllVersions
-              ? checkCapability("objects.forceCleanup", { bucket, objectKey: key })
-              : Promise.resolve(mayCapability("objects.bulkDelete", { bucket, prefix: key }))
+          if (rowsByKey.get(key)?.type === "prefix" && !deleteAllVersions) {
+            return Promise.resolve(
+              isForceCleanupTarget({ bucket, objectKey: key }) &&
+                mayCapability("objects.bulkDelete", { bucket, prefix: key }),
+            )
           }
           return deleteAllVersions
             ? checkCapability("objects.version.list", { bucket, prefix: key })
@@ -1125,6 +1232,25 @@ export function ObjectList({
         return
       }
       if (actionScopeRef.current !== deleteDialogScope) return
+      if (removal.submit) {
+        const input: CreateObjectDeletionRequest = deletingFolder
+          ? { scope: "PREFIX", prefix: firstKey, allVersions: deleteAllVersions, confirm: true }
+          : keys.length === 1
+            ? { scope: "EXACT", object: keys[0], allVersions: deleteAllVersions, confirm: true }
+            : { scope: "SELECTION", objects: keys.map((object) => ({ object })), allVersions: false, confirm: true }
+        const job = await removal.submit(bucket, input)
+        if (actionScopeRef.current !== deleteDialogScope) return
+        const selected = new Set(keys)
+        setDeleteDialogOpen(false)
+        setActiveJob({
+          scope: actionScope,
+          job,
+          title: t("Delete"),
+          success: t("Delete Success"),
+          remaining: deleteDialogKeys.filter((key) => !selected.has(key)),
+        })
+        return
+      }
       setDeleteDialogOpen(false)
 
       if (deleteAllVersions) {
@@ -1132,6 +1258,9 @@ export function ObjectList({
       } else {
         await handleDelete(keys)
       }
+    } catch (error) {
+      if (actionScopeRef.current === deleteDialogScope)
+        message.error((error as { status?: number })?.status === 403 ? t("Access Denied") : t("Delete Failed"))
     } finally {
       deleteCheckRef.current = false
       setCheckingDelete(false)
@@ -1196,25 +1325,7 @@ export function ObjectList({
 
   const handleDeleteAllVersions = async (keys: string[]) => {
     try {
-      const rowMap = new Map(data.map((item) => [item.Key, item]))
-      const objectKeys: string[] = []
-      const folderPrefixes: string[] = []
-
-      for (const key of keys) {
-        const row = rowMap.get(key)
-        if (row?.type === "prefix") {
-          folderPrefixes.push(key)
-        } else {
-          objectKeys.push(key)
-        }
-      }
-
-      if (objectKeys.length > 0) {
-        addDeleteKeys(objectKeys, bucket, undefined, { deleteAllVersions: true })
-      }
-      for (const prefix of folderPrefixes) {
-        addDeleteFolder(prefix, bucket, { forceDelete: true })
-      }
+      addDeleteKeys(keys, bucket, undefined, { deleteAllVersions: true })
 
       message.success(t("Delete task created"))
       table.resetRowSelection()
@@ -1445,22 +1556,50 @@ export function ObjectList({
         </div>
       ) : null}
 
-      <AlertDialog open={deleteDialogOpen} onOpenChange={(open) => !checkingDelete && setDeleteDialogOpen(open)}>
+      <AlertDialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (checkingDelete) return
+          setDeleteDialogOpen(open)
+          if (!open && partialSelection.current) {
+            table.resetRowSelection()
+            resetAndFetchObjects()
+          }
+        }}
+      >
         <AlertDialogContent className="sm:max-w-md" finalFocus={returnFocusToAction}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("Warning")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("Are you sure you want to delete the selected objects?")}
-              {deleteDialogKeys.length === 1 && deleteDialogKeys[0] ? (
-                <span className="mt-1 block break-all">
-                  <bdi>{deleteDialogKeys[0]}</bdi>
+              {confirmKeys.length > 0 && (
+                <span className="mt-1 block max-h-36 overflow-auto break-all">
+                  {removal?.submit && deletingFolder && <span className="block">{t("Prefix")}</span>}
+                  {confirmKeys.map((key) => (
+                    <bdi key={key} className="block">
+                      {key}
+                    </bdi>
+                  ))}
                 </span>
-              ) : null}
+              )}
+              {legacyFolder && (
+                <span className="mt-2 block">
+                  {t(
+                    "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.",
+                  )}
+                </span>
+              )}
+              {removal?.failed && (
+                <span role="alert" className="mt-2 block text-destructive">
+                  {t("Request failed")}
+                </span>
+              )}
               {canDeleteAllVersions && (
                 <label htmlFor="object-list-delete-all-versions" className="mt-4 flex items-center gap-2">
                   <Checkbox
                     id="object-list-delete-all-versions"
                     checked={deleteAllVersions}
+                    disabled={checkingDelete}
                     onCheckedChange={(v) => setDeleteAllVersions(v === true)}
                   />
                   <span>{t("Delete All Versions")}</span>
@@ -1479,7 +1618,9 @@ export function ObjectList({
                 event.preventDefault()
                 void handleConfirmDelete()
               }}
-              disabled={checkingDelete || deleteDialogScope !== actionScope}
+              disabled={
+                checkingDelete || deleteDialogScope !== actionScope || !removal || removal.failed || !confirmKeys.length
+              }
             >
               {t("Delete")}
             </AlertDialogAction>
@@ -1538,6 +1679,15 @@ export function ObjectList({
         </AlertDialogContent>
       </AlertDialog>
 
+      {activeJob?.scope === actionScope && (
+        <ObjectJobDialog
+          key={activeJob.job.name}
+          initial={activeJob.job}
+          title={activeJob.title}
+          onSuccess={() => finishObjectJob(true)}
+          onClose={() => finishObjectJob(false)}
+        />
+      )}
       {transfer ? (
         <ObjectTransferDialog
           mode={transfer.mode}
@@ -1546,6 +1696,14 @@ export function ObjectList({
           returnFocus={returnFocusToAction}
           onClose={() => setTransfer(null)}
           onRefresh={resetAndFetchObjects}
+          onJob={(job) =>
+            setActiveJob({
+              scope: actionScope,
+              job,
+              title: transfer.mode === "copy" ? t("Copy Object") : t("Move Object"),
+              success: transfer.mode === "copy" ? t("Object copied") : t("Object moved"),
+            })
+          }
         />
       ) : null}
 

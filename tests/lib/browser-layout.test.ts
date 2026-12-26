@@ -33,6 +33,9 @@ test("object browser source guards responsive and accessible row actions", async
   assert.match(rowActionsSource, /openRenameDialog\(key, getRowActionTrigger\(row\.id\)\)/)
   assert.match(rowActionsSource, /openDeleteDialog\(\[key\], getRowActionTrigger\(row\.id\)\)/)
   assert.equal(objectList.includes("returnFocus={returnFocusToAction}"), true)
-  assert.match(objectList, /deleteDialogKeys\.length === 1[\s\S]*<bdi>\{deleteDialogKeys\[0\]\}<\/bdi>/)
+  assert.match(
+    objectList,
+    /confirmKeys\.length > 0[\s\S]*confirmKeys\.map\(\(key\) => \(\s*<bdi key=\{key\} className="block">\s*\{key\}\s*<\/bdi>/,
+  )
   assert.match(objectList, /openDeleteDialog\(\[\.\.\.checkedKeys\], trigger\)/)
 })

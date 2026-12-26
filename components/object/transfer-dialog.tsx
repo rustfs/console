@@ -19,6 +19,9 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { useS3 } from "@/contexts/s3-context"
+import { useAdmin } from "@/contexts/api-context"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import type { ObjectJob } from "@/lib/admin-object-jobs"
 import { useBucketPage } from "@/hooks/use-bucket-page"
 import { BucketPages } from "@/components/buckets/pages"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
@@ -38,6 +41,7 @@ interface ObjectTransferDialogProps {
   objectKey: string
   onClose: () => void
   onRefresh: () => void
+  onJob: (job: ObjectJob) => void
   returnFocus: () => HTMLElement | null
 }
 
@@ -47,10 +51,13 @@ export function ObjectTransferDialog({
   objectKey,
   onClose,
   onRefresh,
+  onJob,
   returnFocus,
 }: ObjectTransferDialogProps) {
   const { t } = useTranslation()
   const client = useS3()
+  const { getObjectTransfer } = useAdmin()
+  const { names: kvBuckets } = useKvDirectory()
   const message = useMessage()
   const { mayCapability, checkAction, canAction } = usePermissions()
   const [targetBucket, setTargetBucket] = React.useState(bucket)
@@ -60,7 +67,9 @@ export function ObjectTransferDialog({
     enabled: canAction("s3:ListAllMyBuckets"),
     search: targetBucket === bucket ? "" : targetBucket,
   })
-  const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])]
+  const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])].filter(
+    (name) => !kvBuckets.has(name),
+  )
   const [validation, setValidation] = React.useState<ReturnType<typeof validateObjectTransfer>>(null)
   const [error, setError] = React.useState<ObjectTransferError | null>(null)
   const [progress, setProgress] = React.useState<ObjectTransferProgress | null>(null)
@@ -75,7 +84,10 @@ export function ObjectTransferDialog({
   const sourceContext = { bucket, objectKey }
   const targetContext = { bucket: targetBucket, objectKey: targetKey }
   const canTransfer =
-    mayCapability(sourceCapability, sourceContext) && mayCapability("objects.transferDestination", targetContext)
+    !kvBuckets.has(bucket) &&
+    !kvBuckets.has(targetBucket) &&
+    mayCapability(sourceCapability, sourceContext) &&
+    mayCapability("objects.transferDestination", targetContext)
   useCapabilityChecks([
     { capability: sourceCapability, context: sourceContext },
     { capability: "objects.transferDestination", context: targetContext },
@@ -104,7 +116,20 @@ export function ObjectTransferDialog({
 
     submittingRef.current = true
     setProgress({ phase: "preparing", copiedBytes: 0, totalBytes: 0 })
+    let legacy = false
     try {
+      const submit = await getObjectTransfer()
+      if (submit) {
+        const job = await submit({
+          source: { bucket, object: objectKey },
+          destination: { bucket: targetBucket, object: targetKey },
+          mode: mode === "copy" ? "COPY" : "MOVE",
+        })
+        onJob(job)
+        onClose()
+        return
+      }
+      legacy = true
       await transferObject(client, request, setProgress, async (checks) => {
         const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
         return allowed.every(Boolean)
@@ -113,6 +138,19 @@ export function ObjectTransferDialog({
       onRefresh()
       onClose()
     } catch (cause) {
+      if (!legacy) {
+        const status = (cause as { status?: number })?.status
+        setError(
+          new ObjectTransferError(
+            status === 403
+              ? "You do not have permission to transfer this object to the destination."
+              : status === 409
+                ? "The source changed or the destination already exists. Refresh and choose a different destination."
+                : "Request failed",
+          ),
+        )
+        return
+      }
       setError(
         cause instanceof ObjectTransferError
           ? cause

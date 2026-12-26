@@ -199,6 +199,7 @@ async function importComponent(relativePath: string) {
 const { ObjectList } = (await importComponent("../../components/object/list.tsx")) as {
   ObjectList: typeof ObjectListComponent
 }
+mocks.ObjectJobDialog = (await importComponent("../../components/object/job-dialog.tsx")).ObjectJobDialog
 const { TaskItem } = (await importComponent("../../components/tasks/item.tsx")) as {
   TaskItem: typeof TaskItemComponent
 }
@@ -214,6 +215,9 @@ async function mount(
   options: {
     selectedKeys?: string[]
     zip?: (input: unknown) => Promise<string>
+    deletion?: (bucket: string, input: unknown) => Promise<unknown>
+    extraFiles?: string[]
+    kv?: boolean
     deniedKeys?: string[]
     allowRename?: boolean
     deniedTarget?: string
@@ -255,13 +259,18 @@ async function mount(
   const objectApi = {
     listObject: t.mock.fn(async () => ({
       CommonPrefixes: folders.map((Prefix) => ({ Prefix })),
-      Contents: [{ Key: "file.txt" }, { Key: "literal-object/" }],
+      Contents: [
+        { Key: "file.txt" },
+        { Key: "literal-object/" },
+        ...(options.extraFiles ?? []).map((Key) => ({ Key })),
+      ],
     })),
     getSignedUrl: async () => "",
     renameObject: async (...args: unknown[]) => {
       renames.push(args)
     },
   }
+  const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => undefined }
   const versioningApi = {
     getObjectZipDownload: async () => options.zip,
     getBucketVersioning: t.mock.fn(async () => {
@@ -282,6 +291,8 @@ async function mount(
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
     useApi: () => ({}),
+    useAdmin: () => admin,
+    useKvDirectory: () => ({ names: new Set(options.kv ? [bucket] : []) }),
     useObject: () => objectApi,
     useBucket: () => versioningApi,
     usePermissions: () => ({
@@ -645,6 +656,116 @@ test("an account without force cleanup permission retains ordinary deletion only
   const row = await ui.openMenu(fullKey)
   assert.equal(ui.findButton("Force Cleanup Folder", row), null)
   assert.ok(ui.findButton("Delete", row))
+})
+
+for (const selectedKeys of [[fullKey], ["file.txt", fullKey]]) {
+  test("legacy all-version deletion blocks folders before enqueueing any task: " + selectedKeys.length, async (t) => {
+    const ui = await mount(t, props, "Enabled", { selectedKeys, allowAllVersions: true })
+    await ui.click(ui.findButton("Delete Selected"))
+    const dialog = ui.container.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    assert.match(dialog.textContent ?? "", /select files only/)
+    assert.equal(dialog.querySelector("#object-list-delete-all-versions"), null)
+    assert.deepEqual(ui.folderTasks, [])
+    assert.deepEqual(ui.objectTasks, [])
+    await ui.click(ui.findButton("Delete", dialog))
+    assert.deepEqual(ui.folderTasks, [[fullKey, bucket]])
+    assert.deepEqual(ui.objectTasks, selectedKeys.length === 1 ? [] : [[["file.txt"], bucket, undefined]])
+  })
+}
+
+test("mixed scopes only submit the exact displayed selection and require each prefix to be confirmed", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "SUCCEEDED" }))
+  const files = ["file.txt", "other+&%.txt"]
+  const ui = await mount(t, props, "Enabled", {
+    selectedKeys: [...files, fullKey, "other/"],
+    extraFiles: files.slice(1),
+    deletion,
+    allowAllVersions: true,
+  })
+  await ui.click(ui.findButton("Delete Selected"))
+  const dialog = () => ui.container.querySelector('[role="alertdialog"]')!
+  assert.deepEqual(
+    Array.from(dialog().querySelectorAll("bdi"), (el) => el.textContent),
+    files,
+  )
+  await ui.click(ui.findButton("Delete", dialog()))
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.deepEqual(deletion.mock.calls[0].arguments, [
+    bucket,
+    { scope: "SELECTION", confirm: true, allVersions: false, objects: files.map((object) => ({ object })) },
+  ])
+  assert.equal(dialog().querySelector("bdi")?.textContent, fullKey)
+  await ui.click(dialog().querySelector("#object-list-delete-all-versions"))
+  await ui.click(ui.findButton("Delete", dialog()))
+  assert.deepEqual(deletion.mock.calls[1].arguments, [
+    bucket,
+    { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true },
+  ])
+  assert.equal(dialog().querySelector("bdi")?.textContent, "other/")
+  await ui.click(ui.findButton("Cancel", dialog()))
+  assert.equal(deletion.mock.callCount(), 2)
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("a lost deletion reply is only refreshed and partial result pages never trigger the next selection", async (t) => {
+  const next = t.mock.fn(async () => ({ items: [{ sequence: "2", item: { object: "other.txt" }, state: "SKIPPED" }] }))
+  const results = t.mock.fn(async () => ({
+    items: [{ sequence: "1", item: { object: "file.txt" }, state: "SUCCEEDED" }],
+    next,
+  }))
+  const read = t.mock.fn(async () => ({
+    name: "operations/job",
+    state: "PARTIAL",
+    counts: { deleted: "1", failed: "0", skipped: "1" },
+    results,
+  }))
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "UNCONFIRMED", read }))
+  const ui = await mount(t, props, "Enabled", {
+    selectedKeys: ["file.txt", "other.txt", fullKey],
+    extraFiles: ["other.txt"],
+    deletion,
+  })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.match(ui.container.textContent ?? "", /without submitting it again/)
+  assert.equal(read.mock.callCount(), 0)
+  await ui.click(ui.findButton("Refresh Status"))
+  assert.equal(read.mock.callCount(), 1)
+  assert.match(ui.container.textContent ?? "", /Partial/)
+  await ui.click(ui.findButton("Details"))
+  await ui.click(ui.findButton("Next"))
+  assert.equal(next.mock.callCount(), 1)
+  assert.match(ui.container.textContent ?? "", /Skipped/)
+  await ui.click(ui.findButton("Close"))
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.equal(ui.container.querySelector('[role="alertdialog"]'), null)
+  assert.deepEqual(ui.successes, [])
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("the ordinary deletion confirmation never converts a literal object with a trailing slash to a prefix", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/file-job", state: "SUCCEEDED" }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["literal-object/"], deletion })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.deepEqual(deletion.mock.calls[0].arguments, [
+    bucket,
+    { scope: "EXACT", object: "literal-object/", allVersions: false, confirm: true },
+  ])
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("a confirmed KV bucket cannot start an ordinary deletion", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "SUCCEEDED" }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], deletion, kv: true })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.equal(deletion.mock.callCount(), 0)
+  assert.deepEqual(ui.objectTasks, [])
 })
 
 test("ordinary folder deletion does not opt into force cleanup", async (t) => {

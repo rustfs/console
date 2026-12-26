@@ -91,6 +91,7 @@ async function mount(
     infoReadFailure?: boolean
     inspect?: AdminClient["inspectObject"]
     history?: AdminClient["searchObjectVersions"]
+    deletion?: AdminClient["getObjectDeletion"]
     directoryMode?: "admin" | "failed"
     previewData?: Record<string, unknown>
   } = {},
@@ -111,6 +112,7 @@ async function mount(
   const tKey = (key: string) => key
   const versions: Version[] = [{ Key: "file.txt", VersionId: "old-version", IsLatest: false }]
   const api = {
+    getObjectDeletion: options.deletion ?? (async () => undefined),
     inspectObject: t.mock.fn<AdminClient["inspectObject"]>(options.inspect ?? (async () => undefined)),
     searchObjectVersions: t.mock.fn<AdminClient["searchObjectVersions"]>(options.history ?? (async () => undefined)),
     listObjectVersions: t.mock.fn(async () => ({ Versions: versions })),
@@ -232,6 +234,7 @@ async function mount(
     useCapabilityChecks() {},
     useObject: () => api,
     useAdmin: () => api,
+    useKvDirectory: () => ({ names: new Set<string>() }),
     useBucket: () => api,
     useS3: () => ({}),
     useRouter: () => ({ push() {} }),
@@ -636,6 +639,27 @@ test("ordinary object permissions do not expose historical version mutation or d
   assert.equal(ui.findButton("Download"), undefined)
   assert.equal(ui.findButton("Delete"), undefined)
   assert.equal(ui.findButton("Preview"), undefined)
+})
+
+test("version deletion submits only the explicitly confirmed version and never retries a rejected job on S3", async (t) => {
+  const submit = t.mock.fn(async () => {
+    throw Object.assign(new Error("server message"), { status: 403 })
+  })
+  const ui = await mount(
+    t,
+    ObjectVersions,
+    versionProps,
+    (capability) => ["objects.version.list", "objects.version.delete"].includes(capability),
+    { deletion: async () => submit },
+  )
+  await ui.click(ui.findButton("Delete"))
+  assert.equal(submit.mock.callCount(), 1)
+  assert.deepEqual(submit.mock.calls[0].arguments, [
+    "bucket",
+    { scope: "EXACT", object: "file.txt", versionId: "old-version", allVersions: false, confirm: true },
+  ])
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
 test("version deletion rechecks permission before mutating after a dialog has been shown", async (t) => {

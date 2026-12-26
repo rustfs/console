@@ -35,10 +35,10 @@ function check(valid: unknown): asserts valid {
   if (!valid) throw new Error("Invalid object operation")
 }
 
-function validateFile(bucket: string, { object, versionId }: Item) {
+function validateFile(bucket: string, { object, versionId }: Item, exact = false) {
   objectRequestBody(bucket, { object, versionId })
   check(
-    !object.endsWith("/") &&
+    (exact || !object.endsWith("/")) &&
       (versionId === undefined ||
         versionId === "null" ||
         (typeof versionId === "string" &&
@@ -55,7 +55,7 @@ export function deletionBody(bucket: string, input: Deletion) {
     check(input.prefix.endsWith("/") && /[^/]/.test(input.prefix))
   } else if (input.scope === "EXACT") {
     check(!("objects" in input || "prefix" in input) && (!input.allVersions || !("versionId" in input)))
-    validateFile(bucket, input)
+    validateFile(bucket, input, true)
   } else {
     check(
       input.scope === "SELECTION" &&

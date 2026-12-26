@@ -2521,6 +2521,90 @@ const directory = {
   search: "  中文 +%  ",
 }
 const directoryBody = { objectEntries: [], commonPrefixes: [], versioning: { state: "NOT_CONFIGURED" } }
+const zipOffer = { ...listingCapabilities, methods: [...listingCapabilities.methods, "CreateObjectZipDownload"] }
+const zipId = "2837e54e-a409-4d8e-b907-caf9380db3d6"
+const zipSelection = {
+  bucket: "photos",
+  basePrefix: "目录 +%/",
+  rows: [
+    { Key: "目录 +%/plain?.txt", type: "object" as const, VersionId: "null" },
+    { Key: "目录 +%/nested/", type: "prefix" as const },
+  ],
+}
+const zipTicket = {
+  name: "objectZipDownloads/" + zipId,
+  artifact: "/rustfs/admin/v3/object-zip-downloads/" + zipId + ".zip?token=v2.a-b.abc_d",
+  expireTime: "2099-01-01T00:00:00Z",
+}
+
+test("ZIP creation binds literal keys, optional versions and prefixes to one management request", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const f = fixture([Response.json(zipOffer), Response.json(zipTicket)], "auto", baseUrl, "CreateObjectZipDownload")
+  const create = await f.client.getObjectZipDownload()
+  assert.ok(create)
+  assert.equal(await create(zipSelection), origin + zipTicket.artifact)
+  assert.equal(f.requests.length, 2)
+  assert.match(
+    f.requests[1],
+    /\/proxy\/rustfs\/admin\/v5\/objectZipDownloads\?requestId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  )
+  assert.equal(f.options[1]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(f.options[1]?.body)), {
+    bucket: "photos",
+    basePrefix: "目录 +%/",
+    objects: [{ object: "目录 +%/plain?.txt", versionId: "null" }],
+    prefixes: ["目录 +%/nested/"],
+    fileName: "目录 +%.zip",
+  })
+})
+
+test("ZIP selection rejects empty, mixed, ambiguous and out-of-scope paths before creating a ticket", async () => {
+  const f = fixture([Response.json(zipOffer)], "auto", baseUrl, "CreateObjectZipDownload")
+  const create = await f.client.getObjectZipDownload()
+  assert.ok(create)
+  const [item, folder] = zipSelection.rows
+  for (const rows of [
+    [],
+    [{ ...item, Key: "other/object" }],
+    [{ ...item, Key: "目录 +%/../secret" }],
+    [{ ...item, VersionId: "" }],
+    [item, { ...item, VersionId: zipId }],
+    [{ ...folder, Key: "other/" }],
+    [{ ...folder, Key: "目录 +%/missing-slash" }],
+    Array(1001).fill(item),
+  ])
+    await assert.rejects(create({ ...zipSelection, rows }))
+  assert.deepEqual(f.requests, [probe])
+})
+
+test("ZIP negotiation only selects native before dispatch and never retries an expired or rejected ticket", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const disabled = fixture([], "legacy")
+  assert.equal(await disabled.client.getObjectZipDownload(), undefined)
+  assert.deepEqual(disabled.requests, [])
+  const old = fixture([Response.json(listingCapabilities)], "auto", baseUrl, "CreateObjectZipDownload")
+  assert.equal(await old.client.getObjectZipDownload(), undefined)
+  assert.deepEqual(old.requests, [probe])
+  for (const response of [
+    ...[403, 404, 409, 503].map((status) => Response.json({}, { status })),
+    ...[
+      { expireTime: "2001-01-01T00:00:00Z" },
+      { expireTime: "expired" },
+      { name: "objectZipDownloads/other" },
+      { artifact: "https://other.example.test" + zipTicket.artifact },
+      { artifact: "//other.example.test" + zipTicket.artifact },
+      { artifact: zipTicket.artifact + "&token=again" },
+      { artifact: zipTicket.artifact + "#download" },
+      { artifact: zipTicket.artifact.replace("/v3/", "/v4/") },
+    ].map((change) => Response.json({ ...zipTicket, ...change })),
+  ]) {
+    const f = fixture([Response.json(zipOffer), response], "auto", baseUrl, "CreateObjectZipDownload")
+    const create = await f.client.getObjectZipDownload()
+    assert.ok(create)
+    await assert.rejects(create(zipSelection))
+    assert.equal(f.requests.length, 2)
+  }
+})
 const listing = { view: "FULL" as const, pageSize: 50 }
 const summaryBody = { bucketSummaries: [] }
 

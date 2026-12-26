@@ -213,6 +213,7 @@ async function mount(
   versioning: string = "Suspended",
   options: {
     selectedKeys?: string[]
+    zip?: (input: unknown) => Promise<string>
     deniedKeys?: string[]
     allowRename?: boolean
     deniedTarget?: string
@@ -231,6 +232,7 @@ async function mount(
   const folderTasks: unknown[][] = []
   const objectTasks: unknown[][] = []
   const errors: string[] = []
+  const successes: string[] = []
   const renames: unknown[][] = []
   const prefetched: {
     capability: string
@@ -261,6 +263,7 @@ async function mount(
     },
   }
   const versioningApi = {
+    getObjectZipDownload: async () => options.zip,
     getBucketVersioning: t.mock.fn(async () => {
       if (versioning === "unknown") return new Promise<never>(() => {})
       if (versioning === "denied") throw new Error("AccessDenied")
@@ -271,7 +274,7 @@ async function mount(
   const tasks: never[] = []
   const feedback = {
     error: (error: string) => errors.push(error),
-    success() {},
+    success: (message: string) => successes.push(message),
     warning() {},
     loading: () => ({ destroy() {} }),
   }
@@ -353,6 +356,7 @@ async function mount(
     folderTasks,
     objectTasks,
     errors,
+    successes,
     renames,
     prefetched,
     nativeList: objectApi.listObject,
@@ -412,6 +416,59 @@ test("opening an all-version delete dialog requests selected version-list permis
       .some(({ capability, context }) => capability === "objects.version.list" && context?.prefix === "file.txt"),
   )
   assert.ok(ui.container.querySelector("#object-list-delete-all-versions"))
+})
+
+test("negotiated ZIP submission skips row download checks and never falls back on rejection", async (t) => {
+  const zip = t.mock.fn<(input: unknown) => Promise<string>>(async () => {
+    throw Object.assign(new Error("denied"), { status: 403 })
+  })
+  const ui = await mount(
+    t,
+    {
+      ...props,
+      reader: async () => ({
+        CommonPrefixes: [{ Prefix: "nested/" }],
+        Contents: [{ Key: "file.txt", VersionId: "null", Size: 1n, LastModified: "", Deleted: false }],
+        NextContinuationToken: undefined,
+        versioning: "AVAILABLE",
+        versioningEnabled: true,
+      }),
+    },
+    "Enabled",
+    { selectedKeys: ["file.txt", "nested/"], zip },
+  )
+  await ui.settle()
+  assert.equal(
+    ui.prefetched.flat().some((check) => check.capability === "objects.download"),
+    false,
+  )
+  await ui.click(ui.findButton("Download"))
+  assert.equal(zip.mock.callCount(), 1)
+  assert.deepEqual(zip.mock.calls[0].arguments[0], {
+    bucket,
+    basePrefix: "",
+    rows: [
+      { Key: "nested/", type: "prefix", Size: 0, LastModified: "", deleted: false },
+      { Key: "file.txt", VersionId: "null", type: "object", Size: 1n, LastModified: "", deleted: false },
+    ],
+  })
+  assert.deepEqual(ui.errors, ["Access Denied"])
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+})
+
+test("issuing a ZIP ticket hands the transfer to the browser without reporting completion", async (t) => {
+  const url = "https://management.example.test/proxy/rustfs/admin/v3/object-zip-downloads/zip.zip?token=sample"
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], zip: async () => url })
+  const view = ui.container.ownerDocument.defaultView
+  assert.ok(view)
+  const link = t.mock.method(view.HTMLAnchorElement.prototype, "click", () => {})
+  await ui.click(ui.findButton("Download"))
+  assert.equal(link.mock.callCount(), 1)
+  const anchor = link.mock.calls[0].this as { href: string; rel: string }
+  assert.equal(anchor.href, url)
+  assert.equal(anchor.rel, "noreferrer")
+  assert.deepEqual(ui.successes, [])
+  assert.deepEqual(ui.errors, [])
 })
 
 test("selected ZIP downloads pin header-auth checks separately from row signed downloads", async (t) => {

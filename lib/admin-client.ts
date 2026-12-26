@@ -161,6 +161,7 @@ import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
 import { randomUUID } from "./functions"
 import { bucketProvisioner } from "./admin-bucket-setup"
+import { objectZipSelection, objectZipArtifact, type ObjectZipCreator } from "./object-zip-download"
 
 export type { BucketQuota } from "./admin-bucket-settings"
 
@@ -195,6 +196,7 @@ const autoMethods = [
 const optInMethods = [
   "DeleteBucket",
   "ModifyObjectTags",
+  "CreateObjectZipDownload",
   "ProvisionBucket",
   "ResumeBucketProvisioning",
   "UpdateBucketQuota",
@@ -911,6 +913,19 @@ export function createAdminClient(
 
   async function selectObjectEntries() {
     return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+  }
+
+  async function getObjectZipDownload(): Promise<ObjectZipCreator | undefined> {
+    if (!(await supports("CreateObjectZipDownload"))) return undefined
+    return async (selection) => {
+      const body = JSON.stringify(objectZipSelection(selection))
+      if (!(await supports("CreateObjectZipDownload"))) throw new Error("ZIP download capability changed")
+      const requestId = randomUUID()
+      const route = adminV5.CreateObjectZipDownload
+      const root = legacy.resolveUrl(route.path).slice(0, -route.path.length)
+      const ticket = await sendV5(route, { query: new URLSearchParams({ requestId }), body })
+      return root + objectZipArtifact(requestId, ticket)
+    }
   }
 
   async function getPoolMaintenance(request: AbortSignal) {
@@ -1926,6 +1941,7 @@ export function createAdminClient(
     getGroupForEdit,
     getPolicyForView,
     listBucketSummaries,
+    getObjectZipDownload,
     selectObjectEntries,
     getBucketSettings,
     getBucketTagSettings,

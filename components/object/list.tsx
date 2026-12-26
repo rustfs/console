@@ -96,6 +96,7 @@ import {
   buildObjectZipDownloadPayload,
   normalizeObjectZipDownloadUrl,
   type CreateObjectZipDownloadResponse,
+  type ObjectZipCreator,
 } from "@/lib/object-zip-download"
 import {
   buildRenamedObjectKey,
@@ -110,6 +111,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 
 interface ObjectRow {
   Key: string
+  VersionId?: string
   type: "prefix" | "object"
   Size?: number | bigint
   LastModified: string
@@ -185,7 +187,7 @@ export function ObjectList({
   const message = useMessage()
   const api = useApi()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
-  const { getBucketVersioning } = useBucket()
+  const { getBucketVersioning, getObjectZipDownload } = useBucket()
   const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
   const addDeleteKeys = useAddDeleteKeys()
   const addDeleteFolder = useAddDeleteFolder()
@@ -391,6 +393,7 @@ export function ObjectList({
           CommonPrefixes?: Array<{ Prefix?: string }>
           Contents?: Array<{
             Key?: string
+            VersionId?: string
             Size?: number | bigint
             LastModified?: Date | string
             ETag?: string
@@ -439,6 +442,7 @@ export function ObjectList({
 
         const objectItems: ObjectRow[] = (r.Contents ?? []).map((item) => ({
           Key: item.Key ?? "",
+          ...(item.VersionId !== undefined && { VersionId: item.VersionId }),
           type: "object" as const,
           Size: reader ? item.Size : (item.Size ?? 0),
           LastModified: normalizeDateToIso(item.LastModified),
@@ -903,14 +907,39 @@ export function ObjectList({
   })
 
   const checkedKeys = selectedRowIds
+  const preparingZip = React.useRef(false)
+  const [zipOffer, setZipOffer] = React.useState<{
+    source: typeof getObjectZipDownload
+    create?: ObjectZipCreator
+    failed?: boolean
+  }>()
+  React.useEffect(() => {
+    let active = true
+    getObjectZipDownload().then(
+      (create) => {
+        if (active) setZipOffer({ source: getObjectZipDownload, create })
+      },
+      () => {
+        if (active) setZipOffer({ source: getObjectZipDownload, failed: true })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [getObjectZipDownload])
+  const zip = zipOffer?.source === getObjectZipDownload ? zipOffer : undefined
+  const legacyZip = zip && !zip.create && !zip.failed
   useCapabilityChecks(
     checkedKeys.flatMap<CapabilityCheck>((key) => {
-      if (rowsByKey.get(key)?.type === "prefix")
-        return [
-          { capability: "objects.download", context: { bucket, prefix: key, authType: "REST-HEADER" } },
-          { capability: "objects.bulkDelete", context: { bucket, prefix: key } },
-        ]
-      return [{ capability: "objects.download", context: { bucket, objectKey: key, authType: "REST-HEADER" } }]
+      const folder = rowsByKey.get(key)?.type === "prefix"
+      const checks: CapabilityCheck[] = []
+      if (legacyZip)
+        checks.push({
+          capability: "objects.download",
+          context: { bucket, ...(folder ? { prefix: key } : { objectKey: key }), authType: "REST-HEADER" },
+        })
+      if (folder) checks.push({ capability: "objects.bulkDelete", context: { bucket, prefix: key } })
+      return checks
     }),
   )
   const canBulkDelete =
@@ -922,11 +951,14 @@ export function ObjectList({
     )
   const canBulkDownload =
     checkedKeys.length > 0 &&
-    checkedKeys.every((key) =>
-      rowsByKey.get(key)?.type === "prefix"
-        ? mayCapability("objects.download", { bucket, prefix: key, authType: "REST-HEADER" })
-        : canCapability("objects.download", { bucket, objectKey: key, authType: "REST-HEADER" }),
-    )
+    zip &&
+    (legacyZip
+      ? checkedKeys.every((key) =>
+          rowsByKey.get(key)?.type === "prefix"
+            ? mayCapability("objects.download", { bucket, prefix: key, authType: "REST-HEADER" })
+            : canCapability("objects.download", { bucket, objectKey: key, authType: "REST-HEADER" }),
+        )
+      : checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false))
   const canDeleteAllVersions =
     deleteDialogForVersionedBucket &&
     deleteDialogKeys.length > 0 &&
@@ -938,20 +970,43 @@ export function ObjectList({
     )
 
   const downloadMultiple = async () => {
+    if (!zip || preparingZip.current) return
+    if (zip.failed) {
+      message.error(t("Download Failed"))
+      return
+    }
     if (!checkedKeys.length) {
       message.warning(t("Please select at least one item"))
       return
     }
 
-    const selectedRows = data.filter((item) => checkedKeys.includes(item.Key))
-    if (!selectedRows.length) {
+    const selected = new Set(checkedKeys)
+    const selectedRows = data.filter((item) => selected.has(item.Key))
+    if (
+      !selectedRows.length ||
+      selectedRows.length !== checkedKeys.length ||
+      new Set(selectedRows.map((row) => row.Key)).size !== checkedKeys.length
+    ) {
       message.warning(t("No files to download"))
       return
     }
 
+    preparingZip.current = true
+    const requestId = requestIdRef.current
     const loadingMsg = message.loading(t("Preparing download"), { duration: 0 })
 
     try {
+      if (zip.create) {
+        const url = await zip.create({ bucket, basePrefix: prefix, rows: selectedRows })
+        if (requestId !== requestIdRef.current) return
+        // The browser streams the archive. Issuing a ticket cannot confirm its redemption.
+        const link = document.createElement("a")
+        link.href = url
+        link.download = ""
+        link.rel = "noreferrer"
+        link.click()
+        return
+      }
       const checks = await Promise.all(
         selectedRows.map((row) =>
           row.type === "prefix"
@@ -978,8 +1033,10 @@ export function ObjectList({
       table.resetRowSelection()
       message.success(t("Download ready"))
     } catch (err) {
-      message.error((err as Error)?.message ?? t("Download Failed"))
+      if (requestId === requestIdRef.current)
+        message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Download Failed"))
     } finally {
+      preparingZip.current = false
       loadingMsg.destroy()
     }
   }

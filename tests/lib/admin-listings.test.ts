@@ -71,6 +71,7 @@ test("object delete markers are explicit and a denied version section cannot ena
   }
   const result = objectPage(directory, page)
   assert.equal(result.versioningEnabled, false)
+  assert.equal(result.Contents[1].VersionId, "null")
   assert.deepEqual(
     result.Contents.map((entry) => [entry.Key, entry.Size, entry.Deleted]),
     [

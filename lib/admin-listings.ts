@@ -151,12 +151,14 @@ export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse)
       !item.object ||
       !item.object.startsWith(query.prefix) ||
       (item.deleteMarker !== undefined && typeof item.deleteMarker !== "boolean") ||
+      (item.versionId !== undefined && (typeof item.versionId !== "string" || !item.versionId)) ||
       (query.deletedView === "HIDE" && (item.deleteMarker || item.versionId !== undefined)) ||
       (query.deletedView === "ONLY" && !item.deleteMarker)
     )
       throw new Error("Invalid directory entry")
     return {
       Key: item.object,
+      ...(item.versionId !== undefined && { VersionId: item.versionId }),
       Size: item.sizeBytes === undefined ? undefined : parseUint64(item.sizeBytes),
       LastModified: listingTimestamp(item.lastModified),
       Deleted: item.deleteMarker === true,

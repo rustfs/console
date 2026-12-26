@@ -182,6 +182,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListDecommissions: "/decommissions",
     GetRebalance: "/rebalance",
     GetBackgroundHeal: "/backgroundHeal",
+    GetScanner: "/scanner",
+    GetExpiryStatus: "/expiryStatus",
+    GetUsageRecoveryIntent: "/usageRecoveryIntents/{intent}",
     GetSiteResync: "/siteResyncs/{resync}",
     GetKms: "/kms",
     GetKmsStatus: "/kms/status",
@@ -1674,6 +1677,7 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
     ["auto", "GetBackgroundHeal,GetKmsBackupStatus,GetTlsCertificate"],
+    ["auto", "GetScanner,GetExpiryStatus,GetUsageRecoveryIntent"],
     ["legacy", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)

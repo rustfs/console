@@ -28,6 +28,9 @@ export const adminV5 = {
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
   GetBackgroundHeal: { method: "GET", path: "/rustfs/admin/v5/backgroundHeal" },
+  GetScanner: { method: "GET", path: "/rustfs/admin/v5/scanner" },
+  GetExpiryStatus: { method: "GET", path: "/rustfs/admin/v5/expiryStatus" },
+  GetUsageRecoveryIntent: { method: "GET", path: "/rustfs/admin/v5/usageRecoveryIntents/{intent}" },
   GetSiteResync: { method: "GET", path: "/rustfs/admin/v5/siteResyncs/{resync}" },
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
@@ -619,6 +622,23 @@ export type GetBackgroundHealResponse = {
   bitrotStartTime?: string
   bitrotStartCycle?: string
   currentScanMode?: "NORMAL" | "DEEP"
+}
+
+export type GetScannerResponse = {
+  name: "scanner"
+  state: "DISABLED" | "UNAVAILABLE" | "IDLE" | "RUNNING"
+  cycleId?: string
+  sampleTime?: string
+  etag: string
+}
+
+export type GetExpiryStatusResponse = { name: "expiryStatus"; pending?: string; sampleTime?: string }
+
+export type GetUsageRecoveryIntentResponse = {
+  name: string
+  state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"
+  reason?: string
+  updateTime?: string
 }
 
 export type GetSiteResyncResponse = {

@@ -538,6 +538,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetExpiryStatus: "/expiryStatus",
     GetUsageRecoveryIntent: "/usageRecoveryIntents/{intent}",
     GetSiteResync: "/siteResyncs/{resync}",
+    GetSiteReplication: "/siteReplication",
+    GetSiteReplicationStatus: "/siteReplication/status",
     GetKms: "/kms",
     GetKmsStatus: "/kms/status",
     GetKmsConfig: "/kms/config",

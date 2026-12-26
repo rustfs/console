@@ -39,6 +39,8 @@ export const adminV5 = {
   GetExpiryStatus: { method: "GET", path: "/rustfs/admin/v5/expiryStatus" },
   GetUsageRecoveryIntent: { method: "GET", path: "/rustfs/admin/v5/usageRecoveryIntents/{intent}" },
   GetSiteResync: { method: "GET", path: "/rustfs/admin/v5/siteResyncs/{resync}" },
+  GetSiteReplication: { method: "GET", path: "/rustfs/admin/v5/siteReplication" },
+  GetSiteReplicationStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/status" },
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsConfig: { method: "GET", path: "/rustfs/admin/v5/kms/config" },
@@ -757,6 +759,70 @@ export type GetSiteResyncResponse = {
     failedBytes: string
     updateTime?: string
   }>
+  nextPageToken?: string
+}
+
+export type GetSiteReplicationResponse = {
+  name: "siteReplication"
+  sites: Array<{
+    name: string
+    displayName: string
+    s3Endpoint: string
+    adminEndpoint?: string
+    options?: Record<string, unknown>
+    state: string
+    etag: string
+  }>
+  etag: string
+  enabled: boolean
+  replicateIlmExpiry?: boolean
+  identityStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  localSite?: string
+  healthStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  health?: {
+    name: "siteReplication/status"
+    state: string
+    unreachable?: Array<string>
+    sampleTime?: string
+    peers?: Array<{
+      site: string
+      state: string
+      lastError?: { field: string; reason: string; message?: string }
+      queue?: { pendingCount: string; failedCount?: string }
+      resync?: string
+    }>
+    drift?: Array<{ field: string; reason: string; message?: string }>
+    nextPageToken?: string
+  }
+}
+
+export type GetSiteReplicationStatusResponse = {
+  name: "siteReplication/status"
+  state: string
+  unreachable?: Array<string>
+  sampleTime?: string
+  peers?: Array<{
+    site: string
+    state: string
+    lastError?: { field: string; reason: string; message?: string }
+    queue?: { pendingCount: string; failedCount?: string }
+    resync?: string
+  }>
+  drift?: Array<{ field: string; reason: string; message?: string }>
   nextPageToken?: string
 }
 

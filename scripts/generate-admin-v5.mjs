@@ -78,6 +78,8 @@ const operationNames = [
   "GetExpiryStatus",
   "GetUsageRecoveryIntent",
   "GetSiteResync",
+  "GetSiteReplication",
+  "GetSiteReplicationStatus",
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
@@ -332,6 +334,28 @@ for (const name of operationNames) {
       assert.equal(parameters.get("view").default, "BASIC")
       assert.equal(parameters.get("filter")?.type, "string")
     } else if (name === "ListDecommissions") assert.equal(parameters.get("pool")?.type, "string")
+  }
+  if (name === "GetSiteReplication" || name === "GetSiteReplicationStatus") {
+    const overview = name === "GetSiteReplication"
+    assert.equal(path, overview ? "/siteReplication" : "/siteReplication/status")
+    assert.equal(operation.requestBody, undefined)
+    assert.ok(operation.parameters.every((p) => p.in === "query" && !p.required))
+    const fields = new Map(operation.parameters.map((p) => [p.name, p.schema]))
+    if (overview) {
+      assert.deepEqual([...fields.keys()], ["view"])
+      assert.deepEqual(fields.get("view").enum, ["BASIC", "HEALTH"])
+      assert.equal(fields.get("view").default, "BASIC")
+    } else {
+      const filters = ["site", "bucket", "policy", "user", "group"]
+      assert.deepEqual([...fields.keys()], [...filters, "pageSize", "pageToken"])
+      for (const key of [...filters, "pageToken"]) assert.equal(fields.get(key).type, "string")
+      assert.equal(fields.get("pageSize").type, "integer")
+      assert.equal(fields.get("pageSize").default, 50)
+    }
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      overview ? "#/components/schemas/SiteReplication" : "#/components/schemas/SiteStatus",
+    )
   }
   if (name === "GetUser" || name === "GetServiceAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")

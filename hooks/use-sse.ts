@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import { buildImmediateKeyDeletionRequest } from "@/lib/sse/key-deletion"
 import type {
   KmsCancelDeletionRequest,
@@ -9,23 +9,20 @@ import type {
   KmsCreateKeyRequest,
   KmsCreateKeyResponse,
   KmsDeleteKeyOptions,
-  KmsDetailedStatusResponse,
   KmsKeyDetailResponse,
   KmsKeyLifecycleResponse,
   KmsKeyListResponse,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
   KmsRekeyStartRequest,
-  KmsServiceStatusResponse,
   KmsStartRequest,
 } from "@/types/kms"
 
 export function useSSE() {
   const api = useApi()
+  const admin = useAdmin()
 
-  const getKMSStatus = useCallback(async (): Promise<KmsServiceStatusResponse> => {
-    return (await api.get("/kms/service-status", { suppress403Redirect: true })) as KmsServiceStatusResponse
-  }, [api])
+  const getKMSStatus = useCallback(() => admin.getKms(), [admin])
 
   const configureKMS = useCallback(
     async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
@@ -72,9 +69,7 @@ export function useSSE() {
     return (await api.post("/kms/clear-cache", {}, { suppress403Redirect: true })) as KmsMutationResponse
   }, [api])
 
-  const getDetailedStatus = useCallback(async (): Promise<KmsDetailedStatusResponse> => {
-    return (await api.get("/kms/status", { suppress403Redirect: true })) as KmsDetailedStatusResponse
-  }, [api])
+  const getDetailedStatus = useCallback(() => admin.getKmsStatus(), [admin])
 
   const startRekey = useCallback(
     async (data: KmsRekeyStartRequest = {}): Promise<KmsRekeyJobSnapshot> => {

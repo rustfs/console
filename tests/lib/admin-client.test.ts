@@ -180,6 +180,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetPoolMaintenance: "/poolMaintenance",
     ListDecommissions: "/decommissions",
     GetRebalance: "/rebalance",
+    GetKms: "/kms",
+    GetKmsStatus: "/kms/status",
     GetKmsRekeyStatus: "/kms/rekeyStatus",
     GetStorageUnits: "/storageUnits",
     GetModuleSwitches: "/moduleSwitches",
@@ -1441,6 +1443,123 @@ test("a denied, timed out or malformed v5 module read cannot reopen an earlier v
     await assert.rejects(client.saveModuleSwitches(baseline, changes))
     assert.deepEqual(handled, failure instanceof Response && failure.status === 401 ? [401] : [])
     assert.deepEqual(requests, [probe, legacyModulesUrl, probe, modulesUrl])
+  }
+})
+
+const kmsMethods = "GetKms,GetKmsStatus"
+const kmsRuntime = {
+  name: "kms/status",
+  state: "RUNNING",
+  provider: "local",
+  backendStatus: "unhealthy",
+  cacheEnabled: false,
+  checks: [{ field: "backend", reason: "UNHEALTHY" }],
+  cacheStats: { hitCount: "18446744073709551615", missCount: "1", entryCount: "0", evictionCount: "2" },
+  clusterConfig: { consistent: false },
+  capabilities: {
+    encrypt: true,
+    decrypt: false,
+    generateDataKey: true,
+    rotate: false,
+    enableDisable: true,
+    scheduleDeletion: false,
+    versioning: true,
+    physicalDelete: false,
+    updateKeyMetadata: true,
+    rewrap: false,
+    productionSupported: false,
+  },
+}
+
+test("KMS status and configuration select their management routes independently", async () => {
+  const legacyService = { status: "Running", backend_type: "Local", healthy: false, config_summary: null }
+  const legacyRuntime = { backend_type: "local", backend_status: "unhealthy" }
+  const service = { name: "kms", state: "RUNNING", provider: "local", healthy: false, etag: '"v1"' }
+  for (const method of ["GetKms", "GetKmsStatus"]) {
+    const { client, requests } = fixture(
+      [
+        Response.json({ ...capabilities, methods: ["GetApiCapabilities", method] }),
+        Response.json(method === "GetKms" ? service : legacyService),
+        Response.json(method === "GetKmsStatus" ? kmsRuntime : legacyRuntime),
+      ],
+      "auto",
+      baseUrl,
+      kmsMethods,
+    )
+    assert.deepEqual(await client.getKms(), legacyService)
+    const runtime = await client.getKmsStatus()
+    assert.equal(runtime.backend_status, "unhealthy")
+    if (method === "GetKmsStatus") {
+      assert.equal(runtime.capabilities?.enable_disable, true)
+      assert.equal(runtime.capabilities?.schedule_deletion, false)
+      assert.equal(runtime.capabilities?.production_supported, false)
+      assert.equal(runtime.cache_stats?.hit_count, "18446744073709551615")
+      assert.equal(runtime.cache_enabled, false)
+      assert.equal(runtime.cluster_config?.consistent, false)
+      assert.deepEqual(runtime.checks, kmsRuntime.checks)
+    } else assert.deepEqual(runtime, legacyRuntime)
+    assert.deepEqual(requests, [
+      probe,
+      method === "GetKms" ? `${origin}/rustfs/admin/v5/kms` : `${baseUrl}/kms/service-status`,
+      method === "GetKmsStatus" ? `${origin}/rustfs/admin/v5/kms/status` : `${baseUrl}/kms/status`,
+    ])
+  }
+})
+
+test("legacy and locally disabled KMS reads keep their original routes", async () => {
+  for (const mode of ["legacy", "auto"] as const) {
+    const service = { status: "Configured" }
+    const runtime = { backend_type: "aws" }
+    const { client, requests } = fixture(
+      [Response.json(service), Response.json(runtime)],
+      mode,
+      baseUrl,
+      mode === "legacy" ? kmsMethods : "",
+    )
+    assert.deepEqual(await client.getKms(), service)
+    assert.deepEqual(await client.getKmsStatus(), runtime)
+    assert.deepEqual(requests, [`${baseUrl}/kms/service-status`, `${baseUrl}/kms/status`])
+  }
+})
+
+test("KMS probe failures, rejected reads and malformed responses cannot fall through to v3", async () => {
+  const offer = { ...capabilities, methods: ["GetApiCapabilities", "GetKms", "GetKmsStatus"] }
+  for (const read of ["getKms", "getKmsStatus"] as const) {
+    const discovery = fixture([new Response(null, { status: 503 })], "auto", baseUrl, kmsMethods)
+    await assert.rejects(discovery.client[read](), { status: 503 })
+    assert.deepEqual(discovery.requests, [probe])
+    for (const status of [401, 403, 404, 503, 200]) {
+      const reply = status === 200 ? Response.json({}) : new Response(null, { status })
+      const { client, requests, handled } = fixture([Response.json(offer), reply], "auto", baseUrl, kmsMethods)
+      await assert.rejects(client[read](), status === 200 ? /Invalid KMS/ : { status })
+      assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/kms${read === "getKmsStatus" ? "/status" : ""}`])
+      assert.deepEqual(handled, status === 401 ? [401] : [])
+    }
+  }
+})
+
+test("running KMS requires a complete capability matrix and exact counters", async () => {
+  for (const fields of [
+    { state: "CONFIGURED" },
+    { backendStatus: "available" },
+    { checks: [{ field: "backend" }] },
+    { clusterConfig: { consistent: "false" } },
+    { cacheEnabled: 1 },
+    { cacheStats: { ...kmsRuntime.cacheStats, hitCount: "18446744073709551616" } },
+    { capabilities: { ...kmsRuntime.capabilities, physicalDelete: undefined } },
+    { capabilities: { ...kmsRuntime.capabilities, enableDisable: 1 } },
+  ]) {
+    const { client, requests } = fixture(
+      [
+        Response.json({ ...capabilities, methods: ["GetApiCapabilities", "GetKmsStatus"] }),
+        Response.json({ ...kmsRuntime, ...fields }),
+      ],
+      "auto",
+      baseUrl,
+      kmsMethods,
+    )
+    await assert.rejects(client.getKmsStatus(), /Invalid KMS|[Uu]int64/)
+    assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/kms/status`])
   }
 })
 

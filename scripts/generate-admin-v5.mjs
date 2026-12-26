@@ -63,6 +63,8 @@ const operationNames = [
   "GetPoolMaintenance",
   "ListDecommissions",
   "GetRebalance",
+  "GetKms",
+  "GetKmsStatus",
   "GetKmsRekeyStatus",
   "GetStorageUnits",
   "GetModuleSwitches",

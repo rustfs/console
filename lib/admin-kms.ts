@@ -1,0 +1,181 @@
+import type { KmsBackendSummary, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
+import type { GetKmsResponse, GetKmsStatusResponse } from "./admin-v5-contract"
+import { parseUint64, validEtag } from "./admin-values"
+
+const providers = {
+  local: "Local",
+  "vault-kv2": "VaultKV2",
+  "vault-transit": "VaultTransit",
+  static: "Static",
+  aws: "AWS",
+  unknown: null,
+} as const
+const states = {
+  NOT_CONFIGURED: "NotConfigured",
+  CONFIGURED: "Configured",
+  RUNNING: "Running",
+  ERROR: "Error",
+} as const
+
+function expect(condition: unknown): asserts condition {
+  if (!condition) throw new Error("Invalid KMS response")
+}
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+// The existing configuration form submits numbers. Never round a uint64 into a different setting.
+function setting(value: string) {
+  const number = Number(parseUint64(value))
+  expect(Number.isSafeInteger(number))
+  return number
+}
+
+function endpoint(value: unknown) {
+  expect(text(value) && /^https?:\/\/[^\\/?#@\s\p{Cc}]+\/?$/iu.test(value) && URL.canParse(value))
+  return value
+}
+
+function uint32(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff
+}
+
+type Configuration = NonNullable<GetKmsResponse["configuration"]>
+
+function backendSummary(row: Configuration["backendSummary"]): KmsBackendSummary {
+  const backend_type = row.backendType
+  switch (row.backendType) {
+    case "local":
+      expect(text(row.keyDir) && typeof row.hasMasterKey === "boolean")
+      expect(row.filePermissions === undefined || uint32(row.filePermissions))
+      return {
+        backend_type,
+        key_dir: row.keyDir,
+        file_permissions: row.filePermissions,
+        has_master_key: row.hasMasterKey,
+      }
+    case "vault-kv2":
+    case "vault-transit":
+      expect(text(row.authMethodType) && text(row.mountPath))
+      expect(row.namespace === undefined || typeof row.namespace === "string")
+      expect(row.backendType !== "vault-kv2" || (text(row.kvMount) && text(row.keyPathPrefix)))
+      expect(
+        [row.skipTlsVerify, row.hasStoredCredentials, row.hasCustomCa, row.hasClientIdentity].every(
+          (value) => typeof value === "boolean",
+        ),
+      )
+      return {
+        backend_type,
+        address: endpoint(row.address),
+        auth_method_type: row.authMethodType,
+        namespace: row.namespace,
+        mount_path: row.mountPath,
+        ...(row.backendType === "vault-kv2" && { kv_mount: row.kvMount, key_path_prefix: row.keyPathPrefix }),
+        skip_tls_verify: row.skipTlsVerify,
+        has_stored_credentials: row.hasStoredCredentials,
+        has_custom_ca: row.hasCustomCa,
+        has_client_identity: row.hasClientIdentity,
+      }
+    case "aws":
+      expect(row.region === undefined || text(row.region))
+      return {
+        backend_type,
+        region: row.region,
+        endpoint_url: row.endpointUrl === undefined ? undefined : endpoint(row.endpointUrl),
+      }
+    case "static":
+      expect(text(row.keyId))
+      return { backend_type, key_id: row.keyId }
+    default:
+      throw new Error("Invalid KMS backend")
+  }
+}
+
+export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
+  expect(value?.name === "kms" && validEtag(value.etag))
+  expect(typeof value.provider === "string" && Object.hasOwn(providers, value.provider))
+  expect(typeof value.state === "string" && Object.hasOwn(states, value.state))
+  expect(value.healthy === undefined || typeof value.healthy === "boolean")
+  const backend_type = providers[value.provider]
+  const status = states[value.state]
+  const healthy = value.healthy ?? null
+  const config = value.configuration
+  if (status === "NotConfigured") expect(backend_type === null && config === undefined)
+  if (config === undefined) {
+    expect(value.configEtag === undefined && value.defaultKey === undefined)
+    return { status, backend_type, healthy, config_summary: null }
+  }
+  expect(backend_type && config?.backendSummary?.backendType === value.provider && validEtag(value.configEtag))
+  expect(value.defaultKey === undefined || text(value.defaultKey))
+  expect(typeof config.enableCache === "boolean" && uint32(config.retryAttempts))
+  const cache = config.cacheSummary
+  expect(cache === undefined || typeof cache?.enableMetrics === "boolean")
+  return {
+    status,
+    backend_type,
+    healthy,
+    config_summary: {
+      backend_type,
+      default_key_id: value.defaultKey,
+      timeout_seconds: setting(config.timeoutSeconds),
+      retry_attempts: config.retryAttempts,
+      enable_cache: config.enableCache,
+      max_cached_keys: setting(config.maxCachedKeys),
+      cache_ttl_seconds: setting(config.cacheTtlSeconds),
+      cache_summary: cache && {
+        max_keys: setting(cache.maxKeys),
+        ttl_seconds: setting(cache.ttlSeconds),
+        enable_metrics: cache.enableMetrics,
+      },
+      backend_summary: backendSummary(config.backendSummary),
+    },
+  }
+}
+
+export function readKmsStatus(value: GetKmsStatusResponse): KmsDetailedStatusResponse {
+  expect(value?.name === "kms/status" && value.state === "RUNNING")
+  expect(typeof value.provider === "string" && Object.hasOwn(providers, value.provider))
+  expect(["healthy", "unhealthy", "error"].includes(value.backendStatus))
+  expect(typeof value.cacheEnabled === "boolean" && typeof value.clusterConfig?.consistent === "boolean")
+  expect(Array.isArray(value.checks))
+  const checks = value.checks.map((check) => {
+    expect(text(check?.field) && text(check.reason))
+    return { field: check.field, reason: check.reason }
+  })
+  const c = value.capabilities
+  expect(c)
+  const capabilities = {
+    encrypt: c.encrypt,
+    decrypt: c.decrypt,
+    generate_data_key: c.generateDataKey,
+    rotate: c.rotate,
+    enable_disable: c.enableDisable,
+    schedule_deletion: c.scheduleDeletion,
+    versioning: c.versioning,
+    physical_delete: c.physicalDelete,
+    update_key_metadata: c.updateKeyMetadata,
+    rewrap: c.rewrap,
+    production_supported: c.productionSupported,
+  }
+  expect(Object.values(capabilities).every((flag) => typeof flag === "boolean"))
+  const stats = value.cacheStats
+  if (stats !== undefined) {
+    expect(stats)
+    for (const count of [stats.hitCount, stats.missCount, stats.entryCount, stats.evictionCount]) parseUint64(count)
+  }
+  return {
+    backend_type: value.provider,
+    backend_status: value.backendStatus,
+    cache_enabled: value.cacheEnabled,
+    cache_stats: stats && {
+      hit_count: stats.hitCount,
+      miss_count: stats.missCount,
+      entry_count: stats.entryCount,
+      eviction_count: stats.evictionCount,
+    },
+    checks,
+    capabilities,
+    cluster_config: { consistent: value.clusterConfig.consistent },
+  }
+}

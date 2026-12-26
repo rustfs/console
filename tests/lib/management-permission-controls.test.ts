@@ -94,6 +94,7 @@ async function mount(
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
     kmsKeyList?: Record<string, unknown>
+    hasFetchedPolicy?: boolean
   } = {},
 ) {
   const browser = new Window()
@@ -110,9 +111,10 @@ async function mount(
   let selectUploadFile: ((file: File | null) => void) | undefined
   let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
-  const translate = (value: string) => options.translations?.[value] ?? value
+  let translate = (value: string) => options.translations?.[value] ?? value
   const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
   const permissions = {
+    hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
@@ -333,6 +335,14 @@ async function mount(
     checks,
     errors,
     button,
+    finishPolicyLoad: async () => {
+      permissions.hasFetchedPolicy = true
+      await React.act(async () => root.render(React.createElement(component, props)))
+    },
+    changeLanguage: async (translations: Record<string, string>) => {
+      translate = (value: string) => translations[value] ?? value
+      await React.act(async () => root.render(React.createElement(component, props)))
+    },
     selectMembers: async (members: string[]) => {
       assert.ok(selectMembers)
       await React.act(async () => selectMembers!(members))
@@ -804,6 +814,59 @@ test("KMS deletion confirmation rechecks the real key ID before mutation", async
     ui.requests.some(({ method }) => method === "deleteKey"),
     false,
   )
+})
+
+test("KMS waits for the initial policy before reading and a locale change does not repeat a failure", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      allowed: (action) => action === "kms:ServiceControl",
+      kmsStatusError: new Error("Unavailable"),
+      hasFetchedPolicy: false,
+    },
+  )
+  assert.deepEqual(ui.reads, [])
+  await ui.finishPolicyLoad()
+  assert.deepEqual(ui.reads, ["status"])
+  await ui.changeLanguage({ "KMS Status Overview": "KMS 状态概览" })
+  assert.match(ui.container.textContent ?? "", /KMS 状态概览/)
+  assert.deepEqual(ui.reads, ["status"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a redacted KMS configuration never becomes a new default form or an editable key baseline", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: { status: "Running", backend_type: "AWS", healthy: true, config_summary: null },
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+    },
+  )
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /KMS Status Overview/)
+  assert.match(text, /Default SSE KeyUnknown/)
+  assert.doesNotMatch(text, /AWS KMS configuration|KMS Configuration/)
+  assert.equal(ui.container.querySelector("#kmsAwsRegion"), null)
+  assert.equal(ui.button("Disable").disabled, false)
+  assert.equal(ui.button("Schedule Deletion").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("confirmed unconfigured KMS can still open a new configuration", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: { status: "NotConfigured", backend_type: null, healthy: null, config_summary: null },
+    },
+  )
+  assert.match(ui.container.textContent ?? "", /KMS Configuration/)
+  assert.deepEqual(ui.requests, [])
 })
 
 test("an AWS KMS backend renders its own configuration section instead of the unsupported fallback", async (t) => {

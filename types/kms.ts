@@ -1,8 +1,9 @@
-export type KmsServiceStatus = "NotConfigured" | "Configured" | "Running" | { Error: string }
+export type KmsServiceStatus = "NotConfigured" | "Configured" | "Running" | "Error" | { Error: string }
 
 export type KmsBackendType = "Local" | "Vault" | "VaultKV2" | "VaultTransit" | "Static" | "AWS"
 
 export interface KmsCacheSummary {
+  enable_metrics?: boolean
   enabled?: boolean
   max_keys?: number | null
   max_cached_keys?: number | null
@@ -11,6 +12,7 @@ export interface KmsCacheSummary {
 }
 
 export interface KmsBackendSummary {
+  backend_type?: string
   key_dir?: string | null
   file_permissions?: number | null
   has_master_key?: boolean | null
@@ -55,6 +57,14 @@ export interface KmsDetailedStatusResponse {
   cache_enabled?: boolean | null
   default_key_id?: string | null
   capabilities?: KmsBackendCapabilities | null
+  checks?: { field: string; reason: string }[]
+  cluster_config?: { consistent: boolean } | null
+  cache_stats?: {
+    hit_count: number | string
+    miss_count: number | string
+    entry_count?: number | string
+    eviction_count?: number | string
+  } | null
 }
 
 export interface KmsConfigSummary {

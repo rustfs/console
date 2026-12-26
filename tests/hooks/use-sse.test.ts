@@ -18,7 +18,8 @@ const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) 
   const url =
     specifier === "@/contexts/api-context"
       ? `data:text/javascript,${encodeURIComponent(
-          `export function useApi() { return globalThis[Symbol.for("console-use-sse")].api }`,
+          `export function useApi() { return globalThis[Symbol.for("console-use-sse")].api }
+           export function useAdmin() { return globalThis[Symbol.for("console-use-sse")].admin }`,
         )}`
       : specifier.startsWith("@/")
         ? new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href
@@ -54,7 +55,11 @@ async function mountSse(t: TestContext) {
       return { success: true }
     },
   }
-  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: { api } })
+  const admin = {
+    getKms: async () => calls.push({ method: "admin", path: "GetKms" }),
+    getKmsStatus: async () => calls.push({ method: "admin", path: "GetKmsStatus" }),
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: { api, admin } })
 
   let sse: Sse | null = null
   function Harness() {
@@ -79,6 +84,18 @@ async function mountSse(t: TestContext) {
   assert.ok(sse)
   return { sse: sse as Sse, calls }
 }
+
+test("service and detailed reads negotiate independently while control stays on its existing route", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await sse.getKMSStatus()
+  await sse.getDetailedStatus()
+  await sse.stopKMS()
+  assert.deepEqual(calls, [
+    { method: "admin", path: "GetKms" },
+    { method: "admin", path: "GetKmsStatus" },
+    { method: "post", path: "/kms/stop", body: {} },
+  ])
+})
 
 test("rotateKey posts the key id to the rotate endpoint", async (t) => {
   const { sse, calls } = await mountSse(t)

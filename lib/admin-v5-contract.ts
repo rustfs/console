@@ -27,6 +27,8 @@ export const adminV5 = {
   GetPoolMaintenance: { method: "GET", path: "/rustfs/admin/v5/poolMaintenance" },
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
+  GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
+  GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
@@ -587,6 +589,76 @@ export type GetRebalanceResponse = {
     stopAttemptTime?: string
     terminalReloadAttemptTime?: string
   }
+}
+
+export type GetKmsResponse = {
+  name: "kms"
+  state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  etag: string
+  healthy?: boolean
+  configuration?: {
+    timeoutSeconds: string
+    retryAttempts: number
+    enableCache: boolean
+    maxCachedKeys: string
+    cacheTtlSeconds: string
+    cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+    backendSummary:
+      | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+      | { backendType: "static"; keyId: string }
+      | {
+          backendType: "vault-kv2"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+          kvMount: string
+          keyPathPrefix: string
+        }
+      | {
+          backendType: "vault-transit"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+        }
+      | { backendType: "aws"; region?: string; endpointUrl?: string }
+  }
+  configEtag?: string
+  defaultKey?: string
+}
+
+export type GetKmsStatusResponse = {
+  name: "kms/status"
+  state: "RUNNING"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  backendStatus: "healthy" | "unhealthy" | "error"
+  checks: Array<{ field: string; reason: string; message?: string }>
+  cacheEnabled: boolean
+  cacheStats?: { hitCount: string; missCount: string; entryCount: string; evictionCount: string }
+  capabilities: {
+    encrypt: boolean
+    decrypt: boolean
+    generateDataKey: boolean
+    rotate: boolean
+    enableDisable: boolean
+    scheduleDeletion: boolean
+    versioning: boolean
+    physicalDelete: boolean
+    updateKeyMetadata: boolean
+    rewrap: boolean
+    productionSupported: boolean
+  }
+  clusterConfig: { consistent: boolean }
 }
 
 export type GetKmsRekeyStatusResponse = {

@@ -20,7 +20,6 @@ import { useKvDirectory } from "@/components/kv-cache/directory"
 import { kvHref } from "@/lib/kv-cache/workspace"
 import { useS3Ready } from "@/contexts/s3-context"
 import { useBucket } from "@/hooks/use-bucket"
-import { useObject } from "@/hooks/use-object"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -91,7 +90,6 @@ function BrowserBucketsPage() {
       }),
     [displayUsage, data, cacheBuckets],
   )
-  const objectApi = useObject("")
 
   const baseColumns: ColumnDef<BucketViewRow>[] = [
     {
@@ -204,7 +202,7 @@ function BrowserBucketsPage() {
         <BucketActions
           bucket={row.original.Name}
           settings={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
-          remove={() => confirmDelete(row.original)}
+          remove={row.original.deleteBucket === null ? undefined : () => confirmDelete(row.original)}
         />
       ) : (
         <div className="flex items-center gap-2">
@@ -255,23 +253,15 @@ function BrowserBucketsPage() {
         message.error(t("Access Denied"))
         return
       }
-      const files = await objectApi.listObject(row.Name, undefined, 1)
-      const hasObjects =
-        Boolean((files as { Contents?: Array<{ Key?: string }> })?.Contents?.some((item) => Boolean(item?.Key))) ||
-        Boolean((files as { CommonPrefixes?: unknown[] })?.CommonPrefixes?.length)
-
-      if (hasObjects) {
-        message.error(t("Bucket is not empty"))
-        return
-      }
-
-      await deleteBucket(row.Name)
+      await deleteBucket(row)
       message.success(t("Delete Success"))
       page.refresh()
     } catch (error: unknown) {
-      const err = error as { response?: { data?: { message?: string } }; message?: string }
-      const msg = err?.response?.data?.message ?? (error as Error)?.message ?? t("Delete Failed")
-      message.error(msg)
+      const err = error as { name?: string; message?: string; reason?: string; status?: number }
+      if (err?.reason === "BUCKET_NOT_EMPTY" || err?.name === "BucketNotEmpty") message.error(t("Bucket is not empty"))
+      else if (err?.reason === "ETAG_MISMATCH") message.error(t("Configuration changed. Refresh and try again."))
+      else if (err?.status === 403) message.error(t("Access Denied"))
+      else message.error(err?.message ?? t("Delete Failed"))
     }
   }
 

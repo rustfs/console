@@ -36,6 +36,8 @@ export interface BucketRow {
   ObservedAt?: number
   Catalog?: Summary["catalog"]
   CatalogState?: Section["state"]
+  // Undefined selects native deletion. A missing generation on a conditional row forbids deletion.
+  deleteBucket?: (() => Promise<void>) | null
 }
 
 export function validBucket(bucket: string) {
@@ -76,7 +78,11 @@ export function objectQuery(query: ObjectQuery) {
   return params
 }
 
-export function bucketPage(query: BucketQuery, value: ListBucketSummariesResponse) {
+export function bucketPage(
+  query: BucketQuery,
+  value: ListBucketSummariesResponse,
+  remove?: (bucket: string, etag: string) => Promise<void>,
+) {
   if (!Array.isArray(value?.bucketSummaries)) throw new Error("Invalid bucket list")
   checkPage(query, value.bucketSummaries.length, value.nextPageToken)
   const names = new Set<string>()
@@ -91,6 +97,10 @@ export function bucketPage(query: BucketQuery, value: ListBucketSummariesRespons
     names.add(item.bucket)
     const row: BucketRow = { Name: item.bucket, CreationDate: listingTimestamp(item.createTime) }
     if (query.view === "FULL") {
+      if (remove) {
+        const { bucket, etag } = item
+        row.deleteBucket = etag ? () => remove(bucket, etag) : null
+      }
       if (item.policyStatus !== undefined) row.PolicyState = sectionState(item.policyStatus)
       if (row.PolicyState === "AVAILABLE") {
         if (typeof item.isPublic !== "boolean") throw new Error("Missing bucket policy status")

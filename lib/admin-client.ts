@@ -193,6 +193,7 @@ const autoMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const optInMethods = [
+  "DeleteBucket",
   "ProvisionBucket",
   "ResumeBucketProvisioning",
   "UpdateBucketQuota",
@@ -877,13 +878,24 @@ export function createAdminClient(
   async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    const supported = await supports("ListBucketSummaries", query.view)
+    const offer = enabled.includes("ListBucketSummaries") ? await capabilities() : undefined
     scope.throwIfAborted()
-    if (!supported) {
+    if (!offer || !advertised(offer, "ListBucketSummaries", query.view)) {
       if (query.pageToken) throw new Error("Bucket listing capability changed")
       return undefined
     }
-    return bucketPage(query, await sendV5(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }))
+    const remove = async (bucket: string, etag: string) => {
+      scope.throwIfAborted()
+      if (!(await supports("DeleteBucket"))) throw new Error("Bucket deletion capability changed")
+      const result = await sendV5(adminV5.DeleteBucket, { bucket, query: new URLSearchParams({ etag }), scope })
+      if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length)
+        throw new Error("Invalid bucket deletion receipt")
+    }
+    return bucketPage(
+      query,
+      await sendV5(adminV5.ListBucketSummaries, { query: bucketQuery(query), scope }),
+      enabled.includes("DeleteBucket") && advertised(offer, "DeleteBucket") ? remove : undefined,
+    )
   }
 
   const listObjectEntries: ObjectReader = async (query, request) => {

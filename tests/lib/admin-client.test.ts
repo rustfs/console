@@ -609,11 +609,14 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetDataUsage: "/dataUsage",
     GetHealthReport: "/healthReport",
     ListBucketSummaries: "/bucketSummaries",
+    DeleteBucket: "/buckets/{bucket}",
     ListObjectEntries: "/buckets/{bucket}/objectEntries",
     GetBucketSettings: "/buckets/{bucket}/settings",
     UpdateBucketSettings: "/buckets/{bucket}/settings",
     ClearBucketSetting: "/buckets/{bucket}/settings:clear",
     InspectObject: "/buckets/{bucket}/objects:inspect",
+    ModifyObjectTags: "/buckets/{bucket}/objects:modifyTags",
+    CreateObjectZipDownload: "/objectZipDownloads",
     SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
     CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
     QueryVectorsByKey: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:queryByKey",
@@ -632,7 +635,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
         continue
       }
-      if (name === "DeleteReplicationTarget" || name === "DeleteUpload") {
+      if (name === "DeleteReplicationTarget" || name === "DeleteUpload" || name === "DeleteBucket") {
         assert.equal(method, "DELETE")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -646,6 +649,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
         method,
         [
           "InspectObject",
+          "ModifyObjectTags",
+          "CreateObjectZipDownload",
           "SearchObjectVersions",
           "SearchAccessKeys",
           "SaveBucketLifecycleRule",
@@ -2518,6 +2523,73 @@ const directory = {
 const directoryBody = { objectEntries: [], commonPrefixes: [], versioning: { state: "NOT_CONFIGURED" } }
 const listing = { view: "FULL" as const, pageSize: 50 }
 const summaryBody = { bucketSummaries: [] }
+
+const deleteOffer = { ...listingCapabilities, methods: [...listingCapabilities.methods, "DeleteBucket"] }
+const deleteMethods = "ListBucketSummaries,DeleteBucket"
+const deletePage = {
+  bucketSummaries: [
+    { name: "buckets/photos", bucket: "photos", etag: '"generation+/="' },
+    { name: "buckets/missing", bucket: "missing" },
+  ],
+}
+
+test("bucket deletion uses the listed generation once and does not probe objects", async () => {
+  const f = fixture(
+    [Response.json(deleteOffer), Response.json(deletePage), Response.json({})],
+    "auto",
+    baseUrl,
+    deleteMethods,
+  )
+  const page = await f.client.listBucketSummaries(listing)
+  assert.equal(page?.rows[1].deleteBucket, null)
+  const remove = page?.rows[0].deleteBucket
+  assert.ok(remove)
+  await remove()
+  assert.deepEqual(f.requests, [
+    probe,
+    origin + "/rustfs/admin/v5/bucketSummaries?pageSize=50",
+    origin + "/rustfs/admin/v5/buckets/photos?etag=%22generation%2B%2F%3D%22",
+  ])
+  assert.equal(f.options[2]?.method, "DELETE")
+  assert.equal(f.options[2]?.body, undefined)
+})
+
+test("bucket deletion selects native only when the listed action was never enabled", async () => {
+  for (const [offer, methods] of [
+    [listingCapabilities, deleteMethods],
+    [deleteOffer, "ListBucketSummaries"],
+  ] as const) {
+    const f = fixture([Response.json(offer), Response.json(deletePage)], "auto", baseUrl, methods)
+    const page = await f.client.listBucketSummaries(listing)
+    assert.equal(page?.rows[0].deleteBucket, undefined)
+    assert.equal(f.requests.length, 2)
+  }
+  const f = fixture([Response.json(deleteOffer), Response.json(deletePage)], "auto", baseUrl, deleteMethods)
+  const page = await f.client.listBucketSummaries({ view: "BASIC", pageSize: 50 })
+  assert.equal(page?.rows[0].deleteBucket, undefined)
+})
+
+test("a stale page, error or malformed delete receipt cannot replay or switch protocols", async () => {
+  for (const response of [
+    undefined,
+    Response.json({ deleted: true }),
+    Response.json(null),
+    ...[403, 409, 503].map((status) => Response.json({}, { status })),
+  ]) {
+    const f = fixture(
+      [Response.json(deleteOffer), Response.json(deletePage), ...(response ? [response] : [])],
+      "auto",
+      baseUrl,
+      deleteMethods,
+    )
+    const page = new AbortController()
+    const remove = (await f.client.listBucketSummaries(listing, page.signal))?.rows[0].deleteBucket
+    assert.ok(remove)
+    if (!response) page.abort()
+    await assert.rejects(remove())
+    assert.equal(f.requests.length, response ? 3 : 2)
+  }
+})
 
 test("listing method and view controls are independent and choose legacy only before a request", async () => {
   const legacy = fixture([], "legacy")

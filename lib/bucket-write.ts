@@ -1,6 +1,7 @@
 import {
   CreateBucketCommand,
   type CreateBucketCommandInput,
+  DeleteBucketCommand,
   DeleteBucketPolicyCommand,
   PutBucketPolicyCommand,
   type S3Client,
@@ -11,6 +12,12 @@ const singleAttempt = { name: "retryMiddleware", step: "finalizeRequest", priori
 
 export function createBucketOnce(client: S3Client, input: CreateBucketCommandInput) {
   const command = new CreateBucketCommand(input)
+  command.middlewareStack.add((next) => next, singleAttempt)
+  return client.send(command)
+}
+
+export function deleteBucketOnce(client: S3Client, bucket: string) {
+  const command = new DeleteBucketCommand({ Bucket: bucket })
   command.middlewareStack.add((next) => next, singleAttempt)
   return client.send(command)
 }

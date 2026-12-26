@@ -15,12 +15,12 @@ export function BucketActions({
 }: {
   bucket: string
   settings: () => void
-  remove: () => void
+  remove?: () => void
 }) {
   const { t } = useTranslation()
   const { canCapability, hasPendingChecks } = usePermissions()
   const [open, setOpen] = useState(false)
-  const canDelete = open && canCapability("bucket.delete", { bucket })
+  const canDelete = remove && open && canCapability("bucket.delete", { bucket })
   return (
     <DropdownMenu onOpenChange={setOpen}>
       <DropdownMenuTrigger
@@ -40,7 +40,7 @@ export function BucketActions({
             <RiDeleteBin5Line aria-hidden />
             {t("Delete")}
           </DropdownMenuItem>
-        ) : open && hasPendingChecks() ? (
+        ) : remove && open && hasPendingChecks() ? (
           <DropdownMenuItem disabled>{t("Loading")}</DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>

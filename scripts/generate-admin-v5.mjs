@@ -137,11 +137,14 @@ const operationNames = [
   "GetDataUsage",
   "GetHealthReport",
   "ListBucketSummaries",
+  "DeleteBucket",
   "ListObjectEntries",
   "GetBucketSettings",
   "UpdateBucketSettings",
   "ClearBucketSetting",
   "InspectObject",
+  "ModifyObjectTags",
+  "CreateObjectZipDownload",
   "SearchObjectVersions",
   "CheckVectorKeys",
   "QueryVectorsByKey",
@@ -175,7 +178,8 @@ const groupActions = {
 }
 for (const name of operationNames) {
   const groupAction = groupActions[name]
-  const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
+  const objectPost = name === "InspectObject" || name === "SearchObjectVersions" || name === "ModifyObjectTags"
+  const zip = name === "CreateObjectZipDownload"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
   const accessKeySearch = name === "SearchAccessKeys"
@@ -191,6 +195,7 @@ for (const name of operationNames) {
   const replicationSave = name === "SaveBucketReplicationRule"
   const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
+  const bucketDelete = name === "DeleteBucket"
   const targetDelete = name === "DeleteReplicationTarget"
   const createUpload = name === "CreateUpload"
   const deleteUpload = name === "DeleteUpload"
@@ -198,6 +203,7 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    zip ||
     setup ||
     objectPost ||
     vectorPost ||
@@ -220,7 +226,7 @@ for (const name of operationNames) {
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
-    : targetDelete || deleteUpload
+    : bucketDelete || targetDelete || deleteUpload
       ? "delete"
       : quotaUpdate || settingsUpdate
         ? "patch"
@@ -241,6 +247,7 @@ for (const name of operationNames) {
     replicationRemove ||
     replicationSave ||
     backfillCancel ||
+    bucketDelete ||
     targetDelete ||
     kvPost ||
     objectPost ||
@@ -368,7 +375,22 @@ for (const name of operationNames) {
       }
     }
   }
-  if (targetDelete) {
+  if (bucketDelete) {
+    assert.equal(path, "/buckets/{bucket}")
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      operation.parameters.map(({ name, in: where, required }) => [name, where, required]),
+      [
+        ["bucket", "path", true],
+        ["etag", "query", true],
+      ],
+    )
+    assert.equal(operation.parameters[1].schema.$ref, "#/components/schemas/Etag")
+    assert.deepEqual(operation.responses["200"].content["application/json"].schema, {
+      type: "object",
+      additionalProperties: false,
+    })
+  } else if (targetDelete) {
     assert.equal(path, "/buckets/{bucket}/replicationTargets/{target}")
     assert.equal(operation.requestBody, undefined)
     assert.deepEqual(
@@ -562,6 +584,40 @@ for (const name of operationNames) {
       assert.deepEqual(schema.required, ["provider", "principals"])
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(schema.properties.kind.enum, ["SERVICE_ACCOUNT", "STS"])
+    } else if (zip) {
+      assert.equal(path, "/objectZipDownloads")
+      assert.deepEqual(schema.required, ["bucket"])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.objects.items.$ref, "#/components/schemas/SelectionItem")
+      assert.equal(schema.properties.prefixes.items.pattern, "/$")
+      assert.deepEqual(
+        schema.anyOf.map((part) => part.required),
+        [["objects"], ["prefixes"]],
+      )
+      assert.deepEqual(
+        operation.parameters.map(({ name, in: where, required, schema }) => [name, where, !!required, schema.format]),
+        [["requestId", "query", false, "uuid"]],
+      )
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/ZipDownload",
+      )
+    } else if (name === "ModifyObjectTags") {
+      assert.equal(path, "/buckets/{bucket}/objects:modifyTags")
+      assert.deepEqual(schema.required, ["object", "etag"])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
+      assert.equal(schema.properties.object.maxLength, 1024)
+      assert.equal(schema.properties.upsert.maxItems, 10)
+      assert.equal(schema.properties.remove.maxItems, 10)
+      assert.deepEqual(
+        schema.anyOf.map((part) => part.required),
+        [["upsert"], ["remove"]],
+      )
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/ObjectTags",
+      )
     } else if (objectPost) {
       assert.deepEqual(schema.required, ["object"])
       assert.equal(schema.properties.object.type, "string")

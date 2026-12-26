@@ -2,7 +2,6 @@
 
 import { useCallback } from "react"
 import {
-  DeleteBucketCommand,
   DeleteBucketCorsCommand,
   GetBucketEncryptionCommand,
   GetBucketCorsCommand,
@@ -37,7 +36,13 @@ import { useS3 } from "@/contexts/s3-context"
 import { useAdmin, useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
-import { createBucketOnce, deleteBucketPolicy as removePolicy, putBucketPolicy as savePolicy } from "@/lib/bucket-write"
+import type { BucketRow } from "@/lib/admin-listings"
+import {
+  createBucketOnce,
+  deleteBucketOnce,
+  deleteBucketPolicy as removePolicy,
+  putBucketPolicy as savePolicy,
+} from "@/lib/bucket-write"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
@@ -121,10 +126,11 @@ export function useBucket() {
   )
 
   const deleteBucket = useCallback(
-    async (bucket: string) => {
-      const result = await client.send(new DeleteBucketCommand({ Bucket: bucket }))
+    async (row: BucketRow) => {
+      if (row.deleteBucket === null) throw new Error("Missing bucket generation")
+      if (row.deleteBucket) await row.deleteBucket()
+      else await deleteBucketOnce(client, row.Name)
       invalidateBucketsCache()
-      return result
     },
     [client],
   )

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { GetBucketPolicyCommand, S3Client } from "@aws-sdk/client-s3"
-import { createBucketOnce, deleteBucketPolicy, putBucketPolicy } from "../../lib/bucket-write"
+import { createBucketOnce, deleteBucketOnce, deleteBucketPolicy, putBucketPolicy } from "../../lib/bucket-write"
 import { addS3ErrorMiddleware } from "../../lib/s3-error-middleware"
 
 test("a failed policy save or delete sends one signed request and leaves read retries intact", async (t) => {
@@ -45,7 +45,7 @@ test("a failed policy save or delete sends one signed request and leaves read re
   assert.deepEqual(methods, ["PUT", "DELETE", "GET", "GET", "GET"])
 })
 
-test("a lost create receipt never resubmits the bucket or drops the object lock header", async (t) => {
+test("lost bucket receipts never replay creation or deletion and retain the object lock header", async (t) => {
   const requests: string[] = []
   const client = new S3Client({
     region: "us-east-1",
@@ -57,7 +57,7 @@ test("a lost create receipt never resubmits the bucket or drops the object lock 
       async handle(request: { method: string; path: string; headers: Record<string, string> }) {
         requests.push(request.method + " " + request.path)
         assert.ok(request.headers.authorization)
-        assert.equal(request.headers["x-amz-bucket-object-lock-enabled"], "true")
+        if (request.method === "PUT") assert.equal(request.headers["x-amz-bucket-object-lock-enabled"], "true")
         throw Object.assign(new Error("lost response"), { name: "TimeoutError" })
       },
     },
@@ -67,5 +67,6 @@ test("a lost create receipt never resubmits the bucket or drops the object lock 
   await assert.rejects(createBucketOnce(client, { Bucket: "test-bucket", ObjectLockEnabledForBucket: true }), {
     name: "TimeoutError",
   })
-  assert.deepEqual(requests, ["PUT /test-bucket/"])
+  await assert.rejects(deleteBucketOnce(client, "test-bucket"), { name: "TimeoutError" })
+  assert.deepEqual(requests, ["PUT /test-bucket/", "DELETE /test-bucket/"])
 })

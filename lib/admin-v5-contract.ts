@@ -98,11 +98,14 @@ export const adminV5 = {
   GetDataUsage: { method: "GET", path: "/rustfs/admin/v5/dataUsage" },
   GetHealthReport: { method: "GET", path: "/rustfs/admin/v5/healthReport" },
   ListBucketSummaries: { method: "GET", path: "/rustfs/admin/v5/bucketSummaries" },
+  DeleteBucket: { method: "DELETE", path: "/rustfs/admin/v5/buckets/{bucket}" },
   ListObjectEntries: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/objectEntries" },
   GetBucketSettings: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
   UpdateBucketSettings: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/settings" },
   ClearBucketSetting: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/settings:clear" },
   InspectObject: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:inspect" },
+  ModifyObjectTags: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:modifyTags" },
+  CreateObjectZipDownload: { method: "POST", path: "/rustfs/admin/v5/objectZipDownloads" },
   SearchObjectVersions: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search" },
   CheckVectorKeys: {
     method: "POST",
@@ -2148,6 +2151,8 @@ export type ListBucketSummariesResponse = {
   nextPageToken?: string
 }
 
+export type DeleteBucketResponse = Record<string, never>
+
 export type ListObjectEntriesResponse = {
   objectEntries: Array<{
     object: string
@@ -2371,6 +2376,31 @@ export type InspectObjectResponse = {
   retentionValue?: { mode: "GOVERNANCE" | "COMPLIANCE"; retainUntilTime: string }
   legalHoldEnabled?: boolean
 }
+
+export type ModifyObjectTagsRequest = {
+  object: string
+  versionId?: string
+  etag: string
+  upsert?: Array<{ key: string; value: string }>
+  remove?: Array<string>
+}
+
+export type ModifyObjectTagsResponse = {
+  object: string
+  versionId?: string
+  etag: string
+  tags: Array<{ key: string; value: string }>
+}
+
+export type CreateObjectZipDownloadRequest = {
+  bucket: string
+  basePrefix?: string
+  objects?: Array<{ object: string; versionId?: string }>
+  prefixes?: Array<string>
+  fileName?: string
+}
+
+export type CreateObjectZipDownloadResponse = { name: string; artifact: string; expireTime: string }
 
 export type SearchObjectVersionsRequest = { object: string; pageSize?: number; pageToken?: string }
 

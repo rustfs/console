@@ -1,7 +1,10 @@
+import type { TierCleanupAction } from "./admin-tier-changes"
+
 export interface TierDeletionCheck {
   proofComplete: boolean
   scanStatus: string
   reasons: string[]
+  retryCleanup?: TierCleanupAction | null
 }
 
 export interface TierCleanupRetry {
@@ -18,7 +21,9 @@ function record(value: unknown): Record<string, unknown> | null {
 export function parseTierDeletionCheck(value: unknown, tierName: string): TierDeletionCheck | null {
   const data = record(value)
   if (data?.tierName !== tierName || !Array.isArray(data.reasons)) return null
+  const retry = data.retryCleanup
   return {
+    ...(retry === null || typeof retry === "function" ? { retryCleanup: retry as TierCleanupAction | null } : {}),
     proofComplete: data.proofComplete === true,
     scanStatus: typeof data.scanStatus === "string" ? data.scanStatus : "unknown",
     reasons: data.reasons.map((reason) => {

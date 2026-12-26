@@ -7424,6 +7424,121 @@ test("tier deletion accepts only a successful empty operation and keeps explicit
   }
 })
 
+const cleanupOffer = { ...capabilities, methods: ["GetTierDeletionCheck", "RetryTierCleanup", "GetOperation"] }
+const cleanupMutationId = "ad850004-deea-44d0-bb7b-1071938cb94b"
+const cleanupMutation = {
+  name: "tiers/COLD%2B1/mutations/" + cleanupMutationId,
+  etag: tierEtag,
+  progress: { state: "ABORTED" },
+}
+const cleanupCheck = {
+  tierName: "COLD+1",
+  reasons: [{ kind: "CLEANUP_PENDING" }],
+  proofComplete: false,
+  scanStatus: "stopped_after_blocker",
+  remote: { state: "not_checked" },
+  cleanupMutation,
+}
+const cleanupDone = { ...tierDone, response: cleanupMutation }
+
+function cleanupFixture(replies: Response[], check: unknown = cleanupCheck, offer = cleanupOffer) {
+  return fixture(
+    [Response.json(offer), Response.json(check), ...replies],
+    "auto",
+    baseUrl,
+    cleanupOffer.methods.join(","),
+  )
+}
+
+test("tier cleanup binds the failed proof and never deletes the tier or resubmits the same check", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  for (const state of ["ABORTED", "TIMED_OUT"]) {
+    const proof = { ...cleanupMutation, progress: { state } }
+    const { client, requests, options } = cleanupFixture([Response.json({ ...cleanupDone, response: proof })], {
+      ...cleanupCheck,
+      cleanupMutation: proof,
+    })
+    const check = await client.getTierDeletionCheck("COLD+1")
+    assert.ok(check?.retryCleanup)
+    assert.deepEqual(await Promise.all([check.retryCleanup(), check.retryCleanup()]), [true, true])
+    assert.deepEqual(requests, [
+      probe,
+      origin + "/rustfs/admin/v5/tiers/COLD%2B1/deletionCheck",
+      origin + "/rustfs/admin/v5/tiers/COLD%2B1:retryCleanup",
+    ])
+    assert.equal(options[2]?.method, "POST")
+    assert.deepEqual(JSON.parse(String(options[2]?.body)), {
+      mutationId: cleanupMutationId,
+      etag: tierEtag,
+      requestId: tierId,
+    })
+  }
+})
+
+test("tier cleanup requires a matching failed mutation and operation reads before offering the action", async () => {
+  for (const proof of [
+    undefined,
+    null,
+    { ...cleanupMutation, etag: "stale" },
+    { ...cleanupMutation, name: "tiers/COLD/mutations/" + cleanupMutationId },
+    { ...cleanupMutation, name: cleanupMutation.name + "/extra" },
+    { ...cleanupMutation, name: "tiers/COLD%2B1/mutations/00000000-0000-0000-0000-000000000000" },
+    { ...cleanupMutation, progress: { state: "CANCELLED" } },
+    { ...cleanupMutation, progress: { state: "COMMITTED" } },
+  ]) {
+    const { client, requests } = cleanupFixture([], { ...cleanupCheck, cleanupMutation: proof })
+    assert.equal((await client.getTierDeletionCheck("COLD+1"))?.retryCleanup, null)
+    assert.equal(requests.length, 2)
+  }
+  const noRead = cleanupFixture([], cleanupCheck, { ...cleanupOffer, methods: cleanupOffer.methods.slice(0, 2) })
+  assert.equal(await noRead.client.getTierDeletionCheck("COLD+1"), undefined)
+  assert.deepEqual(noRead.requests, [probe])
+  const old = cleanupFixture([], cleanupCheck, { ...cleanupOffer, methods: ["GetTierDeletionCheck"] })
+  assert.equal((await old.client.getTierDeletionCheck("COLD+1"))?.retryCleanup, undefined)
+})
+
+test("tier cleanup confirms uncertain results by operation id and checks the proof rather than the tier alone", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  for (const first of [
+    Response.json({}, { status: 503 }),
+    Response.json({ ...cleanupDone, done: false }, { status: 202 }),
+    Response.json(tierDone),
+    Response.json({ ...cleanupDone, response: { ...cleanupMutation, etag: tierSaved.etag } }),
+    Response.json({ ...cleanupDone, response: { ...cleanupMutation, progress: { state: "COMMITTED" } } }),
+    Response.json({
+      ...cleanupDone,
+      response: { ...cleanupMutation, name: "tiers/other/mutations/" + cleanupMutationId },
+    }),
+  ]) {
+    const { client, requests, options } = cleanupFixture([
+      first,
+      Response.json({}, { status: 404 }),
+      Response.json(cleanupDone),
+    ])
+    const check = await client.getTierDeletionCheck("COLD+1")
+    assert.ok(check?.retryCleanup)
+    const pending = await check.retryCleanup()
+    assert.notEqual(pending, true)
+    assert.ok(pending !== true && (await pending.refresh()))
+    assert.deepEqual(requests.slice(3), Array(2).fill(origin + "/rustfs/admin/v5/" + tierDone.name))
+    assert.deepEqual(
+      options.map((o) => o?.method),
+      ["GET", "GET", "POST", "GET", "GET"],
+    )
+  }
+})
+
+test("tier cleanup never falls back or retries on explicit rejection", async () => {
+  for (const status of [400, 403, 404, 409, 412]) {
+    const { client, requests } = cleanupFixture([Response.json({}, { status })])
+    const check = await client.getTierDeletionCheck("COLD+1")
+    assert.ok(check?.retryCleanup)
+    await assert.rejects(check.retryCleanup())
+    await assert.rejects(check.retryCleanup())
+    assert.equal(requests.length, 3)
+  }
+})
+
 test("tier deletion checks use the advertised route and keep failures on that route", async () => {
   const offer = { ...tiersStatsOffer, methods: [...tiersStatsOffer.methods, "GetTierDeletionCheck"] }
   const check = {

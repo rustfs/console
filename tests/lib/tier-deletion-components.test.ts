@@ -398,6 +398,59 @@ async function mount(
   }
 }
 
+test("tier cleanup only refreshes the operation after an uncertain submission, including rapid double clicks", async (t) => {
+  let writes = 0
+  let reads = 0
+  const ui = await mount(t, {
+    admin: {
+      getTierDeletionCheck: async () => ({
+        ...blocked(),
+        retryCleanup: async () => {
+          writes++
+          return { refresh: async () => ++reads === 2 }
+        },
+      }),
+    },
+  })
+  await ui.click("Retry object cleanup", true)
+  assert.equal(writes, 1)
+  assert.equal(ui.hasButton("Retry object cleanup"), false)
+  assert.match(ui.text(), /may have taken effect/)
+  await ui.click("Refresh Status")
+  assert.equal(ui.hasButton("Refresh Status"), true)
+  await ui.click("Refresh Status")
+  assert.equal(writes, 1)
+  assert.equal(reads, 2)
+  assert.match(ui.text(), /cleanup retry pass was accepted/)
+  assert.equal(ui.hasButton("Recheck"), true)
+  assert.equal(ui.counts().deleted, 0)
+  assert.deepEqual(ui.calls, [])
+})
+
+test("tier cleanup cannot use the legacy action after a missing proof or an explicit v5 refusal", async (t) => {
+  let checks = 0
+  const ui = await mount(t, {
+    admin: {
+      getTierDeletionCheck: async () => ({
+        ...blocked(),
+        retryCleanup: checks++
+          ? async () => {
+              throw new TierChangeError("Access Denied")
+            }
+          : null,
+      }),
+    },
+  })
+  assert.equal(ui.hasButton("Retry object cleanup"), false)
+  assert.match(ui.text(), /Background recovery continues/)
+  await ui.click("Recheck")
+  await ui.click("Retry object cleanup")
+  assert.match(ui.text(), /Access Denied/)
+  assert.equal(ui.hasButton("Retry object cleanup"), false)
+  assert.equal(ui.hasButton("Recheck"), true)
+  assert.deepEqual(ui.calls, [])
+})
+
 test("diagnostic and cleanup requests encode the tier, suppress forbidden redirects and use a null POST body", async (t) => {
   const name = "A /?#层"
   const ui = await mount(t, { tierName: name, check: { ...blocked(), tierName: name } })

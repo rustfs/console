@@ -3,6 +3,9 @@ import type {
   CreateTierRequest,
   CreateTierResponse,
   GetOperationResponse,
+  GetTierDeletionCheckResponse,
+  GetTierMutationResponse,
+  RetryTierCleanupRequest,
   UpdateTierRequest,
 } from "./admin-v5-contract"
 import type { TierFormValues, TierProviderType } from "./tier-config"
@@ -27,6 +30,7 @@ export function tierChangeMessage(error: unknown, fallback: string, t: (key: str
 export type TierCredentials = { accessKey: string; secretKey: string } | { creds: string }
 export type TierEditor = { name: string; json: boolean; save: (credentials: TierCredentials) => Promise<void> }
 export type TierDeletionConfirmation = { refresh: () => Promise<boolean> }
+export type TierCleanupAction = () => Promise<true | TierDeletionConfirmation>
 
 function resource(name: string) {
   return (
@@ -94,39 +98,81 @@ export async function saveTier(
     throw new TierChangeError(tierWriteUnconfirmed)
 }
 
-function deleted(id: string, operation: GetOperationResponse) {
+const cleanupFailed = "Object cleanup retry failed. Try again later."
+
+function confirmed(id: string, operation: GetOperationResponse, cleanup?: GetTierMutationResponse) {
   if (operation?.name !== "operations/" + id || operation.metadata?.target !== "tiers" || operation.done !== true)
     return false
   if (operation.error !== undefined) {
     if (!operation.error || operation.metadata.state !== "FAILED") return false
     if (operation.error.code === 10) throw new TierChangeError(stale)
     if (operation.error.code === 7) throw new TierChangeError("Access Denied")
+    if (cleanup) throw new TierChangeError(cleanupFailed)
     throw new TierChangeError("Delete Failed", operation.error.code === 9 ? "TierDeletionBlocked" : undefined)
   }
   const { response } = operation
-  return (
-    operation.metadata.state === "SUCCEEDED" &&
-    !!response &&
-    typeof response === "object" &&
-    !Array.isArray(response) &&
-    Object.keys(response).length === 0
-  )
+  if (operation.metadata.state !== "SUCCEEDED" || !response || typeof response !== "object" || Array.isArray(response))
+    return false
+  if (!cleanup) return Object.keys(response).length === 0
+  // A successful retry leaves the original failed mutation intact.
+  const proof = response as GetTierMutationResponse
+  return proof.name === cleanup.name && proof.etag === cleanup.etag && proof.progress?.state === cleanup.progress.state
 }
 
-export async function deleteTierOnce(
+export async function tierOperationOnce(
   requestId: string,
-  remove: () => Promise<GetOperationResponse>,
+  submit: () => Promise<GetOperationResponse>,
   read: (id: string) => Promise<GetOperationResponse>,
+  cleanup?: GetTierMutationResponse,
 ): Promise<true | TierDeletionConfirmation> {
   const id = "tier-change-" + requestId
-  const receipt = await remove().catch((error) => {
-    const failure = tierWriteError(error, "Delete Failed")
+  const receipt = await submit().catch((error) => {
+    const failure = tierWriteError(error, cleanup ? cleanupFailed : "Delete Failed")
     if (failure.message !== tierWriteUnconfirmed) throw failure
   })
-  if (receipt && deleted(id, receipt)) return true
+  if (receipt && confirmed(id, receipt, cleanup)) return true
   const refresh = async () => {
     const operation = await read(id).catch(() => undefined)
-    return !!operation && deleted(id, operation)
+    return !!operation && confirmed(id, operation, cleanup)
   }
   return (await refresh()) || { refresh }
+}
+
+export function prepareTierCleanup(
+  tier: string,
+  check: GetTierDeletionCheckResponse,
+  submit: (body: RetryTierCleanupRequest) => Promise<GetOperationResponse>,
+  read: (id: string) => Promise<GetOperationResponse>,
+  nextId: () => string,
+): TierCleanupAction | null {
+  const mutation = check?.cleanupMutation
+  const prefix = resource(tier) + "/mutations/"
+  const state = mutation?.progress?.state
+  if (
+    check?.tierName !== tier ||
+    !Array.isArray(check.reasons) ||
+    !check.reasons.some((reason) => reason?.kind === "CLEANUP_PENDING") ||
+    (state !== "ABORTED" && state !== "TIMED_OUT") ||
+    typeof mutation?.name !== "string" ||
+    !mutation.name.startsWith(prefix) ||
+    !revision(mutation.etag)
+  )
+    return null
+  const mutationId = mutation.name.slice(prefix.length)
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(mutationId) ||
+    mutationId === "00000000-0000-0000-0000-000000000000"
+  )
+    return null
+  const { name, etag } = mutation
+  let attempt: ReturnType<TierCleanupAction> | undefined
+  return () => {
+    if (attempt) return attempt
+    const requestId = nextId()
+    return (attempt = tierOperationOnce(requestId, () => submit({ mutationId, etag, requestId }), read, {
+      name,
+      etag,
+      progress: { state },
+    }))
+  }
 }

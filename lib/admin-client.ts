@@ -117,13 +117,15 @@ import {
 import type { ManualTransitionRunOptions } from "../hooks/use-tiers"
 import {
   createTierBody,
-  deleteTierOnce,
+  prepareTierCleanup,
   saveTier,
   tierCredentialsBody,
+  tierOperationOnce,
   tierRevision,
   tierWriteError,
   tierWriteUnconfirmed,
   TierChangeError,
+  type TierCleanupAction,
   type TierEditor,
 } from "./admin-tier-changes"
 import type { TierFormValues, TierProviderType } from "./tier-config"
@@ -288,6 +290,7 @@ const optInMethods = [
   "CreateTransitionJob",
   "CancelTransitionJob",
   "GetTierDeletionCheck",
+  "RetryTierCleanup",
   "CreateTier",
   "UpdateTier",
   "DeleteTier",
@@ -456,6 +459,7 @@ export function createAdminClient(
       (route === adminV5.CreateObjectDeletion ||
         route === adminV5.CreateObjectTransfer ||
         route === adminV5.DeleteTier ||
+        route === adminV5.RetryTierCleanup ||
         route === adminV5.CreateTransitionJob)
     if (
       (response.status !== expectedStatus && !acceptedJob) ||
@@ -1181,7 +1185,7 @@ export function createAdminClient(
     if (!(await supports("GetOperation"))) throw new TierChangeError("Delete Failed")
     const requestId = randomUUID()
     const query = new URLSearchParams({ etag: tierRevision(revision), requestId })
-    return deleteTierOnce(
+    return tierOperationOnce(
       requestId,
       () => sendV5(adminV5.DeleteTier, { id: directoryId(name), query }),
       (id) => sendV5(adminV5.GetOperation, { id }),
@@ -1235,9 +1239,22 @@ export function createAdminClient(
     }
   }
 
-  async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
+  async function getTierDeletionCheck(
+    tier: string,
+  ): Promise<(GetTierDeletionCheckResponse & { retryCleanup?: TierCleanupAction | null }) | undefined> {
     if (!(await supports("GetTierDeletionCheck"))) return undefined
-    return sendV5(adminV5.GetTierDeletionCheck, { id: tier })
+    const retry = await supports("RetryTierCleanup")
+    if (retry && !(await supports("GetOperation"))) return undefined
+    const check: GetTierDeletionCheckResponse = await sendV5(adminV5.GetTierDeletionCheck, { id: tier })
+    if (!retry) return check
+    const retryCleanup = prepareTierCleanup(
+      tier,
+      check,
+      (body) => sendV5(adminV5.RetryTierCleanup, { id: tier, body: JSON.stringify(body) }),
+      (id) => sendV5(adminV5.GetOperation, { id }),
+      randomUUID,
+    )
+    return { ...check, retryCleanup }
   }
 
   async function getBucketMigrationStatus(

@@ -20,6 +20,38 @@ type SaveRule = SaveBucketReplicationRuleRequest["rule"]
 export type ReplicationSaveDraft = Omit<SaveBucketReplicationRuleRequest, "etag" | "requestId">
 export type SaveReplicationRule = (draft: ReplicationSaveDraft, requestId: string) => Promise<"SUCCEEDED" | "PARTIAL">
 
+// Empty clears a binding. An invalid address must never be interpreted as a clear.
+export function replicationAdminOrigin(value: string) {
+  const input = value.trim()
+  if (!value) return ""
+  if (!/^https?:\/\/[^\\/?#@\s]+\/?$/i.test(input)) return undefined
+  try {
+    const url = new URL(input)
+    return url.port === "0" ? undefined : url.origin
+  } catch {
+    return undefined
+  }
+}
+
+export function replicationRepairPatch(
+  target: RemoteReplicationTarget,
+  adminEndpoint: string,
+  credentials: { accessKey: string; secretKey: string },
+  confirmSharedChange: boolean,
+): ReplicationSaveDraft["destination"] {
+  if (adminEndpoint === (target.adminEndpoint ?? "")) return {}
+  if (!validEtag(target.etag) || replicationAdminOrigin(adminEndpoint) !== adminEndpoint)
+    throw new Error("Invalid replication target")
+  if (adminEndpoint && (!credentials.accessKey || !credentials.secretKey))
+    throw new Error("Replacement credentials required")
+  if ((target.referenceCount ?? 0) > 1 && !confirmSharedChange) throw new Error("Shared target confirmation required")
+  return {
+    targetEtag: target.etag,
+    targetPatch: { options: { adminEndpoint }, ...(adminEndpoint ? { credentials } : {}) },
+    ...(confirmSharedChange ? { confirmSharedChange } : {}),
+  }
+}
+
 export function replicationSaveAttempt(draft: ReplicationSaveDraft, previous?: { body: string; id: string }) {
   const body = JSON.stringify(draft)
   return previous?.body === body ? previous : { body, id: randomUUID() }
@@ -126,6 +158,8 @@ function targetPage(bucket: string, rows: Target[]): RemoteReplicationTarget[] {
   if (!Array.isArray(rows)) throw new Error("Invalid replication targets")
   const names = new Set<string>()
   return rows.map((row) => {
+    const adminEndpoint = row?.options?.adminEndpoint
+    const origin = typeof adminEndpoint === "string" ? replicationAdminOrigin(adminEndpoint) : undefined
     if (
       typeof row?.arn !== "string" ||
       !row.arn ||
@@ -135,7 +169,9 @@ function targetPage(bucket: string, rows: Target[]): RemoteReplicationTarget[] {
       row.source?.provider !== "S3" ||
       typeof row.source.bucket !== "string" ||
       (row.source.endpoint !== undefined && typeof row.source.endpoint !== "string") ||
-      (row.options !== undefined && typeof row.options.replicationSync !== "boolean")
+      (row.referenceCount !== undefined && (!Number.isSafeInteger(row.referenceCount) || row.referenceCount < 0)) ||
+      (row.options !== undefined && typeof row.options?.replicationSync !== "boolean") ||
+      (adminEndpoint !== undefined && !origin)
     )
       throw new Error("Invalid replication target")
     names.add(row.name)
@@ -143,6 +179,8 @@ function targetPage(bucket: string, rows: Target[]): RemoteReplicationTarget[] {
       arn: row.arn,
       etag: row.etag,
       endpoint: row.source.endpoint,
+      adminEndpoint: origin,
+      referenceCount: row.referenceCount,
       targetbucket: row.source.bucket,
       replicationSync: row.options?.replicationSync,
     }

@@ -768,8 +768,12 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           v5TargetArn={editing.rule.targetArn}
           saveRule={saveRule}
           role={role}
-          target={canWriteTargets ? editing.target : null}
-          sharedTarget={normalizedRules.filter((item) => item.Destination?.Bucket === editing.target?.arn).length > 1}
+          target={canWriteTargets || (canSaveReplication && canReadTargets && canSetTarget) ? editing.target : null}
+          sharedTarget={
+            (editing.target?.referenceCount ?? 0) > 1 ||
+            normalizedRules.filter((item) => (item.targetArn ?? item.Destination?.Bucket) === editing.target?.arn)
+              .length > 1
+          }
           onSuccess={loadData}
         />
       ) : null}

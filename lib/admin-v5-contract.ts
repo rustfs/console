@@ -1046,7 +1046,7 @@ export type GetBucketReplicationResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean }
+    options?: { replicationSync: boolean; adminEndpoint?: string }
   }>
   referencedTargets?: Array<{
     name: string
@@ -1055,7 +1055,7 @@ export type GetBucketReplicationResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean }
+    options?: { replicationSync: boolean; adminEndpoint?: string }
   }>
   role?: string
   replicationCapabilities?: Record<string, unknown>
@@ -1095,6 +1095,7 @@ export type SaveBucketReplicationRuleRequest = {
         skipTlsVerify?: boolean
         caCertPem?: string
         path?: string
+        adminEndpoint?: string
       }
     } & Record<"source" | "credentials", unknown>
     targetPatch?: {
@@ -1107,6 +1108,7 @@ export type SaveBucketReplicationRuleRequest = {
         skipTlsVerify?: boolean
         caCertPem?: string
         path?: string
+        adminEndpoint?: string
       }
     }
     targetEtag?: string
@@ -1132,7 +1134,7 @@ export type ListReplicationTargetsResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean }
+    options?: { replicationSync: boolean; adminEndpoint?: string }
   }>
   nextPageToken?: string
 }

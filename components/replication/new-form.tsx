@@ -33,7 +33,13 @@ import {
 import { buildBucketReplicationTlsPayload, type BucketReplicationTlsMode } from "@/lib/bucket-replication-tls"
 import { replicationFilter, replicationTargetChoices, type TargetChoice } from "@/lib/bucket-replication-rules"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
-import { replicationRuleInput, replicationSaveAttempt, type SaveReplicationRule } from "@/lib/admin-replication"
+import {
+  replicationAdminOrigin,
+  replicationRuleInput,
+  replicationSaveAttempt,
+  type SaveReplicationRule,
+} from "@/lib/admin-replication"
+import { RepairEndpointField } from "./repair-endpoint-field"
 import type { EditableReplicationRule } from "./edit-form"
 
 interface ReplicationNewFormProps {
@@ -100,6 +106,7 @@ export function ReplicationNewForm({
 
   const [level, setLevel] = useState("1")
   const [endpoint, setEndpoint] = useState("")
+  const [adminEndpoint, setAdminEndpoint] = useState("")
   const [tls, setTls] = useState(false)
   const [tlsMode, setTlsMode] = useState<BucketReplicationTlsMode>("verify")
   const [caCertPem, setCaCertPem] = useState("")
@@ -119,6 +126,7 @@ export function ReplicationNewForm({
   const [saveError, setSaveError] = useState("")
   const [fieldErrors, setFieldErrors] = useState<{
     endpoint?: string
+    adminEndpoint?: string
     bucket?: string
     accessKey?: string
     secretKey?: string
@@ -224,11 +232,14 @@ export function ReplicationNewForm({
     setTags((prev) => prev.map((tag, i) => (i === index ? { ...tag, [field]: value } : tag)))
   }
 
+  const adminOrigin = saveRule ? replicationAdminOrigin(adminEndpoint) : ""
   const validate = () => {
     const errors: typeof fieldErrors = {}
     if (!endpoint) {
       errors.endpoint = t("Please enter endpoint")
     }
+    if (adminOrigin === undefined)
+      errors.adminEndpoint = t("Enter an HTTP or HTTPS origin without credentials, a path, a query, or a fragment.")
     if (!bucket) {
       errors.bucket = t("Please enter bucket")
     }
@@ -242,13 +253,15 @@ export function ReplicationNewForm({
       ? "replication-endpoint"
       : errors.bucket
         ? "replication-bucket"
-        : errors.accessKey
-          ? "replication-access-key"
-          : errors.secretKey
-            ? "replication-secret-key"
-            : errors.caCertPem
-              ? "replication-ca-certificate"
-              : null
+        : errors.adminEndpoint
+          ? "replication-admin-endpoint"
+          : errors.accessKey
+            ? "replication-access-key"
+            : errors.secretKey
+              ? "replication-secret-key"
+              : errors.caCertPem
+                ? "replication-ca-certificate"
+                : null
     if (firstErrorId) document.getElementById(firstErrorId)?.focus()
     return !firstErrorId
   }
@@ -314,6 +327,7 @@ export function ReplicationNewForm({
                   credentials: { accessKey, secretKey },
                   options: {
                     ...tlsConfig,
+                    ...(adminOrigin ? { adminEndpoint: adminOrigin } : {}),
                     path: "auto",
                     replicationSync: modeType === "sync",
                     bandwidthLimit: modeType === "async" ? Number(getBytes(String(bandwidth), unit, true)) || 0 : 0,
@@ -525,7 +539,7 @@ export function ReplicationNewForm({
                 <DialogSection title={t("Destination Bucket")}>
                   <div className="grid gap-5 md:grid-cols-2">
                     <Field>
-                      <FieldLabel htmlFor="replication-endpoint">{t("Endpoint")}</FieldLabel>
+                      <FieldLabel htmlFor="replication-endpoint">{t(saveRule ? "S3 Endpoint" : "Endpoint")}</FieldLabel>
                       <FieldContent>
                         <div className="flex items-center gap-2">
                           <div className="flex h-10 items-center whitespace-nowrap border border-input bg-muted px-3 text-sm text-muted-foreground">
@@ -572,6 +586,18 @@ export function ReplicationNewForm({
                       </FieldContent>
                       <FieldError id="replication-bucket-error">{fieldErrors.bucket}</FieldError>
                     </Field>
+                    {saveRule ? (
+                      <RepairEndpointField
+                        id="replication-admin-endpoint"
+                        value={adminEndpoint}
+                        onChange={(value) => {
+                          setAdminEndpoint(value)
+                          setFieldErrors((current) => ({ ...current, adminEndpoint: undefined }))
+                        }}
+                        disabled={controlsLocked}
+                        error={fieldErrors.adminEndpoint}
+                      />
+                    ) : null}
                     <Field>
                       <FieldLabel htmlFor="replication-region">{t("Region")}</FieldLabel>
                       <FieldContent>

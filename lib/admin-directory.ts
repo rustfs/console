@@ -251,8 +251,13 @@ export function groupMemberOperation(name: string, value: GetOperationResponse) 
     return { done: false as const }
   }
   const failure = failures?.["0"] ?? value.error
-  if (failure && Number.isInteger(failure.code) && typeof failure.message === "string")
-    return { done: true as const, error: new Error(failure.message) }
+  if (failure && Number.isInteger(failure.code) && typeof failure.message === "string") {
+    const error = new Error(failure.message)
+    // Group deltas report revision conflicts and permission denials inside a successful HTTP response.
+    if (failure.code === 10) Object.assign(error, { status: 409, reason: "ETAG_MISMATCH" })
+    if (failure.code === 7) Object.assign(error, { status: 403 })
+    return { done: true as const, error }
+  }
   if (
     metadata.state !== "SUCCEEDED" ||
     metadata.succeededCount !== 1 ||

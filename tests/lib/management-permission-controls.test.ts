@@ -7,6 +7,7 @@ import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { GroupEditor } from "../../lib/admin-client"
+import { groupMemberOperation } from "../../lib/admin-directory"
 
 type Context = { bucket?: string; objectKey?: string; keyId?: string }
 type Check = { action: string; context?: Context }
@@ -87,6 +88,7 @@ async function mount(
     importWait?: Promise<unknown>
     groupCreationError?: Error
     groupEditor?: GroupEditor
+    translations?: Record<string, string>
     firstGroupReadError?: Error
     kmsStatusError?: Error
     kmsStatus?: Record<string, unknown>
@@ -108,7 +110,7 @@ async function mount(
   let selectUploadFile: ((file: File | null) => void) | undefined
   let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
-  const translate = (value: string) => value
+  const translate = (value: string) => options.translations?.[value] ?? value
   const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
   const permissions = {
     mayCapability: () => false,
@@ -471,6 +473,50 @@ test("mixed edits reject oversized drafts locally and recheck both permissions b
   )
   assert.deepEqual(ui.requests, [])
 })
+
+for (const [code, message, key] of [
+  [10, "Group changed. Refresh before retrying.", "Configuration changed. Refresh and try again."],
+  [7, "Permission denied.", "Access Denied"],
+] as const) {
+  test(`group RPC ${code} uses the localized edit alert and keeps the draft locked`, async (t) => {
+    const zh = JSON.parse(readFileSync(new URL("../../i18n/locales/zh-CN.json", import.meta.url), "utf8"))
+    const name = "operations/group-edit"
+    const error = { code, message, details: [] }
+    const ui = await mount(t, UserGroupEditForm, editGroup, {
+      translations: { [key]: zh[key] },
+      groupEditor: {
+        ...groupEditor,
+        batchModifyMembers: async () => ({
+          name,
+          check: async () =>
+            groupMemberOperation(name, {
+              name,
+              done: true,
+              error,
+              metadata: {
+                target: "groups",
+                state: "FAILED",
+                resultsAvailable: true,
+                cancelable: false,
+                totalCount: 1,
+                succeededCount: 0,
+                failedRequests: { 0: error },
+              },
+            }),
+        }),
+      },
+    })
+    await ui.click("Edit User")
+    await ui.selectMembers(["bob"])
+    await ui.click("Save")
+    assert.equal(ui.container.querySelector('[role="alert"] p')?.textContent, zh[key])
+    assert.equal(ui.container.querySelectorAll('[role="alert"]').length, 1)
+    assert.match(ui.container.textContent, /bob/)
+    assert.equal(ui.button("Save").disabled, true)
+    assert.deepEqual(ui.reads, ["team:false"])
+    assert.deepEqual(ui.requests, [])
+  })
+}
 
 test("a terminal operation failure preserves the draft until an explicit group reload", async (t) => {
   const ui = await mount(t, UserGroupEditForm, editGroup, {

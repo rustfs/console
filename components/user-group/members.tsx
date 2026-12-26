@@ -296,7 +296,7 @@ export function UserGroupMembers({
               {checkFailed ? t("Failed to refresh status") : t("in progress")}{" "}
               <span className="break-all font-mono text-xs">{operation.name}</span>
             </p>
-          ) : warning ? (
+          ) : warning && !readOnly ? (
             <p role="alert" className="text-sm text-destructive">
               {warning}
             </p>

@@ -927,6 +927,35 @@ test("a group operation must confirm exactly one success and report errors for t
   assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl, ...Array(8).fill(directoryBase + batchName)])
 })
 
+test("only group operation conflicts and permission denials carry the corresponding edit status", async () => {
+  for (const [code, status, reason] of [
+    [10, 409, "ETAG_MISMATCH"],
+    [7, 403, undefined],
+    [2, undefined, undefined],
+  ] as const) {
+    const error = { code, message: "Operation failed", details: [] }
+    const { client, requests } = batchFixture(
+      Response.json(pendingBatch),
+      Response.json({
+        ...pendingBatch,
+        done: true,
+        metadata: { ...pendingBatch.metadata, state: "FAILED", failedRequests: code === 10 ? { 0: error } : {} },
+        error: code === 10 ? undefined : error,
+      }),
+    )
+    const change = (await client.getGroupForEdit(directoryName))?.editor.batchModifyMembers
+    assert.ok(change)
+    const op = await change(["bob"], ["alice"])
+    const result = await op.check()
+    assert.ok(result.done && result.error)
+    assert.equal(result.error.message, error.message)
+    assert.equal(Reflect.get(result.error, "status"), status)
+    assert.equal(Reflect.get(result.error, "reason"), reason)
+    await assert.rejects(change(["bob"], ["alice"]), /unavailable/)
+    assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl, directoryBase + batchName])
+  }
+})
+
 test("group editing selects the legacy adapter only before a conditional read", async () => {
   for (const [mode, configured, methods] of [
     ["legacy", groupMethods, groupOffer.methods],

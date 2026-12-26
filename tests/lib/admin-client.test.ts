@@ -2608,6 +2608,218 @@ test("ZIP negotiation only selects native before dispatch and never retries an e
   }
 })
 const listing = { view: "FULL" as const, pageSize: 50 }
+const siteMethods = "GetSiteReplication,GetSiteReplicationStatus"
+const siteOffer = {
+  ...capabilities,
+  methods: ["GetApiCapabilities", "GetSiteReplication", "GetSiteReplicationStatus"],
+  supportedViews: [{ method: "GetSiteReplication", views: ["BASIC", "HEALTH"] }],
+}
+const sitePath = origin + "/rustfs/admin/v5/siteReplication"
+const siteTopology = {
+  name: "siteReplication",
+  enabled: true,
+  etag: '"topology"',
+  sites: ["west", "east"].map((id) => ({
+    name: "replicationSites/" + id,
+    displayName: id,
+    s3Endpoint: "https://" + id + ".example.test",
+    adminEndpoint: "https://" + id + "-admin.example.test",
+    state: "ENABLED",
+    etag: '"' + id + '"',
+    options: {
+      sync: "ENABLED",
+      replicateIlmExpiry: false,
+      bandwidthSet: true,
+      bandwidthLimitPerBucket: "9007199254740993",
+    },
+  })),
+}
+const siteStatus = {
+  name: "siteReplication/status",
+  state: "DEGRADED",
+  unreachable: ["replicationSites/east"],
+  sampleTime: "2026-01-02T00:00:00Z",
+  peers: [
+    { site: "replicationSites/west", state: "REACHABLE", queue: { pendingCount: "0", failedCount: "0" } },
+    {
+      site: "replicationSites/east",
+      state: "UNREACHABLE",
+      lastError: { field: "site", reason: "PEER_UNREACHABLE", message: "remote details" },
+      queue: { pendingCount: "2", failedCount: "1" },
+    },
+  ],
+  drift: [],
+}
+const siteOverview = {
+  ...siteTopology,
+  identityStatus: { state: "AVAILABLE" },
+  localSite: "replicationSites/west",
+  healthStatus: { state: "AVAILABLE" },
+  health: siteStatus,
+}
+
+test("site HEALTH reads topology, management reachability and backlog once without exposing remote text", async () => {
+  const f = fixture([Response.json(siteOffer), Response.json(siteOverview)], "auto", baseUrl, siteMethods)
+  const data = await f.client.getSiteOverview("HEALTH")
+  assert.equal(data?.name, "west")
+  assert.equal(data?.localDeploymentId, "west")
+  assert.equal(data?.sites[0].defaultBandwidth.limit, 9007199254740993n)
+  assert.equal(data?.sites[0].endpoint, "https://west.example.test")
+  assert.equal(data?.sites[0].adminEndpoint, "https://west-admin.example.test")
+  assert.equal(data?.health?.level, "critical")
+  assert.equal(data?.health?.connections.east.state, "offline")
+  assert.equal(data?.health?.connections.east.error, undefined)
+  assert.equal(data?.health?.drift, null)
+  assert.equal(data?.retryStats?.pending, 2)
+  assert.equal(data?.retryStats?.failed, 1)
+  assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
+})
+
+test("site HEALTH hides unavailable identity and health sections without supplementary reads", async () => {
+  for (const state of ["PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED", "UNKNOWN"]) {
+    const f = fixture(
+      [
+        Response.json(siteOffer),
+        Response.json({ ...siteOverview, identityStatus: { state }, healthStatus: { state } }),
+      ],
+      "auto",
+      baseUrl,
+      siteMethods,
+    )
+    const data = await f.client.getSiteOverview("HEALTH")
+    assert.equal(data?.localDeploymentId, "")
+    assert.equal(data?.name, "")
+    assert.equal(data?.health, undefined)
+    assert.equal(data?.retryStats, undefined)
+    assert.equal(f.requests.length, 2)
+  }
+})
+
+test("site HEALTH ignores stale sections and does not infer denied identity from endpoints", async () => {
+  const stale = { state: "AVAILABLE", stale: true }
+  const f = fixture(
+    [
+      Response.json(siteOffer),
+      Response.json({ ...siteOverview, identityStatus: stale, healthStatus: stale }),
+      Response.json(siteOverview),
+    ],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const data = await f.client.getSiteOverview()
+  assert.equal(data?.health, undefined)
+  assert.equal(data?.name, "")
+  const limited = await f.client.getSiteOverview("HEALTH", false)
+  assert.equal(limited?.localDeploymentId, "")
+  assert.equal(limited?.health?.level, "critical")
+  assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH", sitePath + "?view=HEALTH"])
+})
+
+test("site BASIC keeps status opt-in independent and never repeats failed reads", async () => {
+  const basic = { ...siteOffer, supportedViews: undefined }
+  const f = fixture([Response.json(basic), Response.json(siteTopology)], "auto", baseUrl, "GetSiteReplication")
+  assert.equal((await f.client.getSiteOverview())?.health, undefined)
+  assert.deepEqual(f.requests, [probe, sitePath + "?view=BASIC"])
+  const failed = fixture(
+    [Response.json(basic), Response.json(siteTopology), Response.json({}, { status: 403 })],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  await assert.rejects(failed.client.getSiteOverview())
+  assert.deepEqual(failed.requests, [probe, sitePath + "?view=BASIC", sitePath + "/status"])
+})
+
+test("site BASIC checks never fetch inventory; a BASIC-only page reads status only for enabled topology", async () => {
+  const offer = { ...siteOffer, supportedViews: undefined }
+  const f = fixture(
+    [
+      Response.json(offer),
+      Response.json(siteTopology),
+      Response.json(siteTopology),
+      Response.json(siteStatus),
+      Response.json({ ...siteTopology, enabled: false, sites: [] }),
+    ],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  assert.equal((await f.client.getSiteOverview("BASIC"))?.health, undefined)
+  assert.equal((await f.client.getSiteOverview("HEALTH"))?.health?.level, "critical")
+  assert.equal((await f.client.getSiteOverview("HEALTH"))?.enabled, false)
+  assert.deepEqual(f.requests, [
+    probe,
+    sitePath + "?view=BASIC",
+    sitePath + "?view=BASIC",
+    sitePath + "/status",
+    sitePath + "?view=BASIC",
+  ])
+})
+
+test("site status projects stable drift reasons and never reports hidden queues as zero", async () => {
+  const health = {
+    ...siteStatus,
+    state: "DRIFT",
+    unreachable: [],
+    peers: siteTopology.sites.map(({ name }) => ({ site: name, state: "REACHABLE" })),
+    drift: [
+      { field: "buckets/photos", reason: "BUCKET_MISMATCH" },
+      { field: "groups/ops", reason: "GROUP_MISMATCH" },
+    ],
+  }
+  const f = fixture(
+    [Response.json(siteOffer), Response.json({ ...siteOverview, health })],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const data = await f.client.getSiteOverview("HEALTH")
+  assert.equal(data?.health?.level, "degraded")
+  assert.equal(data?.retryStats, undefined)
+  assert.deepEqual(
+    data?.health?.drift?.map(({ entity, name }) => [entity, name]),
+    [
+      ["bucket", "photos"],
+      ["group", "ops"],
+    ],
+  )
+})
+
+test("site discovery can select legacy only before a read; errors, inconsistent peers and mixed identities stop", async () => {
+  const old = fixture([Response.json(capabilities)], "auto", baseUrl, siteMethods)
+  assert.equal(await old.client.getSiteOverview("HEALTH"), undefined)
+  assert.deepEqual(old.requests, [probe])
+  const disabled = fixture([], "legacy")
+  assert.equal(await disabled.client.getSiteOverview("HEALTH"), undefined)
+  assert.deepEqual(disabled.requests, [])
+  for (const response of [
+    ...[403, 404, 503].map((status) => Response.json({}, { status })),
+    ...[
+      { localSite: "replicationSites/unknown" },
+      {
+        sites: [
+          siteTopology.sites[0],
+          { ...siteTopology.sites[1], adminEndpoint: "https://wrong.example.test?detail=private" },
+        ],
+      },
+      { sites: [siteTopology.sites[0], siteTopology.sites[0]] },
+      { health: { ...siteStatus, unreachable: [] } },
+      { health: { ...siteStatus, peers: [] } },
+      { health: { ...siteStatus, state: "HEALTHY" } },
+      {
+        health: {
+          ...siteStatus,
+          peers: [siteStatus.peers[0], { ...siteStatus.peers[1], queue: { pendingCount: "-1", failedCount: "0" } }],
+        },
+      },
+    ].map((change) => Response.json({ ...siteOverview, ...change })),
+  ]) {
+    const f = fixture([Response.json(siteOffer), response], "auto", baseUrl, siteMethods)
+    await assert.rejects(f.client.getSiteOverview("HEALTH"))
+    assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
+  }
+})
 const summaryBody = { bucketSummaries: [] }
 
 const deleteOffer = { ...listingCapabilities, methods: [...listingCapabilities.methods, "DeleteBucket"] }

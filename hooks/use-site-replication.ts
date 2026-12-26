@@ -4,6 +4,7 @@ import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
 import { normalizeResyncResponse, siteActions, SiteResyncReadError } from "@/lib/site-replication-operations"
+import type { SiteListPeer } from "@/lib/admin-site-overview"
 import {
   localSiteDeployment,
   readSiteBinding,
@@ -545,7 +546,7 @@ export function useSiteReplication() {
   const resyncSiteReplication = useCallback(
     async (
       operation: SiteReplicationResyncOperation,
-      peer: SiteReplicationPeerInfo,
+      peer: SiteListPeer,
       pagination?: SiteReplicationResyncPagination,
       read?: { previous: SiteReplicationResyncResponse; view: "prepare" | "refresh" | "poll" | "next" },
     ) => {
@@ -571,7 +572,7 @@ export function useSiteReplication() {
           cursor: pagination?.cursor,
           continuationToken: pagination?.continuationToken,
         })}`,
-        buildPeerPayload(peer),
+        "etag" in peer ? { deploymentID: peer.deploymentId } : buildPeerPayload(peer),
         requestOptions,
       )
 
@@ -589,6 +590,7 @@ export function useSiteReplication() {
     getSiteBinding,
     registerEndpoints,
     getSiteReplicationInfo,
+    getSiteOverview: admin.getSiteOverview,
     getSiteReplicationStatus,
     addSiteReplication,
     editSiteReplication,

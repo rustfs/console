@@ -60,6 +60,8 @@ import {
   type SiteReplicationHealthIssue,
   type SiteReplicationHealthLevel,
 } from "@/lib/site-replication-health"
+import type { SiteListPeer, SiteOverview } from "@/lib/admin-site-overview"
+import { replicationAdminOrigin } from "@/lib/admin-replication"
 import { extractServerDeploymentId, resolveSiteReplicationLocalSite } from "@/lib/site-replication-local-site"
 import { isHttpsSiteReplicationEndpoint } from "@/lib/site-replication-tls"
 import { cn } from "@/lib/utils"
@@ -219,11 +221,12 @@ function describeDrift(t: Translate, item: SiteReplicationDriftItem, siteName: (
     .join("; ")
 }
 
-function formatTlsVerification(t: (key: string) => string, peer: SiteReplicationPeerInfo) {
+function formatTlsVerification(t: (key: string) => string, peer: SiteListPeer) {
   if (!isHttpsSiteReplicationEndpoint(peer.endpoint)) {
     return <span className="text-muted-foreground">-</span>
   }
 
+  if ("etag" in peer) return <span className="text-muted-foreground">{t("Unknown")}</span>
   if (peer.skipTlsVerify) {
     return <Badge variant="destructive">{t("Skip TLS verification")}</Badge>
   }
@@ -254,6 +257,7 @@ export default function SiteReplicationPage() {
   const { canAction, hasPendingChecks, retryPermissions } = usePermissions()
   useActionChecks(Object.values(siteActions).map((action) => ({ action })))
   const {
+    getSiteOverview,
     getSiteReplicationInfo,
     getSiteReplicationStatus,
     removeSiteReplication,
@@ -262,7 +266,9 @@ export default function SiteReplicationPage() {
   } = useSiteReplication()
   const { getSystemInfo } = useSystem()
 
-  const [info, setInfo] = useState<SiteReplicationInfo | null>(null)
+  const [legacyInfo, setInfo] = useState<SiteReplicationInfo | null>(null)
+  const [projection, setProjection] = useState<SiteOverview>()
+  const info = projection ?? legacyInfo
   const [status, setStatus] = useState<SiteReplicationStatus | null>(null)
   const [serverDeploymentId, setServerDeploymentId] = useState("")
   const [loading, setLoading] = useState(false)
@@ -296,13 +302,26 @@ export default function SiteReplicationPage() {
       const request = ++requestIdRef.current
       loadingRef.current = true
       if (!quiet) setLoading(true)
-      // Resolving the local peer does not require server inventory access.
-      const identity = canReadServer
-        ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false })
-            .then(extractServerDeploymentId)
-            .catch(() => "")
-        : Promise.resolve("")
       try {
+        const overview = await getSiteOverview("HEALTH", canReadServer)
+        if (request !== requestIdRef.current) return
+        if (overview) {
+          setProjection(overview)
+          setInfo(null)
+          setStatus(null)
+          setStatusUnavailable(overview.enabled && !overview.health)
+          setServerDeploymentId(overview.localDeploymentId)
+          setFeatureUnavailable(false)
+          setError(null)
+          setUpdatedAt(new Date())
+          return
+        }
+        // Resolving the local peer does not require server inventory access.
+        const identity = canReadServer
+          ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false })
+              .then(extractServerDeploymentId)
+              .catch(() => "")
+          : Promise.resolve("")
         const nextInfo = await getSiteReplicationInfo()
         if (request !== requestIdRef.current) return
         setFeatureUnavailable(false)
@@ -310,6 +329,7 @@ export default function SiteReplicationPage() {
         const deploymentId = await identity
         if (request !== requestIdRef.current) return
         const details = result[0]
+        setProjection(undefined)
         setInfo(nextInfo)
         setServerDeploymentId(deploymentId)
         setStatus(details?.status === "fulfilled" ? details.value : null)
@@ -322,6 +342,7 @@ export default function SiteReplicationPage() {
         setUpdatedAt(new Date())
       } catch (loadError) {
         if (request !== requestIdRef.current) return
+        setProjection(undefined)
         setInfo(null)
         setStatus(null)
         setServerDeploymentId("")
@@ -334,7 +355,7 @@ export default function SiteReplicationPage() {
         }
       }
     },
-    [canReadSites, canReadServer, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
+    [canReadSites, canReadServer, getSiteOverview, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
   )
 
   useEffect(() => {
@@ -351,7 +372,7 @@ export default function SiteReplicationPage() {
     }
   }, [])
 
-  const replicationEnabled = canReadSites && !!(info?.enabled || info?.pendingOperation)
+  const replicationEnabled = canReadSites && !!(info?.enabled || legacyInfo?.pendingOperation)
   useEffect(() => {
     if (!replicationEnabled) return
     const refresh = () => {
@@ -365,8 +386,8 @@ export default function SiteReplicationPage() {
     }
   }, [loadData, replicationEnabled])
 
-  const peers = useMemo(() => (canReadSites ? (info?.sites ?? []) : []), [canReadSites, info])
-  const pendingOperation = status?.pendingOperation ?? info?.pendingOperation
+  const peers = useMemo<SiteListPeer[]>(() => (canReadSites ? (info?.sites ?? []) : []), [canReadSites, info])
+  const pendingOperation = status?.pendingOperation ?? legacyInfo?.pendingOperation
   const retryStats = status?.retryStats ?? info?.retryStats
   const ilmExpiryEnabled = peers.some((peer) => peer.replicateIlmExpiry)
   // Never pick the local site by array or key position: every site returns
@@ -381,8 +402,8 @@ export default function SiteReplicationPage() {
   const localSummary = (localDeploymentId && status?.statsSummary[localDeploymentId]) || null
   const localMetric = (localDeploymentId && status?.metrics.metrics[localDeploymentId]) || null
   const health = useMemo(
-    () => assessSiteReplicationHealth({ info, status, localDeploymentId }),
-    [info, status, localDeploymentId],
+    () => projection?.health ?? assessSiteReplicationHealth({ info: legacyInfo, status, localDeploymentId }),
+    [legacyInfo, projection, status, localDeploymentId],
   )
   const failures = siteReplicationFailures(status)
   const siteName = (deploymentId: string) =>
@@ -395,7 +416,7 @@ export default function SiteReplicationPage() {
 
   const handleResync = useCallback(
     async (
-      peer: SiteReplicationPeerInfo,
+      peer: SiteListPeer,
       operation: SiteReplicationResyncOperation,
       quiet = false,
       pagination?: SiteReplicationResyncPagination,
@@ -489,7 +510,7 @@ export default function SiteReplicationPage() {
   }, [job, jobPeer, pendingResyncDeploymentId, handleResync])
 
   const confirmResync = useCallback(
-    (peer: SiteReplicationPeerInfo, operation: "start" | "cancel") => {
+    (peer: SiteListPeer, operation: "start" | "cancel") => {
       const label = operation === "start" ? t("Start Resync") : t("Cancel Resync")
       dialog.warning({
         title: label,
@@ -540,16 +561,52 @@ export default function SiteReplicationPage() {
   }
 
   const ensureCurrentSites = useCallback(async () => {
+    const changed = () => new Error(t("Configuration changed. Refresh and try again."))
+    if (projection && (await getSiteOverview("BASIC"))?.etag !== projection.etag) throw changed()
+    // Legacy writes require the full peer, including the TLS and naming settings
+    // omitted from the read-only v5 topology.
     const current = await getSiteReplicationInfo()
-    if (
-      !info ||
-      current.enabled !== info.enabled ||
-      JSON.stringify(current.sites) !== JSON.stringify(info.sites) ||
-      current.pendingOperation?.id !== info.pendingOperation?.id
-    ) {
-      throw new Error(t("Configuration changed. Refresh and try again."))
-    }
-  }, [getSiteReplicationInfo, info, t])
+    if (!info || current.enabled !== info.enabled || current.pendingOperation?.id !== legacyInfo?.pendingOperation?.id)
+      throw changed()
+    if (projection) {
+      if (
+        current.sites.length !== projection.sites.length ||
+        projection.sites.some((peer) => {
+          const full = current.sites.find((item) => item.deploymentId === peer.deploymentId)
+          return (
+            !full ||
+            full.name !== peer.name ||
+            replicationAdminOrigin(full.endpoint) !== replicationAdminOrigin(peer.endpoint)
+          )
+        })
+      )
+        throw changed()
+    } else if (JSON.stringify(current.sites) !== JSON.stringify(info.sites)) throw changed()
+    return current
+  }, [getSiteOverview, getSiteReplicationInfo, info, legacyInfo, projection, t])
+
+  const openPeerEdit = useCallback(
+    async (peer: SiteListPeer) => {
+      if (!("etag" in peer)) {
+        setEditingPeer(peer)
+        return
+      }
+      try {
+        const current = await ensureCurrentSites()
+        const full = current.sites.find((item) => item.deploymentId === peer.deploymentId)
+        if (
+          !full ||
+          !Number.isSafeInteger(full.defaultBandwidth.limit) ||
+          BigInt(full.defaultBandwidth.limit) !== peer.defaultBandwidth.limit
+        )
+          throw new Error(t("Configuration changed. Refresh and try again."))
+        setEditingPeer(full)
+      } catch (error) {
+        message.error((error as Error).message || t("Load Failed"))
+      }
+    },
+    [ensureCurrentSites, message, t],
+  )
 
   const reportRemoval = useCallback(
     (response: Awaited<ReturnType<typeof removeSiteReplication>>) => {
@@ -566,7 +623,7 @@ export default function SiteReplicationPage() {
   )
 
   const confirmRemoveSite = useCallback(
-    (peer: SiteReplicationPeerInfo) => {
+    (peer: SiteListPeer) => {
       dialog.error({
         title: t("Warning"),
         content: `${t("Are you sure you want to remove this site from the replication group?")} ${peer.name} · ${peer.endpoint}`,
@@ -640,7 +697,7 @@ export default function SiteReplicationPage() {
     })
   }
 
-  const columns: ColumnDef<SiteReplicationPeerInfo>[] = useMemo(
+  const columns: ColumnDef<SiteListPeer>[] = useMemo(
     () => [
       {
         id: "site",
@@ -655,7 +712,9 @@ export default function SiteReplicationPage() {
                 <span className="font-medium">{peer.name || t("Unnamed Site")}</span>
                 {isLocal ? <Badge variant="secondary">{t("Current Site")}</Badge> : null}
               </div>
-              <p className="text-xs text-muted-foreground">{peer.objectNamingMode || t("Peer site")}</p>
+              <p className="text-xs text-muted-foreground">
+                {("objectNamingMode" in peer && peer.objectNamingMode) || t("Peer site")}
+              </p>
             </div>
           )
         },
@@ -773,7 +832,7 @@ export default function SiteReplicationPage() {
                 <DropdownMenuGroup>
                   <DropdownMenuLabel>{peer.name || (isLocal ? t("Current Site") : t("Peer site"))}</DropdownMenuLabel>
                   {canManageSites ? (
-                    <DropdownMenuItem onClick={() => setEditingPeer(peer)}>
+                    <DropdownMenuItem onClick={() => void openPeerEdit(peer)}>
                       <RiArrowLeftRightLine className="size-4" aria-hidden />
                       {t("Edit Site")}
                     </DropdownMenuItem>
@@ -815,6 +874,7 @@ export default function SiteReplicationPage() {
       canRemoveSites,
       canResyncSites,
       confirmRemoveSite,
+      openPeerEdit,
       formatBytes,
       handleResync,
       health.connections,
@@ -830,13 +890,13 @@ export default function SiteReplicationPage() {
     ],
   )
 
-  const { table } = useDataTable<SiteReplicationPeerInfo>({
+  const { table } = useDataTable<SiteListPeer>({
     data: peers,
     columns,
     getRowId: (row) => row.deploymentId || row.endpoint,
   })
 
-  const showSetup = info?.enabled === false && peers.length === 0 && !info.pendingOperation && !info.retryStats
+  const showSetup = info?.enabled === false && peers.length === 0 && !legacyInfo?.pendingOperation && !info.retryStats
   const remotePeers = localPeer ? peers.filter((peer) => peer.deploymentId !== localDeploymentId) : []
 
   if (!canReadSites) {
@@ -993,7 +1053,7 @@ export default function SiteReplicationPage() {
         </div>
       ) : null}
 
-      {statusUnavailable && !error ? (
+      {statusUnavailable && !error && !projection ? (
         <div className="rounded-none border border-border bg-muted/30 p-4">
           <p className="text-sm text-muted-foreground">
             {t(
@@ -1048,7 +1108,7 @@ export default function SiteReplicationPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <h2 id="replication-health-title" className="text-base font-semibold">
-                  {t("Replication Health")}
+                  {projection ? t("Management sync") : t("Replication Health")}
                 </h2>
                 <HealthBadge t={t} level={health.level} />
               </div>
@@ -1062,7 +1122,14 @@ export default function SiteReplicationPage() {
                   const error = issueError(issue)
                   return (
                     <li key={`${issue.kind}-${index}`} className="break-words">
-                      {describeIssue(t, issue, siteName)}
+                      {issue.kind === "drift" && projection ? (
+                        <>
+                          {t("Consistency")} · {issue.count}
+                          {projection.moreDrift ? "+" : ""}
+                        </>
+                      ) : (
+                        describeIssue(t, issue, siteName)
+                      )}
                       {error ? (
                         <p className="line-clamp-2 break-all text-xs text-muted-foreground" title={error}>
                           {t("Last error")}: {error}
@@ -1075,7 +1142,9 @@ export default function SiteReplicationPage() {
             ) : (
               <p className="text-sm text-muted-foreground">
                 {health.level === "healthy"
-                  ? t("All peer sites are reachable. No delivery errors were reported.")
+                  ? projection
+                    ? t("Reachable")
+                    : t("All peer sites are reachable. No delivery errors were reported.")
                   : t("Peer reachability is not reported by this server, so replication health cannot be confirmed.")}
               </p>
             )}
@@ -1207,14 +1276,18 @@ export default function SiteReplicationPage() {
               <div className="space-y-2">
                 <h2 className="text-base font-semibold">{t("Replicated Scope")}</h2>
                 <p className="max-w-xl text-sm text-muted-foreground">
-                  {statusUnavailable
-                    ? t("This server does not provide the detailed site replication status endpoint yet.")
-                    : t(
-                        "Current backend status for replicated buckets, users, groups, policies, and lifecycle expiry rules.",
-                      )}
+                  {projection
+                    ? statusUnavailable
+                      ? t("Unavailable")
+                      : t("Management sync")
+                    : statusUnavailable
+                      ? t("This server does not provide the detailed site replication status endpoint yet.")
+                      : t(
+                          "Current backend status for replicated buckets, users, groups, policies, and lifecycle expiry rules.",
+                        )}
                 </p>
               </div>
-              {status ? (
+              {status || projection?.health ? (
                 <div className="space-y-2">
                   <p className="text-xs text-muted-foreground">{t("Consistency")}</p>
                   {health.drift === null ? (
@@ -1222,16 +1295,23 @@ export default function SiteReplicationPage() {
                       {t("Consistency cannot be checked until every peer site is reachable.")}
                     </p>
                   ) : health.drift.length === 0 ? (
-                    <p className="text-sm">{t("Every site holds the same buckets, IAM entities, and expiry rules.")}</p>
+                    <p className="text-sm">
+                      {projection
+                        ? t("Synced")
+                        : t("Every site holds the same buckets, IAM entities, and expiry rules.")}
+                    </p>
                   ) : (
                     <ul className="space-y-1 text-sm">
                       {health.drift.slice(0, DRIFT_PREVIEW_LIMIT).map((item) => (
                         <li key={`${item.entity}:${item.name}`} className="break-words">
                           <span className="text-muted-foreground">{t(DRIFT_ENTITY_LABELS[item.entity])}</span>{" "}
-                          <span className="font-mono text-xs">{item.name}</span> — {describeDrift(t, item, siteName)}
+                          <span className="font-mono text-xs">{item.name}</span>
+                          {projection ? null : <> — {describeDrift(t, item, siteName)}</>}
                         </li>
                       ))}
-                      {health.drift.length > DRIFT_PREVIEW_LIMIT ? (
+                      {projection?.moreDrift ? (
+                        <li className="text-muted-foreground">{t("Partial")}</li>
+                      ) : health.drift.length > DRIFT_PREVIEW_LIMIT ? (
                         <li className="text-muted-foreground">
                           {t("and {count} more", { count: health.drift.length - DRIFT_PREVIEW_LIMIT })}
                         </li>
@@ -1265,14 +1345,16 @@ export default function SiteReplicationPage() {
                     "Service account and global lifecycle expiry replication settings for the site replication group.",
                   )}
                 </p>
-                {info?.serviceAccountAccessKey ? <CopyButton value={info.serviceAccountAccessKey} iconOnly /> : null}
+                {legacyInfo?.serviceAccountAccessKey ? (
+                  <CopyButton value={legacyInfo.serviceAccountAccessKey} iconOnly />
+                ) : null}
               </div>
               <div className="grid gap-4">
                 <SummaryStat
                   label={t("Service Account Access Key")}
                   value={
-                    info?.serviceAccountAccessKey ? (
-                      <span className="font-mono text-xs break-all">{info.serviceAccountAccessKey}</span>
+                    legacyInfo?.serviceAccountAccessKey ? (
+                      <span className="font-mono text-xs break-all">{legacyInfo.serviceAccountAccessKey}</span>
                     ) : (
                       t("Created automatically after the first remote site is added")
                     )

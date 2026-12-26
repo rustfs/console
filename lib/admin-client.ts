@@ -3,6 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
 import { siteResyncReader } from "./admin-site-resync"
+import { readSiteOverview, withSiteStatus } from "./admin-site-overview"
 import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
 import { cancelledBackfill } from "./admin-migration"
 import {
@@ -257,6 +258,8 @@ const optInMethods = [
   "ListDecommissions",
   "GetRebalance",
   "GetSiteResync",
+  "GetSiteReplication",
+  "GetSiteReplicationStatus",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
@@ -457,7 +460,10 @@ export function createAdminClient(
 
   function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: AdminMethod, view?: string) {
     const views = supportedViews?.find((item) => item.method === method)
-    const defaultView = method === "GetAccount" || method === "GetUser" || method === "ListPools" ? "BASIC" : "FULL"
+    const defaultView =
+      method === "GetAccount" || method === "GetUser" || method === "ListPools" || method === "GetSiteReplication"
+        ? "BASIC"
+        : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
   }
 
@@ -1737,6 +1743,30 @@ export function createAdminClient(
     return result
   }
 
+  async function getSiteOverview(view: "BASIC" | "HEALTH" = "HEALTH", acceptIdentity = true) {
+    if (!enabled.includes("GetSiteReplication")) return undefined
+    const offer = await capabilities()
+    const health = advertised(offer, "GetSiteReplication", "HEALTH")
+    const basic = advertised(offer, "GetSiteReplication", "BASIC")
+    if (!health && !basic) return undefined
+    const combined = health && (view === "HEALTH" || !basic)
+    const topology = readSiteOverview(
+      await sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: combined ? "HEALTH" : "BASIC" }) }),
+      combined && view === "HEALTH",
+      acceptIdentity,
+    )
+    if (
+      view === "HEALTH" &&
+      !combined &&
+      topology.enabled &&
+      enabled.includes("GetSiteReplicationStatus") &&
+      advertised(offer, "GetSiteReplicationStatus")
+    ) {
+      return withSiteStatus(topology, await sendV5(adminV5.GetSiteReplicationStatus))
+    }
+    return topology
+  }
+
   const getSiteResync = siteResyncReader(
     () => supports("GetSiteResync"),
     (id, query) => sendV5(adminV5.GetSiteResync, { id, query }),
@@ -1988,6 +2018,7 @@ export function createAdminClient(
     getKms,
     getKmsConfig,
     getSiteResync,
+    getSiteOverview,
     getKmsStatus,
     updateStorageUnits,
     getRuntimeCapabilities,

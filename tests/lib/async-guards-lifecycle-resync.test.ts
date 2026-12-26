@@ -302,8 +302,9 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
   assert.equal(modalProps.object, null)
 })
 
-test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount", async (t) => {
-  const { root } = setupDom(t)
+async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "restricted" | "denied" | "failure") {
+  const { root, container } = setupDom(t)
+  const reads: string[] = []
   const pendingResync = Promise.withResolvers<SiteReplicationResyncResponse>()
   const errors: string[] = []
   let onStatusClick: (() => void) | undefined
@@ -331,39 +332,81 @@ test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount
   const formatBytes = (v?: number) => `${v ?? 0} B`
   const feedback = { error: (m: string) => errors.push(m), success: () => {}, warning: () => {} }
   const dialog = { warning: () => {}, error: () => {} }
-  const permissions = { canAction: () => true, hasPendingChecks: () => false, retryPermissions: () => {} }
-  const systemApi = { getSystemInfo: async () => ({ info: { deploymentID: "dep-a" } }) }
+  const permissions = {
+    canAction: (action: string) =>
+      mode !== "denied" && (mode !== "restricted" || action === "admin:SiteReplicationInfo"),
+    hasPendingChecks: () => false,
+    retryPermissions: () => {},
+  }
+  const systemApi = {
+    getSystemInfo: async () => {
+      reads.push("server")
+      return { info: { deploymentID: "dep-a" } }
+    },
+  }
   const siteReplicationApi = {
-    getSiteReplicationInfo: async () => ({
-      enabled: true,
-      name: "site-a",
-      sites: [localPeer, remotePeer],
-      serviceAccountAccessKey: "svc",
-    }),
-    getSiteReplicationStatus: async () => ({
-      enabled: true,
-      maxBuckets: 1,
-      maxUsers: 0,
-      maxGroups: 0,
-      maxPolicies: 0,
-      maxIlmExpiryRules: 0,
-      sites: { "dep-a": localPeer, "dep-b": remotePeer },
-      statsSummary: {},
-      peerStates: {},
-      peerErrors: {},
-      metrics: {
-        activeWorkers: { curr: 0, avg: 0, max: 0 },
-        replicaSize: 0,
-        replicaCount: 0,
-        queued: { curr: { count: 0, bytes: 0 }, avg: { count: 0, bytes: 0 }, max: { count: 0, bytes: 0 } },
-        metrics: {},
-      },
-      bucketStats: {},
-      policyStats: {},
-      userSites: {},
-      groupSites: {},
-      ilmExpiryRuleSites: {},
-    }),
+    getSiteOverview: async (view: string, identity: boolean) => {
+      reads.push(view)
+      if (mode === "legacy") return undefined
+      if (mode === "failure") throw new Error("Health query failed")
+      return {
+        enabled: true,
+        etag: '"current"',
+        name: identity ? "site-a" : "",
+        localDeploymentId: identity ? "dep-a" : "",
+        sites: [localPeer, remotePeer].map(({ deploymentId, name, endpoint, syncState, replicateIlmExpiry }) => ({
+          deploymentId,
+          name,
+          endpoint,
+          syncState,
+          replicateIlmExpiry,
+          defaultBandwidth: { set: false, limit: 0n },
+          etag: '"revision"',
+        })),
+        health: {
+          level: "critical",
+          connections: { "dep-b": { state: "offline", downtimeNs: 0 } },
+          issues: [{ kind: "peer-offline", deploymentId: "dep-b" }],
+          drift: null,
+        },
+      }
+    },
+    getSiteReplicationInfo: async () => {
+      reads.push("info")
+      return {
+        enabled: true,
+        name: "site-a",
+        sites: [localPeer, remotePeer],
+        serviceAccountAccessKey: "svc",
+      }
+    },
+    getSiteReplicationStatus: async () => {
+      reads.push("status")
+      return {
+        enabled: true,
+        maxBuckets: 1,
+        maxUsers: 0,
+        maxGroups: 0,
+        maxPolicies: 0,
+        maxIlmExpiryRules: 0,
+        sites: { "dep-a": localPeer, "dep-b": remotePeer },
+        statsSummary: {},
+        peerStates: {},
+        peerErrors: {},
+        metrics: {
+          activeWorkers: { curr: 0, avg: 0, max: 0 },
+          replicaSize: 0,
+          replicaCount: 0,
+          queued: { curr: { count: 0, bytes: 0 }, avg: { count: 0, bytes: 0 }, max: { count: 0, bytes: 0 } },
+          metrics: {},
+        },
+        bucketStats: {},
+        policyStats: {},
+        userSites: {},
+        groupSites: {},
+        ilmExpiryRuleSites: {},
+      }
+    },
     removeSiteReplication: async () => ({ status: "success", errorDetail: "" }),
     resyncSiteReplication: () => pendingResync.promise,
     setSiteReplicationIlmExpiry: async () => ({ success: true, status: "ok", errorDetail: "" }),
@@ -418,6 +461,29 @@ test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount
   await React.act(async () => {
     root.render(React.createElement(SiteReplicationPage))
   })
+  if (mode === "denied") {
+    assert.deepEqual(reads, [])
+    assert.match(container.textContent, /requires admin:SiteReplicationInfo/)
+    return
+  }
+  assert.deepEqual(reads, mode === "legacy" ? ["HEALTH", "server", "info", "status"] : ["HEALTH"])
+  if (mode === "failure") {
+    assert.match(container.textContent, /Health query failed/)
+    return
+  }
+  if (mode !== "legacy") {
+    assert.match(
+      container.textContent,
+      /Management sync with .* is unavailable\. Object replication may still be running\./,
+    )
+    assert.match(container.textContent, /Consistency cannot be checked/)
+    assert.doesNotMatch(container.textContent, /Every site holds|No delivery errors|0 B/)
+  }
+  if (mode === "restricted") {
+    assert.equal(onStatusClick, undefined)
+    assert.doesNotMatch(container.textContent, /dep-a/)
+    return
+  }
   assert.ok(onStatusClick, "expected resync status click handler")
 
   await React.act(async () => {
@@ -434,7 +500,14 @@ test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount
   })
 
   assert.deepEqual(errors, [])
-})
+}
+test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount", (t) => exerciseSitePage(t, "legacy"))
+test("site overview uses one HEALTH read for unreachable peers and leaves object counters unknown", (t) =>
+  exerciseSitePage(t, "native"))
+test("site overview without server identity keeps remote operations unavailable", (t) =>
+  exerciseSitePage(t, "restricted"))
+test("site overview skips all reads without SiteReplicationInfo", (t) => exerciseSitePage(t, "denied"))
+test("site overview reports the failed native read without falling back", (t) => exerciseSitePage(t, "failure"))
 
 test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only expiration rules", async (t) => {
   const { browser, container, root } = setupDom(t)

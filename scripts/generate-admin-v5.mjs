@@ -36,6 +36,13 @@ function typeOf(schema) {
   return `{ ${fields.join("; ")} }`
 }
 
+const diagnosticReads = [
+  "GetHealSummary",
+  "GetReplacementRecovery",
+  "GetObjectDataCache",
+  "GetProfilingStatus",
+  "GetTlsDiagnostics",
+]
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -64,6 +71,7 @@ const operationNames = [
   "ListDecommissions",
   "GetRebalance",
   "GetBackgroundHeal",
+  ...diagnosticReads,
   "GetScanner",
   "GetExpiryStatus",
   "GetUsageRecoveryIntent",
@@ -291,6 +299,16 @@ for (const name of operationNames) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
+  }
+  if (diagnosticReads.includes(name)) {
+    assert.equal(operation.requestBody, undefined)
+    const parameters = operation.parameters ?? []
+    if (name === "GetReplacementRecovery") {
+      assert.equal(parameters.length, 2)
+      const filters = new Map(parameters.filter((p) => p.in === "query" && !p.required).map((p) => [p.name, p.schema]))
+      assert.deepEqual(filters.get("pool"), { type: "string", pattern: "^pools/[0-9a-f]{64}$" })
+      assert.deepEqual(filters.get("set"), { type: "integer", minimum: 0 })
+    } else assert.deepEqual(parameters, [])
   }
   if (name === "ListPools" || name === "ListDecommissions" || name === "GetSiteResync") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))

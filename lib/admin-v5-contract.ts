@@ -28,6 +28,11 @@ export const adminV5 = {
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
   GetBackgroundHeal: { method: "GET", path: "/rustfs/admin/v5/backgroundHeal" },
+  GetHealSummary: { method: "GET", path: "/rustfs/admin/v5/healSummary" },
+  GetReplacementRecovery: { method: "GET", path: "/rustfs/admin/v5/replacementRecovery" },
+  GetObjectDataCache: { method: "GET", path: "/rustfs/admin/v5/objectDataCache" },
+  GetProfilingStatus: { method: "GET", path: "/rustfs/admin/v5/profilingStatus" },
+  GetTlsDiagnostics: { method: "GET", path: "/rustfs/admin/v5/tlsDiagnostics" },
   GetScanner: { method: "GET", path: "/rustfs/admin/v5/scanner" },
   GetExpiryStatus: { method: "GET", path: "/rustfs/admin/v5/expiryStatus" },
   GetUsageRecoveryIntent: { method: "GET", path: "/rustfs/admin/v5/usageRecoveryIntents/{intent}" },
@@ -622,6 +627,44 @@ export type GetBackgroundHealResponse = {
   bitrotStartTime?: string
   bitrotStartCycle?: string
   currentScanMode?: "NORMAL" | "DEEP"
+}
+
+export type GetHealSummaryResponse = { name: "healSummary"; pending: string; unreachable?: Array<string> }
+
+export type GetReplacementRecoveryResponse = {
+  name: "replacementRecovery"
+  progress: {
+    state:
+      | "IDLE"
+      | "WAITING_FOR_REPLACEMENT"
+      | "RUNNING"
+      | "INCOMPLETE"
+      | "UNRECOVERABLE"
+      | "TRANSFERRED"
+      | "CLEANUP_PENDING"
+      | "COMPLETED"
+      | "MIXED"
+      | "UNKNOWN"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  generation?: string
+}
+
+export type GetObjectDataCacheResponse = { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+
+export type GetProfilingStatusResponse = {
+  name: "profilingStatus"
+  state: "NOT_SUPPORTED"
+  profile?: { name: string; etag?: string }
+}
+
+export type GetTlsDiagnosticsResponse = {
+  name: "tlsDiagnostics"
+  state: "TLS" | "PLAINTEXT" | "UNKNOWN"
+  findings: Array<{ field: string; reason: string; message?: string }>
 }
 
 export type GetScannerResponse = {

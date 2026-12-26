@@ -14,12 +14,12 @@ export function consumeOidcFragment() {
   try {
     const expected = window.sessionStorage.getItem(pendingLogin)
     window.sessionStorage.removeItem(pendingLogin)
-    // Older login pages did not mark the starting deployment.
-    if (!expected) return fragment
     const scope = configManager.getSessionScope()
-    if (!scope.targets || expected !== JSON.stringify(scope)) return ""
+    if (!scope.targets || (expected !== null && expected !== JSON.stringify(scope))) return ""
     const active: StoredSession | null = JSON.parse(window.localStorage.getItem(scope.key) ?? "null")
-    return active?.targets === scope.targets && isValidCredentials(active.credentials) ? "" : fragment
+    // Older login pages did not mark the deployment. Never let a late return replace a live session.
+    if (isValidCredentials(active?.credentials) && (expected === null || active?.targets === scope.targets)) return ""
+    return fragment
   } catch {
     return ""
   }

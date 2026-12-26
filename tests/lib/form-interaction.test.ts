@@ -72,7 +72,12 @@ async function mount(
   overrides: Record<string, unknown>,
   browser = new Window(),
 ) {
-  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const globals = {
+    window: browser,
+    document: browser.document,
+    localStorage: browser.localStorage,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
   const previous = Object.keys(globals).map(
     (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
   )

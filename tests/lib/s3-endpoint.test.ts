@@ -43,8 +43,8 @@ test("a legacy standalone S3-only setting preserves same-origin STS and manageme
 test("OIDC returns bind the initiating deployment and leave newer sessions intact", (t) => {
   const storage = setupBrowser(t)
   const initial = configManager.getSessionScope()
-  const callback = () => {
-    window.sessionStorage.setItem("auth.oidcDeployment", JSON.stringify(initial))
+  const callback = (marked = true) => {
+    if (marked) window.sessionStorage.setItem("auth.oidcDeployment", JSON.stringify(initial))
     window.history.replaceState({}, "", "/auth/oidc-callback/#sessionToken=temporary")
     const result = consumeOidcFragment()
     assert.equal(window.location.hash, "")
@@ -55,6 +55,7 @@ test("OIDC returns bind the initiating deployment and leave newer sessions intac
   assert.equal(callback(), "")
   storage.removeItem("rustfs-server-host")
   assert.equal(callback(), "#sessionToken=temporary")
+  assert.equal(callback(false), "#sessionToken=temporary", "legacy callbacks can establish an empty session")
   const newer = JSON.stringify({
     targets: initial.targets,
     credentials: {
@@ -66,6 +67,7 @@ test("OIDC returns bind the initiating deployment and leave newer sessions intac
   })
   storage.setItem(initial.key, newer)
   assert.equal(callback(), "")
+  assert.equal(callback(false), "", "legacy callbacks cannot replace a newer session")
   assert.equal(storage.getItem(initial.key), newer)
 })
 

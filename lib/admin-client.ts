@@ -203,6 +203,7 @@ import { deletionBody, objectJob, transferBody } from "./admin-object-jobs"
 import type { CreateObjectDeletionRequest, CreateObjectTransferRequest } from "./admin-v5-contract"
 import forge from "node-forge"
 import { randomUUID } from "./functions"
+import { fileActions, fileExpansion } from "./admin-pool-expansion"
 import { bucketProvisioner } from "./admin-bucket-setup"
 import { objectZipSelection, objectZipArtifact, type ObjectZipCreator } from "./object-zip-download"
 
@@ -328,7 +329,7 @@ const optInMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
-type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number]
+type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number] | (typeof fileActions)[number]
 
 interface AdminOptions {
   mode: "legacy" | "auto"
@@ -450,6 +451,9 @@ export function createAdminClient(
     if (route === adminV5.RemoveReplicationSites || route === adminV5.AddReplicationSites) timeout = 60_000
     if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
     if (route === adminV5.GetTierDeletionCheck) timeout = 15_000
+    // The elected pool writer and its peers have separate, sequential commit deadlines.
+    if (route === adminV5.ReloadPools) timeout = 720_000
+    else if (fileActions.some((action) => adminV5[action] === route)) timeout = 35_000
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(timeout)])
     const response = await transport.fetch(url, {
       method: route.method,
@@ -479,6 +483,7 @@ export function createAdminClient(
     const acceptedJob =
       response.status === 202 &&
       (route === adminV5.CreateObjectDeletion ||
+        route === adminV5.ReloadPools ||
         route === adminV5.CreateObjectTransfer ||
         route === adminV5.DeleteTier ||
         route === adminV5.RetryTierCleanup ||
@@ -507,11 +512,12 @@ export function createAdminClient(
     }
   }
   const configured = methods?.split(",").map((name) => name.trim())
+  const fileOptIn = configured?.includes("ListPools") && configured.includes("GetOperation") ? fileActions : []
   const enabled: readonly AdminMethod[] =
     mode !== "auto"
       ? []
       : configured
-        ? [...autoMethods, ...optInMethods].filter((method) => configured.includes(method))
+        ? [...autoMethods, ...optInMethods, ...fileOptIn].filter((method) => configured.includes(method))
         : autoMethods
   // Vector controls still need the original identity flow for scoped ARN hints.
   // Select it before bootstrap, even if the vector calls later use native reads.
@@ -1080,6 +1086,29 @@ export function createAdminClient(
         const query = poolQuery(view, page)
         const scope = await scopeFor(request, "ListPools")
         return readPoolPage(view, page, await sendV5(adminV5.ListPools, { scope, query }))
+      }
+      if (view === "OPERATIONS") reads.supportsPoolReload = advertised(offer, "ReloadPools")
+      const complete = (current: GetApiCapabilitiesResponse) =>
+        view === "OPERATIONS" &&
+        advertised(current, "ListPools", view) &&
+        [...fileActions, "GetOperation" as const].every((name) => enabled.includes(name) && advertised(current, name))
+      if (complete(offer)) {
+        async function post(name: (typeof fileActions)[number], body: object, request: AbortSignal) {
+          const scope = AbortSignal.any([signal, request])
+          scope.throwIfAborted()
+          if (!complete(await capabilities())) throw new Error("Pool maintenance capability changed")
+          return sendV5(adminV5[name], { body: JSON.stringify(body), scope })
+        }
+        reads.fileExpansion = fileExpansion({
+          list: reads.listPools,
+          check: (request) => post("CheckPoolConfig", { config: { source: "FILE" } }, request),
+          enter: (body, request) => post("EnterPoolMaintenance", body, request),
+          exit: (body, request) => post("ExitPoolMaintenance", body, request),
+          preflight: (body, request) => post("PreflightPoolReload", body, request),
+          reload: (body, request) => post("ReloadPools", body, request),
+          read: async (id, request) =>
+            sendV5(adminV5.GetOperation, { id, scope: await scopeFor(request, "GetOperation") }),
+        })
       }
       if (available("GetPool")) {
         reads.getPool = async (id, request) => {

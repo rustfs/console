@@ -7,8 +7,21 @@ import { Window } from "happy-dom"
 import i18next from "i18next"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
-import { ApiClient } from "../../lib/api-client"
+import { ApiClient, type ApiTransport } from "../../lib/api-client"
+import { createAdminClient, type AdminClient } from "../../lib/admin-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
+import {
+  fileMethods,
+  fileOffer,
+  filePage,
+  checkedFile,
+  filePlan,
+  idle,
+  lock,
+  completedReload,
+  reloadId,
+} from "./pool-file-fixture"
+
 type UiProps = React.HTMLAttributes<HTMLElement> & {
   children?: React.ReactNode
   ref?: React.Ref<HTMLButtonElement>
@@ -122,6 +135,7 @@ const wizardUrl = moduleUrl("components/pools/expansion-wizard.tsx", {
   "@/components/pools/expansion-topology": moduleUrl("components/pools/expansion-topology.tsx"),
 })
 const snapshotUrl = moduleUrl("components/pools/operation-snapshot.tsx", {
+  "./file-expansion": moduleUrl("components/pools/file-expansion.tsx"),
   "./operation-details": moduleUrl("components/pools/operation-details.tsx"),
 })
 const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
@@ -266,6 +280,7 @@ async function mountTest(
   t: TestContext,
   options: {
     page?: boolean | "expand" | "rebalance" | "decommission"
+    admin?: AdminClient
     statusResponse?: unknown
     statusCode?: number
     poolsListResponse?: unknown
@@ -491,7 +506,7 @@ async function mountTest(
     NativeSelectOption: passthrough("option"),
     useApi: () => api,
     usePermissions: () => permissions,
-    useAdmin: () => ({}),
+    useAdmin: () => options.admin ?? {},
     useActionChecks: () => {},
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
@@ -513,7 +528,7 @@ async function mountTest(
     CardDescription: passthrough("p"),
     CardContent: passthrough("div"),
     Input: ({ id, value, onChange, placeholder, disabled, className }: UiProps) =>
-      React.createElement("input", { id, value, onChange, placeholder, disabled, className }),
+      React.createElement("input", { id, value, onChange, onInput: onChange, placeholder, disabled, className }),
     Label: ({ htmlFor, children }: UiProps) => React.createElement("label", { htmlFor }, children),
     Progress: ({ "aria-label": ariaLabel }: UiProps) => React.createElement("progress", { "aria-label": ariaLabel }),
     Spinner: () => React.createElement("span", { "data-spinner": "true" }),
@@ -566,14 +581,14 @@ async function mountTest(
     })
   }
 
-  const changeTextarea = async (value: string) => {
-    const textarea = container.querySelector("textarea") as
-      | (HTMLTextAreaElement & { _valueTracker?: { setValue: (v: string) => void } })
+  const changeTextarea = async (value: string, selector = "textarea") => {
+    const textarea = container.querySelector(selector) as
+      | ((HTMLTextAreaElement | HTMLInputElement) & { _valueTracker?: { setValue: (v: string) => void } })
       | null
-    assert.ok(textarea, "expected textarea")
+    assert.ok(textarea, "expected " + selector)
     await React.act(async () => {
       const previous = textarea.value
-      const descriptor = Object.getOwnPropertyDescriptor(browser.HTMLTextAreaElement.prototype, "value")
+      const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), "value")
       descriptor?.set?.call(textarea, value)
       textarea._valueTracker?.setValue(previous)
       textarea.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event)
@@ -1587,4 +1602,149 @@ test("topology readers cannot submit a decommission and do not fetch another ope
   assert.ok(ui.calls.some((call) => call.path.endsWith("/pools/list")))
   assert.ok(!ui.calls.some((call) => call.path.endsWith("/rebalance/status")))
   assert.ok(!ui.container.textContent?.includes("Start Decommission"))
+})
+
+async function mountFile(t: TestContext, responses: unknown[], denied = false, methods = fileMethods) {
+  const paths: string[] = []
+  const transport: ApiTransport = {
+    async fetch(input, init) {
+      const url = new URL(String(input))
+      assert.ok(url.pathname.startsWith("/rustfs/admin/v5/"))
+      paths.push((init?.method ?? "GET") + " " + url.pathname.slice("/rustfs/admin/v5/".length))
+      assert.ok(responses.length, "Unexpected request")
+      const next = responses.shift()
+      if (next instanceof Error) throw next
+      return next instanceof Response ? next : Response.json(next)
+    },
+  }
+  const errorHandler = new ApiErrorHandler({})
+  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v3", errorHandler })
+  const admin = createAdminClient(api, transport, {
+    mode: "auto",
+    methods: methods.join(","),
+    errorHandler,
+    signal: new AbortController().signal,
+    accessKeyId: "maintainer",
+  })
+  const ui = await mountTest(t, { page: "expand", admin, freshDeniedActions: denied ? ["admin:Decommission"] : [] })
+  return { ...ui, paths }
+}
+
+test("FILE expansion rechecks before commit and only reads the original operation after a lost response", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => reloadId)
+  const page = filePage(lock)
+  const ui = await mountFile(t, [
+    fileOffer,
+    page,
+    checkedFile,
+    filePlan,
+    page,
+    checkedFile,
+    new TypeError("connection lost"),
+    new Response(null, { status: 503 }),
+    completedReload,
+    filePage(idle),
+  ])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  await ui.clickButton("Apply expansion")
+  assert.equal(ui.paths.includes("POST pools:reload"), false)
+  await ui.confirmDialog()
+  assert.equal(ui.buttonsByLabel("Apply expansion").length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.equal(ui.toasts.success.length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:preflightReload",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:reload",
+    ...Array(2).fill("GET " + completedReload.name),
+    "GET pools",
+  ])
+  assert.deepEqual(ui.toasts.success, ["Expansion complete"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE enter cannot be replayed or handed to the native wizard after an uncertain response", async (t) => {
+  const page = filePage(idle)
+  const ui = await mountFile(t, [fileOffer, page, page, new TypeError("connection lost"), filePage(lock)])
+  await ui.clickButton("Read config file")
+  assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), true)
+  await ui.changeTextarea("  new pool  ", "#pool-file-reason")
+  await ui.clickButton("Enter Maintenance Mode")
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Enter Maintenance Mode").length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 1)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "GET pools",
+    "POST pools:enterMaintenance",
+    "GET pools",
+  ])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE controls recheck permission before checking or aborting maintenance", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage(lock)], true)
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Abort Maintenance Mode")
+  await ui.confirmDialog()
+  assert.match(ui.container.textContent!, /Access Denied/)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE-capable servers keep v3 windows on v3", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: "V3" })])
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+  await ui.clickButton("Manage")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.deepEqual(ui.calls.map((call) => call.path.split("/pools/")[1]).sort(), ["list", "maintenance/status"])
+})
+
+test("FILE-capable servers keep active windows of unknown origin read-only", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: undefined })])
+  for (const label of ["Manage", "Read config file", "Check Configuration", "Abort Maintenance Mode"])
+    assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("a partial client rollout cannot hand an unmarked active window on a v5 server to native controls", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: undefined })], false, ["ListPools"])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("servers without ReloadPools keep native controls for legacy windows", async (t) => {
+  const ui = await mountFile(t, [
+    { ...fileOffer, methods: fileMethods.filter((name) => name !== "ReloadPools") },
+    filePage({ ...lock, controlProtocol: undefined }),
+  ])
+  assert.equal(ui.buttonsByLabel("Manage").length, 1)
+  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+})
+
+test("a pending reload without the caller's recovery fields cannot expose commit or exit", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, pendingCommit: true })])
+  for (const label of [
+    "Manage",
+    "Check Configuration",
+    "Apply expansion",
+    "Abort Maintenance Mode",
+    "Refresh Status",
+    "Retry Unacknowledged Peers",
+  ])
+    assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.match(ui.container.textContent!, /Pending Topology Commit Requires Peer Convergence/)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
 })

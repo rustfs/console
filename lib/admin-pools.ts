@@ -7,12 +7,15 @@ import type {
 } from "./admin-v5-contract"
 import { checkPage, pageQuery, type PageRequest } from "./admin-listings"
 import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
+import type { FileExpansion } from "./admin-pool-expansion"
 
 export type PoolView = "BASIC" | "OPERATIONS"
 export interface PoolPage extends PageRequest {
   snapshotEtag?: string
 }
 export interface PoolReads {
+  supportsPoolReload?: boolean
+  fileExpansion?: FileExpansion
   listPools?: (page: PoolPage, signal: AbortSignal) => Promise<ListPoolsResponse>
   getPool?: (name: string, signal: AbortSignal) => Promise<GetPoolResponse>
   listDecommissions?: (page: PageRequest & { pool?: string }, signal: AbortSignal) => Promise<ListDecommissionsResponse>
@@ -51,6 +54,7 @@ export function poolQuery(view: PoolView, page: PoolPage) {
 export function readMaintenance(value: GetPoolMaintenanceResponse) {
   expect(value?.name === "poolMaintenance" && validEtag(value.etag))
   expect(typeof value.active === "boolean" && typeof value.pendingCommit === "boolean")
+  expect(value.controlProtocol === undefined || (value.active && ["V3", "V5"].includes(value.controlProtocol)))
   expect(value.mode === undefined || value.mode === "EXPAND" || value.mode === "DECOMMISSION")
   expect(value.owner === undefined || (typeof value.owner === "string" && value.owner.length > 0))
   unique(value.pools)

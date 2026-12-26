@@ -20,6 +20,24 @@ import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
 import { getVersionCheckDisplayState } from "@/lib/version-check"
 import { createByteFormatter } from "@/lib/storage-units"
 import { normalizeResyncResponse } from "@/lib/site-replication-operations"
+import {
+  poolName,
+  poolRow,
+  windowStatus,
+  availablePoolSection,
+  poolOverview,
+  fileMethods,
+  fileOffer,
+  idle,
+  lock,
+  filePage,
+  checkedFile,
+  filePlan,
+  reloadId,
+  reloadName,
+  runningReload,
+  completedReload,
+} from "./pool-file-fixture"
 
 const origin = "https://admin.example.test:9043/proxy"
 const baseUrl = `${origin}/rustfs/admin/v3`
@@ -5988,34 +6006,6 @@ const poolOffer = {
   methods: poolMethods.split(","),
   supportedViews: [{ method: "ListPools", views: ["BASIC", "OPERATIONS"] }],
 }
-const poolName = "pools/" + "a".repeat(64)
-const poolRow = {
-  name: poolName,
-  state: "CONFIGURED",
-  etag: '"layout"',
-  stripeWidth: 4,
-  erasureSets: 1,
-  standardParity: 2,
-  rrsParity: 1,
-}
-const windowStatus = {
-  name: "poolMaintenance",
-  pools: [poolName],
-  active: true,
-  mode: "EXPAND",
-  owner: "a***",
-  pendingCommit: true,
-  etag: '"window"',
-}
-const availablePoolSection = { state: "AVAILABLE" }
-const poolOverview = {
-  snapshotEtag: '"topology"',
-  pools: [poolRow],
-  maintenanceStatus: { ...availablePoolSection, etag: windowStatus.etag },
-  maintenance: windowStatus,
-  decommissionStatus: availablePoolSection,
-  rebalanceStatus: { state: "PERMISSION_DENIED" },
-}
 const pastPool = "pools/history-" + "1".repeat(64)
 const stopRecord = {
   name: "rebalance",
@@ -6032,6 +6022,198 @@ const retirement = {
   progress: { state: "RUNNING", completed: "0", total: "9007199254740993" },
 }
 const poolBase = origin + "/rustfs/admin/v5"
+
+async function fileFlow(first: unknown, ...rest: unknown[]) {
+  const signal = new AbortController().signal
+  const f = fixture(
+    [fileOffer, first, ...rest].map((x) => (x instanceof Response ? x : Response.json(x))),
+    "auto",
+    baseUrl,
+    fileMethods.join(","),
+  )
+  const reads = await f.client.selectPoolReads!("OPERATIONS", false)
+  assert.ok(reads?.fileExpansion && reads.listPools)
+  const page = await reads.listPools({ pageSize: 50 }, signal)
+  const posts = () => f.options.filter((o) => o?.method === "POST").map((o) => JSON.parse(o!.body as string))
+  return { ...f, page, signal, posts, file: reads.fileExpansion }
+}
+
+test("file expansion requires the whole method set and an OPERATIONS view before choosing a protocol", async () => {
+  for (const omitted of fileMethods) {
+    const methods = fileMethods.filter((name) => name !== omitted)
+    for (const absent of ["offer", "opt-in"]) {
+      const f = fixture(
+        [Response.json({ ...fileOffer, methods: absent === "offer" ? methods : fileMethods })],
+        "auto",
+        baseUrl,
+        (absent === "opt-in" ? methods : fileMethods).join(","),
+      )
+      const read = await f.client.selectPoolReads?.("OPERATIONS", false)
+      assert.equal(read?.fileExpansion, undefined)
+      assert.deepEqual(f.requests, [probe])
+    }
+  }
+  const f = fixture([Response.json(fileOffer)], "auto", baseUrl, fileMethods.join(","))
+  assert.equal((await f.client.selectPoolReads!("BASIC", false))?.fileExpansion, undefined)
+})
+
+test("enter uses all pool pages and the lock etag, abort cannot commit a topology", async () => {
+  const other = "pools/" + "b".repeat(64)
+  const first = { ...filePage(idle), nextPageToken: "2+/=" }
+  const second = { ...filePage(idle), pools: [{ ...poolRow, name: other }] }
+  const f = await fileFlow(first, first, second, { ...lock, pools: [poolName, other] })
+  await assert.rejects(f.file.enter(f.page, " ", f.signal))
+  assert.equal(await f.file.enter(f.page, "  add capacity ", f.signal), lock.maintenanceId)
+  const [entry] = f.posts()
+  assert.deepEqual(entry, {
+    pools: [poolName, other],
+    mode: "EXPAND",
+    reason: "add capacity",
+    etag: idle.etag,
+    requestId: entry.requestId,
+  })
+  assert.match(entry.requestId, /^[a-f0-9-]{36}$/)
+  assert.ok(f.requests.at(-2)?.includes("pageToken=2%2B%2F%3D"))
+  assert.equal(f.requests.at(-1), poolBase + "/pools:enterMaintenance")
+  for (const stale of [first, { ...second, snapshotEtag: '"moved"' }, filePage(lock)]) {
+    const mixed = await fileFlow(first, first, stale)
+    await assert.rejects(mixed.file.enter(mixed.page, "add capacity", mixed.signal))
+    assert.deepEqual(mixed.posts(), [])
+  }
+  const abort = await fileFlow(filePage(lock), filePage(lock), idle)
+  await abort.file.exit(abort.page, abort.signal)
+  const [exit] = abort.posts()
+  assert.deepEqual(exit, { maintenanceId: lock.maintenanceId, etag: lock.etag, requestId: exit.requestId })
+  assert.equal(abort.requests.at(-1), poolBase + "/pools:exitMaintenance")
+})
+
+test("only a confirmed, unexpired and unchanged file plan can issue one reload", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => reloadId)
+  const page = filePage(lock)
+  const f = await fileFlow(
+    page,
+    checkedFile,
+    filePlan,
+    page,
+    checkedFile,
+    Response.json(runningReload, { status: 202 }),
+    completedReload,
+  )
+  const report = await f.file.check(f.page, f.signal)
+  const plan = await f.file.preflight(f.page, report, f.signal)
+  const job = await f.file.prepare(f.page, plan, f.signal)
+  assert.equal(job.name, reloadName)
+  assert.deepEqual(f.posts(), [
+    { config: { source: "FILE" } },
+    { config: { source: "FILE" }, maintenanceId: lock.maintenanceId, etag: page.snapshotEtag },
+    { config: { source: "FILE" } },
+  ])
+  assert.equal(await job.submit(f.signal), "pending")
+  await assert.rejects(job.submit(f.signal))
+  await assert.rejects(f.file.prepare(f.page, plan, f.signal))
+  assert.equal(await job.status(f.signal), "succeeded")
+  assert.equal(f.posts().length, 4)
+  assert.deepEqual(f.posts().at(-1), {
+    planId: filePlan.planId,
+    etag: page.snapshotEtag,
+    maintenanceId: lock.maintenanceId,
+    requestId: reloadId,
+  })
+  assert.deepEqual(f.requests.slice(-3), [
+    poolBase + "/pools:checkConfig",
+    poolBase + "/pools:reload",
+    poolBase + "/" + reloadName,
+  ])
+})
+
+test("a stale file, expired plan, mixed window or validation failure never sends a reload", async () => {
+  const page = filePage(lock)
+  for (const changed of [
+    [{ ...filePlan, expireTime: "2000-01-01T00:00:00Z" }],
+    [{ ...filePlan, candidateVolumes: ["other"] }],
+    [filePlan, filePage({ ...lock, maintenanceId: "f".repeat(64) })],
+    [filePlan, page, { ...checkedFile, candidateVolumes: ["other"] }],
+    [filePlan, page, { ...checkedFile, changes: [{ field: "config", reason: "REMOVE_POOL" }] }],
+    [new Response(null, { status: 403 })],
+  ]) {
+    const f = await fileFlow(page, checkedFile, ...changed)
+    const report = await f.file.check(f.page, f.signal)
+    await assert.rejects(async () => {
+      const plan = await f.file.preflight(f.page, report, f.signal)
+      await f.file.prepare(f.page, plan, f.signal)
+    })
+    assert.ok(f.requests.every((url) => url.startsWith(poolBase + "/") && !url.endsWith(":reload")))
+  }
+})
+
+test("pending file reload resumes only the bound operation, using its original plan revision", async () => {
+  const pending = {
+    ...lock,
+    pendingCommit: true,
+    operation: reloadName,
+    planId: "sealed",
+    planEtag: '"previous-topology"',
+  }
+  const page = filePage(pending)
+  const f = await fileFlow(page, page, new Response(null, { status: 503 }), runningReload, completedReload)
+  const job = await f.file.recover(f.page, f.signal)
+  await assert.rejects(job.status(f.signal), { status: 503 })
+  assert.equal(await job.status(f.signal), "pending")
+  assert.deepEqual(f.posts(), [])
+  assert.equal(await job.submit(f.signal), "succeeded")
+  assert.deepEqual(f.posts(), [
+    { planId: "sealed", etag: pending.planEtag, maintenanceId: lock.maintenanceId, requestId: reloadId },
+  ])
+  for (const change of [
+    { controlProtocol: "V3" },
+    { controlProtocol: undefined },
+    { operation: "operations/other-" + reloadId },
+    { planEtag: undefined },
+  ]) {
+    const mismatch = await fileFlow(filePage({ ...pending, ...change }))
+    await assert.rejects(mismatch.file.recover(mismatch.page, mismatch.signal))
+    await assert.rejects(mismatch.file.exit(mismatch.page, mismatch.signal))
+    assert.equal(mismatch.requests.length, 2)
+  }
+})
+
+test("FILE plans cannot cross clients or survive missing methods, a new session or mixed operation metadata", async (t) => {
+  const page = filePage(lock)
+  const first = await fileFlow(page, checkedFile, filePlan, page, checkedFile)
+  const peer = await fileFlow(page)
+  const checked = await first.file.check(first.page, first.signal)
+  const plan = await first.file.preflight(first.page, checked, first.signal)
+  await assert.rejects(peer.file.prepare(peer.page, plan, peer.signal))
+  assert.deepEqual(peer.posts(), [])
+  const job = await first.file.prepare(first.page, plan, first.signal)
+  first.session.abort()
+  await assert.rejects(job.submit(first.signal), { name: "AbortError" })
+  assert.equal(first.posts().length, 3)
+  const missing = await fileFlow(page, { ...fileOffer, methods: fileMethods.filter((name) => name !== "ReloadPools") })
+  const now = Date.now()
+  t.mock.method(Date, "now", () => now + 61_000)
+  await assert.rejects(missing.file.check(missing.page, missing.signal))
+  assert.equal(missing.requests.at(-1), probe)
+  assert.deepEqual(missing.posts(), [])
+  const revision = {
+    ...lock,
+    pendingCommit: true,
+    operation: reloadName,
+    planId: "sealed",
+    planEtag: page.snapshotEtag,
+  }
+  const pending = filePage(revision)
+  const mixed = await fileFlow(
+    pending,
+    pending,
+    { ...completedReload, name: "operations/other" },
+    { ...completedReload, metadata: { target: "groups", state: "SUCCEEDED" } },
+  )
+  const recovered = await mixed.file.recover(mixed.page, mixed.signal)
+  await assert.rejects(recovered.status(mixed.signal))
+  await assert.rejects(recovered.status(mixed.signal))
+  assert.deepEqual(mixed.posts(), [])
+})
 
 test("pool methods require an explicit opt-in and the operations view before dispatch", async () => {
   const signal = new AbortController().signal

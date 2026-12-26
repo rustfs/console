@@ -12,6 +12,7 @@ import { useResource } from "@/hooks/use-resource"
 import type { AdminClient } from "@/lib/admin-client"
 import type { PoolPage, PoolReads } from "@/lib/admin-pools"
 import type { ListDecommissionsResponse, ListPoolsResponse } from "@/lib/admin-v5-contract"
+import { FileExpansionPanel } from "./file-expansion"
 import {
   Maintenance,
   PoolFacts,
@@ -141,6 +142,7 @@ function SnapshotContent({
   const allowed = canAction(action)
   const [checking, setChecking] = useState(false)
   const [denied, setDenied] = useState(false)
+  const [fileOpen, setFileOpen] = useState(false)
   const [detail, setDetail] = useState<DrillDown>()
   const [tracking, setTracking] = useState(false)
   const direct = !page || tracking
@@ -181,6 +183,16 @@ function SnapshotContent({
   const safeRun =
     mode !== "rebalance" || (summary && summary.state !== "UNKNOWN" && (direct || !page?.rebalanceStatus?.stale))
   const canManage = allowed && safePools && safeRun && !denied && !detail && !run.error
+  const lock = page?.maintenance
+  const file = mode === "expand" ? reads.fileExpansion : undefined
+  const managedFile = !!(file && lock && file.owns(lock))
+  const showFile = managedFile || (fileOpen && !lock?.active)
+  // Do not hand a v5 plan, or a window of unknown origin on a dual-protocol server, to the native wizard.
+  const allowNative =
+    mode !== "expand" ||
+    !lock?.active ||
+    lock.controlProtocol === "V3" ||
+    (!reads.supportsPoolReload && !lock.controlProtocol)
   const refetch = page ? refresh : reloadRun
   async function enter() {
     if (!canManage || checking) return
@@ -199,7 +211,12 @@ function SnapshotContent({
             <Button variant="outline" disabled={checking || run.loading} onClick={refetch}>
               {t("Refresh")}
             </Button>
-            {canManage && (
+            {canManage && file && !showFile && !lock?.active && (
+              <Button variant="outline" disabled={checking} onClick={() => setFileOpen(true)}>
+                {t("Read config file")}
+              </Button>
+            )}
+            {canManage && allowNative && !showFile && (
               <Button disabled={checking} onClick={() => void enter()}>
                 {t("Manage")}
               </Button>
@@ -208,9 +225,18 @@ function SnapshotContent({
         }
       >
         <h1 className="text-2xl font-bold">{t(titles[mode])}</h1>
-        <Badge variant="outline">{t("Read only")}</Badge>
+        <Badge variant="outline">
+          {canManage && showFile
+            ? lock?.pendingCommit
+              ? t("Commit pending")
+              : t("Server Config File")
+            : t("Read only")}
+        </Badge>
       </PageHeader>
       {denied && <p role="alert">{t("Access Denied")}</p>}
+      {canManage && page && file && showFile && (
+        <FileExpansionPanel page={page} client={file} refresh={refresh} close={() => setFileOpen(false)} />
+      )}
       <dl className="grid gap-4 border-y py-4 text-sm sm:grid-cols-3">
         {page && (
           <>

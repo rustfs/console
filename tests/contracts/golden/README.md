@@ -1,6 +1,6 @@
 # RustFS Admin Golden Wire-Contract Fixtures
 
-RustFS generates the eight v3 fixtures in `contracts/golden/` from the wire types in [golden_admin_wire_contracts.rs](https://github.com/rustfs/rustfs/blob/4f0eb483125ea11621563ea1de31990b1c658dc0/rustfs/tests/golden_admin_wire_contracts.rs). The [v5 handler tests](https://github.com/rustfs/rustfs/tree/3764615931f0aaf209c1ac6d7d36fec202dfa5b7/rustfs/src/admin/handlers) generate the matching projections in `contracts/golden/v5/`. Console consumes byte-for-byte copies of both sets.
+RustFS generates the eight v3 fixtures in `contracts/golden/` from the wire types in [golden_admin_wire_contracts.rs](https://github.com/rustfs/rustfs/blob/470d03af4c99c9ec42c75ec4d915b9fb8e8e7e81/rustfs/tests/golden_admin_wire_contracts.rs). The [v5 handler tests](https://github.com/rustfs/rustfs/tree/470d03af4c99c9ec42c75ec4d915b9fb8e8e7e81/rustfs/src/admin/handlers) generate the matching projections in `contracts/golden/v5/`. Console consumes byte-for-byte copies of both sets.
 
 ## Regenerating and Synchronizing Fixtures
 
@@ -35,8 +35,10 @@ pnpm test:run
 | `rebalance_status_stopping.json` | `GetRebalance`                            | Stop state, moved bytes, failure counts and pending reload. v5 redacts peer names.               |
 | `bucket_quota_unmeasured.json`   | `GetBucketQuota`                          | Bucket, quota type, exact limit, reservation protocol and unknown usage                          |
 | `kms_status.json`                | `GetKms`                                  | Service state and health, default key, cache settings and redacted Vault backend configuration   |
+| `site_replication_resync.json`   | `GetSiteResync`                           | Job progress, bucket counters and stable failure reasons without remote text or target ARNs      |
+| `background_heal_status.json`    | `GetBackgroundHeal`                       | Coverage, activity, completed objects, scan mode and bitrot window when known                    |
 
-Site resync and background heal have only v3 fixtures. Bucket replication operations omit site resync status. A drive's `healing` flag in the cluster inventory cannot represent a background scan's coverage, state or healed count.
+`GetSiteResync` reports totals for the whole job, even when a page contains only a subset of buckets. Only successful buckets count toward `progress.completed`. The background heal tests also cover partial cluster responses and older peers that cannot report completed work. Generating the routes alone does not enable either operation in Console.
 
 ## Covered v3 contracts
 

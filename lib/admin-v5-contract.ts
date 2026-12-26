@@ -27,6 +27,8 @@ export const adminV5 = {
   GetPoolMaintenance: { method: "GET", path: "/rustfs/admin/v5/poolMaintenance" },
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
+  GetBackgroundHeal: { method: "GET", path: "/rustfs/admin/v5/backgroundHeal" },
+  GetSiteResync: { method: "GET", path: "/rustfs/admin/v5/siteResyncs/{resync}" },
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
@@ -589,6 +591,63 @@ export type GetRebalanceResponse = {
     stopAttemptTime?: string
     terminalReloadAttemptTime?: string
   }
+}
+
+export type GetBackgroundHealResponse = {
+  name: "backgroundHeal"
+  state: "DISABLED" | "UNINITIALIZED" | "IDLE" | "ACTIVE" | "DEGRADED"
+  partial: boolean
+  coverage: {
+    expected: string
+    responded: string
+    unknown: string
+    reasons: Array<
+      | "NOTIFICATION_SYSTEM_UNAVAILABLE"
+      | "PEER_TOPOLOGY_INCOMPLETE"
+      | "PEER_STATUS_UNSUPPORTED"
+      | "PEER_STATUS_UNAVAILABLE"
+    >
+  }
+  queueLength?: string
+  activeTasks?: string
+  retryingTasks?: string
+  readRepairCount?: string
+  healedItems?: string
+  bitrotStartTime?: string
+  bitrotStartCycle?: string
+  currentScanMode?: "NORMAL" | "DEEP"
+}
+
+export type GetSiteResyncResponse = {
+  name: string
+  site: string
+  etag: string
+  progress: {
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    completed: string
+    total: string
+    updateTime?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  pendingBuckets: string
+  runningBuckets: string
+  failedBuckets: string
+  canceledBuckets: string
+  replicatedObjects: string
+  replicatedBytes: string
+  failedObjects: string
+  failedBytes: string
+  buckets: Array<{
+    bucket: string
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    reason?: "RESYNC_CONFLICT" | "REPLICATION_FAILED"
+    replicatedObjects: string
+    replicatedBytes: string
+    failedObjects: string
+    failedBytes: string
+    updateTime?: string
+  }>
+  nextPageToken?: string
 }
 
 export type GetKmsResponse = {

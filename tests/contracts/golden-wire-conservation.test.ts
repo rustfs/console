@@ -15,12 +15,15 @@ import { serviceAccountDetails } from "../../lib/admin-directory"
 import { identityProvider } from "../../lib/admin-identity-providers"
 import { readKms } from "../../lib/admin-kms"
 import { readPool, readRebalance } from "../../lib/admin-pools"
+import { parseUint64, validEtag } from "../../lib/admin-values"
 import type {
+  GetBackgroundHealResponse,
   GetBucketQuotaResponse,
   GetIdentityProviderResponse,
   GetKmsResponse,
   GetRebalanceResponse,
   GetServiceAccountResponse,
+  GetSiteResyncResponse,
   ListPoolsResponse,
 } from "../../lib/admin-v5-contract"
 import { getBytes } from "../../lib/functions"
@@ -51,16 +54,7 @@ const EXPECTED_GOLDEN_FILES = [
 
 const EPOCH_ZERO_CLEAR_SENTINEL = "1970-01-01T00:00:00Z"
 
-const PAIRED_FILES = [
-  "bucket_quota_unmeasured.json",
-  "kms_status.json",
-  "oidc_config.json",
-  "pool_status_drained.json",
-  "rebalance_status_stopping.json",
-  "service_account.json",
-] as const satisfies readonly (typeof EXPECTED_GOLDEN_FILES)[number][]
-
-function loadV5<T>(filename: (typeof PAIRED_FILES)[number]): T {
+function loadV5<T>(filename: (typeof EXPECTED_GOLDEN_FILES)[number]): T {
   return JSON.parse(readFileSync(join(GOLDEN_DIR, "v5", filename), "utf8")) as T
 }
 
@@ -229,6 +223,12 @@ interface GoldenBackgroundHealStatus {
   state: string
   healQueueLength: number
   healActiveTasks: number
+  healOperations: {
+    retryingTasks: number
+    activeBySource: { readRepair: number }
+    queuedBySource: { readRepair: number }
+    retryingBySource: { readRepair: number }
+  }
   healed_items?: number
   read_repair_count?: number
   eexist_failures: number
@@ -417,12 +417,12 @@ test("golden fixture directory matches the closed RustFS admin wire-contract man
       .filter((name) => name.endsWith(".json"))
       .sort()
   assert.deepEqual(files(GOLDEN_DIR), EXPECTED_GOLDEN_FILES)
-  assert.deepEqual(files(join(GOLDEN_DIR, "v5")), PAIRED_FILES)
+  assert.deepEqual(files(join(GOLDEN_DIR, "v5")), EXPECTED_GOLDEN_FILES)
   const digest = createHash("sha256")
-  for (const file of [...EXPECTED_GOLDEN_FILES, ...PAIRED_FILES.map((file) => `v5/${file}`)]) {
+  for (const file of [...EXPECTED_GOLDEN_FILES, ...EXPECTED_GOLDEN_FILES.map((file) => `v5/${file}`)]) {
     digest.update(readFileSync(join(GOLDEN_DIR, file)))
   }
-  assert.equal(digest.digest("hex"), "1b4238cb8c1fc9a67c607fbff137386ddbedf2d785fc5b436cdb90427be10b63")
+  assert.equal(digest.digest("hex"), "f68e36d06744fe7a85c1cd58b3913c53461fde70b1df987cd442220b49588b4c")
 })
 
 test("golden fixtures preserve every critical edge value and redaction invariant from Rust", () => {
@@ -574,6 +574,133 @@ test("lib/site-replication-operations evaluates real Rust site_replication_resyn
       updatedAt: "2026-01-15T11:12:30Z",
     },
   ])
+})
+
+test("GetSiteResync preserves whole-job progress and reduces remote diagnostics to stable reasons", () => {
+  const legacy = normalizeResyncResponse(loadGolden<GoldenSiteReplicationResync>("site_replication_resync.json"))
+  const wire = loadV5<GetSiteResyncResponse>("site_replication_resync.json")
+  assert.equal(wire.name, `siteResyncs/${legacy.resyncId}`)
+  assert.equal(wire.site, "replicationSites/site-b")
+  assert.ok(validEtag(wire.etag))
+  // A failed bucket does not finish the job or count as a successful completion.
+  assert.equal(legacy.status, "failed")
+  assert.deepEqual(wire.progress, {
+    state: legacy.state.toUpperCase(),
+    completed: String(legacy.completedBuckets),
+    total: String(legacy.totalBuckets),
+    updateTime: legacy.updatedAt,
+    lastError: { field: "buckets", reason: "REPLICATION_FAILED" },
+  })
+  for (const key of [
+    "pendingBuckets",
+    "runningBuckets",
+    "failedBuckets",
+    "canceledBuckets",
+    "replicatedObjects",
+    "replicatedBytes",
+    "failedObjects",
+    "failedBytes",
+  ] as const) {
+    assert.equal(parseUint64(wire[key]), BigInt(legacy[key]), key)
+  }
+  assert.deepEqual(
+    wire.buckets,
+    legacy.buckets
+      .map((row) => ({
+        bucket: row.bucket,
+        state: row.status.toUpperCase(),
+        replicatedObjects: String(row.replicatedObjects ?? 0),
+        replicatedBytes: String(row.replicatedBytes ?? 0),
+        failedObjects: String(row.failedObjects ?? 0),
+        failedBytes: String(row.failedBytes ?? 0),
+        updateTime: row.updatedAt,
+        ...(row.status === "failed" && { reason: "REPLICATION_FAILED" }),
+      }))
+      .sort((a, b) => a.bucket.localeCompare(b.bucket, "en")),
+  )
+  assert.equal(wire.nextPageToken, undefined)
+  assert.doesNotMatch(JSON.stringify(wire), /errorDetail|SlowDown|targetArn|arn:rustfs:/)
+})
+
+function healMeasurements(wire: GetBackgroundHealResponse) {
+  const count = (value?: string) => (value === undefined ? null : parseUint64(value))
+  return {
+    queue: count(wire.queueLength),
+    active: count(wire.activeTasks),
+    retrying: count(wire.retryingTasks),
+    readRepair: count(wire.readRepairCount),
+    healed: count(wire.healedItems),
+    cycle: count(wire.bitrotStartCycle),
+    scanMode: wire.currentScanMode ?? null,
+    startTime: wire.bitrotStartTime ?? null,
+  }
+}
+
+test("GetBackgroundHeal preserves cluster coverage, measured zero work and completed objects", () => {
+  const legacy = loadGolden<GoldenBackgroundHealStatus>("background_heal_status.json")
+  const wire = loadV5<GetBackgroundHealResponse>("background_heal_status.json")
+  assert.equal(wire.name, "backgroundHeal")
+  assert.equal(wire.state, legacy.state.toUpperCase())
+  assert.equal(wire.partial, !legacy.clusterStatusComplete)
+  assert.deepEqual(wire.coverage, {
+    expected: String(legacy.coverage.expected),
+    responded: String(legacy.coverage.responded),
+    unknown: String(legacy.coverage.unknown),
+    reasons: legacy.coverage.reasons,
+  })
+  // v3 omits the zero top-level read repair counter, but records its three components.
+  const ops = legacy.healOperations
+  assert.equal(legacy.read_repair_count, undefined)
+  assert.equal(legacy.currentScanMode, 1)
+  assert.equal(legacy.healed_items, 42)
+  assert.deepEqual(healMeasurements(wire), {
+    queue: BigInt(legacy.healQueueLength),
+    active: BigInt(legacy.healActiveTasks),
+    retrying: BigInt(ops.retryingTasks),
+    readRepair: BigInt(ops.queuedBySource.readRepair + ops.activeBySource.readRepair + ops.retryingBySource.readRepair),
+    healed: BigInt(legacy.healed_items),
+    cycle: BigInt(legacy.bitrotStartCycle),
+    scanMode: "NORMAL",
+    startTime: legacy.bitrotStartTime,
+  })
+})
+
+test("partial heal coverage and an older peer's missing total are not measured zeros", () => {
+  // Corresponds to the partial-coverage and mixed-protocol cases in background_heal_v5.rs.
+  const partial: GetBackgroundHealResponse = {
+    name: "backgroundHeal",
+    state: "ACTIVE",
+    partial: true,
+    coverage: {
+      expected: "3",
+      responded: "1",
+      unknown: "2",
+      reasons: ["PEER_STATUS_UNSUPPORTED", "PEER_STATUS_UNAVAILABLE"],
+    },
+  }
+  assert.deepEqual(healMeasurements(partial), {
+    queue: null,
+    active: null,
+    retrying: null,
+    readRepair: null,
+    healed: null,
+    cycle: null,
+    scanMode: null,
+    startTime: null,
+  })
+  const older: GetBackgroundHealResponse = {
+    name: "backgroundHeal",
+    state: "IDLE",
+    partial: false,
+    coverage: { expected: "2", responded: "2", unknown: "0", reasons: [] },
+    queueLength: "0",
+    activeTasks: "0",
+    retryingTasks: "0",
+    readRepairCount: "0",
+  }
+  assert.equal(healMeasurements(older).queue, 0n)
+  assert.equal(healMeasurements(older).healed, null)
+  assert.equal(healMeasurements({ ...older, healedItems: "0" }).healed, 0n)
 })
 
 test("lib/storage-units, lib/functions, and lib/account-bucket-usage preserve fractional quota and null unmeasured usage", () => {

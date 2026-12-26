@@ -63,6 +63,8 @@ const operationNames = [
   "GetPoolMaintenance",
   "ListDecommissions",
   "GetRebalance",
+  "GetBackgroundHeal",
+  "GetSiteResync",
   "GetKms",
   "GetKmsStatus",
   "GetKmsRekeyStatus",
@@ -248,6 +250,7 @@ for (const name of operationNames) {
     GetArtifact: "artifact",
     DownloadArtifact: "artifact",
     GetPool: "pool",
+    GetSiteResync: "resync",
     GetTierDeletionCheck: "tier",
     GetUser: "user",
     GetUserMfa: "user",
@@ -282,7 +285,7 @@ for (const name of operationNames) {
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
   }
-  if (name === "ListPools" || name === "ListDecommissions") {
+  if (name === "ListPools" || name === "ListDecommissions" || name === "GetSiteResync") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     assert.equal(parameters.get("pageToken")?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
@@ -291,7 +294,7 @@ for (const name of operationNames) {
       assert.deepEqual(parameters.get("view")?.enum, ["BASIC", "OPERATIONS"])
       assert.equal(parameters.get("view").default, "BASIC")
       assert.equal(parameters.get("filter")?.type, "string")
-    } else assert.equal(parameters.get("pool")?.type, "string")
+    } else if (name === "ListDecommissions") assert.equal(parameters.get("pool")?.type, "string")
   }
   if (name === "GetUser" || name === "GetServiceAccount") {
     const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")

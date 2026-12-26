@@ -73,8 +73,11 @@ export const adminV5 = {
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   GetBucketMigration: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
+  UpdateBucketMigration: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
+  ResetBucketMigration: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/migration:reset" },
   GetBucketMigrationStatus: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migrationStatus" },
   GetBucketBackfill: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/backfill" },
+  StartBucketBackfill: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/backfill:start" },
   CancelBucketBackfill: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/backfill:cancel" },
   GetBucketReplication: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replication" },
   SaveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:saveRule" },
@@ -108,6 +111,8 @@ export const adminV5 = {
   InspectObject: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:inspect" },
   ModifyObjectTags: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objects:modifyTags" },
   CreateObjectZipDownload: { method: "POST", path: "/rustfs/admin/v5/objectZipDownloads" },
+  CreateObjectDeletion: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectDeletions" },
+  CreateObjectTransfer: { method: "POST", path: "/rustfs/admin/v5/objectTransfers" },
   SearchObjectVersions: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/objectVersions:search" },
   CheckVectorKeys: {
     method: "POST",
@@ -155,6 +160,39 @@ export type GetOperationResponse = {
         steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
         ruleId: string
       } & { targetArn: string })
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult"
+        state: "SUCCEEDED" | "PARTIAL"
+        deletedCount: string
+        failedCount: string
+        skippedCount: string
+      }
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.TransferResult"
+        state: "COPIED" | "MOVED" | "COPIED_SOURCE_RETAINED" | "COPIED_DELETE_UNCONFIRMED"
+        source: { bucket: string; object: string; versionId?: string }
+        destination?: { bucket: string; object: string; versionId?: string }
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+      }
+    | {
+        name: string
+        bucketIncarnationId: string
+        job: {
+          runId: string
+          state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+          prefix: string | null
+          dryRun: boolean
+          listed: string
+          enqueued: string
+          pulled: string
+          skippedExisting: string
+          failed: string
+          bytes: string
+          startedAt: string
+          updatedAt: string
+          lastError: { class: string; at: string } | null
+        }
+      }
     | {
         name: "rebalance"
         operation?: string
@@ -214,6 +252,39 @@ export type ListOperationsResponse = {
           ruleId: string
         } & { targetArn: string })
       | {
+          "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult"
+          state: "SUCCEEDED" | "PARTIAL"
+          deletedCount: string
+          failedCount: string
+          skippedCount: string
+        }
+      | {
+          "@type": "type.googleapis.com/rustfs.admin.v5.TransferResult"
+          state: "COPIED" | "MOVED" | "COPIED_SOURCE_RETAINED" | "COPIED_DELETE_UNCONFIRMED"
+          source: { bucket: string; object: string; versionId?: string }
+          destination?: { bucket: string; object: string; versionId?: string }
+          steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+        }
+      | {
+          name: string
+          bucketIncarnationId: string
+          job: {
+            runId: string
+            state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+            prefix: string | null
+            dryRun: boolean
+            listed: string
+            enqueued: string
+            pulled: string
+            skippedExisting: string
+            failed: string
+            bytes: string
+            startedAt: string
+            updatedAt: string
+            lastError: { class: string; at: string } | null
+          }
+        }
+      | {
           name: "rebalance"
           operation?: string
           state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -250,7 +321,7 @@ export type ListOperationResultsResponse = {
     sequence: string
     inputIndex?: number
     target?: string
-    state: "SUCCEEDED" | "FAILED" | "UNCONFIRMED" | "CANCELLED"
+    state: "SUCCEEDED" | "FAILED" | "UNCONFIRMED" | "SKIPPED" | "CANCELLED"
     retryable: boolean
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
     updateTime?: string
@@ -332,6 +403,39 @@ export type CreateIamExportResponse = {
         steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
         ruleId: string
       } & { targetArn: string })
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult"
+        state: "SUCCEEDED" | "PARTIAL"
+        deletedCount: string
+        failedCount: string
+        skippedCount: string
+      }
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.TransferResult"
+        state: "COPIED" | "MOVED" | "COPIED_SOURCE_RETAINED" | "COPIED_DELETE_UNCONFIRMED"
+        source: { bucket: string; object: string; versionId?: string }
+        destination?: { bucket: string; object: string; versionId?: string }
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+      }
+    | {
+        name: string
+        bucketIncarnationId: string
+        job: {
+          runId: string
+          state: "pending" | "running" | "paused" | "cancelled" | "completed" | "completed_with_failures" | "failed"
+          prefix: string | null
+          dryRun: boolean
+          listed: string
+          enqueued: string
+          pulled: string
+          skippedExisting: string
+          failed: string
+          bytes: string
+          startedAt: string
+          updatedAt: string
+          lastError: { class: string; at: string } | null
+        }
+      }
     | {
         name: "rebalance"
         operation?: string
@@ -1300,7 +1404,82 @@ export type GetBucketMigrationResponse = {
     policy: Record<string, unknown>
   } | null
   updatedAt: string | null
+  enabled: boolean
+  credentialsConfigured: boolean
+  etag: string
+  source?: {
+    provider: "S3" | "AWS" | "MINIO" | "RUSTFS" | "R2" | "GCS" | "GCS_NATIVE" | "AZURE"
+    bucket: string
+    endpoint?: string | null
+    region?: string | null
+    pathStyle?: "AUTO" | "PATH" | "VIRTUAL"
+    options?: { skipTlsVerify?: boolean; caCertPem?: string | null; account?: string | null }
+  }
+  filter?: { prefix?: string | null; source_prefix?: string | null }
+  policy?: Record<string, unknown>
 }
+
+export type UpdateBucketMigrationRequest = {
+  name: string
+  etag: string
+  enabled?: boolean
+  source?: {
+    provider: "S3" | "AWS" | "MINIO" | "RUSTFS" | "R2" | "GCS" | "GCS_NATIVE" | "AZURE"
+    bucket: string
+    endpoint?: string | null
+    region?: string | null
+    pathStyle?: "AUTO" | "PATH" | "VIRTUAL"
+    options?: { skipTlsVerify?: boolean; caCertPem?: string | null; account?: string | null }
+  }
+  filter?: { prefix?: string | null; source_prefix?: string | null }
+  policy?: Record<string, unknown>
+  credentials?:
+    | null
+    | { accessKey: string; secretKey: string; sessionToken?: string | null }
+    | { accountKey: string }
+    | { sasToken: string }
+    | { serviceAccountJson: string }
+}
+
+export type UpdateBucketMigrationResponse = {
+  name: string
+  bucketIncarnationId: string
+  configured: boolean
+  config: {
+    version: number
+    enabled: boolean
+    source: {
+      provider: string
+      endpoint: string | null
+      region: string
+      bucket: string
+      path_style: string
+      credentials: null
+      tls: Record<string, unknown>
+      azure?: { account: string; account_key: null; sas_token: null }
+    }
+    filter: Record<string, unknown>
+    policy: Record<string, unknown>
+  } | null
+  updatedAt: string | null
+  enabled: boolean
+  credentialsConfigured: boolean
+  etag: string
+  source?: {
+    provider: "S3" | "AWS" | "MINIO" | "RUSTFS" | "R2" | "GCS" | "GCS_NATIVE" | "AZURE"
+    bucket: string
+    endpoint?: string | null
+    region?: string | null
+    pathStyle?: "AUTO" | "PATH" | "VIRTUAL"
+    options?: { skipTlsVerify?: boolean; caCertPem?: string | null; account?: string | null }
+  }
+  filter?: { prefix?: string | null; source_prefix?: string | null }
+  policy?: Record<string, unknown>
+}
+
+export type ResetBucketMigrationRequest = { etag: string; requestId?: string }
+
+export type ResetBucketMigrationResponse = Record<string, never>
 
 export type GetBucketMigrationStatusResponse = {
   name: string
@@ -1358,7 +1537,21 @@ export type GetBucketMigrationStatusResponse = {
       policy: Record<string, unknown>
     } | null
     updatedAt: string | null
+    enabled: boolean
+    credentialsConfigured: boolean
+    etag: string
+    source?: {
+      provider: "S3" | "AWS" | "MINIO" | "RUSTFS" | "R2" | "GCS" | "GCS_NATIVE" | "AZURE"
+      bucket: string
+      endpoint?: string | null
+      region?: string | null
+      pathStyle?: "AUTO" | "PATH" | "VIRTUAL"
+      options?: { skipTlsVerify?: boolean; caCertPem?: string | null; account?: string | null }
+    }
+    filter?: { prefix?: string | null; source_prefix?: string | null }
+    policy?: Record<string, unknown>
   }
+  etag: string
 }
 
 export type GetBucketBackfillResponse = {
@@ -1380,6 +1573,16 @@ export type GetBucketBackfillResponse = {
     lastError: { class: string; at: string } | null
   }
 }
+
+export type StartBucketBackfillRequest = {
+  etag: string
+  prefix?: string
+  skipExisting?: boolean
+  dryRun?: boolean
+  requestId?: string
+}
+
+export type StartBucketBackfillResponse = GetOperationResponse
 
 export type CancelBucketBackfillRequest = { runId: string }
 
@@ -2467,6 +2670,23 @@ export type CreateObjectZipDownloadRequest = {
 }
 
 export type CreateObjectZipDownloadResponse = { name: string; artifact: string; expireTime: string }
+
+export type CreateObjectDeletionRequest =
+  | { scope: "EXACT"; object: string; allVersions: boolean; confirm: true }
+  | { scope: "EXACT"; object: string; versionId: string; allVersions: false; confirm: true }
+  | { scope: "PREFIX"; prefix: string; allVersions: boolean; confirm: true }
+  | { scope: "SELECTION"; objects: Array<{ object: string; versionId?: string }>; allVersions: false; confirm: true }
+
+export type CreateObjectDeletionResponse = GetOperationResponse
+
+export type CreateObjectTransferRequest = {
+  source: { bucket: string; object: string; versionId?: string }
+  destination: { bucket: string; object: string }
+  mode: "COPY" | "MOVE"
+  expectedSourceContentEtag?: string
+}
+
+export type CreateObjectTransferResponse = GetOperationResponse
 
 export type SearchObjectVersionsRequest = { object: string; pageSize?: number; pageToken?: string }
 

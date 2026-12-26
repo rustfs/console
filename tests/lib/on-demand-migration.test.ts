@@ -234,6 +234,7 @@ test("migration management projects one bound snapshot for configuration and bac
   const updatedAt = "2026-12-23T12:00:00Z"
   const snapshot: GetBucketMigrationStatusResponse = {
     name: "buckets/photos/migrationStatus",
+    etag: '"configuration"',
     bucketIncarnationId: id,
     configured: true,
     enabled: true,
@@ -250,6 +251,9 @@ test("migration management projects one bound snapshot for configuration and bac
       name: "buckets/photos/migration",
       bucketIncarnationId: id,
       configured: true,
+      enabled: true,
+      credentialsConfigured: false,
+      etag: '"configuration"',
       updatedAt,
       config: {
         version: 1,

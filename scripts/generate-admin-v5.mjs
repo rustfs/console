@@ -112,8 +112,11 @@ const operationNames = [
   "ListAuditTargets",
   "ListNotificationTargets",
   "GetBucketMigration",
+  "UpdateBucketMigration",
+  "ResetBucketMigration",
   "GetBucketMigrationStatus",
   "GetBucketBackfill",
+  "StartBucketBackfill",
   "CancelBucketBackfill",
   "GetBucketReplication",
   "SaveBucketReplicationRule",
@@ -147,6 +150,8 @@ const operationNames = [
   "InspectObject",
   "ModifyObjectTags",
   "CreateObjectZipDownload",
+  "CreateObjectDeletion",
+  "CreateObjectTransfer",
   "SearchObjectVersions",
   "CheckVectorKeys",
   "QueryVectorsByKey",
@@ -182,6 +187,10 @@ for (const name of operationNames) {
   const groupAction = groupActions[name]
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions" || name === "ModifyObjectTags"
   const zip = name === "CreateObjectZipDownload"
+  const objectJob = name === "CreateObjectDeletion" || name === "CreateObjectTransfer"
+  const migrationUpdate = name === "UpdateBucketMigration"
+  const migrationReset = name === "ResetBucketMigration"
+  const startBackfill = name === "StartBucketBackfill"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
   const accessKeySearch = name === "SearchAccessKeys"
@@ -205,6 +214,9 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    objectJob ||
+    migrationReset ||
+    startBackfill ||
     zip ||
     setup ||
     objectPost ||
@@ -230,7 +242,7 @@ for (const name of operationNames) {
     ? "put"
     : bucketDelete || targetDelete || deleteUpload
       ? "delete"
-      : quotaUpdate || settingsUpdate
+      : quotaUpdate || settingsUpdate || migrationUpdate
         ? "patch"
         : usesPost
           ? "post"
@@ -240,6 +252,10 @@ for (const name of operationNames) {
   const [[path, entry]] = entries
   const operation = entry[verb]
   const bucket =
+    name === "CreateObjectDeletion" ||
+    migrationUpdate ||
+    migrationReset ||
+    startBackfill ||
     quotaUpdate ||
     quotaClear ||
     settingsUpdate ||
@@ -516,7 +532,50 @@ for (const name of operationNames) {
     const request = operation.requestBody.content["application/json"].schema
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
     const schema = accessKeySearch ? request : spec.components.schemas[name + "Request"]
-    if (quotaUpdate || quotaClear) {
+    if (objectJob) {
+      const deletion = name === "CreateObjectDeletion"
+      assert.equal(path, deletion ? "/buckets/{bucket}/objectDeletions" : "/objectTransfers")
+      const parameters = operation.parameters.filter((p) => p.in === "query")
+      assert.deepEqual(
+        parameters.map((p) => [p.name, p.required, p.schema.format]),
+        [["requestId", true, "uuid"]],
+      )
+      for (const code of ["200", "202"])
+        assert.equal(
+          operation.responses[code].content["application/json"].schema.$ref,
+          "#/components/schemas/Operation",
+        )
+      if (deletion) {
+        assert.deepEqual(
+          schema.oneOf.map((item) => item.properties.scope.const),
+          ["EXACT", "EXACT", "PREFIX", "SELECTION"],
+        )
+        for (const part of schema.oneOf) {
+          assert.ok(part.required.includes("confirm"))
+          assert.equal(part.properties.confirm.const, true)
+        }
+        assert.equal(schema.oneOf[3].properties.objects.maxItems, 1000)
+      } else {
+        assert.deepEqual(schema.required, ["source", "destination", "mode"])
+        assert.deepEqual(schema.properties.mode.enum, ["COPY", "MOVE"])
+        assert.equal(schema.properties.expectedSourceContentEtag.type, "string")
+      }
+    } else if (migrationUpdate || migrationReset || startBackfill) {
+      assert.equal(
+        path,
+        "/buckets/{bucket}/" + (migrationUpdate ? "migration" : migrationReset ? "migration:reset" : "backfill:start"),
+      )
+      assert.deepEqual(schema.required, migrationUpdate ? ["name", "etag"] : ["etag"])
+      const requestId = migrationUpdate
+        ? operation.parameters.find((p) => p.name === "requestId").schema
+        : schema.properties.requestId
+      assert.equal(requestId.format, "uuid")
+      if (startBackfill)
+        assert.equal(
+          operation.responses["202"].content["application/json"].schema.$ref,
+          "#/components/schemas/Operation",
+        )
+    } else if (quotaUpdate || quotaClear) {
       assert.equal(path, quotaUpdate ? "/buckets/{bucket}/quota" : "/buckets/{bucket}/quota:clear")
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(schema.required, quotaUpdate ? ["name", "etag", "limitBytes"] : ["etag"])
@@ -858,9 +917,10 @@ for (const name of operationNames) {
   const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
   if (!writeUpload) assert.equal(operation.servers, undefined)
   routes[name] = { method: verb.toUpperCase(), path: base + path }
-  const schema = operation.responses[replicationSave ? "202" : "200"].content["application/json"].schema
+  const schema =
+    operation.responses[replicationSave || startBackfill ? "202" : "200"].content["application/json"].schema
   const responseType =
-    setup || replicationSave || name === "BatchModifyGroupMembers"
+    setup || replicationSave || startBackfill || objectJob || name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"
       : settingsUpdate || settingsClear
         ? "GetBucketSettingsResponse"

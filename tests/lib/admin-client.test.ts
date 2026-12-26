@@ -575,8 +575,11 @@ test("generated routes use the selected management origin and reverse-proxy pref
     SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
     RemoveBucketNotificationRule: "/buckets/{bucket}/notifications:removeRule",
     GetBucketMigration: "/buckets/{bucket}/migration",
+    UpdateBucketMigration: "/buckets/{bucket}/migration",
+    ResetBucketMigration: "/buckets/{bucket}/migration:reset",
     GetBucketMigrationStatus: "/buckets/{bucket}/migrationStatus",
     GetBucketBackfill: "/buckets/{bucket}/backfill",
+    StartBucketBackfill: "/buckets/{bucket}/backfill:start",
     CancelBucketBackfill: "/buckets/{bucket}/backfill:cancel",
     GetBucketReplication: "/buckets/{bucket}/replication",
     GetOperation: "/operations/{operation}",
@@ -619,6 +622,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     InspectObject: "/buckets/{bucket}/objects:inspect",
     ModifyObjectTags: "/buckets/{bucket}/objects:modifyTags",
     CreateObjectZipDownload: "/objectZipDownloads",
+    CreateObjectDeletion: "/buckets/{bucket}/objectDeletions",
+    CreateObjectTransfer: "/objectTransfers",
     SearchObjectVersions: "/buckets/{bucket}/objectVersions:search",
     CheckVectorKeys: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:checkKeys",
     QueryVectorsByKey: "/vectorBuckets/{vectorBucket}/indexes/{index}/vectors:queryByKey",
@@ -642,7 +647,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
       }
-      if (name === "UpdateBucketQuota" || name === "UpdateBucketSettings") {
+      if (name === "UpdateBucketQuota" || name === "UpdateBucketSettings" || name === "UpdateBucketMigration") {
         assert.equal(method, "PATCH")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -653,6 +658,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "InspectObject",
           "ModifyObjectTags",
           "CreateObjectZipDownload",
+          "CreateObjectDeletion",
+          "CreateObjectTransfer",
+          "ResetBucketMigration",
+          "StartBucketBackfill",
           "SearchObjectVersions",
           "SearchAccessKeys",
           "SaveBucketLifecycleRule",

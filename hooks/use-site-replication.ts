@@ -4,10 +4,19 @@ import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
 import { normalizeResyncResponse, siteActions } from "@/lib/site-replication-operations"
+import {
+  localSiteDeployment,
+  readSiteBinding,
+  siteJoinPayload,
+  registerSiteBindings,
+  verifySiteBindings,
+  verifySiteTopology,
+  type RegisteredSite,
+  type SiteBinding,
+} from "@/lib/site-replication-bindings"
 import { useApi } from "@/contexts/api-context"
 import type {
   SiteReplicationAddResponse,
-  SiteReplicationAddSiteInput,
   SiteReplicationEditResponse,
   SiteReplicationEntityStats,
   SiteReplicationInfo,
@@ -399,7 +408,12 @@ function buildQuery(query: Record<string, string | undefined>) {
   return queryString ? `?${queryString}` : ""
 }
 
-const requestOptions = { suppress403Redirect: true, dedupe: false, suppressBodyLogging: true } as const
+const requestOptions = {
+  suppress403Redirect: true,
+  dedupe: false,
+  suppressBodyLogging: true,
+  redirect: "error",
+} as const
 
 export function useSiteReplication() {
   const api = useApi()
@@ -418,6 +432,28 @@ export function useSiteReplication() {
     return normalizeInfo(response)
   }, [api, t])
 
+  const getSiteBinding = useCallback(
+    async (deploymentId: string) => {
+      await requireAction("configure")
+      return readSiteBinding(api, deploymentId)
+    },
+    [api, requireAction],
+  )
+
+  const getLocalSiteId = useCallback(async () => {
+    await requireAction("read")
+    return localSiteDeployment(api)
+  }, [api, requireAction])
+
+  const registerEndpoints = useCallback(
+    async (sites: RegisteredSite[], previous?: SiteBinding | null) => {
+      await requireAction("configure")
+      if (previous === undefined) await requireAction("read")
+      return registerSiteBindings(api, sites, previous)
+    },
+    [api, requireAction],
+  )
+
   const getSiteReplicationStatus = useCallback(
     async (query?: Record<string, string>) => {
       const response = await api.get("/site-replication/status", { ...requestOptions, params: query })
@@ -428,25 +464,25 @@ export function useSiteReplication() {
   )
 
   const addSiteReplication = useCallback(
-    async (sites: SiteReplicationAddSiteInput[], options?: { replicateIlmExpiry?: boolean }) => {
-      const payload = sites.map((site) => ({
-        name: site.name,
-        endpoints: site.endpoint,
-        accessKey: site.accessKey,
-        secretKey: site.secretKey,
-        skipTlsVerify: site.skipTlsVerify,
-        caCertPem: site.caCertPem,
-      }))
+    async (sites: RegisteredSite[], options?: { replicateIlmExpiry?: boolean; separateEndpoints?: boolean }) => {
+      const separateEndpoints = options?.separateEndpoints
+      const payload = siteJoinPayload(sites, separateEndpoints)
 
       const query = buildQuery({
         replicateILMExpiry: options?.replicateIlmExpiry ? "true" : undefined,
       })
 
       await requireAction("configure")
+      if (separateEndpoints) {
+        await requireAction("read")
+        await verifySiteBindings(api, sites)
+      }
       const response = await api.put(`/site-replication/add${query}`, payload, requestOptions)
-      return normalizeAddResponse(response)
+      const result = normalizeAddResponse(response)
+      if (separateEndpoints && result.success) verifySiteTopology(sites, (await getSiteReplicationInfo()).sites)
+      return result
     },
-    [api, requireAction],
+    [api, getSiteReplicationInfo, requireAction],
   )
 
   const editSiteReplication = useCallback(
@@ -529,6 +565,9 @@ export function useSiteReplication() {
   )
 
   return {
+    getLocalSiteId,
+    getSiteBinding,
+    registerEndpoints,
     getSiteReplicationInfo,
     getSiteReplicationStatus,
     addSiteReplication,

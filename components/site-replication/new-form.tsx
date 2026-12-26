@@ -22,29 +22,37 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useSiteReplication } from "@/hooks/use-site-replication"
 import { useMessage } from "@/lib/feedback/message"
+import { replicationAdminOrigin } from "@/lib/admin-replication"
+import { siteDeploymentId, type RegisteredSite } from "@/lib/site-replication-bindings"
+import { ManagementFields } from "./management-fields"
 import {
   buildSiteReplicationTlsPayload,
   isHttpsSiteReplicationEndpoint,
   type SiteReplicationTlsMode,
 } from "@/lib/site-replication-tls"
-import type { SiteReplicationAddSiteInput } from "@/types/site-replication"
 
 interface SiteReplicationNewFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSuccess?: (initialSyncError?: string) => void
   isConfigured?: boolean
+  canReadSites?: boolean
 }
 
 interface SiteFormErrors {
+  adminEndpoint: string
+  deploymentId: string
   endpoint: string
   accessKey: string
   secretKey: string
   caCertPem: string
 }
 
-function createRemoteSite(): SiteReplicationAddSiteInput {
+function createRemoteSite(): RegisteredSite {
   return {
+    deploymentId: "",
+    adminEndpoint: "",
+    adminCaCertPem: "",
     name: "",
     endpoint: "",
     accessKey: "",
@@ -56,6 +64,8 @@ function createRemoteSite(): SiteReplicationAddSiteInput {
 
 function createErrors(): SiteFormErrors {
   return {
+    deploymentId: "",
+    adminEndpoint: "",
     endpoint: "",
     accessKey: "",
     secretKey: "",
@@ -72,18 +82,23 @@ export function SiteReplicationNewForm({
   onOpenChange,
   onSuccess,
   isConfigured = false,
+  canReadSites = true,
 }: SiteReplicationNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { addSiteReplication } = useSiteReplication()
+  const { addSiteReplication, getLocalSiteId, registerEndpoints } = useSiteReplication()
 
-  const [sites, setSites] = useState<SiteReplicationAddSiteInput[]>([createRemoteSite()])
+  const [sites, setSites] = useState<RegisteredSite[]>([createRemoteSite()])
+  const [separateEndpoints, setSeparateEndpoints] = useState(false)
+  const [registrationNotice, setRegistrationNotice] = useState("")
   const [errors, setErrors] = useState<SiteFormErrors[]>([createErrors()])
   const [tlsModes, setTlsModes] = useState<SiteReplicationTlsMode[]>(["verify"])
   const [replicateIlmExpiry, setReplicateIlmExpiry] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const resetForm = useCallback(() => {
+    setSeparateEndpoints(false)
+    setRegistrationNotice("")
     setSites([createRemoteSite()])
     setErrors([createErrors()])
     setTlsModes(["verify"])
@@ -103,7 +118,38 @@ export function SiteReplicationNewForm({
     [sites.length, t],
   )
 
-  const updateSite = (index: number, field: "name" | "endpoint" | "accessKey" | "secretKey", value: string) => {
+  const toggleEndpoints = async (enabled: boolean) => {
+    if (saving) return
+    setRegistrationNotice("")
+    if (!enabled) {
+      setSites(sites.slice(1).map((site) => ({ ...site, adminEndpoint: "", adminCaCertPem: "", deploymentId: "" })))
+      setErrors(errors.slice(1).map(createErrors))
+      setTlsModes(tlsModes.slice(1))
+      setSeparateEndpoints(false)
+      return
+    }
+    setSaving(true)
+    try {
+      const deploymentId = await getLocalSiteId()
+      setSites([{ ...createRemoteSite(), deploymentId }, ...sites])
+      setErrors([createErrors(), ...errors])
+      setTlsModes(["verify", ...tlsModes.map<SiteReplicationTlsMode>((mode) => (mode === "skip" ? "verify" : mode))])
+      setSeparateEndpoints(true)
+    } catch {
+      setRegistrationNotice(
+        t("The current site could not be identified because the server did not report its deployment ID."),
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const updateSite = (
+    index: number,
+    field: "name" | "endpoint" | "accessKey" | "secretKey" | "deploymentId",
+    value: string,
+  ) => {
+    setRegistrationNotice("")
     setSites((prev) =>
       prev.map((site, siteIndex) => {
         if (siteIndex !== index) return site
@@ -118,7 +164,7 @@ export function SiteReplicationNewForm({
       setTlsModes((prev) => prev.map((mode, modeIndex) => (modeIndex === index ? "verify" : mode)))
     }
 
-    if (field === "endpoint" || field === "accessKey" || field === "secretKey") {
+    if (field !== "name") {
       setErrors((prev) =>
         prev.map((error, errorIndex) =>
           errorIndex === index && value.trim()
@@ -134,13 +180,15 @@ export function SiteReplicationNewForm({
   }
 
   const addSite = () => {
+    setRegistrationNotice("")
     setSites((prev) => [...prev, createRemoteSite()])
     setErrors((prev) => [...prev, createErrors()])
     setTlsModes((prev) => [...prev, "verify"])
   }
 
   const removeSite = (index: number) => {
-    if (sites.length <= 1) return
+    if (sites.length <= (separateEndpoints ? 2 : 1)) return
+    setRegistrationNotice("")
     setSites((prev) => prev.filter((_, siteIndex) => siteIndex !== index))
     setErrors((prev) => prev.filter((_, errorIndex) => errorIndex !== index))
     setTlsModes((prev) => prev.filter((_, modeIndex) => modeIndex !== index))
@@ -150,18 +198,39 @@ export function SiteReplicationNewForm({
     let valid = true
     const nextErrors = sites.map(() => createErrors())
     const seenEndpoints = new Set<string>()
+    const seenIds = new Set<string>()
 
     sites.forEach((site, index) => {
       if (!site.endpoint.trim()) {
         nextErrors[index].endpoint = t("Endpoint is required")
         valid = false
       } else {
-        const normalizedEndpoint = normalizeEndpoint(site.endpoint)
-        if (seenEndpoints.has(normalizedEndpoint)) {
-          nextErrors[index].endpoint = t("Endpoint must be unique")
+        const normalizedEndpoint = separateEndpoints
+          ? replicationAdminOrigin(site.endpoint)
+          : normalizeEndpoint(site.endpoint)
+        if (!normalizedEndpoint) {
+          nextErrors[index].endpoint = t("Invalid server address format")
+          valid = false
+        } else {
+          if (seenEndpoints.has(normalizedEndpoint)) {
+            nextErrors[index].endpoint = t("Endpoint must be unique")
+            valid = false
+          }
+          seenEndpoints.add(normalizedEndpoint)
+        }
+      }
+
+      if (separateEndpoints) {
+        const id = siteDeploymentId(site.deploymentId.trim())
+        if (!id || seenIds.has(id)) {
+          nextErrors[index].deploymentId = t("Invalid configuration")
           valid = false
         }
-        seenEndpoints.add(normalizedEndpoint)
+        seenIds.add(id)
+        if (!replicationAdminOrigin(site.adminEndpoint)) {
+          nextErrors[index].adminEndpoint = t("Invalid server address format")
+          valid = false
+        }
       }
 
       if (!site.accessKey.trim()) {
@@ -181,19 +250,36 @@ export function SiteReplicationNewForm({
     })
 
     setErrors(nextErrors)
+    if (!valid) {
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('#site-registration [aria-invalid="true"]')?.focus(),
+      )
+    }
     return valid
   }
 
-  const handleSave = async () => {
+  const handleSave = async (registerOnly = false) => {
     if (saving || !validate()) return
 
     setSaving(true)
+    setRegistrationNotice("")
     try {
       const payload = sites.map((site, index) => ({
         ...site,
+        ...(separateEndpoints && {
+          endpoint: replicationAdminOrigin(site.endpoint)!,
+          deploymentId: site.deploymentId.trim(),
+        }),
         ...buildSiteReplicationTlsPayload(site.endpoint, tlsModes[index] ?? "verify", site.caCertPem),
       }))
-      const response = await addSiteReplication(payload, { replicateIlmExpiry })
+      if (separateEndpoints && registerOnly) {
+        await registerEndpoints(payload)
+        setRegistrationNotice(
+          t("Registered on this site. Register the same addresses on the other sites before saving."),
+        )
+        return
+      }
+      const response = await addSiteReplication(payload, { replicateIlmExpiry, separateEndpoints })
 
       if (!response.success) {
         throw new Error(response.errorDetail || response.status || t("Save Failed"))
@@ -206,7 +292,13 @@ export function SiteReplicationNewForm({
       onOpenChange(false)
       resetForm()
     } catch (error) {
-      message.error((error as Error).message || t("Save Failed"))
+      if (separateEndpoints)
+        setRegistrationNotice(
+          registerOnly
+            ? t("Registration not confirmed. Check the deployment IDs, endpoints, credentials and TLS settings.")
+            : t("Refresh and check the site registrations and topology before retrying."),
+        )
+      else message.error((error as Error).message || t("Save Failed"))
     } finally {
       setSaving(false)
     }
@@ -233,32 +325,51 @@ export function SiteReplicationNewForm({
           return
         }
 
+        if (!nextOpen) resetForm()
         onOpenChange(nextOpen)
       }}
     >
-      <DialogContent className="max-h-[min(94dvh,54rem)] sm:max-w-3xl" aria-busy={saving}>
+      <DialogContent id="site-registration" className="max-h-[min(94dvh,54rem)] sm:max-w-3xl" aria-busy={saving}>
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-3">
             <DialogTitle>{title}</DialogTitle>
             <Badge variant="outline">{siteCountLabel}</Badge>
           </div>
           <DialogDescription>
-            {t(
-              "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.",
-            )}
+            {separateEndpoints
+              ? t("Use addresses the servers can reach. Register all sites in each Console, then save on one site.")
+              : t(
+                  "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.",
+                )}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-6">
+          {canReadSites && (
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="site-separate-endpoints">{t("Separate S3 and management endpoints")}</Label>
+              <Switch
+                id="site-separate-endpoints"
+                name="site-separate-endpoints"
+                checked={separateEndpoints}
+                disabled={saving}
+                onCheckedChange={toggleEndpoints}
+              />
+            </div>
+          )}
           {sites.map((site, index) => (
             <fieldset key={index} className="space-y-5 border-b pb-6 last:border-b-0 last:pb-0">
               <legend className="sr-only">
-                {t("Remote Site")} {index + 1}
+                {separateEndpoints && !index
+                  ? t("Current Site")
+                  : `${t("Remote Site")} ${index + (separateEndpoints ? 0 : 1)}`}
               </legend>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary">
-                      {t("Remote Site")} {index + 1}
+                      {separateEndpoints && !index
+                        ? t("Current Site")
+                        : `${t("Remote Site")} ${index + (separateEndpoints ? 0 : 1)}`}
                     </Badge>
                     {!site.name.trim() ? (
                       <Badge variant="outline">{t("Name inferred from endpoint if left blank")}</Badge>
@@ -266,7 +377,7 @@ export function SiteReplicationNewForm({
                   </div>
                 </div>
 
-                {sites.length > 1 ? (
+                {sites.length > (separateEndpoints ? 2 : 1) && (!separateEndpoints || index > 0) ? (
                   <Button
                     type="button"
                     size="icon"
@@ -281,11 +392,37 @@ export function SiteReplicationNewForm({
               </div>
 
               <div className="grid gap-5 sm:grid-cols-2">
-                <div className="space-y-2 sm:col-span-2">
-                  <Label htmlFor={`site-endpoint-${index}`}>{t("Endpoint *")}</Label>
+                {separateEndpoints && (
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label htmlFor={`site-deployment-${index}`}>{t("Deployment ID")} *</Label>
+                    <Input
+                      id={`site-deployment-${index}`}
+                      name={`site-deployment-${index}`}
+                      value={site.deploymentId}
+                      readOnly={index === 0}
+                      disabled={saving}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(event) => updateSite(index, "deploymentId", event.target.value)}
+                      aria-invalid={!!errors[index]?.deploymentId}
+                      aria-describedby={errors[index]?.deploymentId ? `site-deployment-error-${index}` : undefined}
+                    />
+                    {errors[index]?.deploymentId && (
+                      <p id={`site-deployment-error-${index}`} role="alert" className="text-sm text-destructive">
+                        {errors[index].deploymentId}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className={separateEndpoints ? "space-y-2" : "space-y-2 sm:col-span-2"}>
+                  <Label htmlFor={`site-endpoint-${index}`}>
+                    {separateEndpoints ? `${t("S3 Endpoint")} *` : t("Endpoint *")}
+                  </Label>
                   <Input
                     id={`site-endpoint-${index}`}
                     name={`site-endpoint-${index}`}
+                    aria-invalid={!!errors[index]?.endpoint}
+                    aria-describedby={errors[index]?.endpoint ? `site-endpoint-error-${index}` : undefined}
                     type="url"
                     value={site.endpoint}
                     onChange={(event) => updateSite(index, "endpoint", event.target.value)}
@@ -295,18 +432,35 @@ export function SiteReplicationNewForm({
                     disabled={saving}
                   />
                   {errors[index]?.endpoint ? (
-                    <p className="text-sm text-destructive">{errors[index].endpoint}</p>
-                  ) : (
+                    <p id={`site-endpoint-error-${index}`} role="alert" className="text-sm text-destructive">
+                      {errors[index].endpoint}
+                    </p>
+                  ) : separateEndpoints ? null : (
                     <p className="text-xs text-muted-foreground">
                       {t("Use the remote RustFS API endpoint, including protocol and port if needed.")}
                     </p>
                   )}
                 </div>
+                {separateEndpoints && (
+                  <ManagementFields
+                    id={`site-admin-${index}`}
+                    value={site}
+                    onChange={(value) => {
+                      setRegistrationNotice("")
+                      setSites(sites.map((current, i) => (i === index ? { ...current, ...value } : current)))
+                      setErrors(errors.map((current, i) => (i === index ? { ...current, adminEndpoint: "" } : current)))
+                    }}
+                    disabled={saving}
+                    error={errors[index]?.adminEndpoint}
+                  />
+                )}
                 <div className="space-y-2">
                   <Label htmlFor={`site-access-${index}`}>{t("Access Key *")}</Label>
                   <Input
                     id={`site-access-${index}`}
                     name={`site-access-${index}`}
+                    aria-invalid={!!errors[index]?.accessKey}
+                    aria-describedby={errors[index]?.accessKey ? `site-access-error-${index}` : undefined}
                     value={site.accessKey}
                     onChange={(event) => updateSite(index, "accessKey", event.target.value)}
                     autoComplete="off"
@@ -315,8 +469,10 @@ export function SiteReplicationNewForm({
                     disabled={saving}
                   />
                   {errors[index]?.accessKey ? (
-                    <p className="text-sm text-destructive">{errors[index].accessKey}</p>
-                  ) : (
+                    <p id={`site-access-error-${index}`} role="alert" className="text-sm text-destructive">
+                      {errors[index].accessKey}
+                    </p>
+                  ) : separateEndpoints ? null : (
                     <p className="text-xs text-muted-foreground">
                       {t("Administrator access key for the remote site.")}
                     </p>
@@ -327,6 +483,8 @@ export function SiteReplicationNewForm({
                   <Input
                     id={`site-secret-${index}`}
                     name={`site-secret-${index}`}
+                    aria-invalid={!!errors[index]?.secretKey}
+                    aria-describedby={errors[index]?.secretKey ? `site-secret-error-${index}` : undefined}
                     type="password"
                     value={site.secretKey}
                     onChange={(event) => updateSite(index, "secretKey", event.target.value)}
@@ -336,8 +494,10 @@ export function SiteReplicationNewForm({
                     disabled={saving}
                   />
                   {errors[index]?.secretKey ? (
-                    <p className="text-sm text-destructive">{errors[index].secretKey}</p>
-                  ) : (
+                    <p id={`site-secret-error-${index}`} role="alert" className="text-sm text-destructive">
+                      {errors[index].secretKey}
+                    </p>
+                  ) : separateEndpoints ? null : (
                     <p className="text-xs text-muted-foreground">
                       {t("The value is used only for the initial join request.")}
                     </p>
@@ -386,7 +546,7 @@ export function SiteReplicationNewForm({
                         <SelectContent>
                           <SelectItem value="verify">{t("Default certificate verification")}</SelectItem>
                           <SelectItem value="custom-ca">{t("Custom CA certificate")}</SelectItem>
-                          <SelectItem value="skip">{t("Skip TLS verification")}</SelectItem>
+                          {!separateEndpoints && <SelectItem value="skip">{t("Skip TLS verification")}</SelectItem>}
                         </SelectContent>
                       </Select>
                     </div>
@@ -468,10 +628,20 @@ export function SiteReplicationNewForm({
           </div>
         </DialogBody>
         <DialogFooter>
+          {registrationNotice && (
+            <p role="status" className="min-w-0 flex-1 text-sm">
+              {registrationNotice}
+            </p>
+          )}
           <Button type="button" variant="outline" onClick={handleCancel} disabled={saving}>
             {t("Cancel")}
           </Button>
-          <Button type="button" onClick={handleSave} disabled={saving}>
+          {separateEndpoints && (
+            <Button type="button" variant="outline" disabled={saving} onClick={() => handleSave(true)}>
+              {t("Register on this site")}
+            </Button>
+          )}
+          <Button type="button" onClick={() => handleSave()} disabled={saving}>
             {saving ? t("Saving…") : t("Save")}
           </Button>
         </DialogFooter>

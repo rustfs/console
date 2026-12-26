@@ -147,7 +147,9 @@ const OPERATION_LABELS: Record<string, string> = {
 function describeIssue(t: Translate, issue: SiteReplicationHealthIssue, siteName: (deploymentId: string) => string) {
   switch (issue.kind) {
     case "peer-offline":
-      return t("Site {site} is unreachable, so nothing replicates to it.", { site: siteName(issue.deploymentId) })
+      return t("Management sync with {site} is unavailable. Object replication may still be running.", {
+        site: siteName(issue.deploymentId),
+      })
     case "pending-operation": {
       const { operation, pendingPeers } = issue.operation
       const label = OPERATION_LABELS[operation] ? t(OPERATION_LABELS[operation]) : operation
@@ -620,7 +622,7 @@ export default function SiteReplicationPage() {
       },
       {
         id: "connection",
-        header: () => t("Connection"),
+        header: () => t("Management sync"),
         cell: ({ row }) =>
           row.original.deploymentId === localDeploymentId ? (
             <span className="text-xs text-muted-foreground">-</span>
@@ -655,7 +657,7 @@ export default function SiteReplicationPage() {
       },
       {
         id: "endpoint",
-        header: () => t("Endpoint"),
+        header: () => t("S3 Endpoint"),
         accessorKey: "endpoint",
         cell: ({ row }) => <span className="font-mono text-xs break-all">{row.original.endpoint || "-"}</span>,
       },
@@ -823,6 +825,7 @@ export default function SiteReplicationPage() {
         </p>
         {canManageSites ? (
           <SiteReplicationNewForm
+            canReadSites={false}
             open={newFormOpen}
             onOpenChange={setNewFormOpen}
             isConfigured
@@ -1102,7 +1105,7 @@ export default function SiteReplicationPage() {
             </section>
             <section className="space-y-5">
               <div className="space-y-2">
-                <h2 className="text-base font-semibold">{t("Failures and Backlog")}</h2>
+                <h2 className="text-base font-semibold">{t("Object replication")}</h2>
                 <p className="max-w-xl text-sm text-muted-foreground">
                   {t("Object counters come from the node that answered this request and reset when it restarts.")}
                 </p>
@@ -1124,13 +1127,25 @@ export default function SiteReplicationPage() {
                   }
                 />
                 <SummaryStat
-                  label={t("Configuration deliveries")}
-                  value={t("{pending} waiting, {failed} failed", {
-                    pending: (status?.retryStats ?? info?.retryStats)?.pending ?? 0,
-                    failed: (status?.retryStats ?? info?.retryStats)?.failed ?? 0,
-                  })}
+                  label={t("Replicated Objects")}
+                  value={
+                    localMetric
+                      ? formatVolume({ count: localMetric.replicatedCount, bytes: localMetric.replicatedSize })
+                      : "--"
+                  }
                 />
               </div>
+              <SummaryStat
+                label={t("Configuration deliveries")}
+                value={
+                  retryStats
+                    ? t("{pending} waiting, {failed} failed", {
+                        pending: retryStats.pending,
+                        failed: retryStats.failed,
+                      })
+                    : "--"
+                }
+              />
             </section>
           </div>
 

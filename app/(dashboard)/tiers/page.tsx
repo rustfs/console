@@ -26,7 +26,7 @@ import {
   parseTierDeletionCheck,
   type TierDeletionCheck,
 } from "@/lib/tier-deletion"
-import { findTierStatsEntry, parseTierStatsResponse, type TierStatsSnapshot } from "@/lib/tier-stats"
+import { findTierStatsEntry, type TierStatsSnapshot } from "@/lib/tier-stats"
 import { formatInteger } from "@/lib/functions"
 import { TiersTransitionJob } from "@/components/tiers/transition-job"
 import { useDialog } from "@/lib/feedback/dialog"
@@ -155,19 +155,9 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
 
       setData(tiersResult.value ?? [])
 
-      if (statsResult.status === "fulfilled") {
-        const parsed = parseTierStatsResponse(statsResult.value)
-        if (parsed) {
-          setTierStats(parsed)
-          setStatsError(false)
-        } else {
-          setTierStats(null)
-          setStatsError(true)
-        }
-      } else {
-        setTierStats(null)
-        setStatsError(true)
-      }
+      const stats = statsResult.status === "fulfilled" ? statsResult.value : null
+      setTierStats(stats)
+      setStatsError(!stats)
     } finally {
       if (mounted.current && request === requestRef.current) setLoading(false)
     }
@@ -284,15 +274,22 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
             return <span className="text-muted-foreground">-</span>
           }
           const entry = findTierStatsEntry(tierStats, getConfig(row.original)?.name)
+          if (tierStats.inventory.status === "unknown" && !entry?.inventory) {
+            return <span className="text-muted-foreground">—</span>
+          }
           if (tierStats.inventory.status === "not-accounted" || !entry?.inventory) {
             return <span className="text-muted-foreground">{t("Not accounted")}</span>
           }
           return (
             <div className="space-y-0.5">
-              <div className="font-medium tabular-nums">{formatBytes(entry.inventory.totalSize)}</div>
+              <div className="font-medium tabular-nums">
+                {entry.inventory.totalSize === undefined ? "—" : formatBytes(entry.inventory.totalSize)}
+              </div>
               <div className="text-xs text-muted-foreground tabular-nums">
-                {formatInteger(entry.inventory.numObjects)} {t("Objects")} ·{" "}
-                {formatInteger(entry.inventory.numVersions)} {t("Versions")}
+                {entry.inventory.numObjects === undefined ? "—" : formatInteger(entry.inventory.numObjects)}{" "}
+                {t("Objects")} ·{" "}
+                {entry.inventory.numVersions === undefined ? "—" : formatInteger(entry.inventory.numVersions)}{" "}
+                {t("Versions")}
               </div>
             </div>
           )
@@ -399,7 +396,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
       notices.push(t("Failed to load tier usage statistics. Tier configurations remain available."))
       return notices
     }
-    if (tierStats && tierStats.inventory.status !== "accounted") {
+    if (tierStats && tierStats.inventory.status !== "accounted" && tierStats.inventory.status !== "unknown") {
       notices.push(t("Tier inventory is not yet accounted in the usage snapshot."))
     }
     if (tierStats?.activity?.status === "partial") {

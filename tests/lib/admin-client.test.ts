@@ -6830,6 +6830,68 @@ test("tier management falls back only before requesting the advertised statistic
   assert.deepEqual(denied.requests, [probe, `${origin}/rustfs/admin/v5/tiers?pageSize=50&view=WITH_STATS`])
 })
 
+test("standalone tier inventory preserves optional uint64 counters and never invents activity or versions", async () => {
+  const offer = { ...capabilities, methods: ["GetTierStats"] }
+  const path = `${origin}/rustfs/admin/v5/tierStats`
+  const value = {
+    name: "tierStats",
+    sampleTime: "2026-12-25T15:00:00Z",
+    entries: [
+      { prefix: "Archive", sizeBytes: "9007199254740993", objects: "0" },
+      { prefix: "Cold", objects: "7" },
+    ],
+  }
+  const { client, requests } = fixture(
+    [Response.json(offer), Response.json(value), Response.json({ name: "tierStats", entries: [] })],
+    "auto",
+    baseUrl,
+    "GetTierStats",
+  )
+  const stats = await client.getTierStats()
+  assert.ok(stats)
+  assert.equal(stats.inventory.updatedAt, "2026-12-25T15:00:00.000Z")
+  assert.equal(stats.tiersByName.ARCHIVE.inventory?.totalSize, 9007199254740993n)
+  assert.equal(stats.tiersByName.ARCHIVE.inventory?.numObjects, 0n)
+  assert.equal(stats.tiersByName.ARCHIVE.inventory?.numVersions, undefined)
+  assert.equal(stats.tiersByName.COLD.inventory?.totalSize, undefined)
+  assert.equal(stats.tiersByName.COLD.inventory?.numObjects, 7n)
+  assert.equal(stats.activity, undefined)
+  assert.equal((await client.getTierStats())?.inventory.status, "unknown")
+  assert.deepEqual(requests, [probe, path, path])
+})
+
+test("standalone tier inventory only falls back before selection and rejects ambiguous or malformed snapshots", async () => {
+  const offer = { ...capabilities, methods: ["GetTierStats"] }
+  const old = fixture([Response.json(capabilities)], "auto", baseUrl, "GetTierStats")
+  assert.equal(await old.client.getTierStats(), undefined)
+  assert.deepEqual(old.requests, [probe])
+  const off = fixture([], "legacy", baseUrl, "GetTierStats")
+  assert.equal(await off.client.getTierStats(), undefined)
+  assert.deepEqual(off.requests, [])
+  const other = fixture([Response.json(offer)], "auto", baseUrl, "GetTierDeletionCheck")
+  assert.equal(await other.client.getTierStats(), undefined)
+  assert.deepEqual(other.requests, [probe])
+  for (const raw of [
+    { name: "tiers", entries: [] },
+    { name: "tierStats", entries: [{ prefix: "A" }, { prefix: "a" }] },
+    { name: "tierStats", entries: [{ prefix: "", objects: "1" }] },
+    { name: "tierStats", entries: [{ prefix: "A", sizeBytes: "18446744073709551616" }] },
+    { name: "tierStats", entries: [{ prefix: "A", objects: 23 }] },
+    { name: "tierStats", entries: [], sampleTime: "bad" },
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 503 }),
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(offer), raw instanceof Response ? raw : Response.json(raw)],
+      "auto",
+      baseUrl,
+      "GetTierStats",
+    )
+    await assert.rejects(client.getTierStats())
+    assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/tierStats`])
+  }
+})
+
 test("tier deletion checks use the advertised route and keep failures on that route", async () => {
   const offer = { ...tiersStatsOffer, methods: [...tiersStatsOffer.methods, "GetTierDeletionCheck"] }
   const check = {

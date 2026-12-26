@@ -105,7 +105,7 @@ import {
 } from "./admin-identity-providers"
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
-import { tierStatsPage } from "./tier-stats"
+import { tierInventory, tierStatsPage } from "./tier-stats"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
 import {
   getHourlyLifecycle,
@@ -262,6 +262,7 @@ const optInMethods = [
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
   "ListTiers",
+  "GetTierStats",
   "GetTierDeletionCheck",
   "CheckVectorKeys",
   "QueryVectorsByKey",
@@ -1112,6 +1113,11 @@ export function createAdminClient(
     const query = directoryQuery(page)
     query.set("view", "WITH_STATS")
     return tierStatsPage(page, await sendV5(adminV5.ListTiers, { scope, query }))
+  }
+
+  async function getTierStats() {
+    if (!(await supports("GetTierStats"))) return undefined
+    return tierInventory(await sendV5(adminV5.GetTierStats))
   }
 
   async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
@@ -2091,6 +2097,7 @@ export function createAdminClient(
     saveBucketLifecycleRule,
     removeBucketLifecycleRule,
     listTiersWithStats,
+    getTierStats,
     getTierDeletionCheck,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

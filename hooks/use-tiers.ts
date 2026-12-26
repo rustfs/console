@@ -2,6 +2,7 @@
 
 import { useCallback } from "react"
 import { useAdminOptional, useApi } from "@/contexts/api-context"
+import { parseTierStatsResponse } from "@/lib/tier-stats"
 
 export interface TierConfig {
   name?: string
@@ -102,8 +103,10 @@ export function useTiers() {
   )
 
   const getTierStats = useCallback(async () => {
-    return api.get("/tier-stats", { suppress403Redirect: true }) as Promise<unknown>
-  }, [api])
+    const inventory = await admin?.getTierStats()
+    if (inventory !== undefined) return inventory
+    return parseTierStatsResponse(await api.get("/tier-stats", { suppress403Redirect: true }))
+  }, [admin, api])
 
   const removeTiers = useCallback(
     async (name: string) => {

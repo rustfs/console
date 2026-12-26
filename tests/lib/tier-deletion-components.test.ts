@@ -112,6 +112,7 @@ async function mount(
     freshDeniedActions?: string[]
     tierStats?: unknown
     tierStatsStatus?: number
+    admin?: { listTiersWithStats: () => Promise<unknown>; getTierStats: () => Promise<unknown> }
   } = {},
 ) {
   const browser = new Window()
@@ -207,7 +208,7 @@ async function mount(
     usePermissions: () => permissions,
     useActionChecks: () => {},
     useApi: () => api,
-    useAdminOptional: () => null,
+    useAdminOptional: () => options.admin ?? null,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
@@ -598,6 +599,73 @@ test("tiers page renders accounted stored inventory and 24h transitions from /ti
   assert.match(text, /1\.0 KiB/)
   assert.match(text, /1 Objects/)
   assert.equal(ui.container.querySelector('[role="status"]'), null)
+})
+
+test("tiers page uses standalone inventory only when the combined list is unavailable", async (t) => {
+  let reads = 0
+  const ui = await mount(t, {
+    page: true,
+    admin: {
+      listTiersWithStats: async () => undefined,
+      getTierStats: async () => {
+        reads++
+        return {
+          contractVersion: 2,
+          inventory: { status: "unknown" },
+          tiersByName: { ARCHIVE: { name: "ARCHIVE", inventory: { totalSize: 2048n, numObjects: 0n } } },
+        }
+      },
+    },
+  })
+  const text = ui.text() ?? ""
+  assert.match(text, /2\.0 KiB/)
+  assert.match(text, /0 Objects/)
+  assert.match(text, /— Versions/)
+  assert.doesNotMatch(text, /Not accounted|not yet accounted|0 Versions/)
+  assert.equal(reads, 1)
+  assert.equal(ui.calls.filter((c) => c.path.endsWith("/tier-stats")).length, 0)
+})
+
+test("tiers page keeps the combined list as the sole source of inventory and activity", async (t) => {
+  let reads = 0
+  const ui = await mount(t, {
+    page: true,
+    admin: {
+      listTiersWithStats: async () => ({
+        server: true,
+        rows: [{ type: "s3", s3: { name: "ARCHIVE" } }],
+        metadata: {
+          contractVersion: 2,
+          inventory: { status: "accounted" },
+          tiersByName: {
+            ARCHIVE: { name: "ARCHIVE", inventory: { totalSize: 8192n, numObjects: 7n, numVersions: 9n } },
+          },
+        },
+      }),
+      getTierStats: async () => {
+        reads++
+        throw new Error("Unexpected standalone statistics")
+      },
+    },
+  })
+  assert.match(ui.text() ?? "", /8\.0 KiB/)
+  assert.match(ui.text() ?? "", /9 Versions/)
+  assert.equal(reads, 0)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("tiers page shows a standalone failure without sending legacy statistics requests", async (t) => {
+  const ui = await mount(t, {
+    page: true,
+    admin: {
+      listTiersWithStats: async () => undefined,
+      getTierStats: async () => {
+        throw new Error("Access Denied")
+      },
+    },
+  })
+  assert.match(ui.text() ?? "", /Failed to load tier usage statistics/)
+  assert.equal(ui.calls.filter((c) => c.path.endsWith("/tier-stats")).length, 0)
 })
 
 test("tiers page shows not-accounted and partial activity without fabricating zero inventory", async (t) => {

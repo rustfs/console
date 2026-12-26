@@ -1,4 +1,4 @@
-import type { ListTiersResponse } from "./admin-v5-contract"
+import type { GetTierStatsResponse, ListTiersResponse } from "./admin-v5-contract"
 import { directoryId, type DirectoryQuery } from "./admin-directory"
 import { checkPage } from "./admin-listings"
 import { listingTimestamp, parseUint64 } from "./admin-values"
@@ -9,7 +9,7 @@ export interface TierStatsCounters {
   numVersions: number | bigint
 }
 
-export type TierInventoryState = "accounted" | "not-accounted" | "unavailable"
+export type TierInventoryState = "accounted" | "not-accounted" | "unavailable" | "unknown"
 
 export interface TierInventoryStatus {
   status: TierInventoryState
@@ -29,7 +29,7 @@ export interface TierActivityStatus {
 export interface TierStatsEntry {
   name: string
   type?: string
-  inventory?: TierStatsCounters
+  inventory?: Partial<TierStatsCounters>
   transitionsLast24h?: TierStatsCounters
   transitionsUpdatedAt?: string
 }
@@ -152,6 +152,28 @@ export function tierStatsPage(query: DirectoryQuery, value: ListTiersResponse) {
     tiersByName,
   }
   return { server: true, rows, metadata, nextPageToken: value.nextPageToken }
+}
+
+export function tierInventory(value: GetTierStatsResponse): TierStatsSnapshot {
+  if (value?.name !== "tierStats" || !Array.isArray(value.entries)) throw new Error("Invalid tier inventory")
+  const tiersByName: Record<string, TierStatsEntry> = Object.create(null)
+  for (const { prefix, sizeBytes, objects } of value.entries) {
+    const key = normalizeTierKey(directoryId(prefix))
+    if (tiersByName[key]) throw new Error("Duplicate tier inventory")
+    tiersByName[key] = {
+      name: prefix,
+      inventory: {
+        totalSize: sizeBytes === undefined ? undefined : parseUint64(sizeBytes),
+        numObjects: objects === undefined ? undefined : parseUint64(objects),
+      },
+    }
+  }
+  // The standalone snapshot has no accounting status, version count or 24-hour activity.
+  return {
+    contractVersion: 2,
+    inventory: { status: "unknown", updatedAt: listingTimestamp(value.sampleTime) || undefined },
+    tiersByName,
+  }
 }
 
 export function parseTierStatsResponse(raw: unknown): TierStatsSnapshot | null {

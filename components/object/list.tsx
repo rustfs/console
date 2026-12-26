@@ -1021,7 +1021,6 @@ export function ObjectList({
   function finishObjectJob(success: boolean) {
     setActiveJob(undefined)
     if (!activeJob || activeJob.scope !== actionScope) return
-    if (success) message.success(activeJob.success)
     if (success && activeJob.remaining?.length) {
       partialSelection.current = true
       setDeleteDialogKeys(activeJob.remaining)
@@ -1029,6 +1028,7 @@ export function ObjectList({
       setDeleteDialogOpen(true)
       return
     }
+    if (success) message.success(activeJob.success)
     table.resetRowSelection()
     resetAndFetchObjects()
   }

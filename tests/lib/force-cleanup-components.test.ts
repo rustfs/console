@@ -696,6 +696,7 @@ test("mixed scopes only submit the exact displayed selection and require each pr
     { scope: "SELECTION", confirm: true, allVersions: false, objects: files.map((object) => ({ object })) },
   ])
   assert.equal(dialog().querySelector("bdi")?.textContent, fullKey)
+  assert.deepEqual(ui.successes, [])
   await ui.click(dialog().querySelector("#object-list-delete-all-versions"))
   await ui.click(ui.findButton("Delete", dialog()))
   assert.deepEqual(deletion.mock.calls[1].arguments, [
@@ -703,6 +704,7 @@ test("mixed scopes only submit the exact displayed selection and require each pr
     { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true },
   ])
   assert.equal(dialog().querySelector("bdi")?.textContent, "other/")
+  assert.deepEqual(ui.successes, [])
   await ui.click(ui.findButton("Cancel", dialog()))
   assert.equal(deletion.mock.callCount(), 2)
   assert.deepEqual(ui.folderTasks, [])

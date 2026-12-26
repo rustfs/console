@@ -10,6 +10,7 @@ import {
   SCANNER_SPEED_PROFILES,
   normalizeScannerConfig,
   normalizeScannerProgress,
+  reconcileScannerConfigDraft,
   scannerAttemptReasonKey,
   scannerAttemptResultKey,
   scannerCheckpointEventKey,
@@ -33,7 +34,7 @@ function configValue<T>(value: T, source = "config") {
 function configResponse(overrides: Record<string, unknown> = {}) {
   return {
     speed: configValue("default"),
-    delay_seconds: configValue(0.5),
+    delay: configValue(0.5),
     max_wait_seconds: configValue(5),
     cycle_interval_seconds: configValue(3600),
     max_concurrent_set_scans: configValue(0),
@@ -116,7 +117,7 @@ test("rejects incomplete or invalid scanner configurations", () => {
   assert.equal(normalizeScannerConfig(configResponse({ can_update: "yes" }))?.canUpdate, false)
 
   const partial = configResponse()
-  delete (partial as Record<string, unknown>).delay_seconds
+  delete (partial as Record<string, unknown>).delay
   assert.equal(normalizeScannerConfig(partial), null)
 })
 
@@ -280,6 +281,35 @@ test("scanner config updates contain only changed writable fields", () => {
   assert.equal(scannerConfigUpdate(config, { ...draft, walkers_per_disk: "99" }), null)
 })
 
+test("skips validation for environment-managed scanner fields and reconciles drafts per field", () => {
+  const config = normalizeScannerConfig(
+    configResponse({
+      disk_io_budget_iops: configValue("9007199254740992", "env"),
+      walkers_per_disk: configValue(2, "env"),
+    }),
+  )!
+  const draft = {
+    ...scannerConfigDraft(config),
+    speed: "fast" as const,
+    disk_io_budget_iops: "9007199254740992",
+    walkers_per_disk: "0",
+  }
+  assert.deepEqual(validateScannerConfigDraft(draft, config), {})
+  assert.deepEqual(scannerConfigUpdate(config, draft), { speed: "fast" })
+
+  const refreshed = normalizeScannerConfig(
+    configResponse({
+      max_concurrent_set_scans: configValue(8),
+      walkers_per_disk: configValue(4, "env"),
+      disk_io_budget_iops: configValue("2048", "env"),
+    }),
+  )!
+  assert.deepEqual(reconcileScannerConfigDraft(config, refreshed, draft), {
+    ...scannerConfigDraft(refreshed),
+    speed: "fast",
+  })
+})
+
 test("maps every ETA reason and checkpoint event to a translation key", () => {
   for (const [reason, key] of Object.entries(SCANNER_ETA_REASON_KEYS)) {
     assert.equal(scannerEtaReasonKey(reason), key)
@@ -309,6 +339,7 @@ test("maps scanner attempt results and partial reasons to known labels", () => {
   for (const [reason, key] of Object.entries(SCANNER_ATTEMPT_REASON_KEYS)) {
     assert.equal(scannerAttemptReasonKey(reason), key)
   }
+  assert.equal(scannerAttemptReasonKey("entries"), "Directory limit reached")
   assert.equal(scannerAttemptReasonKey("cache_cycle_ahead"), "Cache cycle ahead")
   assert.equal(scannerAttemptReasonKey("activity_unverified"), "Activity unverified")
   assert.equal(scannerAttemptReasonKey("incomplete_coverage"), "Incomplete coverage")

@@ -34,7 +34,7 @@ function configResponse(canUpdate = true, speed = "default") {
   const value = (item: unknown) => ({ value: item, source: "config" })
   return {
     speed: value(speed),
-    delay_seconds: value(0.5),
+    delay: value(0.5),
     max_wait_seconds: value(5),
     cycle_interval_seconds: value(60),
     max_concurrent_set_scans: value(4),
@@ -264,6 +264,47 @@ test("useScannerData reports unavailable endpoints and preserves the last observ
   await mounted.reject(failedProgress, new Error("Scanner progress request timed out."))
   assert.equal(mounted.state.progress?.cycle, 9)
   assert.equal(mounted.state.progressError, "Scanner progress request timed out.")
+})
+
+test("useScannerData treats unsupported endpoints as unavailable and stops automatic polling", async (t) => {
+  const mounted = await mount(t)
+  const progress = mounted.requests.find((item) => item.path === "/scanner/progress")!
+  const config = mounted.requests.find((item) => item.path === "/scanner/config")!
+  await mounted.reject(progress, Object.assign(new Error("Not Implemented"), { status: 501, code: "NotImplemented" }))
+  await mounted.reject(config, Object.assign(new Error("Method Not Allowed"), { status: 405 }))
+  assert.equal(mounted.state.progressUnavailable, true)
+  assert.equal(mounted.state.configUnavailable, true)
+  assert.equal(mounted.state.loading, false)
+
+  const requestCount = mounted.requests.length
+  await act(async () => {
+    document.dispatchEvent(new mounted.browser.Event("visibilitychange") as unknown as Event)
+  })
+  assert.equal(mounted.requests.length, requestCount)
+
+  await act(async () => {
+    void mounted.state.refetch()
+  })
+  const nextProgress = mounted.requests.filter((item) => item.path === "/scanner/progress").at(-1)!
+  const nextConfig = mounted.requests.filter((item) => item.path === "/scanner/config").at(-1)!
+  await mounted.resolve(nextProgress, progressResponse())
+  await mounted.resolve(nextConfig, configResponse())
+  assert.equal(mounted.state.progressUnavailable, false)
+  assert.equal(mounted.state.configUnavailable, false)
+
+  await act(async () => {
+    document.dispatchEvent(new mounted.browser.Event("visibilitychange") as unknown as Event)
+  })
+  const polled = mounted.requests.filter((item) => item.path === "/scanner/progress").at(-1)!
+  assert.notEqual(polled, nextProgress)
+  await mounted.reject(polled, Object.assign(new Error("Bad Request"), { status: 400, code: "NotImplemented" }))
+  assert.equal(mounted.state.progressUnavailable, true)
+
+  const afterFailure = mounted.requests.length
+  await act(async () => {
+    document.dispatchEvent(new mounted.browser.Event("visibilitychange") as unknown as Event)
+  })
+  assert.equal(mounted.requests.length, afterFailure)
 })
 
 test("useScannerData times out a stalled progress request and keeps the last observation", async (t) => {

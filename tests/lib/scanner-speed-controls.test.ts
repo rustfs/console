@@ -107,7 +107,7 @@ function config(overrides: Partial<ScannerConfigSnapshot> = {}): ScannerConfigSn
   })
   return {
     speed: value("default" as const),
-    delaySeconds: value(0.5),
+    delayFactor: value(0.5),
     maxWaitSeconds: value(5),
     cycleIntervalSeconds: value(60),
     maxConcurrentSetScans: value(4),
@@ -138,8 +138,10 @@ async function mount(
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
   const savedUpdates: ScannerConfigUpdatePayload[] = []
+  let updateConfig: (next: ScannerConfigSnapshot) => void = () => {}
   function Harness() {
     const [current, setCurrent] = React.useState(initialConfig)
+    updateConfig = setCurrent
     const save = async (update: ScannerConfigUpdatePayload) => {
       savedUpdates.push(update)
       const saved = await onSave(update)
@@ -168,6 +170,9 @@ async function mount(
     browser,
     container,
     savedUpdates,
+    async refreshConfig(next: ScannerConfigSnapshot) {
+      await React.act(async () => updateConfig(next))
+    },
     findButton(label: string) {
       return Array.from(container.querySelectorAll("button")).find(
         (element) => element.textContent?.trim() === label,
@@ -268,6 +273,31 @@ test("scanner speed controls keep edits and show server failures", async (t) => 
   const slowButton = ui.findButton("Slow")!
   assert.equal(slowButton.getAttribute("aria-pressed"), "true")
   assert.equal(ui.findButton("Save")?.disabled, false)
+
+  await ui.refreshConfig(config({ speed: { value: "slow", source: "config" } }))
+  assert.doesNotMatch(ui.container.textContent ?? "", /Failed to save scanner settings/)
+  assert.equal(ui.findButton("Slow")?.getAttribute("aria-pressed"), "true")
+  assert.equal(ui.findButton("Save")?.disabled, true)
+  assert.equal(ui.findButton("Discard changes")?.disabled, true)
+})
+
+test("scanner speed controls preserve edits while syncing refreshed and env-managed fields", async (t) => {
+  const ui = await mount(t, config())
+  await ui.click(ui.findButton("Fast"))
+  await ui.refreshConfig(
+    config({
+      maxConcurrentSetScans: { value: 8, source: "config" },
+      walkersPerDisk: { value: 4, source: "config" },
+      diskIoBudgetIops: { value: "9007199254740992", source: "env" },
+    }),
+  )
+  assert.equal(ui.findButton("Fast")?.getAttribute("aria-pressed"), "true")
+  assert.equal(state.inputs.max_concurrent_set_scans?.value, "8")
+  assert.equal(state.inputs.walkers_per_disk?.value, "4")
+  assert.equal(state.inputs.disk_io_budget_iops?.value, "9007199254740992")
+
+  await ui.click(ui.findButton("Save"))
+  assert.deepEqual(ui.savedUpdates, [{ speed: "fast" }])
 })
 
 test("scanner speed controls discard unsaved changes back to the server snapshot", async (t) => {

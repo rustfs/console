@@ -38,6 +38,12 @@ function errorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined
 }
 
+function isUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const status = errorStatus(error)
+  return status === 404 || status === 405 || status === 501 || (error as { code?: unknown }).code === "NotImplemented"
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
@@ -67,6 +73,7 @@ export function useScannerData(): ScannerDataState {
   const saveAbortRef = useRef<AbortController | null>(null)
   const progressRequestRef = useRef<symbol | null>(null)
   const progressPromiseRef = useRef<Promise<void> | null>(null)
+  const progressUnavailableRef = useRef(false)
 
   const loadProgress = useCallback(() => {
     if (!mountedRef.current) return Promise.resolve()
@@ -94,12 +101,15 @@ export function useScannerData(): ScannerDataState {
         if (!normalized) throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
         setProgress(normalized)
         setProgressError(null)
+        progressUnavailableRef.current = false
         setProgressUnavailable(false)
         setLastUpdatedAt(new Date())
       } catch (error) {
         if (!mountedRef.current || version !== progressVersionRef.current || (controller.signal.aborted && !timedOut))
           return
-        setProgressUnavailable(errorStatus(error) === 404)
+        const unavailable = isUnavailableError(error)
+        progressUnavailableRef.current = unavailable
+        setProgressUnavailable(unavailable)
         setProgressError(
           timedOut
             ? SCANNER_ERROR_MESSAGES.requestTimeout
@@ -145,7 +155,7 @@ export function useScannerData(): ScannerDataState {
     } catch (error) {
       if (!mountedRef.current || version !== configVersionRef.current || (controller.signal.aborted && !timedOut))
         return
-      setConfigUnavailable(errorStatus(error) === 404)
+      setConfigUnavailable(isUnavailableError(error))
       setConfigError(
         timedOut ? SCANNER_ERROR_MESSAGES.requestTimeout : errorMessage(error, SCANNER_ERROR_MESSAGES.configFallback),
       )
@@ -223,10 +233,10 @@ export function useScannerData(): ScannerDataState {
     lifecycleRef.current += 1
     mountedRef.current = true
     const interval = window.setInterval(() => {
-      if (!cancelled && document.visibilityState === "visible") void loadProgress()
+      if (!cancelled && document.visibilityState === "visible" && !progressUnavailableRef.current) void loadProgress()
     }, POLL_INTERVAL_MS)
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") void loadProgress()
+      if (document.visibilityState === "visible" && !progressUnavailableRef.current) void loadProgress()
     }
     document.addEventListener("visibilitychange", handleVisibilityChange)
     void refetch()

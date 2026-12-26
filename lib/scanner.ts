@@ -9,7 +9,7 @@ export interface ScannerConfigValue<T> {
 
 export interface ScannerConfigSnapshot {
   speed: ScannerConfigValue<ScannerSpeedProfile>
-  delaySeconds: ScannerConfigValue<number>
+  delayFactor: ScannerConfigValue<number>
   maxWaitSeconds: ScannerConfigValue<number>
   cycleIntervalSeconds: ScannerConfigValue<number>
   maxConcurrentSetScans: ScannerConfigValue<number>
@@ -208,7 +208,7 @@ function asIoBudget(value: unknown): string | undefined {
 export function normalizeScannerConfig(value: unknown): ScannerConfigSnapshot | null {
   const raw = asRecord(value)
   const speed = normalizeConfigValue(raw.speed, asSpeed)
-  const delaySeconds = normalizeConfigValue(raw.delay_seconds, asFiniteNonNegative)
+  const delayFactor = normalizeConfigValue(raw.delay, asFiniteNonNegative)
   const maxWaitSeconds = normalizeConfigValue(raw.max_wait_seconds, asFiniteNonNegative)
   const cycleIntervalSeconds = normalizeConfigValue(raw.cycle_interval_seconds, asNonNegativeInteger)
   const maxConcurrentSetScans = normalizeConfigValue(raw.max_concurrent_set_scans, asNonNegativeInteger)
@@ -222,7 +222,7 @@ export function normalizeScannerConfig(value: unknown): ScannerConfigSnapshot | 
 
   if (
     !speed ||
-    !delaySeconds ||
+    !delayFactor ||
     !maxWaitSeconds ||
     !cycleIntervalSeconds ||
     !maxConcurrentSetScans ||
@@ -236,7 +236,7 @@ export function normalizeScannerConfig(value: unknown): ScannerConfigSnapshot | 
 
   return {
     speed,
-    delaySeconds,
+    delayFactor,
     maxWaitSeconds,
     cycleIntervalSeconds,
     maxConcurrentSetScans,
@@ -368,6 +368,31 @@ export function scannerConfigDraft(snapshot: ScannerConfigSnapshot): ScannerConf
   }
 }
 
+const SCANNER_CONFIG_FIELDS: ScannerConfigField[] = [
+  "speed",
+  "max_concurrent_set_scans",
+  "max_concurrent_disk_scans",
+  "walkers_per_disk",
+  "disk_io_budget_iops",
+  "disk_io_budget_bytes_per_sec",
+]
+
+export function reconcileScannerConfigDraft(
+  previous: ScannerConfigSnapshot,
+  current: ScannerConfigSnapshot,
+  draft: ScannerConfigDraft,
+): ScannerConfigDraft {
+  const previousBaseline = scannerConfigDraft(previous)
+  const nextBaseline = scannerConfigDraft(current)
+  const next = { ...draft }
+  for (const field of SCANNER_CONFIG_FIELDS) {
+    if (scannerConfigFieldSource(current, field) === "env" || draft[field] === previousBaseline[field]) {
+      next[field] = nextBaseline[field]
+    }
+  }
+  return next
+}
+
 function parseDraftInteger(value: string): number | undefined {
   const trimmed = value.trim()
   if (!/^\d+$/.test(trimmed)) return undefined
@@ -382,21 +407,34 @@ function parseDraftIoBudget(value: string): string | undefined {
   return parsed === undefined ? undefined : String(parsed)
 }
 
-export function validateScannerConfigDraft(draft: ScannerConfigDraft): ScannerConfigErrors {
+export function validateScannerConfigDraft(
+  draft: ScannerConfigDraft,
+  snapshot?: ScannerConfigSnapshot,
+): ScannerConfigErrors {
   const errors: ScannerConfigErrors = {}
-  if (!asSpeed(draft.speed)) errors.speed = "Choose a scanner speed profile."
-  const maxSet = parseDraftInteger(draft.max_concurrent_set_scans)
-  if (maxSet === undefined) errors.max_concurrent_set_scans = "Enter 0 or a positive integer."
-  const maxDisk = parseDraftInteger(draft.max_concurrent_disk_scans)
-  if (maxDisk === undefined) errors.max_concurrent_disk_scans = "Enter 0 or a positive integer."
+  const managedByEnv = (field: ScannerConfigField) =>
+    snapshot !== undefined && scannerConfigFieldSource(snapshot, field) === "env"
+  if (!managedByEnv("speed") && !asSpeed(draft.speed)) errors.speed = "Choose a scanner speed profile."
+  if (!managedByEnv("max_concurrent_set_scans") && parseDraftInteger(draft.max_concurrent_set_scans) === undefined) {
+    errors.max_concurrent_set_scans = "Enter 0 or a positive integer."
+  }
+  if (!managedByEnv("max_concurrent_disk_scans") && parseDraftInteger(draft.max_concurrent_disk_scans) === undefined) {
+    errors.max_concurrent_disk_scans = "Enter 0 or a positive integer."
+  }
   const walkers = parseDraftInteger(draft.walkers_per_disk)
-  if (walkers === undefined || walkers < 1 || walkers > MAX_SCANNER_WALKERS_PER_DISK) {
+  if (
+    !managedByEnv("walkers_per_disk") &&
+    (walkers === undefined || walkers < 1 || walkers > MAX_SCANNER_WALKERS_PER_DISK)
+  ) {
     errors.walkers_per_disk = "Enter a whole number from 1 to 16."
   }
-  if (parseDraftIoBudget(draft.disk_io_budget_iops) === undefined) {
+  if (!managedByEnv("disk_io_budget_iops") && parseDraftIoBudget(draft.disk_io_budget_iops) === undefined) {
     errors.disk_io_budget_iops = "Enter auto, off, or a non-negative integer."
   }
-  if (parseDraftIoBudget(draft.disk_io_budget_bytes_per_sec) === undefined) {
+  if (
+    !managedByEnv("disk_io_budget_bytes_per_sec") &&
+    parseDraftIoBudget(draft.disk_io_budget_bytes_per_sec) === undefined
+  ) {
     errors.disk_io_budget_bytes_per_sec = "Enter auto, off, or a non-negative integer."
   }
   return errors
@@ -426,7 +464,7 @@ export function scannerConfigUpdate(
   snapshot: ScannerConfigSnapshot,
   draft: ScannerConfigDraft,
 ): ScannerConfigUpdatePayload | null {
-  const errors = validateScannerConfigDraft(draft)
+  const errors = validateScannerConfigDraft(draft, snapshot)
   if (Object.keys(errors).length > 0) return null
   const update: ScannerConfigUpdatePayload = {}
   const writable = (field: ScannerConfigField) => scannerConfigFieldSource(snapshot, field) !== "env"
@@ -518,6 +556,7 @@ export const SCANNER_ATTEMPT_REASON_KEYS: Record<string, string> = {
   runtime: "Time limit reached",
   objects: "Object limit reached",
   directories: "Directory limit reached",
+  entries: "Directory limit reached",
   cache_cycle_ahead: "Cache cycle ahead",
   activity_unverified: "Activity unverified",
   incomplete_coverage: "Incomplete coverage",

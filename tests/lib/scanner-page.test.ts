@@ -86,7 +86,7 @@ function config(canUpdate = true): ScannerConfigSnapshot {
   const value = <T>(item: T) => ({ value: item, source: "config" as const })
   return {
     speed: value("default" as const),
-    delaySeconds: value(0.5),
+    delayFactor: value(0.5),
     maxWaitSeconds: value(5),
     cycleIntervalSeconds: value(60),
     maxConcurrentSetScans: value(4),

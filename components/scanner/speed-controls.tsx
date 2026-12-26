@@ -15,6 +15,7 @@ import {
   MAX_SCANNER_WALKERS_PER_DISK,
   SCANNER_SPEED_ENV_KEYS,
   SCANNER_SPEED_PROFILES,
+  reconcileScannerConfigDraft,
   scannerConfigDraft,
   scannerConfigFieldSource,
   scannerConfigUpdate,
@@ -92,16 +93,16 @@ export function ScannerSpeedControls({
   }, [draft])
 
   useEffect(() => {
-    const previousDraft = scannerConfigDraft(previousConfigRef.current)
-    if (JSON.stringify(draftRef.current) === JSON.stringify(previousDraft)) {
-      const next = scannerConfigDraft(config)
+    const next = reconcileScannerConfigDraft(previousConfigRef.current, config, draftRef.current)
+    previousConfigRef.current = config
+    setServerError(null)
+    if (JSON.stringify(next) !== JSON.stringify(draftRef.current)) {
       draftRef.current = next
       setDraft(next)
     }
-    previousConfigRef.current = config
   }, [config])
 
-  const validationErrors = useMemo(() => validateScannerConfigDraft(draft), [draft])
+  const validationErrors = useMemo(() => validateScannerConfigDraft(draft, config), [config, draft])
   const update = useMemo(() => scannerConfigUpdate(config, draft), [config, draft])
   const baseline = useMemo(() => scannerConfigDraft(config), [config])
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline)
@@ -126,7 +127,7 @@ export function ScannerSpeedControls({
     event.preventDefault()
     setSubmitted(true)
     setServerError(null)
-    const errors = validateScannerConfigDraft(draft)
+    const errors = validateScannerConfigDraft(draft, config)
     const invalidFields = Object.keys(errors) as ScannerConfigField[]
     if (invalidFields.length > 0) {
       if (

@@ -78,6 +78,16 @@ const replicationWrites = {
   RetryTransitionRecovery: "Operation",
   AbandonRemoteCleanup: "RecoveryResult",
 }
+const maintenancePosts = {
+  CheckPoolConfig: ["config"],
+  EnterPoolMaintenance: ["pools", "etag", "reason"],
+  ExitPoolMaintenance: ["maintenanceId", "etag"],
+  PreflightPoolReload: ["config", "etag"],
+  CreateHealJob: [],
+  CancelHealJob: ["etag"],
+  DiscardDeleteResidue: ["expectedFingerprint"],
+}
+const observationLists = ["ListLogEntries", "ListTraceEntries", "ListMetricSamples"]
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -108,6 +118,11 @@ const operationNames = [
   "ListPools",
   "GetPool",
   "GetPoolMaintenance",
+  ...Object.keys(maintenancePosts),
+  "GetHealJob",
+  "ListDeleteResidues",
+  "GetDeleteResidue",
+  ...observationLists,
   "ListDecommissions",
   "GetRebalance",
   "GetBackgroundHeal",
@@ -313,6 +328,7 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    name in maintenancePosts ||
     (writeResponse && !writePatch) ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
@@ -417,6 +433,10 @@ for (const name of operationNames) {
     GetArtifact: "artifact",
     DownloadArtifact: "artifact",
     GetPool: "pool",
+    GetHealJob: "job",
+    CancelHealJob: "job",
+    GetDeleteResidue: "residue",
+    DiscardDeleteResidue: "residue",
     GetSiteResync: "resync",
     CancelSiteResync: "resync",
     UpdateReplicationSite: "site",
@@ -564,6 +584,20 @@ for (const name of operationNames) {
       assert.deepEqual(filters.get("pool"), { type: "string", pattern: "^pools/[0-9a-f]{64}$" })
       assert.deepEqual(filters.get("set"), { type: "integer", minimum: 0 })
     } else assert.deepEqual(parameters, [])
+  }
+  if (observationLists.includes(name) || name === "ListDeleteResidues" || name === "GetHealJob") {
+    assert.equal(operation.requestBody, undefined)
+    const queries = operation.parameters.filter((p) => p.in === "query")
+    const fields = observationLists.includes(name)
+      ? ["startTime", "endTime", "filter"]
+      : name === "GetHealJob"
+        ? []
+        : ["filter"]
+    assert.deepEqual(
+      queries.map((p) => p.name),
+      [...fields, "pageSize", "pageToken"],
+    )
+    assert.ok(queries.every((p) => !p.required && p.schema.type === (p.name === "pageSize" ? "integer" : "string")))
   }
   if (name === "ListPools" || name === "ListDecommissions" || name === "GetSiteResync") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
@@ -798,7 +832,27 @@ for (const name of operationNames) {
       )
       if (!settingsClear) assertOptionalBodyId(schema)
     }
-    if (configUpdate || configReset) {
+    if (name in maintenancePosts) {
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required ?? [], maintenancePosts[name])
+      const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
+      if (name === "CreateHealJob") {
+        assert.deepEqual(
+          queries.map((p) => [p.name, p.required]),
+          [["requestId", false]],
+        )
+        assertRequestId(queries[0].schema)
+      } else {
+        assert.deepEqual(queries, [])
+        if (name === "CheckPoolConfig" || name === "PreflightPoolReload") {
+          assert.equal(schema.properties.config.$ref, "#/components/schemas/PoolConfig")
+          assert.equal(
+            operation.responses["200"].content["application/json"].schema.$ref,
+            "#/components/schemas/Validation",
+          )
+        } else assertOptionalBodyId(schema)
+      }
+    } else if (configUpdate || configReset) {
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(
         schema.required,

@@ -30,6 +30,19 @@ export const adminV5 = {
   ListPools: { method: "GET", path: "/rustfs/admin/v5/pools" },
   GetPool: { method: "GET", path: "/rustfs/admin/v5/pools/{pool}" },
   GetPoolMaintenance: { method: "GET", path: "/rustfs/admin/v5/poolMaintenance" },
+  CheckPoolConfig: { method: "POST", path: "/rustfs/admin/v5/pools:checkConfig" },
+  EnterPoolMaintenance: { method: "POST", path: "/rustfs/admin/v5/pools:enterMaintenance" },
+  ExitPoolMaintenance: { method: "POST", path: "/rustfs/admin/v5/pools:exitMaintenance" },
+  PreflightPoolReload: { method: "POST", path: "/rustfs/admin/v5/pools:preflightReload" },
+  CreateHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs" },
+  CancelHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs/{job}:cancel" },
+  DiscardDeleteResidue: { method: "POST", path: "/rustfs/admin/v5/deleteResidues/{residue}:discard" },
+  GetHealJob: { method: "GET", path: "/rustfs/admin/v5/healJobs/{job}" },
+  ListDeleteResidues: { method: "GET", path: "/rustfs/admin/v5/deleteResidues" },
+  GetDeleteResidue: { method: "GET", path: "/rustfs/admin/v5/deleteResidues/{residue}" },
+  ListLogEntries: { method: "GET", path: "/rustfs/admin/v5/logEntries" },
+  ListTraceEntries: { method: "GET", path: "/rustfs/admin/v5/traceEntries" },
+  ListMetricSamples: { method: "GET", path: "/rustfs/admin/v5/metricSamples" },
   ListDecommissions: { method: "GET", path: "/rustfs/admin/v5/decommissions" },
   GetRebalance: { method: "GET", path: "/rustfs/admin/v5/rebalance" },
   GetBackgroundHeal: { method: "GET", path: "/rustfs/admin/v5/backgroundHeal" },
@@ -1168,6 +1181,7 @@ export type ListPoolsResponse = {
     canEdit?: boolean
   }
   maintenance?: {
+    maintenanceId?: string
     name: "poolMaintenance"
     active: boolean
     pools: Array<string>
@@ -1229,6 +1243,7 @@ export type GetPoolResponse = {
 }
 
 export type GetPoolMaintenanceResponse = {
+  maintenanceId?: string
   name: "poolMaintenance"
   active: boolean
   pools: Array<string>
@@ -1236,6 +1251,213 @@ export type GetPoolMaintenanceResponse = {
   mode?: "EXPAND" | "DECOMMISSION"
   owner?: string
   pendingCommit: boolean
+}
+
+export type CheckPoolConfigRequest = {
+  config: {
+    source?: "INLINE" | "FILE"
+    pools?: Array<{ endpoints: Array<string>; stripeWidth: number; standardParity: number; rrsParity: number }>
+  }
+}
+
+export type CheckPoolConfigResponse = {
+  valid: boolean
+  issues: Array<{ field: string; reason: string; message?: string }>
+  changes?: Array<{ field: string; reason: string; message?: string }>
+  warnings?: Array<{ field: string; reason: string; message?: string }>
+  etag?: string
+  candidateVolumes?: Array<string>
+  planId?: string
+  expireTime?: string
+}
+
+export type EnterPoolMaintenanceRequest = {
+  pools: Array<string>
+  etag: string
+  mode?: "EXPAND" | "DECOMMISSION"
+  reason: string
+  requestId?: string
+}
+
+export type EnterPoolMaintenanceResponse = {
+  maintenanceId?: string
+  name: "poolMaintenance"
+  active: boolean
+  pools: Array<string>
+  etag: string
+  mode?: "EXPAND" | "DECOMMISSION"
+  owner?: string
+  pendingCommit: boolean
+}
+
+export type ExitPoolMaintenanceRequest = { maintenanceId: string; etag: string; requestId?: string }
+
+export type ExitPoolMaintenanceResponse = {
+  maintenanceId?: string
+  name: "poolMaintenance"
+  active: boolean
+  pools: Array<string>
+  etag: string
+  mode?: "EXPAND" | "DECOMMISSION"
+  owner?: string
+  pendingCommit: boolean
+}
+
+export type PreflightPoolReloadRequest = {
+  config: {
+    source?: "INLINE" | "FILE"
+    pools?: Array<{ endpoints: Array<string>; stripeWidth: number; standardParity: number; rrsParity: number }>
+  }
+  etag: string
+  maintenanceId?: string
+}
+
+export type PreflightPoolReloadResponse = {
+  valid: boolean
+  issues: Array<{ field: string; reason: string; message?: string }>
+  changes?: Array<{ field: string; reason: string; message?: string }>
+  warnings?: Array<{ field: string; reason: string; message?: string }>
+  etag?: string
+  candidateVolumes?: Array<string>
+  planId?: string
+  expireTime?: string
+}
+
+export type CreateHealJobRequest = {
+  bucket?: string
+  prefix?: string
+  options?: {
+    recursive?: boolean
+    remove?: boolean
+    recreate?: boolean
+    dryRun?: boolean
+    scanMode?: 1 | 2 | "normal" | "deep" | "Normal" | "Deep" | "1" | "2"
+    updateParity?: boolean
+    pool?: number
+    set?: number
+    nolock?: false
+    readRepair?: false
+  }
+  forceStart?: boolean
+}
+
+export type CreateHealJobResponse = {
+  name: string
+  bucket?: string
+  prefix?: string
+  progress: {
+    state: "ACCEPTED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL" | "CANCELLED"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+  nextPageToken?: string
+  items?: Array<{ field: string; reason: string; message?: string }>
+}
+
+export type CancelHealJobRequest = { etag: string; requestId?: string }
+
+export type CancelHealJobResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type DiscardDeleteResidueRequest = { expectedFingerprint: string; requestId?: string }
+
+export type DiscardDeleteResidueResponse = Record<string, never>
+
+export type GetHealJobResponse = {
+  name: string
+  bucket?: string
+  prefix?: string
+  progress: {
+    state: "ACCEPTED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL" | "CANCELLED"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+  nextPageToken?: string
+  items?: Array<{ field: string; reason: string; message?: string }>
+}
+
+export type ListDeleteResiduesResponse = {
+  deleteResidues: Array<{
+    name: string
+    pool: string
+    set: number
+    discardable: boolean
+    reason:
+      | "DISCARD_ELIGIBLE"
+      | "BUCKET_PROTECTED"
+      | "CONFLICTING_HISTORY"
+      | "CURRENT_OBJECT_PRESENT"
+      | "UNSAFE_LAYOUT"
+      | "WORK_LIMIT"
+      | "NO_LEGACY_RESIDUE"
+      | "INCOMPLETE"
+    fingerprint?: string
+    object?: { bucket: string; object: string; versionId?: string }
+  }>
+  nextPageToken?: string
+  incomplete?: boolean
+}
+
+export type GetDeleteResidueResponse = {
+  name: string
+  pool: string
+  set: number
+  discardable: boolean
+  reason:
+    | "DISCARD_ELIGIBLE"
+    | "BUCKET_PROTECTED"
+    | "CONFLICTING_HISTORY"
+    | "CURRENT_OBJECT_PRESENT"
+    | "UNSAFE_LAYOUT"
+    | "WORK_LIMIT"
+    | "NO_LEGACY_RESIDUE"
+    | "INCOMPLETE"
+  fingerprint?: string
+  object?: { bucket: string; object: string; versionId?: string }
+}
+
+export type ListLogEntriesResponse = {
+  logEntries: Array<{
+    name: string
+    time: string
+    severity: "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR"
+    message: string
+    node?: string
+  }>
+  nextPageToken?: string
+  gap?: { startTime: string; endTime: string }
+}
+
+export type ListTraceEntriesResponse = {
+  traceEntries: Array<{
+    name: string
+    time: string
+    method: "GET" | "HEAD" | "DELETE" | "PUT" | "POST" | "PATCH" | "OPTIONS"
+    status: number
+    latency?: string
+  }>
+  nextPageToken?: string
+  gap?: { startTime: string; endTime: string }
+}
+
+export type ListMetricSamplesResponse = {
+  metricSamples: Array<{
+    name: string
+    time: string
+    metric:
+      | "scanner.cycle"
+      | "scanner.objects_scanned"
+      | "network.received_bytes"
+      | "network.sent_bytes"
+      | "http.requests"
+    value: number
+    unit: string
+  }>
+  nextPageToken?: string
+  gap?: { startTime: string; endTime: string }
 }
 
 export type ListDecommissionsResponse = {

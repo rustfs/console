@@ -14,6 +14,7 @@ import {
   fileMethods,
   fileOffer,
   filePage,
+  poolRow,
   checkedFile,
   filePlan,
   idle,
@@ -444,6 +445,7 @@ async function mountTest(
   const translate = (key: string, opts?: Record<string, unknown>) => String(i18nInstance.t(key, opts))
   const permissions = {
     canAction: (action: string) => !options.deniedActions?.includes(action),
+    hasPendingChecks: () => false,
     checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
     canAccessPath: (path: string) => (options.allowedPaths ? options.allowedPaths.includes(path) : true),
   }
@@ -1604,7 +1606,13 @@ test("topology readers cannot submit a decommission and do not fetch another ope
   assert.ok(!ui.container.textContent?.includes("Start Decommission"))
 })
 
-async function mountFile(t: TestContext, responses: unknown[], denied = false, methods = fileMethods) {
+async function mountFile(
+  t: TestContext,
+  responses: unknown[],
+  denied = false,
+  methods = fileMethods,
+  options: Parameters<typeof mountTest>[1] = {},
+) {
   const paths: string[] = []
   const transport: ApiTransport = {
     async fetch(input, init) {
@@ -1626,7 +1634,12 @@ async function mountFile(t: TestContext, responses: unknown[], denied = false, m
     signal: new AbortController().signal,
     accessKeyId: "maintainer",
   })
-  const ui = await mountTest(t, { page: "expand", admin, freshDeniedActions: denied ? ["admin:Decommission"] : [] })
+  const ui = await mountTest(t, {
+    page: "expand",
+    ...options,
+    admin,
+    freshDeniedActions: denied ? ["admin:Decommission"] : [],
+  })
   return { ...ui, paths }
 }
 
@@ -1747,4 +1760,80 @@ test("a pending reload without the caller's recovery fields cannot expose commit
     assert.equal(ui.buttonsByLabel(label).length, 0)
   assert.match(ui.container.textContent!, /Pending Topology Commit Requires Peer Convergence/)
   assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+})
+
+for (const [condition, change] of Object.entries({
+  "missing maintenance": { maintenance: undefined, maintenanceStatus: { state: "UNAVAILABLE" } },
+  "a retiring pool": { pools: [{ ...poolRow, state: "DECOMMISSIONING" }] },
+  "a blocked pool": { pools: [{ ...poolRow, state: "BLOCKED" }] },
+  "missing retirement section": { decommissionStatus: undefined },
+  "stale retirement section": { decommissionStatus: { state: "AVAILABLE", stale: true } },
+  "stale rebalance": {
+    rebalanceStatus: { state: "AVAILABLE", stale: true },
+    rebalance: { state: "NOT_STARTED", pendingTerminalReload: false },
+  },
+  "timed-out rebalance": { rebalanceStatus: { state: "UNAVAILABLE" } },
+  "missing rebalance": { rebalanceStatus: undefined },
+  "unknown rebalance": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "UNKNOWN", pendingTerminalReload: false },
+  },
+  "running rebalance": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "RUNNING", pendingTerminalReload: false },
+  },
+  "pending terminal reload": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "STOPPED", pendingTerminalReload: true },
+  },
+})) {
+  test("expansion blocks an unsafe start but keeps a single refresh for " + condition, async (t) => {
+    const ui = await mountFile(t, [fileOffer, { ...filePage(idle), ...change }, filePage(idle)])
+    assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+    assert.equal(ui.buttonsByLabel("Manage").length, 0)
+    await ui.clickButton("Refresh")
+    assert.equal(ui.buttonsByLabel("Read config file").length, 1)
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
+  })
+}
+
+test("unavailable conflict samples block a new commit but preserve exit from an existing window", async (t) => {
+  const page = { ...filePage(lock), decommissionStatus: { state: "UNAVAILABLE" } }
+  const ui = await mountFile(t, [fileOffer, page, checkedFile, filePlan, page, idle, filePage(idle)])
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.equal(ui.isButtonDisabled("Apply expansion"), true)
+  await ui.clickButton("Abort Maintenance Mode")
+  await ui.confirmDialog()
+  assert.ok(ui.paths.includes("POST pools:exitMaintenance"))
+  assert.ok(!ui.paths.includes("POST pools:reload"))
+})
+
+test("a topology reader gets one list per refresh and no controls for a multi-pool snapshot", async (t) => {
+  const pools = Array.from({ length: 40 }, (_, i) => ({ ...poolRow, name: "pools/" + String(i).padStart(64, "0") }))
+  const page = { ...filePage(idle), pools }
+  const ui = await mountFile(t, [fileOffer, page, page], false, fileMethods, { deniedActions: ["admin:Decommission"] })
+  await ui.clickButton("Refresh")
+  for (const label of ["Manage", "Read config file"]) assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
+})
+
+test("a rebalance-only operator refreshes one run without requesting the pool inventory", async (t) => {
+  const methods = [...fileMethods, "GetRebalance"]
+  const run = { name: "rebalance", pools: [], state: "NOT_STARTED", pendingTerminalReload: false }
+  const ui = await mountFile(t, [{ ...fileOffer, methods }, run, run], false, methods, {
+    page: "rebalance",
+    allowedPaths: ["/rebalance"],
+  })
+  await ui.clickButton("Refresh")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET rebalance", "GET rebalance"])
+})
+
+test("decommission does not offer a new start after a timed-out conflict sample", async (t) => {
+  const page = { ...filePage(idle), rebalanceStatus: { state: "UNAVAILABLE" } }
+  const ui = await mountFile(t, [fileOffer, page, filePage(idle)], false, fileMethods, { page: "decommission" })
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.buttonsByLabel("Manage").length, 1)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
 })

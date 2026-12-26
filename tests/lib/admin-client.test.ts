@@ -6098,6 +6098,41 @@ test("enter uses all pool pages and the lock etag, abort cannot commit a topolog
   assert.equal(abort.requests.at(-1), poolBase + "/pools:exitMaintenance")
 })
 
+test("expansion verifies movement samples on later pages before entry and before applying a plan", async () => {
+  const next = (window: typeof idle | typeof lock) => ({
+    ...filePage(window),
+    pools: [{ ...poolRow, name: "pools/" + "b".repeat(64) }],
+    rebalanceStatus: { state: "UNAVAILABLE" },
+  })
+  const start = await fileFlow(filePage(idle), { ...filePage(idle), nextPageToken: "next" }, next(idle))
+  await assert.rejects(start.file.enter(start.page, "add capacity", start.signal), /Cluster state changed/)
+  assert.deepEqual(start.posts(), [])
+  const apply = await fileFlow(
+    filePage(lock),
+    checkedFile,
+    filePlan,
+    { ...filePage(lock), nextPageToken: "next" },
+    next(lock),
+  )
+  const report = await apply.file.check(apply.page, apply.signal)
+  const plan = await apply.file.preflight(apply.page, report, apply.signal)
+  await assert.rejects(apply.file.prepare(apply.page, plan, apply.signal), /Cluster state changed/)
+  assert.equal(apply.posts().length, 2)
+  assert.ok(apply.requests.at(-1)?.includes("pageToken=next"))
+})
+
+test("a missing movement sample does not strand a previously admitted reload", async () => {
+  const active = { ...lock, pendingCommit: true, operation: reloadName, planId: "sealed", planEtag: '"before"' }
+  const page = { ...filePage(active), rebalanceStatus: { state: "UNAVAILABLE" }, decommissionStatus: undefined }
+  const f = await fileFlow(page, page, runningReload, completedReload)
+  const operation = await f.file.recover(f.page, f.signal)
+  assert.equal(await operation.status(f.signal), "pending")
+  assert.equal(await operation.submit(f.signal), "succeeded")
+  assert.deepEqual(f.posts(), [
+    { maintenanceId: lock.maintenanceId, planId: active.planId, etag: active.planEtag, requestId: reloadId },
+  ])
+})
+
 test("only a confirmed, unexpired and unchanged file plan can issue one reload", async (t) => {
   t.mock.method(crypto, "randomUUID", () => reloadId)
   const page = filePage(lock)

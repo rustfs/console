@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { usePermissions } from "@/hooks/use-permissions"
-import { expandsPools, type FileExpansion, type PoolReload } from "@/lib/admin-pool-expansion"
+import { canStartPoolMovement, expandsPools, type FileExpansion, type PoolReload } from "@/lib/admin-pool-expansion"
 import type { CheckPoolConfigResponse, ListPoolsResponse } from "@/lib/admin-v5-contract"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -195,7 +195,7 @@ export function FileExpansionPanel({
           </Button>
         ) : !window.active ? (
           <>
-            <Button disabled={busy || !reason.trim()} onClick={() => void run("enter")}>
+            <Button disabled={busy || !reason.trim() || !canStartPoolMovement(page)} onClick={() => void run("enter")}>
               {t("Enter Maintenance Mode")}
             </Button>
             <Button variant="outline" disabled={busy} onClick={close}>
@@ -222,7 +222,7 @@ export function FileExpansionPanel({
             </Button>
             {expandsPools(report) &&
               (report?.planId ? (
-                <Button disabled={busy} onClick={() => confirm("apply")}>
+                <Button disabled={busy || !canStartPoolMovement(page)} onClick={() => confirm("apply")}>
                   {t("Apply expansion")}
                 </Button>
               ) : (

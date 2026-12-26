@@ -43,6 +43,27 @@ function current(page: Page) {
   return window
 }
 
+export function canStartPoolMovement(page: Page) {
+  const { decommissionStatus, rebalanceStatus, rebalance } = page
+  if (decommissionStatus?.state !== "AVAILABLE" || decommissionStatus.stale || rebalanceStatus?.stale) return false
+  // Decommission is independent of Rebalance. The server checks movement under the maintenance lock
+  // even for operators who cannot read the run. A failed sample is not an authorization decision.
+  if (
+    rebalanceStatus?.state !== "PERMISSION_DENIED" &&
+    (rebalanceStatus?.state !== "AVAILABLE" ||
+      !rebalance ||
+      rebalance.pendingTerminalReload ||
+      ["UNKNOWN", "RUNNING", "STOPPING"].includes(rebalance.state))
+  )
+    return false
+  return page.pools.every(
+    (pool) =>
+      !["UNKNOWN", "BLOCKED", "DECOMMISSIONING"].includes(pool.state) &&
+      !["QUEUED", "RUNNING"].includes(pool.decommission?.progress.state ?? "") &&
+      !["UNKNOWN", "RUNNING", "STOPPING"].includes(pool.rebalanceProgress?.state ?? ""),
+  )
+}
+
 function validation(page: Page, value: Report, preflight = false) {
   expect(typeof value?.valid === "boolean" && value.etag === page.snapshotEtag && Array.isArray(value.issues))
   if (!preflight || !value.valid) expect(value.planId === undefined && value.expireTime === undefined)
@@ -119,7 +140,8 @@ export function fileExpansion(actions: Actions) {
     return JSON.stringify([active(page), current(page).etag, page.snapshotEtag, report])
   }
 
-  async function verify(page: Page, signal: AbortSignal, full = false) {
+  async function verify(page: Page, signal: AbortSignal, requireIdle = false) {
+    if (requireIdle) expect(canStartPoolMovement(page))
     const before = current(page)
     const pools = new Set<string>()
     const tokens = new Set<string>()
@@ -127,6 +149,7 @@ export function fileExpansion(actions: Actions) {
     do {
       const next = await actions.list({ pageSize: 50, pageToken, snapshotEtag: page.snapshotEtag }, signal)
       const after = current(next)
+      if (requireIdle) expect(canStartPoolMovement(next))
       expect(next.snapshotEtag === page.snapshotEtag && after.etag === before.etag)
       expect(
         before.maintenanceId === after.maintenanceId &&
@@ -148,7 +171,7 @@ export function fileExpansion(actions: Actions) {
         expect(!tokens.has(pageToken))
         tokens.add(pageToken)
       }
-    } while (full && pageToken)
+    } while (requireIdle && pageToken)
     return [...pools]
   }
 
@@ -224,7 +247,7 @@ export function fileExpansion(actions: Actions) {
       expect(expandsPools(validation(page, plan, true)))
       expect(plans.get(plan) === binding(page, plan))
       plans.delete(plan)
-      await verify(page, signal)
+      await verify(page, signal, true)
       const candidate = await check(page, signal)
       expect(expandsPools(candidate) && sameVolumes(candidate.candidateVolumes!, plan.candidateVolumes!))
       expect(Date.parse(plan.expireTime!) > Date.now())

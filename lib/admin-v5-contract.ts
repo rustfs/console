@@ -206,6 +206,7 @@ export type GetOperationResponse = {
   metadata: {
     target: string
     state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    runId?: string
     createTime?: string
     updateTime?: string
     resultsAvailable: boolean
@@ -438,6 +439,7 @@ export type ListOperationsResponse = {
     metadata: {
       target: string
       state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+      runId?: string
       createTime?: string
       updateTime?: string
       resultsAvailable: boolean
@@ -736,6 +738,7 @@ export type CreateIamExportResponse = {
   metadata: {
     target: string
     state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    runId?: string
     createTime?: string
     updateTime?: string
     resultsAvailable: boolean
@@ -3547,6 +3550,24 @@ export type CancelTierMutationResponse = {
 export type GetTierDeletionCheckResponse = {
   tierName: string
   proofComplete: boolean
+  cleanupMutation?: {
+    name: string
+    progress: {
+      state:
+        | "SCANNING"
+        | "CANCELLING"
+        | "TIMING_OUT"
+        | "COMMITTING"
+        | "ABORTING"
+        | "CANCEL_CLEANUP_PENDING"
+        | "TIMEOUT_CLEANUP_PENDING"
+        | "CANCELLED"
+        | "TIMED_OUT"
+        | "COMMITTED"
+        | "ABORTED"
+    }
+    etag: string
+  }
   scanStatus: "complete" | "stopped_after_blocker" | "incomplete"
   reasons: Array<{
     kind:

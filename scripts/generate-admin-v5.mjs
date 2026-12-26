@@ -798,6 +798,20 @@ for (const name of operationNames) {
         assert.equal(schema.additionalProperties, false)
         if (writePatch) assert.ok(schema.required.includes("name") && schema.required.includes("etag"))
         else if (!name.startsWith("Create")) assert.equal(schema.properties.requestId.format, "uuid")
+        if (name === "CreateTransitionJob") {
+          assert.deepEqual(schema.required, ["bucket", "mode"])
+          assert.deepEqual(schema.properties.mode.enum, ["ASYNC"])
+          assert.deepEqual(schema.properties.maxObjects, {
+            type: "integer",
+            minimum: 1,
+            maximum: 100000,
+            default: 10000,
+          })
+          assert.equal(schema.properties.dryRun.type, "boolean")
+        } else if (name === "CancelTransitionJob") {
+          assert.deepEqual(schema.required, ["etag"])
+          assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
+        }
       }
     } else if (tierWrite) {
       const create = name === "CreateTier"

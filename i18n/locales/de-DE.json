@@ -1709,6 +1709,7 @@
   "Tier Failures": "Tier Failures",
   "Transition Job Status": "Transition Job Status",
   "Transition job cancelled": "Transition job cancelled",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "Der Start des Übergangsauftrags ist unbestätigt. Wenn Sie die ursprüngliche Anfrage wiederholen, kann der Auftrag starten.",
   "Transition job failed": "Transition job failed",
   "Transition job started": "Transition job started",
   "Transitioned": "Transitioned",

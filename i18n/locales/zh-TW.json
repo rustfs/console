@@ -1709,6 +1709,7 @@
   "Tier Failures": "儲存層轉換失敗",
   "Transition Job Status": "轉換任務狀態",
   "Transition job cancelled": "轉換任務已取消",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "尚未確認遷移工作是否已啟動。重送原始要求可能會啟動工作。",
   "Transition job failed": "轉換任務失敗",
   "Transition job started": "轉換任務已啟動",
   "Transitioned": "已轉換",

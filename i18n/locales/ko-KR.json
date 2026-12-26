@@ -1709,6 +1709,7 @@
   "Tier Failures": "Tier Failures",
   "Transition Job Status": "Transition Job Status",
   "Transition job cancelled": "Transition job cancelled",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "전환 작업이 시작되었는지 확인되지 않았습니다. 원래 요청을 다시 보내면 작업이 시작될 수 있습니다.",
   "Transition job failed": "Transition job failed",
   "Transition job started": "Transition job started",
   "Transitioned": "Transitioned",

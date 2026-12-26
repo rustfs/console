@@ -106,13 +106,23 @@ import {
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierInventory, tierStatsPage } from "./tier-stats"
-import { transitionJob, transitionJobId } from "./tier-transition"
+import {
+  transitionJob,
+  transitionJobId,
+  transitionRequest,
+  transitionRevision,
+  UnconfirmedTransitionStart,
+  type TransitionView,
+} from "./tier-transition"
+import type { ManualTransitionRunOptions } from "../hooks/use-tiers"
 import {
   createTierBody,
   deleteTierOnce,
   saveTier,
   tierCredentialsBody,
   tierRevision,
+  tierWriteError,
+  tierWriteUnconfirmed,
   TierChangeError,
   type TierEditor,
 } from "./admin-tier-changes"
@@ -275,6 +285,8 @@ const optInMethods = [
   "ListTiers",
   "GetTierStats",
   "GetTransitionJob",
+  "CreateTransitionJob",
+  "CancelTransitionJob",
   "GetTierDeletionCheck",
   "CreateTier",
   "UpdateTier",
@@ -441,7 +453,10 @@ export function createAdminClient(
     const expectedStatus = route === adminV5.SaveBucketReplicationRule ? 202 : 200
     const acceptedJob =
       response.status === 202 &&
-      (route === adminV5.CreateObjectDeletion || route === adminV5.CreateObjectTransfer || route === adminV5.DeleteTier)
+      (route === adminV5.CreateObjectDeletion ||
+        route === adminV5.CreateObjectTransfer ||
+        route === adminV5.DeleteTier ||
+        route === adminV5.CreateTransitionJob)
     if (
       (response.status !== expectedStatus && !acceptedJob) ||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")
@@ -1176,6 +1191,48 @@ export function createAdminClient(
   async function getTransitionJob(id: string) {
     if (!(await supports("GetTransitionJob"))) return undefined
     return transitionJob(id, await sendV5(adminV5.GetTransitionJob, { id: transitionJobId(id) }))
+  }
+
+  async function createTransitionJob(input: ManualTransitionRunOptions) {
+    if (!(await supports("CreateTransitionJob"))) return undefined
+    const request = transitionRequest(input)
+    const body = JSON.stringify(request)
+    const query = new URLSearchParams({ requestId: randomUUID() })
+    const submit = async (): Promise<TransitionView> => {
+      try {
+        const value = await sendV5(adminV5.CreateTransitionJob, { query, body })
+        const job = transitionJob(transitionJobId(value.name.slice("transitionJobs/".length)), value)
+        if (job.bucket !== request.bucket) throw new Error("Unexpected transition bucket")
+        return { ...job, tier: request.tier, dry_run: request.dryRun ?? false }
+      } catch (error) {
+        const failure = tierWriteError(error, "Transition job failed")
+        if (failure.message !== tierWriteUnconfirmed) throw failure
+        throw new UnconfirmedTransitionStart(async () => {
+          if (!(await supports("CreateTransitionJob"))) throw new TierChangeError("Transition job failed")
+          return submit()
+        })
+      }
+    }
+    return submit()
+  }
+
+  async function cancelTransitionJob(id: string, current?: TransitionView) {
+    if (!(await supports("CancelTransitionJob"))) return undefined
+    transitionJobId(id)
+    if (current?.job_id && current.job_id !== id) throw new TierChangeError("Unable to load transition job")
+    const job = current?.[transitionRevision] ? current : await getTransitionJob(id)
+    if (!job?.[transitionRevision] || (current?.bucket && current.bucket !== job.bucket))
+      throw new TierChangeError("Unable to load transition job")
+    if (job.status !== "running" || job.cancel_requested) return job
+    const body = JSON.stringify({ etag: job[transitionRevision], requestId: randomUUID() })
+    try {
+      const result = transitionJob(id, await sendV5(adminV5.CancelTransitionJob, { id, body }))
+      if (result.bucket !== job.bucket || (result.status === "running" && !result.cancel_requested))
+        throw new Error("Unexpected cancellation receipt")
+      return result
+    } catch (error) {
+      throw tierWriteError(error, "Unable to cancel transition job")
+    }
   }
 
   async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
@@ -2157,6 +2214,8 @@ export function createAdminClient(
     listTiersWithStats,
     getTierStats,
     getTransitionJob,
+    createTransitionJob,
+    cancelTransitionJob,
     getTierDeletionCheck,
     createTier,
     prepareTierUpdate,

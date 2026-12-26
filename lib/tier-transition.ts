@@ -1,7 +1,37 @@
-import type { ManualTransitionJobResponse, ManualTransitionRunReport } from "../hooks/use-tiers"
+import type {
+  ManualTransitionJobResponse,
+  ManualTransitionRunOptions,
+  ManualTransitionRunReport,
+} from "../hooks/use-tiers"
 import { validBucket } from "./admin-listings"
-import type { GetTransitionJobResponse } from "./admin-v5-contract"
+import type { CreateTransitionJobRequest, GetTransitionJobResponse } from "./admin-v5-contract"
 import { listingTimestamp, parseUint64 } from "./admin-values"
+import { TierChangeError } from "./admin-tier-changes"
+
+// Only the verified v5 resource carries a cancellation revision, never a legacy JSON field.
+export const transitionRevision = Symbol("transitionRevision")
+export type TransitionView = ManualTransitionJobResponse & { [transitionRevision]?: string }
+
+export class UnconfirmedTransitionStart extends TierChangeError {
+  readonly retry: () => Promise<TransitionView>
+
+  constructor(retry: () => Promise<TransitionView>) {
+    super("The transition job is unconfirmed. Retrying the original request may start it.")
+    this.retry = retry
+  }
+}
+
+export function transitionRequest(input: ManualTransitionRunOptions): CreateTransitionJobRequest {
+  const { bucket, prefix, tier, dryRun, maxObjects } = input
+  if (
+    !validBucket(bucket) ||
+    (prefix !== undefined && new TextEncoder().encode(prefix).length > 1024) ||
+    (tier !== undefined && (!tier || tier.trim() !== tier || /[/\p{Cc}]/u.test(tier))) ||
+    (maxObjects !== undefined && (!Number.isInteger(maxObjects) || !transitionLimit(String(maxObjects))))
+  )
+    throw new TierChangeError("Transition job failed")
+  return { bucket, mode: "ASYNC", prefix, tier, dryRun, maxObjects }
+}
 
 const jobStates = {
   RUNNING: "running",
@@ -19,7 +49,7 @@ export function transitionJobId(id: string) {
   return id
 }
 
-export function transitionJob(id: string, value: GetTransitionJobResponse): ManualTransitionJobResponse {
+export function transitionJob(id: string, value: GetTransitionJobResponse): TransitionView {
   const progress = value?.progress
   const error = progress?.lastError
   if (
@@ -40,6 +70,7 @@ export function transitionJob(id: string, value: GetTransitionJobResponse): Manu
     throw new Error("Invalid transition progress")
   return {
     job_id: id,
+    [transitionRevision]: value.etag,
     status: jobStates[progress.state],
     cancel_requested: progress.state === "CANCELLING",
     bucket: value.bucket,

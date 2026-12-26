@@ -1709,6 +1709,7 @@
   "Tier Failures": "层迁移失败",
   "Transition Job Status": "迁移任务状态",
   "Transition job cancelled": "迁移任务已取消",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "迁移任务是否启动尚未确认。重发原请求可能会启动任务。",
   "Transition job failed": "迁移任务失败",
   "Transition job started": "迁移任务已启动",
   "Transitioned": "已迁移",

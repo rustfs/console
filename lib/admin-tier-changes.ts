@@ -62,7 +62,7 @@ export function tierCredentialsBody(name: string, etag: string, input: TierCrede
 }
 
 // Never surface backend diagnostics from a request carrying credentials.
-function rejected(error: unknown, fallback: string) {
+export function tierWriteError(error: unknown, fallback: string) {
   const { status, reason } = (error ?? {}) as { status?: number; reason?: string }
   if (!status || status >= 500 || status === 408) return new TierChangeError(tierWriteUnconfirmed)
   if (status === 401 || status === 403) return new TierChangeError("Access Denied")
@@ -80,7 +80,7 @@ export async function saveTier(
 ) {
   const target = resource(name)
   const saved = await write().catch((error) => {
-    throw rejected(error, failure)
+    throw tierWriteError(error, failure)
   })
   if (
     saved?.name !== target ||
@@ -120,7 +120,7 @@ export async function deleteTierOnce(
 ): Promise<true | TierDeletionConfirmation> {
   const id = "tier-change-" + requestId
   const receipt = await remove().catch((error) => {
-    const failure = rejected(error, "Delete Failed")
+    const failure = tierWriteError(error, "Delete Failed")
     if (failure.message !== tierWriteUnconfirmed) throw failure
   })
   if (receipt && deleted(id, receipt)) return true

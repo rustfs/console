@@ -2431,6 +2431,7 @@ export type CreateTransitionJobRequest = {
   prefix?: string
   tier?: string
   mode: "ASYNC"
+  maxObjects?: number
   dryRun?: boolean
 }
 

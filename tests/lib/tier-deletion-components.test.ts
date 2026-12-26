@@ -7,6 +7,8 @@ import { Window } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import { ApiClient } from "../../lib/api-client"
+import { UnconfirmedTransitionStart } from "../../lib/tier-transition"
+import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 import type { TierDeletionDialog as DialogComponent } from "../../components/tiers/deletion-dialog"
 
 type DialogProps = React.ComponentProps<typeof DialogComponent>
@@ -118,12 +120,14 @@ async function mount(
     freshDeniedActions?: string[]
     tierStats?: unknown
     tierStatsStatus?: number
-    transition?: { read?: (id: string) => Promise<unknown> }
+    transition?: { start?: boolean; read?: (id: string) => Promise<unknown> }
     admin?: {
       listTiersWithStats?: () => Promise<unknown>
       getTierStats?: () => Promise<unknown>
       getTierDeletionCheck?: () => Promise<unknown>
       deleteTier?: (name: string, etag?: string) => Promise<unknown>
+      createTransitionJob?: (input: unknown) => Promise<unknown>
+      cancelTransitionJob?: (id: string) => Promise<unknown>
     }
   } = {},
 ) {
@@ -166,7 +170,11 @@ async function mount(
       })
       let data: unknown = {},
         status = 200
-      if (path.endsWith("/ilm/transition/jobs/lookup")) {
+      if (path.includes("/ilm/transition/run?")) {
+        data = { job_id: "lookup", status: "running", bucket: "photos" }
+      } else if (path.endsWith("/ilm/transition/jobs/lookup") && method === "DELETE") {
+        data = { job_id: "lookup", status: "cancelled", bucket: "photos" }
+      } else if (path.endsWith("/ilm/transition/jobs/lookup")) {
         data = { job_id: "lookup", status: "completed", bucket: "photos", report: { scanned: 3, transition_failed: 1 } }
       } else if (path.endsWith("/deletion-check")) {
         data = await check
@@ -218,7 +226,10 @@ async function mount(
     canAction: (action: string) => !options.deniedActions?.includes(action),
     checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
   }
-  const admin = options.transition?.read ? { getTransitionJob: options.transition.read } : options.admin
+  const admin = options.transition?.read
+    ? { ...options.admin, getTransitionJob: options.transition.read }
+    : options.admin
+  const inputs = new Map<string, (event: { target: { value: string } }) => void>()
   const mocks = {
     usePermissions: () => permissions,
     useActionChecks: () => {},
@@ -239,7 +250,20 @@ async function mount(
     FieldContent: passthrough,
     FieldDescription: passthrough,
     FieldLabel: passthrough,
-    Input: () => null,
+    Input: ({
+      id,
+      value,
+      disabled,
+      onChange,
+    }: {
+      id: string
+      value: string
+      disabled: boolean
+      onChange: (event: { target: { value: string } }) => void
+    }) => {
+      inputs.set(id, onChange)
+      return React.createElement("input", { id, value, disabled, readOnly: true })
+    },
     Alert: ({ children, role }: UiProps) => React.createElement("div", { role }, children),
     AlertDescription: passthrough,
     AlertTitle: passthrough,
@@ -300,9 +324,9 @@ async function mount(
           React.createElement(TiersTransitionJob, {
             open: true,
             onOpenChange: () => {},
-            tierName: "",
-            lookupOnly: true,
-            initialJobId: "lookup",
+            tierName: options.transition?.start ? "ARCHIVE" : "",
+            lookupOnly: !options.transition?.start,
+            initialJobId: options.transition?.start ? "" : "lookup",
           }),
         ),
       )
@@ -342,6 +366,11 @@ async function mount(
     errors,
     render,
     click,
+    change: async (id: string, value: string) => {
+      const change = inputs.get(id)
+      assert.ok(change)
+      await React.act(async () => change({ target: { value } }))
+    },
     unmount,
     text: () => container.textContent,
     hasButton: (label: string) => Array.from(container.querySelectorAll("button")).some((b) => b.textContent === label),
@@ -670,6 +699,112 @@ test("a fresh deletion denial prevents the final DELETE request", async (t) => {
     false,
   )
   assert.equal(ui.counts().deleted, 0)
+})
+
+test("transition job legacy start and cancellation keep the original scope, methods, and permission checks", async (t) => {
+  const ui = await mount(t, { transition: { start: true } })
+  await ui.change("manual-transition-bucket", "photos")
+  await ui.change("manual-transition-prefix", "影像/+&%2F/")
+  await ui.click("Start Job", true)
+  await ui.click("Cancel Job", true)
+  assert.deepEqual(
+    ui.calls.map((call) => call.method),
+    ["POST", "DELETE"],
+  )
+  const start = new URL(ui.calls[0].path, "http://localhost")
+  assert.ok(start.pathname.endsWith("/ilm/transition/run"))
+  assert.deepEqual(Object.fromEntries(start.searchParams), {
+    bucket: "photos",
+    prefix: "影像/+&%2F/",
+    mode: "async",
+    tier: "ARCHIVE",
+    dryRun: "true",
+    maxObjects: "1000",
+  })
+  assert.ok(ui.calls[1].path.endsWith("/ilm/transition/jobs/lookup"))
+  assert.ok(ui.calls.every((call) => call.suppress403Redirect))
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+})
+
+test("transition job start locks an unconfirmed scope and reuses only its explicit confirmation", async (t) => {
+  let starts = 0
+  let confirmations = 0
+  const ui = await mount(t, {
+    transition: { start: true },
+    admin: {
+      async createTransitionJob(input) {
+        starts++
+        assert.deepEqual(input, {
+          bucket: "photos",
+          tier: "ARCHIVE",
+          prefix: undefined,
+          dryRun: true,
+          maxObjects: 1000,
+        })
+        throw new UnconfirmedTransitionStart(async () => {
+          confirmations++
+          return { job_id: "lookup", bucket: "photos", status: "running" }
+        })
+      },
+    },
+  })
+  await ui.change("manual-transition-bucket", "photos")
+  await ui.click("Start Job", true)
+  assert.equal(starts, 1)
+  assert.equal(confirmations, 0)
+  assert.match(ui.text() ?? "", /Retrying the original request may start it/)
+  assert.doesNotMatch(ui.text() ?? "", /Transition job failed/)
+  assert.equal(ui.container.querySelectorAll("input:not(:disabled)").length, 0)
+  assert.equal(ui.isDisabled("Refresh Status"), true)
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+  await ui.click("Retry original request", true)
+  assert.equal(starts, 1)
+  assert.equal(confirmations, 1)
+  assert.equal(ui.isDisabled("Cancel Job"), false)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("transition job cancellation with a lost receipt allows only a status read of the original job", async (t) => {
+  let writes = 0
+  let reads = 0
+  const ui = await mount(t, {
+    transition: {
+      read: async (id) => {
+        reads++
+        assert.equal(id, "lookup")
+        return { job_id: id, status: "cancelled", bucket: "photos" }
+      },
+    },
+    admin: {
+      async cancelTransitionJob(id) {
+        assert.equal(id, "lookup")
+        writes++
+        throw new TierChangeError(tierWriteUnconfirmed)
+      },
+    },
+  })
+  await ui.click("Cancel Job", true)
+  assert.equal(writes, 1)
+  assert.equal(reads, 0)
+  assert.ok(ui.text()?.includes(tierWriteUnconfirmed))
+  assert.doesNotMatch(ui.text() ?? "", /Transition job failed/)
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+  assert.equal(ui.isDisabled("Refresh Status"), false)
+  await ui.click("Refresh Status", true)
+  assert.equal(reads, 1)
+  assert.equal(writes, 1)
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("transition job writes do not act on a revoked SetTier grant", async (t) => {
+  const ui = await mount(t, { transition: { start: true }, freshDeniedActions: ["admin:SetTier"] })
+  await ui.change("manual-transition-bucket", "photos")
+  await ui.click("Start Job")
+  await ui.change("manual-transition-job-id", "lookup")
+  await ui.click("Cancel Job")
+  assert.deepEqual(ui.errors, ["Access Denied", "Access Denied"])
+  assert.deepEqual(ui.calls, [])
 })
 
 test("a legacy transition job uses the standalone failed label and retains its report", async (t) => {

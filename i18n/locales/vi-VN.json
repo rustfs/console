@@ -1709,6 +1709,7 @@
   "Tier Failures": "Lỗi chuyển tầng",
   "Transition Job Status": "Trạng thái tác vụ chuyển tầng",
   "Transition job cancelled": "Đã hủy tác vụ chuyển tầng",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "Chưa xác nhận được tác vụ chuyển tầng đã bắt đầu hay chưa. Gửi lại yêu cầu ban đầu có thể khởi động tác vụ.",
   "Transition job failed": "Tác vụ chuyển tầng thất bại",
   "Transition job started": "Đã bắt đầu tác vụ chuyển tầng",
   "Transitioned": "Đã chuyển tầng",

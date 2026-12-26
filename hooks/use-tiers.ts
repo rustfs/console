@@ -149,6 +149,8 @@ export function useTiers() {
 
   const runManualTransition = useCallback(
     async (options: ManualTransitionRunOptions) => {
+      const job = await admin?.createTransitionJob(options)
+      if (job !== undefined) return job
       const params: Record<string, string> = {
         bucket: options.bucket,
         mode: "async",
@@ -164,7 +166,7 @@ export function useTiers() {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   const getManualTransitionJob = useCallback(
@@ -179,12 +181,14 @@ export function useTiers() {
   )
 
   const cancelManualTransitionJob = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, current?: ManualTransitionJobResponse) => {
+      const job = await admin?.cancelTransitionJob(jobId, current)
+      if (job !== undefined) return job
       return api.delete(`/ilm/transition/jobs/${encodeURIComponent(jobId)}`, {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   return {

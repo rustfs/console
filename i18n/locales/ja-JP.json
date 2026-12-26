@@ -1709,6 +1709,7 @@
   "Tier Failures": "ティア移行の失敗",
   "Transition Job Status": "移行ジョブの状態",
   "Transition job cancelled": "移行ジョブをキャンセルしました",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "移行ジョブの開始を確認できませんでした。元のリクエストを再送すると、ジョブが開始される場合があります。",
   "Transition job failed": "移行ジョブが失敗しました",
   "Transition job started": "移行ジョブを開始しました",
   "Transitioned": "移行済み",

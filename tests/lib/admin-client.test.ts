@@ -6957,14 +6957,127 @@ test("standalone tier inventory only falls back before selection and rejects amb
 })
 
 const transitionJobId = "01a2d34c-2e0b-4763-8529-dcb53bedbcf3"
+const otherTransitionJobId = "2a7bd997-ef11-4439-b397-bab87c9e128b"
 const transitionRoute = `${origin}/rustfs/admin/v5/transitionJobs/${transitionJobId}`
 const transitionOffer = { ...capabilities, methods: ["GetTransitionJob"] }
+const transitionActions = ["CreateTransitionJob", "GetTransitionJob", "CancelTransitionJob"]
+const transitionActionOffer = { ...capabilities, methods: transitionActions }
+const transitionCreate = transitionRoute.slice(0, transitionRoute.lastIndexOf("/"))
+const transitionInput = { bucket: "photos", tier: "COLD", prefix: " 影像/+&%2F/", dryRun: true, maxObjects: 1000 }
 const transitionJob = {
   name: "transitionJobs/" + transitionJobId,
   bucket: "photos",
   etag: '"' + "a".repeat(64) + '"',
   progress: { state: "SUCCEEDED", completed: "9007199254740993", total: "9007199254740993" },
 }
+
+const transitionRunning = { ...transitionJob, progress: { state: "RUNNING", completed: "8" } }
+const transitionStopping = { ...transitionJob, progress: { state: "CANCELLING" } }
+
+function transitionFixture(...responses: Response[]) {
+  return fixture([Response.json(transitionActionOffer), ...responses], "auto", baseUrl, transitionActions.join(","))
+}
+
+test("transition job creation pins the async scan scope and cancellation uses the acknowledged revision", async () => {
+  const f = transitionFixture(Response.json(transitionRunning, { status: 202 }), Response.json(transitionStopping))
+  const job = await f.client.createTransitionJob(transitionInput)
+  assert.equal(job?.job_id, transitionJobId)
+  assert.equal(job?.dry_run, true)
+  assert.equal(job?.tier, "COLD")
+  assert.equal(job?.status, "running")
+  const cancelled = await f.client.cancelTransitionJob(transitionJobId, job)
+  assert.equal(cancelled?.cancel_requested, true)
+  const saved = new URL(f.requests[1])
+  const first = saved.searchParams.get("requestId")
+  assert.match(first ?? "", /^[0-9a-f-]{14}4[0-9a-f-]{21}$/)
+  assert.deepEqual(f.requests, [probe, transitionCreate + "?requestId=" + first, transitionRoute + ":cancel"])
+  assert.deepEqual(
+    f.options.slice(1).map((opts) => opts?.method),
+    ["POST", "POST"],
+  )
+  assert.deepEqual(JSON.parse(String(f.options[1]?.body)), { ...transitionInput, mode: "ASYNC" })
+  const stop = JSON.parse(String(f.options[2]?.body))
+  assert.match(stop.requestId, /^[0-9a-f-]{14}4[0-9a-f-]{21}$/)
+  assert.notEqual(stop.requestId, first)
+  assert.deepEqual(stop, { etag: transitionJob.etag, requestId: stop.requestId })
+})
+
+test("transition job cancellation loads an unknown revision once, refuses mixed identities and leaves finished jobs alone", async () => {
+  const running = transitionFixture(Response.json(transitionRunning), Response.json(transitionStopping))
+  const stop = await running.client.cancelTransitionJob(transitionJobId)
+  assert.equal(stop?.cancel_requested, true)
+  assert.deepEqual(running.requests, [probe, transitionRoute, transitionRoute + ":cancel"])
+  for (const view of [transitionJob, transitionStopping]) {
+    const f = transitionFixture(Response.json(view))
+    assert.ok(await f.client.cancelTransitionJob(transitionJobId))
+    assert.deepEqual(f.requests, [probe, transitionRoute])
+  }
+  const mixed = transitionFixture(Response.json(transitionRunning))
+  const current = await mixed.client.getTransitionJob(transitionJobId)
+  await assert.rejects(mixed.client.cancelTransitionJob(otherTransitionJobId, current))
+  assert.deepEqual(mixed.requests, [probe, transitionRoute])
+  const noRead = fixture([Response.json(transitionActionOffer)], "auto", baseUrl, "CancelTransitionJob")
+  await assert.rejects(noRead.client.cancelTransitionJob(transitionJobId))
+  assert.deepEqual(noRead.requests, [probe])
+})
+
+test("transition job writes keep v3 selection before negotiation and never change protocol on failure", async () => {
+  for (const f of [
+    fixture([], "legacy"),
+    fixture([Response.json(transitionOffer)], "auto", baseUrl, transitionActions.join(",")),
+  ]) {
+    assert.equal(await f.client.createTransitionJob(transitionInput), undefined)
+    assert.equal(await f.client.cancelTransitionJob("legacy-id"), undefined)
+    assert.ok(f.requests.every((r) => r === probe))
+  }
+  const invalid = transitionFixture()
+  for (const maxObjects of [0, -1, 1.5, 100001, NaN]) {
+    await assert.rejects(invalid.client.createTransitionJob({ ...transitionInput, maxObjects }))
+  }
+  await assert.rejects(invalid.client.createTransitionJob({ ...transitionInput, prefix: "界".repeat(342) }))
+  assert.deepEqual(invalid.requests, [probe])
+  for (const status of [400, 403, 404, 409]) {
+    const f = transitionFixture(Response.json({ error: { message: "private diagnostic" } }, { status }))
+    await assert.rejects(
+      f.client.createTransitionJob(transitionInput),
+      (error: Error) => !error.message.includes("private diagnostic") && !("retry" in error),
+    )
+    assert.equal(f.requests.length, 2)
+  }
+  for (const result of [
+    Response.json({ ...transitionStopping, bucket: "other" }),
+    Response.json({ ...transitionStopping, name: "transitionJobs/" + otherTransitionJobId }),
+    Response.json(transitionRunning),
+    Response.json({}, { status: 503 }),
+    Response.json({}, { status: 409 }),
+  ]) {
+    const f = transitionFixture(Response.json(transitionRunning), result)
+    await assert.rejects(f.client.cancelTransitionJob(transitionJobId))
+    assert.deepEqual(f.requests, [probe, transitionRoute, transitionRoute + ":cancel"])
+  }
+})
+
+test("transition job start confirmation reuses the original request and cannot cross sessions", async () => {
+  for (const result of [
+    Response.json({}, { status: 503 }),
+    Response.json({ ...transitionJob, name: "operations/other" }),
+    Response.json({ ...transitionJob, bucket: "another" }),
+  ]) {
+    const f = transitionFixture(result, Response.json(transitionJob))
+    const input = { ...transitionInput }
+    const failure = await f.client.createTransitionJob(input).catch((error: unknown) => error)
+    assert.ok(failure instanceof Error && "retry" in failure && typeof failure.retry === "function")
+    assert.equal(f.requests.length, 2)
+    input.bucket = "another"
+    assert.equal((await failure.retry()).job_id, transitionJobId)
+    assert.equal(f.requests.length, 3)
+    assert.equal(f.requests[1], f.requests[2])
+    assert.equal(f.options[1]?.body, f.options[2]?.body)
+    f.session.abort()
+    await assert.rejects(failure.retry())
+    assert.equal(f.requests.length, 3)
+  }
+})
 
 test("transition job reads preserve exact progress, terminal state, cancellation and missing totals", async () => {
   const { client, requests } = fixture(

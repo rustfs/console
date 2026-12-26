@@ -1709,6 +1709,7 @@
   "Tier Failures": "Nivåfel",
   "Transition Job Status": "Status för överföringsjobb",
   "Transition job cancelled": "Överföringsjobbet har avbrutits",
+  "The transition job is unconfirmed. Retrying the original request may start it.": "Det är inte bekräftat att övergångsjobbet har startat. Om du skickar den ursprungliga begäran igen kan jobbet starta.",
   "Transition job failed": "Överföringsjobbet misslyckades",
   "Transition job started": "Överföringsjobbet har startats",
   "Transitioned": "Överförda",

@@ -3236,5 +3236,10 @@
   "Invalid scanner response.": "スキャナーの応答が無効です。",
   "Scanner settings save timed out. Refresh to verify the saved values.": "スキャナー設定の保存がタイムアウトしました。保存された値を確認するには更新してください。",
   "A scanner configuration update is already in progress.": "スキャナー設定の更新はすでに進行中です。",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "デプロイ環境の RUSTFS_SCANNER_ENABLED によりスキャナーが無効になっています。"
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "デプロイ環境の RUSTFS_SCANNER_ENABLED によりスキャナーが無効になっています。",
+  "S3 URI": "S3 URI",
+  "Object URL": "オブジェクトURL",
+  "Bucket URL": "バケットURL",
+  "Bucket Identifiers": "バケット識別子",
+  "Direct URL access follows the bucket policy.": "直接 URL へのアクセスはバケットポリシーに従います。"
 }

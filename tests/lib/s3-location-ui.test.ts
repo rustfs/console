@@ -1,0 +1,207 @@
+import test, { type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import * as React from "react"
+import { createRoot } from "react-dom/client"
+import { Window } from "happy-dom"
+import ts from "typescript"
+
+const enUS = JSON.parse(readFileSync(new URL("../../i18n/locales/en-US.json", import.meta.url), "utf8")) as Record<
+  string,
+  string
+>
+
+const state = {
+  endpoint: null as string | null,
+  copied: [] as string[],
+  messages: [] as string[],
+  enUS,
+}
+;(globalThis as Record<string, unknown>).__s3LocationUiTestState = state
+
+const reactUrl = import.meta.resolve("react")
+const reactJsxUrl = import.meta.resolve("react/jsx-runtime")
+const moduleUrl = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`
+
+async function loadModule(path: string, imports: Record<string, string>) {
+  const source = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8")
+  const transpiled = ts
+    .transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+    })
+    .outputText.replace(/from "([^"]+)"/g, (_, specifier: string) => {
+      assert.ok(imports[specifier], `Unexpected import: ${specifier}`)
+      return `from "${imports[specifier]}"`
+    })
+  const url = moduleUrl(transpiled)
+  return { url, module: await import(url) }
+}
+
+const translationUrl = moduleUrl(`export const useTranslation = () => ({
+  t: (key) => globalThis.__s3LocationUiTestState.enUS[key] ?? key,
+});`)
+const buttonUrl = moduleUrl(`import * as React from ${JSON.stringify(reactUrl)};
+  export function Button({ children, variant, size, className, ...props }) {
+    void variant;
+    void size;
+    void className;
+    return React.createElement("button", props, children);
+  }`)
+const copyButton = await loadModule("components/copy-button.tsx", {
+  react: reactUrl,
+  "react/jsx-runtime": reactJsxUrl,
+  "react-i18next": translationUrl,
+  "@remixicon/react": moduleUrl(`export const RiFileCopyLine = () => null;`),
+  "@/components/ui/button": buttonUrl,
+  "@/lib/clipboard": moduleUrl(`export async function copyToClipboard(value) {
+    globalThis.__s3LocationUiTestState.copied.push(value);
+  }`),
+  "@/lib/feedback/message": moduleUrl(`export const useMessage = () => ({
+    success: (message) => globalThis.__s3LocationUiTestState.messages.push(message),
+    error: (message) => globalThis.__s3LocationUiTestState.messages.push(message),
+  });`),
+})
+const locationHook = await loadModule("hooks/use-s3-location.ts", {
+  react: reactUrl,
+  "@/contexts/s3-context": moduleUrl(`export const useS3Ready = () => ({
+    client: null,
+    endpoint: globalThis.__s3LocationUiTestState.endpoint,
+    isReady: true,
+    usesDefaultEndpoint: false,
+  });`),
+  "@/lib/s3-location": new URL("../../lib/s3-location.ts", import.meta.url).href,
+})
+const objectIdentifiers = await loadModule("components/object/identifiers.tsx", {
+  react: reactUrl,
+  "react/jsx-runtime": reactJsxUrl,
+  "react-i18next": translationUrl,
+  "@/components/copy-button": copyButton.url,
+  "@/hooks/use-s3-location": locationHook.url,
+})
+const { ObjectIdentifiers } = objectIdentifiers.module as {
+  ObjectIdentifiers: React.ComponentType<{ bucketName: string; objectKey: string }>
+}
+const bucketIdentifiers = await loadModule("components/buckets/identifiers.tsx", {
+  react: reactUrl,
+  "react/jsx-runtime": reactJsxUrl,
+  "react-i18next": translationUrl,
+  "@/components/buckets/settings-layout": moduleUrl(`import * as React from ${JSON.stringify(reactUrl)};
+    export function BucketSettingsSection({ id, title, description, children }) {
+      return React.createElement(
+        "section",
+        { id, "aria-label": title },
+        React.createElement("h2", null, title),
+        description ? React.createElement("p", null, description) : null,
+        children,
+      );
+    }`),
+  "@/components/copy-button": copyButton.url,
+  "@/hooks/use-s3-location": locationHook.url,
+})
+const { BucketIdentifiers } = bucketIdentifiers.module as {
+  BucketIdentifiers: React.ComponentType<{ bucketName: string }>
+}
+
+type TestButton = { getAttribute(name: string): string | null; click(): void }
+
+async function mount(t: TestContext, endpoint: string | null) {
+  const browser = new Window()
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
+  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  state.endpoint = endpoint
+  state.copied = []
+  state.messages = []
+  const container = browser.document.createElement("div")
+  browser.document.body.appendChild(container)
+  const root = createRoot(container as unknown as Element)
+  t.after(async () => {
+    await React.act(async () => root.unmount())
+    await browser.happyDOM.close()
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+  return {
+    container,
+    async render(element: React.ReactElement) {
+      await React.act(async () => root.render(element))
+    },
+    buttons(): TestButton[] {
+      return Array.from(container.querySelectorAll("button")) as unknown as TestButton[]
+    },
+    async click(button: TestButton) {
+      await React.act(async () => button.click())
+    },
+  }
+}
+
+test("object identifiers show copyable S3 URI, ARN, and encoded object URL", async (t) => {
+  const ui = await mount(t, "https://objects.example.test/s3/")
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a b/c+中文 %.txt" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /S3 URI/)
+  assert.match(text, /s3:\/\/team\/a b\/c\+中文 %\.txt/)
+  assert.match(text, /ARN/)
+  assert.match(text, /arn:aws:s3:::team\/a b\/c\+中文 %\.txt/)
+  assert.match(text, /Object URL/)
+  assert.match(text, /https:\/\/objects\.example\.test\/s3\/team\/a%20b\/c%2B%E4%B8%AD%E6%96%87%20%25\.txt/)
+  assert.match(text, /Direct URL access follows the bucket policy\./)
+
+  const buttons = ui.buttons()
+  assert.deepEqual(
+    buttons.map((button) => button.getAttribute("title")),
+    ["Copy S3 URI", "Copy ARN", "Copy Object URL"],
+  )
+  for (const button of buttons) await ui.click(button)
+  assert.deepEqual(state.copied, [
+    "s3://team/a b/c+中文 %.txt",
+    "arn:aws:s3:::team/a b/c+中文 %.txt",
+    "https://objects.example.test/s3/team/a%20b/c%2B%E4%B8%AD%E6%96%87%20%25.txt",
+  ])
+})
+
+test("object identifiers omit the object URL and policy note when the endpoint is unavailable", async (t) => {
+  const ui = await mount(t, null)
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "archive", objectKey: "object.txt" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /s3:\/\/archive\/object\.txt/)
+  assert.match(text, /arn:aws:s3:::archive\/object\.txt/)
+  assert.doesNotMatch(text, /Object URL/)
+  assert.doesNotMatch(text, /Direct URL access follows the bucket policy\./)
+  assert.deepEqual(
+    ui.buttons().map((button) => button.getAttribute("title")),
+    ["Copy S3 URI", "Copy ARN"],
+  )
+})
+
+test("bucket identifiers render copyable bucket URL, S3 URI, and ARN", async (t) => {
+  const ui = await mount(t, "https://objects.example.test:9443/s3/")
+  await ui.render(React.createElement(BucketIdentifiers, { bucketName: "archive" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /Bucket Identifiers/)
+  assert.match(text, /Bucket URL/)
+  assert.match(text, /https:\/\/objects\.example\.test:9443\/s3\/archive/)
+  assert.match(text, /s3:\/\/archive/)
+  assert.match(text, /arn:aws:s3:::archive/)
+  assert.match(text, /Direct URL access follows the bucket policy\./)
+
+  const buttons = ui.buttons()
+  assert.deepEqual(
+    buttons.map((button) => button.getAttribute("title")),
+    ["Copy Bucket URL", "Copy S3 URI", "Copy ARN"],
+  )
+  for (const button of buttons) await ui.click(button)
+  assert.deepEqual(state.copied, [
+    "https://objects.example.test:9443/s3/archive",
+    "s3://archive",
+    "arn:aws:s3:::archive",
+  ])
+  assert.deepEqual(state.messages, ["Copy Success", "Copy Success", "Copy Success"])
+})

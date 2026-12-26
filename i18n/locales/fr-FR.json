@@ -3236,5 +3236,10 @@
   "Invalid scanner response.": "Réponse du scanner non valide.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "L’enregistrement des paramètres du scanner a expiré. Actualisez la vue pour vérifier les valeurs enregistrées.",
   "A scanner configuration update is already in progress.": "Une mise à jour de la configuration du scanner est déjà en cours.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Le scanner est désactivé par RUSTFS_SCANNER_ENABLED dans l’environnement de déploiement."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Le scanner est désactivé par RUSTFS_SCANNER_ENABLED dans l’environnement de déploiement.",
+  "S3 URI": "S3 URI",
+  "Object URL": "URL de l'objet",
+  "Bucket URL": "URL du bucket",
+  "Bucket Identifiers": "Identifiants du bucket",
+  "Direct URL access follows the bucket policy.": "L'accès direct par URL suit la politique du bucket."
 }

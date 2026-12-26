@@ -3236,5 +3236,10 @@
   "Invalid scanner response.": "Ogiltigt skannersvar.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "Tidsgränsen för att spara skannerinställningar överskreds. Uppdatera vyn för att verifiera de sparade värdena.",
   "A scanner configuration update is already in progress.": "En uppdatering av skannerkonfigurationen pågår redan.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Skannern är inaktiverad av RUSTFS_SCANNER_ENABLED i driftsättningsmiljön."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Skannern är inaktiverad av RUSTFS_SCANNER_ENABLED i driftsättningsmiljön.",
+  "S3 URI": "S3 URI",
+  "Object URL": "Objekt-URL",
+  "Bucket URL": "Bucket-URL",
+  "Bucket Identifiers": "Bucketidentifierare",
+  "Direct URL access follows the bucket policy.": "Direkt URL-åtkomst följer bucketpolicyn."
 }

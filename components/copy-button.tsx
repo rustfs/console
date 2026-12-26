@@ -7,9 +7,18 @@ import { Button } from "@/components/ui/button"
 import { copyToClipboard } from "@/lib/clipboard"
 import { useMessage } from "@/lib/feedback/message"
 
-export function CopyButton({ value = "", iconOnly = false }) {
+export function CopyButton({
+  value = "",
+  iconOnly = false,
+  label,
+}: {
+  value?: string
+  iconOnly?: boolean
+  label?: string
+}) {
   const { t } = useTranslation()
   const message = useMessage()
+  const resolvedLabel = label ?? t("Copy")
 
   const handleCopy = async (e: React.MouseEvent) => {
     // 阻止事件冒泡，防止在表格或卡片中使用时触发父级点击事件
@@ -31,16 +40,16 @@ export function CopyButton({ value = "", iconOnly = false }) {
       variant={iconOnly ? "ghost" : "default"}
       size={iconOnly ? "icon-sm" : "default"}
       className={iconOnly ? "shrink-0" : undefined}
-      title={t("Copy")}
+      title={resolvedLabel}
       onClick={handleCopy}
     >
       {iconOnly ? (
         <>
           <RiFileCopyLine className="size-4" aria-hidden />
-          <span className="sr-only">{t("Copy")}</span>
+          <span className="sr-only">{resolvedLabel}</span>
         </>
       ) : (
-        t("Copy")
+        resolvedLabel
       )}
     </Button>
   )

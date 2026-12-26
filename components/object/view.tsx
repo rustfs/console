@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
+import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { useObject } from "@/hooks/use-object"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
@@ -117,6 +118,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
                 {String(object?.Key ?? "")}
               </span>
             </div>
+            <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} />
             <div className="flex items-center justify-between">
               <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
               <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>

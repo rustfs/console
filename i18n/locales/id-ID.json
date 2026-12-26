@@ -3236,5 +3236,10 @@
   "Invalid scanner response.": "Respons pemindai tidak valid.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "Penyimpanan pengaturan pemindai waktu habis. Segarkan untuk memverifikasi nilai yang tersimpan.",
   "A scanner configuration update is already in progress.": "Pembaruan konfigurasi pemindai sedang berlangsung.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Pemindai dinonaktifkan oleh RUSTFS_SCANNER_ENABLED di lingkungan penerapan."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Pemindai dinonaktifkan oleh RUSTFS_SCANNER_ENABLED di lingkungan penerapan.",
+  "S3 URI": "S3 URI",
+  "Object URL": "URL Objek",
+  "Bucket URL": "URL bucket",
+  "Bucket Identifiers": "Identitas bucket",
+  "Direct URL access follows the bucket policy.": "Akses URL langsung mengikuti kebijakan bucket."
 }

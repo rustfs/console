@@ -3141,6 +3141,123 @@ const detailBody = {
   legalHold: { state: "NOT_CONFIGURED" },
 }
 
+const objectTagMethods = "InspectObject,ModifyObjectTags"
+const objectTagOffer = { ...capabilities, methods: [...detailMethods, "ModifyObjectTags"] }
+const inspectedTags = {
+  ...detailBody,
+  info: { sizeBytes: "0", contentEtag: '"content"' },
+  tags: { state: "AVAILABLE", canEdit: true, etag: '"tags-1"' },
+  tagSet: [
+    { key: "other", value: "" },
+    { key: "old", value: "gone" },
+  ],
+}
+const tagChange = { upsert: [{ key: "标签", value: "new+/=" }], remove: ["old"] }
+const tagReceipt = { ...target, etag: '"tags-2"', tags: [...tagChange.upsert, { key: "other", value: "" }] }
+
+test("object tag edits use only the inspected tag revision, exact key and original version selector", async () => {
+  for (const versionId of [undefined, "null", "d0eced30-e081-4a55-84cf-93290f216853"]) {
+    const resolved = versionId ?? "7347f5bb-9cfe-4407-85e6-5b3ce331ff8e"
+    const f = fixture(
+      [
+        Response.json(objectTagOffer),
+        Response.json({ ...inspectedTags, versionId: resolved }),
+        Response.json({ ...tagReceipt, versionId: resolved }),
+        Response.json({ ...target, versionId: resolved, etag: '"tags-3"', tags: [] }),
+      ],
+      "auto",
+      baseUrl,
+      objectTagMethods,
+    )
+    const tags = (await f.client.inspectObject("photos", { ...target, versionId }))?.tags.data
+    assert.ok(tags?.modify)
+    const first = await tags.modify(tagChange)
+    assert.deepEqual(first.values, [
+      { Key: "标签", Value: "new+/=" },
+      { Key: "other", Value: "" },
+    ])
+    assert.ok(first.modify)
+    const cleared = await first.modify({ remove: ["标签", "other"] })
+    assert.deepEqual(cleared.values, [])
+    assert.equal(cleared.etag, '"tags-3"')
+    const prefix = origin + "/rustfs/admin/v5/buckets/photos/objects:"
+    assert.deepEqual(f.requests, [probe, prefix + "inspect", prefix + "modifyTags", prefix + "modifyTags"])
+    const scope = versionId ? { ...target, versionId } : target
+    assert.deepEqual(
+      f.options.slice(2).map((option) => JSON.parse(String(option?.body))),
+      [
+        { ...scope, etag: '"tags-1"', ...tagChange },
+        { ...scope, etag: '"tags-2"', remove: ["标签", "other"] },
+      ],
+    )
+  }
+})
+
+test("object tags stay read-only without an editable negotiated fresh tag section", async () => {
+  for (const [offer, methods, tags] of [
+    [detailsProbe, objectTagMethods, inspectedTags.tags],
+    [objectTagOffer, "InspectObject", inspectedTags.tags],
+    ...[
+      { ...inspectedTags.tags, canEdit: false },
+      { ...inspectedTags.tags, canEdit: undefined },
+      { ...inspectedTags.tags, etag: undefined },
+      { ...inspectedTags.tags, stale: true },
+      { ...inspectedTags.tags, state: "PERMISSION_DENIED" },
+    ].map((tags) => [objectTagOffer, objectTagMethods, tags] as const),
+  ] as const) {
+    const f = fixture([Response.json(offer), Response.json({ ...inspectedTags, tags })], "auto", baseUrl, methods)
+    const data = await f.client.inspectObject("photos", target)
+    assert.equal(data?.tags.data?.modify, undefined)
+    assert.equal(f.requests.length, 2)
+  }
+})
+
+test("object tag edits reject ambiguous keys and excessive merged tag sets before sending", async () => {
+  const f = fixture([Response.json(objectTagOffer), Response.json(inspectedTags)], "auto", baseUrl, objectTagMethods)
+  const modify = (await f.client.inspectObject("photos", target))?.tags.data?.modify
+  assert.ok(modify)
+  for (const change of [
+    {},
+    { remove: [] },
+    { remove: ["key", "key"] },
+    { remove: ["bad\n"] },
+    { remove: ["👑"] },
+    { upsert: [{ key: "foo", value: "A".repeat(257) }] },
+    { upsert: [...tagChange.upsert, ...tagChange.upsert] },
+    { ...tagChange, remove: ["标签"] },
+    { upsert: Array.from({ length: 9 }, (_, i) => ({ key: String(i), value: "" })) },
+  ])
+    await assert.rejects(modify(change))
+  assert.equal(f.requests.length, 2)
+})
+
+test("object tag failures, stale sessions and inconsistent receipts never switch to native writes", async () => {
+  for (const response of [
+    undefined,
+    ...[403, 409, 503].map((status) => Response.json({}, { status })),
+    ...[
+      { object: "other" },
+      { versionId: "null" },
+      { etag: '"tags-1"' },
+      { etag: "bad" },
+      { tags: tagChange.upsert },
+      { tags: [...tagReceipt.tags, ...tagReceipt.tags] },
+    ].map((change) => Response.json({ ...tagReceipt, ...change })),
+  ]) {
+    const f = fixture(
+      [Response.json(objectTagOffer), Response.json(inspectedTags), ...(response ? [response] : [])],
+      "auto",
+      baseUrl,
+      objectTagMethods,
+    )
+    const modify = (await f.client.inspectObject("photos", target))?.tags.data?.modify
+    assert.ok(modify)
+    if (!response) f.session.abort()
+    await assert.rejects(modify(tagChange))
+    assert.equal(f.requests.length, response ? 3 : 2)
+  }
+})
+
 test("signs raw UTF-8 JSON once on literal action paths and signs both settings sections through a proxy", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"

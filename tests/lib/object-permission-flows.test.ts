@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import { Window } from "happy-dom"
+import { Window, type HTMLInputElement as TestInput } from "happy-dom"
 import ts from "typescript"
 import { capabilityCheckGroups, type ConsoleCapability } from "../../lib/permission-capabilities"
 import type { PermissionResourceContext } from "../../lib/permission-resources"
@@ -703,6 +703,79 @@ test("the detail drawer consumes one projection, defers permissions, and keeps p
   assert.equal(ui.findButton("Retention"), undefined)
   assert.equal(ui.api.searchObjectVersions.mock.callCount(), 0)
   assert.deepEqual(ui.mutations, [])
+})
+
+test("editable inspected object tags send only the changed key and use the returned revision for clear", async (t) => {
+  const writes: unknown[] = []
+  const ui = await mount(t, ObjectInfo, infoProps, () => false, {
+    inspect: async (_bucket, input) =>
+      inspection(
+        input,
+        {
+          ...input,
+          revision: "object",
+          metadata: { state: "AVAILABLE" },
+          info: { sizeBytes: "0" },
+          tags: { state: "AVAILABLE", etag: '"one"', canEdit: true },
+          tagSet: [],
+          retention: { state: "PERMISSION_DENIED" },
+          legalHold: { state: "PERMISSION_DENIED" },
+        },
+        async (request) => {
+          writes.push(request)
+          return { ...input, etag: writes.length === 1 ? '"two"' : '"three"', tags: request.upsert ?? [] }
+        },
+      ),
+  })
+  await ui.click(ui.findButton("Actions"))
+  await ui.click(ui.findButton("Set Tags"))
+  await ui.input("kind", '[name="object-tag-key"]')
+  await ui.input("private", '[name="object-tag-value"]')
+  await ui.click(ui.findButton("Add"))
+  assert.match(ui.container.textContent, /kind:private/)
+  await ui.clickSelector('[aria-label="Delete Tag"]')
+  await ui.confirm()
+  assert.deepEqual(writes, [
+    { object: "file.txt", etag: '"one"', upsert: [{ key: "kind", value: "private" }] },
+    { object: "file.txt", etag: '"two"', remove: ["kind"] },
+  ])
+  assert.doesNotMatch(ui.container.textContent, /kind:private/)
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, [])
+})
+
+test("a conflicting object tag edit keeps the draft and never sends a full native tag set", async (t) => {
+  let attempts = 0
+  const ui = await mount(t, ObjectInfo, infoProps, () => true, {
+    inspect: async (_bucket, input) =>
+      inspection(
+        input,
+        {
+          ...input,
+          revision: "object",
+          metadata: { state: "AVAILABLE" },
+          info: { sizeBytes: "0" },
+          tags: { state: "AVAILABLE", etag: '"one"', canEdit: true },
+          tagSet: [{ key: "other", value: "kept" }],
+          retention: { state: "PERMISSION_DENIED" },
+          legalHold: { state: "PERMISSION_DENIED" },
+        },
+        async () => {
+          attempts++
+          throw Object.assign(new Error("stale"), { status: 409 })
+        },
+      ),
+  })
+  await ui.click(ui.findButton("Actions"))
+  await ui.click(ui.findButton("Set Tags"))
+  await ui.input("kind", '[name="object-tag-key"]')
+  await ui.input("private", '[name="object-tag-value"]')
+  await ui.click(ui.findButton("Add"))
+  assert.equal(attempts, 1)
+  assert.equal(ui.container.querySelector<TestInput>('[name="object-tag-value"]')?.value, "private")
+  assert.match(ui.container.textContent, /other:kept/)
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, ["Configuration changed. Refresh and try again."])
 })
 
 test("a direct inspection needs no bucket enumeration and never overlays native metadata", async (t) => {

@@ -129,7 +129,9 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const canDownloadObject = active && canCapability("objects.download", objectPermissionContext)
   const canPreviewObject = active && canCapability("objects.preview", objectPermissionContext)
   const canViewObjectTags = legacy && active && canCapability("objects.tag.view", objectPermissionContext)
-  const canEditObjectTags = legacy && active && mayCapability("objects.tag.edit", objectPermissionContext)
+  const modifyTags = inspection?.tags.data?.modify
+  const canEditObjectTags =
+    active && (legacy ? mayCapability("objects.tag.edit", objectPermissionContext) : !!modifyTags)
   const canViewVersions =
     active && canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
   const canEditLegalHold =
@@ -315,6 +317,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     const controller = new AbortController()
     setShowActions(false)
     setShowTagView(false)
+    setTagFormValue({ Key: "", Value: "" })
     setShowRetentionView(false)
     setShowVersions(false)
     setInspection(undefined)
@@ -456,42 +459,59 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     }
   }
 
-  const submitTagForm = async () => {
-    if (!canEditObjectTags || updatingTagsRef.current) return
-    if (!resolvedObjectKey) {
-      message.error(t("Failed to fetch object info"))
-      return
-    }
-
-    const nextTag = {
-      Key: tagFormValue.Key.trim(),
-      Value: tagFormValue.Value.trim(),
-    }
-    if (!nextTag.Key || !nextTag.Value) {
-      message.error(t("Please fill in the correct format"))
-      return
-    }
+  const saveTagChange = async (change: string | { Key: string; Value: string }) => {
+    if (!canEditObjectTags || !resolvedObjectKey || updatingTagsRef.current) return
+    const requestId = requestIdRef.current
+    const removing = typeof change === "string"
     updatingTagsRef.current = true
     setIsUpdatingTags(true)
     try {
-      const requestTags = Object.fromEntries(
-        [...tags, nextTag].filter((tag) => tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
-      )
-      const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
-      if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      await objectApi.putObjectTags(resolvedObjectKey, nextTags)
-      setTags(nextTags)
-      setTagFormValue({ Key: "", Value: "" })
-      message.success(t("Create Success"))
+      if (inspection && modifyTags) {
+        const next = await modifyTags(
+          removing ? { remove: [change] } : { upsert: [{ key: change.Key, value: change.Value }] },
+        )
+        if (requestId !== requestIdRef.current) return
+        setInspection({ ...inspection, tags: { ...inspection.tags, data: next } })
+        setTags(next.values)
+      } else if (legacy) {
+        const next = removing ? tags.filter((tag) => tag.Key !== change) : [...tags, change]
+        const requestTags = Object.fromEntries(
+          next.filter((tag) => tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
+        )
+        const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
+        if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
+          message.error(t("Access Denied"))
+          return
+        }
+        if (requestId !== requestIdRef.current) return
+        await objectApi.putObjectTags(resolvedObjectKey, nextTags)
+        if (requestId !== requestIdRef.current) return
+        setTags(nextTags)
+      } else return
+      if (!removing) setTagFormValue({ Key: "", Value: "" })
+      message.success(removing ? t("Delete Success") : t("Create Success"))
     } catch (err) {
-      message.error((err as Error)?.message ?? t("Create Failed"))
+      if (requestId !== requestIdRef.current) return
+      const status = (err as { status?: number })?.status
+      if (status === 409) message.error(t("Configuration changed. Refresh and try again."))
+      else if (status === 403) message.error(t("Access Denied"))
+      else if (err instanceof RangeError || status === 400) message.error(t("Please fill in the correct format"))
+      else message.error((err as Error)?.message ?? (removing ? t("Delete Failed") : t("Create Failed")))
     } finally {
       updatingTagsRef.current = false
       setIsUpdatingTags(false)
     }
+  }
+
+  const submitTagForm = async () => {
+    if (!canEditObjectTags || updatingTagsRef.current) return
+    const Key = tagFormValue.Key.trim()
+    const Value = tagFormValue.Value.trim()
+    if (!Key || (legacy && !Value)) {
+      message.error(t("Please fill in the correct format"))
+      return
+    }
+    await saveTagChange({ Key, Value })
   }
 
   const confirmDeleteTag = (tagKey: string) => {
@@ -501,32 +521,8 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       content: t("Are you sure you want to delete this tag?"),
       positiveText: t("Confirm"),
       negativeText: t("Cancel"),
-      onPositiveClick: () => removeTag(tagKey),
+      onPositiveClick: () => saveTagChange(tagKey),
     })
-  }
-
-  const removeTag = async (tagKey: string) => {
-    if (!canEditObjectTags || !resolvedObjectKey || updatingTagsRef.current) return
-    updatingTagsRef.current = true
-    setIsUpdatingTags(true)
-    try {
-      const requestTags = Object.fromEntries(
-        tags.filter((tag) => tag.Key !== tagKey && tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
-      )
-      const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
-      if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      await objectApi.putObjectTags(resolvedObjectKey, nextTags)
-      setTags(nextTags)
-      message.success(t("Delete Success"))
-    } catch (err) {
-      message.error((err as Error)?.message ?? t("Delete Failed"))
-    } finally {
-      updatingTagsRef.current = false
-      setIsUpdatingTags(false)
-    }
   }
 
   const submitRetention = async () => {
@@ -653,6 +649,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                 !canPreviewObject &&
                 !canViewVersions &&
                 !canShareObject &&
+                !canEditObjectTags &&
                 !canEditRetention &&
                 !canEditLegalHold && (
                   <span className="text-sm text-muted-foreground">
@@ -793,7 +790,8 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                     {inspection && (
                       <div className="flex min-w-0 flex-col gap-2">
                         <span className="font-medium text-muted-foreground">
-                          {t("Tags")} · {t("Read-only")}
+                          {t("Tags")}
+                          {!modifyTags && <> · {t("Read-only")}</>}
                         </span>
                         {inspection.tags.data ? (
                           tags.length ? (

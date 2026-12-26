@@ -194,6 +194,7 @@ const autoMethods = [
 
 const optInMethods = [
   "DeleteBucket",
+  "ModifyObjectTags",
   "ProvisionBucket",
   "ResumeBucketProvisioning",
   "UpdateBucketQuota",
@@ -1540,9 +1541,24 @@ export function createAdminClient(
   async function inspectObject(bucket: string, input: InspectObjectRequest, request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (!(await supports("InspectObject"))) return undefined
-    const body = objectRequestBody(bucket, { object: input.object, versionId: input.versionId })
-    return inspection(input, await sendV5(adminV5.InspectObject, { bucket, body, scope }))
+    if (!enabled.includes("InspectObject")) return undefined
+    const offer = await capabilities()
+    if (!advertised(offer, "InspectObject")) return undefined
+    const selector = { object: input.object, ...(input.versionId !== undefined && { versionId: input.versionId }) }
+    const body = objectRequestBody(bucket, selector)
+    const editable = enabled.includes("ModifyObjectTags") && advertised(offer, "ModifyObjectTags")
+    return inspection(
+      selector,
+      await sendV5(adminV5.InspectObject, { bucket, body, scope }),
+      editable
+        ? async (change) => {
+            scope.throwIfAborted()
+            const body = objectRequestBody(bucket, change)
+            if (!(await supports("ModifyObjectTags"))) throw new Error("Object tagging capability changed")
+            return sendV5(adminV5.ModifyObjectTags, { bucket, body, scope })
+          }
+        : undefined,
+    )
   }
 
   async function searchObjectVersions(bucket: string, input: SearchObjectVersionsRequest, request?: AbortSignal) {

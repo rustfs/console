@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Tidak dapat menambahkan dan menghapus anggota dalam satu perubahan.",
   "Change at most 100 members at once.": "Ubah maksimal 100 anggota sekaligus.",
   "Add and remove members together.": "Tambahkan dan hapus anggota secara bersamaan.",
+  "The membership change may have taken effect. Refresh to verify.": "Perubahan anggota mungkin sudah diterapkan. Muat ulang untuk memeriksa.",
   "Select user group members": "Pilih anggota grup pengguna",
   "Select user group policies": "Pilih kebijakan grup pengguna",
   "Selected Pool": "Pool terpilih",

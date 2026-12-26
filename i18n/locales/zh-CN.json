@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "暂不支持同时添加和移除成员。",
   "Change at most 100 members at once.": "每次最多变更 100 名成员。",
   "Add and remove members together.": "请同时添加和移除成员。",
+  "The membership change may have taken effect. Refresh to verify.": "成员变更可能已生效，请刷新核对。",
   "Select user group members": "选择用户组成员",
   "Select user group policies": "选择用户组策略",
   "Selected Pool": "已选存储池",

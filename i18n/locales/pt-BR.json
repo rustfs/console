@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Não é possível adicionar e remover membros na mesma alteração.",
   "Change at most 100 members at once.": "Altere no máximo 100 membros por vez.",
   "Add and remove members together.": "Adicione e remova membros na mesma etapa.",
+  "The membership change may have taken effect. Refresh to verify.": "A alteração de membros pode já ter sido aplicada. Atualize para verificar.",
   "Select user group members": "Selecionar membros do grupo de usuários",
   "Select user group policies": "Selecionar políticas do grupo de usuários",
   "Selected Pool": "Pool selecionado",

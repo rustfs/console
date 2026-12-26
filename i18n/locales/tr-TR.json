@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Aynı değişiklikte üye eklenemez ve kaldırılamaz.",
   "Change at most 100 members at once.": "Tek seferde en fazla 100 üyeyi değiştirebilirsiniz.",
   "Add and remove members together.": "Üye ekleme ve çıkarma işlemlerini birlikte yapın.",
+  "The membership change may have taken effect. Refresh to verify.": "Üyelik değişikliği uygulanmış olabilir. Doğrulamak için yenileyin.",
   "Select user group members": "Kullanıcı grubu üyelerini seçin",
   "Select user group policies": "Kullanıcı grubu politikalarını seçin",
   "Selected Pool": "Seçilen pool",

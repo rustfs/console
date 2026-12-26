@@ -743,7 +743,15 @@ export function createAdminClient(
       if (new TextEncoder().encode(body).length > 1024 * 1024) throw new Error("Group edit exceeds 1 MiB")
       // A failed response can still mean the change was committed. Require a new snapshot before another write.
       used = true
-      return sendV5(adminV5[action], { id: name, body })
+      try {
+        return await sendV5(adminV5[action], { id: name, body })
+      } catch (error) {
+        if (action !== "BatchModifyGroupMembers" || typeof (error as { status?: number })?.status === "number")
+          throw error
+        throw Object.assign(new Error("Unconfirmed group change", { cause: error }), {
+          reason: "GROUP_CHANGE_UNCONFIRMED",
+        })
+      }
     }
 
     async function write(

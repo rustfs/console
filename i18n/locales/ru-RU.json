@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Нельзя добавлять и удалять участников одновременно.",
   "Change at most 100 members at once.": "За один раз можно изменить не более 100 участников.",
   "Add and remove members together.": "Добавляйте и удаляйте участников одновременно.",
+  "The membership change may have taken effect. Refresh to verify.": "Изменение состава группы могло вступить в силу. Обновите данные для проверки.",
   "Select user group members": "Выбрать участников группы пользователей",
   "Select user group policies": "Выбрать политики группы пользователей",
   "Selected Pool": "Выбранный пул",

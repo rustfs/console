@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Adding and removing members in one change is unavailable.",
   "Change at most 100 members at once.": "Change at most 100 members at once.",
   "Add and remove members together.": "Add and remove members together.",
+  "The membership change may have taken effect. Refresh to verify.": "The membership change may have taken effect. Refresh to verify.",
   "Select user group members": "Select user group members",
   "Select user group policies": "Select user group policies",
   "Selected Pool": "Selected Pool",

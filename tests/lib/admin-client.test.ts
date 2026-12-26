@@ -889,6 +889,29 @@ test("batch membership changes reject duplicates, overlapping or invalid users a
   assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl])
 })
 
+test("a lost membership POST receipt is uncertain, but an explicit rejection stays a rejection", async () => {
+  for (const failure of [
+    new TypeError("Failed to fetch"),
+    new DOMException("timeout", "TimeoutError"),
+    new Response(null, { status: 403 }),
+  ]) {
+    const responses: (Response | Promise<Response>)[] = [
+      Response.json(batchOffer),
+      Response.json({ ...groupDetail, etag: revision }),
+    ]
+    const { client, requests } = fixture(responses, "auto", baseUrl, batchMethods)
+    const change = (await client.getGroupForEdit(directoryName))?.editor.batchModifyMembers
+    assert.ok(change)
+    responses.push(failure instanceof Response ? failure : Promise.reject(failure))
+    await assert.rejects(
+      change(["bob"], ["alice"]),
+      failure instanceof Response ? { status: 403, reason: undefined } : { reason: "GROUP_CHANGE_UNCONFIRMED" },
+    )
+    await assert.rejects(change(["bob"], ["alice"]), /unavailable/)
+    assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl])
+  }
+})
+
 test("a failed or unbound batch submission cannot be replayed against the same group revision", async () => {
   for (const reply of [
     new Response(null, { status: 503 }),

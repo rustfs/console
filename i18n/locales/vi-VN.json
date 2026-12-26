@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Không thể thêm và xóa thành viên trong cùng một lần thay đổi.",
   "Change at most 100 members at once.": "Mỗi lần chỉ được thay đổi tối đa 100 thành viên.",
   "Add and remove members together.": "Hãy thêm và xóa thành viên cùng lúc.",
+  "The membership change may have taken effect. Refresh to verify.": "Thay đổi thành viên có thể đã có hiệu lực. Hãy làm mới để kiểm tra.",
   "Select user group members": "Chọn thành viên nhóm người dùng",
   "Select user group policies": "Chọn chính sách nhóm người dùng",
   "Selected Pool": "Pool đã chọn",

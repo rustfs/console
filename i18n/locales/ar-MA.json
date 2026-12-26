@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "لا يمكن إضافة أعضاء وإزالتهم في التغيير نفسه.",
   "Change at most 100 members at once.": "يمكنك تغيير 100 عضو كحد أقصى في المرة الواحدة.",
   "Add and remove members together.": "أضف أعضاء وأزل آخرين معًا.",
+  "The membership change may have taken effect. Refresh to verify.": "ربما تم تطبيق التغيير على عضوية المجموعة. حدّث الصفحة للتحقق.",
   "Select user group members": "تحديد أعضاء مجموعة المستخدمين",
   "Select user group policies": "تحديد سياسات مجموعة المستخدمين",
   "Selected Pool": "التجمع المحدد",

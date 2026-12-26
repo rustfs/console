@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "Mitglieder können nicht gleichzeitig hinzugefügt und entfernt werden.",
   "Change at most 100 members at once.": "Sie können höchstens 100 Mitglieder auf einmal ändern.",
   "Add and remove members together.": "Fügen Sie Mitglieder hinzu und entfernen Sie andere im selben Schritt.",
+  "The membership change may have taken effect. Refresh to verify.": "Die Änderung der Gruppenmitgliedschaft ist möglicherweise wirksam. Aktualisieren Sie die Ansicht, um dies zu prüfen.",
   "Select user group members": "Benutzergruppenmitglieder auswählen",
   "Select user group policies": "Benutzergruppenrichtlinien auswählen",
   "Selected Pool": "Ausgewählter Pool",

@@ -123,6 +123,8 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
       setEditError(t("Configuration changed. Refresh and try again."))
     } else if (rejected?.status === 403) {
       setEditError(t("Access Denied"))
+    } else if (rejected?.reason === "GROUP_CHANGE_UNCONFIRMED") {
+      setEditError(t("The membership change may have taken effect. Refresh to verify."))
     } else {
       setEditError((error as Error)?.message || t("Edit Failed"))
     }

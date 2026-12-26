@@ -1122,6 +1122,7 @@
   "Adding and removing members in one change is unavailable.": "メンバーの追加と削除を同時に行うことはできません。",
   "Change at most 100 members at once.": "一度に変更できるメンバーは 100 人までです。",
   "Add and remove members together.": "メンバーの追加と削除を同時に行ってください。",
+  "The membership change may have taken effect. Refresh to verify.": "メンバーの変更が反映されている可能性があります。更新して確認してください。",
   "Select user group members": "ユーザーグループメンバーを選択",
   "Select user group policies": "ユーザーグループポリシーを選択",
   "Selected Pool": "選択したプール",

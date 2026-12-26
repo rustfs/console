@@ -518,6 +518,33 @@ for (const [code, message, key] of [
   })
 }
 
+test("a lost membership receipt preserves the draft and only an explicit refresh reads the group", async (t) => {
+  const key = "The membership change may have taken effect. Refresh to verify."
+  const zh = JSON.parse(readFileSync(new URL("../../i18n/locales/zh-CN.json", import.meta.url), "utf8"))
+  let submissions = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    translations: { [key]: zh[key] },
+    groupEditor: {
+      ...groupEditor,
+      batchModifyMembers: async () => {
+        submissions++
+        throw Object.assign(new TypeError("Failed to fetch"), { reason: "GROUP_CHANGE_UNCONFIRMED" })
+      },
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.equal(ui.container.querySelector('[role="alert"] p')?.textContent, "成员变更可能已生效，请刷新核对。")
+  assert.match(ui.container.textContent, /bob/)
+  assert.equal(ui.button("Save").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.equal(submissions, 1)
+  assert.deepEqual(ui.requests, [])
+})
+
 test("a terminal operation failure preserves the draft until an explicit group reload", async (t) => {
   const ui = await mount(t, UserGroupEditForm, editGroup, {
     groupEditor: {

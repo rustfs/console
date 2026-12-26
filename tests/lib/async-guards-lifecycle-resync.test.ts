@@ -303,7 +303,10 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
   assert.equal(modalProps.object, null)
 })
 
-async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "restricted" | "denied" | "failure") {
+async function exerciseSitePage(
+  t: TestContext,
+  mode: "legacy" | "native" | "restricted" | "denied" | "failure" | "bootstrap" | "switch",
+) {
   const { root, container } = setupDom(t)
   const reads: string[] = []
   const pendingResync = Promise.withResolvers<SiteReplicationResyncResponse>()
@@ -333,9 +336,11 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
   const formatBytes = (v?: number) => `${v ?? 0} B`
   const feedback = { error: (m: string) => errors.push(m), success: () => {}, warning: () => {} }
   const dialog = { warning: () => {}, error: () => {} }
+  let allowed = mode !== "denied"
+  const oldRead = Promise.withResolvers<void>()
   const permissions = {
-    canAction: (action: string) =>
-      mode !== "denied" && (mode !== "restricted" || action === "admin:SiteReplicationInfo"),
+    hasFetchedPolicy: mode !== "bootstrap",
+    canAction: (action: string) => allowed && (mode !== "restricted" || action === "admin:SiteReplicationInfo"),
     checkAction: async (action: string) => {
       reads.push(action)
       return true
@@ -353,6 +358,10 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
     getSiteOverview: async (view: string) => {
       const identity = mode !== "restricted"
       reads.push(view)
+      if (mode === "switch" && reads.length === 1) {
+        await oldRead.promise
+        throw new Error("Stale response from prior identity")
+      }
       if (mode === "legacy") return undefined
       if (mode === "failure") throw new Error("Health query failed")
       return {
@@ -464,9 +473,46 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
   }
 
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
-  await React.act(async () => {
-    root.render(React.createElement(SiteReplicationPage))
-  })
+  const render = async () =>
+    React.act(async () => {
+      root.render(React.createElement(SiteReplicationPage))
+    })
+  await render()
+  if (mode === "bootstrap") {
+    // The initial policy snapshot invalidates any earlier allow decisions.
+    assert.deepEqual(reads, [])
+    permissions.hasFetchedPolicy = true
+    allowed = false
+    await render()
+    assert.deepEqual(reads, [])
+    allowed = true
+    await render()
+    assert.deepEqual(reads, ["HEALTH"])
+    assert.match(container.textContent, /dep-a/)
+    allowed = false
+    await render()
+    assert.deepEqual(reads, ["HEALTH"])
+    assert.doesNotMatch(container.textContent, /dep-a|dep-b/)
+    assert.match(container.textContent, /requires admin:SiteReplicationInfo/)
+    return
+  }
+  if (mode === "switch") {
+    assert.deepEqual(reads, ["HEALTH"])
+    permissions.hasFetchedPolicy = false
+    allowed = false
+    await render()
+    const getOverview = siteReplicationApi.getSiteOverview
+    siteReplicationApi.getSiteOverview = (view) => getOverview(view)
+    permissions.hasFetchedPolicy = true
+    allowed = true
+    await render()
+    assert.deepEqual(reads, ["HEALTH", "HEALTH"])
+    await React.act(async () => oldRead.resolve())
+    assert.match(container.textContent, /dep-a/)
+    assert.doesNotMatch(container.textContent, /Stale response from prior identity/)
+    assert.deepEqual(errors, [])
+    return
+  }
   if (mode === "denied") {
     assert.deepEqual(reads, [])
     assert.match(container.textContent, /requires admin:SiteReplicationInfo/)
@@ -508,6 +554,9 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
   assert.deepEqual(errors, [])
 }
 test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount", (t) => exerciseSitePage(t, "legacy"))
+test("site overview waits for the account snapshot, reads once and hides data after revocation", (t) =>
+  exerciseSitePage(t, "bootstrap"))
+test("a slow site response cannot overwrite the next identity's overview", (t) => exerciseSitePage(t, "switch"))
 test("site overview uses one HEALTH read for unreachable peers and leaves object counters unknown", (t) =>
   exerciseSitePage(t, "native"))
 test("site overview without server identity keeps remote operations unavailable", (t) =>

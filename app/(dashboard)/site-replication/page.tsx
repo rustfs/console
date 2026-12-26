@@ -256,7 +256,7 @@ export default function SiteReplicationPage() {
     `${formatInteger(volume.count)} (${formatBytes(volume.bytes)})`
   const dialog = useDialog()
   const message = useMessage()
-  const { canAction, checkAction, hasPendingChecks, retryPermissions } = usePermissions()
+  const { canAction, checkAction, hasFetchedPolicy, hasPendingChecks, retryPermissions } = usePermissions()
   useActionChecks(Object.values(siteActions).map((action) => ({ action })))
   const {
     getSiteOverview,
@@ -295,7 +295,8 @@ export default function SiteReplicationPage() {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const loadingRef = useRef(false)
 
-  const rights = sitePermissions(canAction)
+  // The initial account snapshot invalidates earlier permission checks.
+  const rights = sitePermissions((action) => hasFetchedPolicy && canAction(action))
   const { canReadSites, canResyncSites } = rights
   const canManageSites = rights.canManageSites && !projection?.needsRefresh
   const canRemoveSites = rights.canRemoveSites && !projection?.needsRefresh
@@ -965,7 +966,9 @@ export default function SiteReplicationPage() {
           <h1>{t("Site Replication")}</h1>
         </PageHeader>
         <p role="status" className="border bg-card p-5 text-sm text-muted-foreground">
-          {hasPendingChecks() ? t("Loading") : t("Viewing the site list requires admin:SiteReplicationInfo.")}
+          {!hasFetchedPolicy || hasPendingChecks()
+            ? t("Loading")
+            : t("Viewing the site list requires admin:SiteReplicationInfo.")}
         </p>
         {canManageSites ? (
           <SiteReplicationNewForm

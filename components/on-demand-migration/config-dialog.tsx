@@ -64,12 +64,15 @@ import type {
   OnDemandMigrationProvider,
 } from "@/types/on-demand-migration"
 
+import type { MigrationRevision } from "@/lib/admin-migration"
+
 interface ConfigDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   bucketName: string
   config: OnDemandMigrationConfig | null
   configUpdatedAt?: string
+  revision?: MigrationRevision
   moduleEnabled: boolean
   backfillActive: boolean
   onSaved: () => void | Promise<void>
@@ -137,6 +140,7 @@ export function OnDemandMigrationConfigDialog({
   bucketName,
   config,
   configUpdatedAt,
+  revision,
   moduleEnabled,
   backfillActive,
   onSaved,
@@ -268,7 +272,7 @@ export function OnDemandMigrationConfigDialog({
     setProbe(null)
     try {
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      const response = await setConfig(bucketName, buildOnDemandMigrationConfig(values), true)
+      const response = await setConfig(bucketName, buildOnDemandMigrationConfig(values), true, revision)
       setProbe(response.probe)
       message.success(t("Connection test passed"))
     } catch (error) {
@@ -288,11 +292,15 @@ export function OnDemandMigrationConfigDialog({
       if (!migrationSourceChangeAllowed(current.backfill?.state)) {
         throw new Error(t("Wait for backfill to finish or cancel it before changing the source."))
       }
-      if (current.configured !== Boolean(config) || (current.configured && current.updated_at !== configUpdatedAt)) {
+      if (
+        (revision && current.revision && revision.bucketIncarnationId !== current.revision.bucketIncarnationId) ||
+        current.configured !== Boolean(config) ||
+        (current.configured && current.updated_at !== configUpdatedAt)
+      ) {
         throw new Error(t("Configuration changed. Refresh and try again."))
       }
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      await setConfig(bucketName, buildOnDemandMigrationConfig(values), false)
+      await setConfig(bucketName, buildOnDemandMigrationConfig(values), false, revision)
       message.success(editing ? t("Migration configuration updated") : t("On-demand migration enabled"))
       setInitialFingerprint("")
       onOpenChange(false)

@@ -5,7 +5,16 @@ import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
 import { siteResyncReader } from "./admin-site-resync"
 import { readSiteOverview, siteStatusReader, withSiteStatus } from "./admin-site-overview"
 import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
-import { cancelledBackfill } from "./admin-migration"
+import {
+  backfillProgress,
+  backfillStarted,
+  cancelledBackfill,
+  migrationEtag,
+  migrationSaved,
+  migrationUpdate,
+  type MigrationRevision,
+} from "./admin-migration"
+import type { OnDemandMigrationBackfillRequest, OnDemandMigrationConfig } from "@/types/on-demand-migration"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
@@ -269,6 +278,10 @@ const optInMethods = [
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
   "GetBucketMigrationStatus",
+  "UpdateBucketMigration",
+  "ResetBucketMigration",
+  "GetBucketBackfill",
+  "StartBucketBackfill",
   "CancelBucketBackfill",
   "GetBucketReplication",
   "GetOperation",
@@ -453,7 +466,8 @@ export function createAdminClient(
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }
-    const expectedStatus = route === adminV5.SaveBucketReplicationRule ? 202 : 200
+    const expectedStatus =
+      route === adminV5.SaveBucketReplicationRule || route === adminV5.StartBucketBackfill ? 202 : 200
     const acceptedJob =
       response.status === 202 &&
       (route === adminV5.CreateObjectDeletion ||
@@ -1266,11 +1280,64 @@ export function createAdminClient(
     return sendV5(adminV5.GetBucketMigrationStatus, { bucket, query: new URLSearchParams({ view }) })
   }
 
-  async function cancelBucketBackfill(bucket: string, runId: string) {
+  async function updateBucketMigration(
+    bucket: string,
+    config: OnDemandMigrationConfig,
+    validateOnly: boolean,
+    revision?: MigrationRevision,
+  ) {
+    if (!(await supports("UpdateBucketMigration"))) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid migration bucket")
+    const input = migrationUpdate(bucket, config, revision)
+    const query = new URLSearchParams({ updateMask: "enabled,source,credentials,filter,policy" })
+    if (validateOnly) query.set("validateOnly", "true")
+    else query.set("requestId", randomUUID())
+    const result = await sendV5(adminV5.UpdateBucketMigration, { bucket, query, body: JSON.stringify(input) })
+    return migrationSaved(input, revision, result, validateOnly)
+  }
+
+  async function resetBucketMigration(bucket: string, revision?: MigrationRevision) {
+    if (!(await supports("ResetBucketMigration"))) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid migration bucket")
+    const body = JSON.stringify({ etag: migrationEtag(bucket, revision, "configEtag"), requestId: randomUUID() })
+    const result = await sendV5(adminV5.ResetBucketMigration, { bucket, body })
+    if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length)
+      throw new Error("Invalid migration reset response")
+    return true
+  }
+
+  async function getBucketBackfill(bucket: string, runId: string, incarnation: string) {
+    if (!(await supports("GetBucketBackfill"))) return undefined
+    if (!validBucket(bucket) || !runId || !incarnation) throw new Error("Invalid migration backfill binding")
+    return backfillProgress(bucket, runId, await sendV5(adminV5.GetBucketBackfill, { bucket }), incarnation)
+  }
+
+  async function startBucketBackfill(
+    bucket: string,
+    input: OnDemandMigrationBackfillRequest,
+    revision?: MigrationRevision,
+  ) {
+    if (!(await supports("StartBucketBackfill"))) return undefined
+    const skip = input.skip_existing ?? "always"
+    if (!validBucket(bucket) || !["always", "etag_or_size"].includes(skip))
+      throw new Error("Invalid migration backfill request")
+    const requestId = randomUUID()
+    const body = JSON.stringify({
+      etag: migrationEtag(bucket, revision, "statusEtag"),
+      prefix: input.prefix,
+      skipExisting: skip === "always",
+      dryRun: input.dry_run,
+      requestId,
+    })
+    const result = await sendV5(adminV5.StartBucketBackfill, { bucket, body })
+    return backfillStarted(bucket, requestId, revision, result)
+  }
+
+  async function cancelBucketBackfill(bucket: string, runId: string, incarnation?: string) {
     if (!(await supports("CancelBucketBackfill"))) return undefined
     if (!validBucket(bucket) || !runId) throw new Error("Invalid migration backfill binding")
     const result = await sendV5(adminV5.CancelBucketBackfill, { bucket, body: JSON.stringify({ runId }) })
-    return cancelledBackfill(bucket, runId, result)
+    return cancelledBackfill(bucket, runId, result, incarnation)
   }
 
   async function getOperation(name: string, request?: AbortSignal) {
@@ -2216,6 +2283,10 @@ export function createAdminClient(
     getBucketVersioningSettings,
     saveBucketVersioning,
     getBucketMigrationStatus,
+    updateBucketMigration,
+    resetBucketMigration,
+    getBucketBackfill,
+    startBucketBackfill,
     cancelBucketBackfill,
     getOperation,
     saveBucketReplicationRule,

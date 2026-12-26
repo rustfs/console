@@ -18,6 +18,7 @@ export function ManagementFields({
   disabled,
   error,
   optional = false,
+  allowCa = true,
 }: {
   id: string
   value: ManagementAddress
@@ -25,6 +26,7 @@ export function ManagementFields({
   disabled: boolean
   error?: string
   optional?: boolean
+  allowCa?: boolean
 }) {
   const { t } = useTranslation()
   return (
@@ -55,7 +57,7 @@ export function ManagementFields({
           </p>
         )}
       </div>
-      {isHttpsSiteReplicationEndpoint(value.adminEndpoint) && (
+      {allowCa && isHttpsSiteReplicationEndpoint(value.adminEndpoint) && (
         <div className="space-y-2 sm:col-span-2">
           <Label htmlFor={`${id}-ca`}>
             {t("Management endpoint")} · {t("Custom CA")} ({t("Optional")})

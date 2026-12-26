@@ -34,22 +34,26 @@ import {
   isHttpsSiteReplicationEndpoint,
   type SiteReplicationTlsMode,
 } from "@/lib/site-replication-tls"
-import type { SiteReplicationPeerInfo, SiteReplicationSyncState } from "@/types/site-replication"
+import type { SiteActions } from "@/lib/admin-site-actions"
+import type { SiteListPeer, SiteOverview } from "@/lib/admin-site-overview"
+import type { SiteReplicationSyncState } from "@/types/site-replication"
 
 interface SiteReplicationEditFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  peer: SiteReplicationPeerInfo | null
+  peer: SiteListPeer | null
+  nativeUpdate?: SiteActions["update"]
   /** True when `peer` is the site this console is connected to. */
   isLocal?: boolean
   /** Called with the saved endpoint after the server accepted the edit. */
-  onSuccess?: (endpoint: string) => void
+  onSuccess?: (endpoint: string, next?: SiteOverview) => void
 }
 
 export function SiteReplicationEditForm({
   open,
   onOpenChange,
   peer,
+  nativeUpdate,
   isLocal = false,
   onSuccess,
 }: SiteReplicationEditFormProps) {
@@ -72,6 +76,8 @@ export function SiteReplicationEditForm({
   const [accessKey, setAccessKey] = useState("")
   const [secretKey, setSecretKey] = useState("")
   const [notice, setNotice] = useState("")
+  const [needsRefresh, setNeedsRefresh] = useState(false)
+  const projected = peer && "etag" in peer ? peer : undefined
 
   React.useEffect(() => {
     setAccessKey("")
@@ -81,11 +87,12 @@ export function SiteReplicationEditForm({
     if (!open || !peer) return
 
     setName(peer.name)
-    setEndpoint(peer.endpoint)
+    setNeedsRefresh(false)
+    setEndpoint("etag" in peer ? (peer.pendingS3Endpoint ?? peer.endpoint) : peer.endpoint)
     setSyncState(peer.syncState)
-    setObjectNamingMode(peer.objectNamingMode)
-    setTlsMode(getSiteReplicationTlsMode(peer))
-    setCaCertPem(peer.caCertPem)
+    setObjectNamingMode("etag" in peer ? "" : peer.objectNamingMode)
+    setTlsMode("etag" in peer ? "verify" : getSiteReplicationTlsMode(peer))
+    setCaCertPem("etag" in peer ? "" : peer.caCertPem)
     setEndpointError("")
     setCaCertPemError("")
     setSaving(false)
@@ -93,6 +100,11 @@ export function SiteReplicationEditForm({
 
   React.useEffect(() => {
     if (!open || !peer) return
+    if ("etag" in peer) {
+      setBinding(null)
+      setManagement({ adminEndpoint: peer.adminEndpoint ?? "", adminCaCertPem: "" })
+      return
+    }
     if (!siteDeploymentId(peer.deploymentId)) {
       setBinding("legacy")
       return
@@ -119,21 +131,30 @@ export function SiteReplicationEditForm({
   }
 
   const supportsRegistration = typeof binding !== "string"
-  const changingBinding =
-    !!peer &&
-    supportsRegistration &&
-    (!!binding || !!management.adminEndpoint) &&
-    (!matchesSiteBinding({ ...peer, endpoint, ...management }, binding) || !!management.adminCaCertPem.trim())
+  const changingBinding = projected
+    ? !!(management.adminEndpoint || projected.adminEndpoint) &&
+      (replicationAdminOrigin(endpoint) !== (projected.pendingS3Endpoint ?? projected.endpoint) ||
+        replicationAdminOrigin(management.adminEndpoint) !== projected.adminEndpoint ||
+        !!management.adminCaCertPem.trim())
+    : !!peer &&
+      supportsRegistration &&
+      (!!binding || !!management.adminEndpoint) &&
+      (!matchesSiteBinding({ ...peer, endpoint, ...management }, binding) || !!management.adminCaCertPem.trim())
 
   const handleSave = async () => {
-    if (!peer || saving || binding === "loading" || binding === "error") return
+    if (!peer || saving || needsRefresh || binding === "loading" || binding === "error") return
 
     if (!endpoint.trim()) {
       setEndpointError(t("Endpoint is required"))
       return
     }
 
-    if (isHttpsSiteReplicationEndpoint(endpoint) && tlsMode === "custom-ca" && !caCertPem.trim()) {
+    if (
+      (!projected || changingBinding) &&
+      isHttpsSiteReplicationEndpoint(endpoint) &&
+      tlsMode === "custom-ca" &&
+      !caCertPem.trim()
+    ) {
       setCaCertPemError(t("Custom CA certificate is required"))
       return
     }
@@ -141,6 +162,49 @@ export function SiteReplicationEditForm({
     setSaving(true)
     setNotice("")
     try {
+      if ("etag" in peer) {
+        if (!nativeUpdate) throw new Error(t("Configuration changed. Refresh and try again."))
+        if (changingBinding) {
+          const previous = await getSiteBinding(peer.deploymentId)
+          if (
+            peer.adminEndpoint
+              ? !matchesSiteBinding(
+                  {
+                    deploymentId: peer.deploymentId,
+                    endpoint: peer.pendingS3Endpoint ?? peer.endpoint,
+                    adminEndpoint: peer.adminEndpoint,
+                  },
+                  previous,
+                )
+              : previous !== null
+          )
+            throw new Error(t("Configuration changed. Refresh and try again."))
+          await registerEndpoints(
+            [
+              {
+                deploymentId: peer.deploymentId,
+                name: peer.name,
+                endpoint,
+                ...management,
+                accessKey,
+                secretKey,
+                ...buildSiteReplicationTlsPayload(endpoint, tlsMode, caCertPem),
+              },
+            ],
+            previous,
+          )
+          setAccessKey("")
+          setSecretKey("")
+          setNeedsRefresh(true)
+          setNotice(t("Registered on this site. Register the same addresses on the other sites before saving."))
+          return
+        }
+        const next = await nativeUpdate(peer, { name: name.trim(), endpoint: endpoint.trim(), syncState })
+        message.success(t("Save Success"))
+        onSuccess?.(endpoint.trim(), next)
+        onOpenChange(false)
+        return
+      }
       const current = await getSiteReplicationInfo()
       const latest = current.sites.find((site) => site.deploymentId === peer.deploymentId)
       if (!latest || JSON.stringify(latest) !== JSON.stringify(peer))
@@ -154,7 +218,7 @@ export function SiteReplicationEditForm({
         objectNamingMode: objectNamingMode.trim(),
         ...tls,
       }
-      if (changingBinding) {
+      if (changingBinding && binding !== "legacy") {
         const [saved] = await registerEndpoints([{ ...updated, ...management, accessKey, secretKey }], binding)
         setBinding(saved)
         setManagement({ adminEndpoint: saved.adminEndpoint, adminCaCertPem: "" })
@@ -191,7 +255,10 @@ export function SiteReplicationEditForm({
       onSuccess?.(endpoint.trim())
       onOpenChange(false)
     } catch (error) {
-      if (changingBinding)
+      if (projected && !changingBinding) {
+        setNeedsRefresh(true)
+        setNotice(t("Refresh and check the site registrations and topology before retrying."))
+      } else if (changingBinding)
         setNotice(t("Registration not confirmed. Check the deployment IDs, endpoints, credentials and TLS settings."))
       else if (binding && binding !== "legacy")
         setNotice(t("Refresh and check the site registrations and topology before retrying."))
@@ -306,6 +373,7 @@ export function SiteReplicationEditForm({
               {t("Load Failed")} {t("Refresh to try again.")}
             </p>
           ) : (
+            !projected?.adminEndpoint &&
             (!binding || binding === "legacy") && (
               <p className="text-sm text-muted-foreground">{t("Management endpoint needs review.")}</p>
             )
@@ -316,7 +384,7 @@ export function SiteReplicationEditForm({
                 id="site-edit-admin"
                 value={management}
                 disabled={saving}
-                optional={!binding}
+                optional={!binding && !projected?.adminEndpoint}
                 onChange={(value) => {
                   setNotice("")
                   setManagement(value)
@@ -364,7 +432,7 @@ export function SiteReplicationEditForm({
             </>
           )}
 
-          {isHttpsSiteReplicationEndpoint(endpoint) ? (
+          {(!projected || changingBinding) && isHttpsSiteReplicationEndpoint(endpoint) ? (
             <div className="space-y-3 border-s-2 border-border ps-4">
               <div className="space-y-2">
                 <Label htmlFor="site-edit-tls-verification">{t("TLS Verification")}</Label>
@@ -425,20 +493,21 @@ export function SiteReplicationEditForm({
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <Label htmlFor="site-edit-object-naming-mode">{t("Object Naming Mode")}</Label>
-            <Input
-              id="site-edit-object-naming-mode"
-              name="site-edit-object-naming-mode"
-              value={objectNamingMode}
-              onChange={(event) => setObjectNamingMode(event.target.value)}
-              autoComplete="off"
-              placeholder={t("Optional")}
-              spellCheck={false}
-              disabled={saving}
-            />
-          </div>
-
+          {!projected && (
+            <div className="space-y-2">
+              <Label htmlFor="site-edit-object-naming-mode">{t("Object Naming Mode")}</Label>
+              <Input
+                id="site-edit-object-naming-mode"
+                name="site-edit-object-naming-mode"
+                value={objectNamingMode}
+                onChange={(event) => setObjectNamingMode(event.target.value)}
+                autoComplete="off"
+                placeholder={t("Optional")}
+                spellCheck={false}
+                disabled={saving}
+              />
+            </div>
+          )}
           <div className="grid gap-4 bg-muted p-4 sm:grid-cols-2">
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground">{t("Deployment ID")}</p>
@@ -470,6 +539,7 @@ export function SiteReplicationEditForm({
             onClick={handleSave}
             disabled={
               saving ||
+              needsRefresh ||
               binding === "loading" ||
               binding === "error" ||
               (changingBinding &&

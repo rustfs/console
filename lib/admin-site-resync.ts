@@ -1,4 +1,5 @@
 import type { SiteReplicationResyncResponse } from "@/types/site-replication"
+import { siteId } from "./admin-site-actions"
 import { directoryId } from "./admin-directory"
 import { checkPage, pageQuery } from "./admin-listings"
 import { listingTimestamp, parseUint64, validEtag } from "./admin-values"
@@ -31,6 +32,7 @@ type Position = {
 }
 
 type Page = {
+  etag: string
   peer: string
   id: string
   total: bigint
@@ -41,10 +43,16 @@ type Page = {
 export function siteResyncReader(
   supported: () => Promise<boolean>,
   get: (id: string, query: URLSearchParams) => Promise<GetSiteResyncResponse>,
+  writes?: {
+    create: (peer: string) => Promise<GetSiteResyncResponse | undefined>
+    canCancel: () => Promise<boolean>
+    cancel: (id: string, etag: string) => Promise<GetSiteResyncResponse>
+  },
 ) {
   // Tokens stay bound to the authenticated client and the exact page that supplied them.
   const pages = new WeakMap<SiteReplicationResyncResponse, Page>()
-  return async (peer: string, previous: SiteReplicationResyncResponse, view: "refresh" | "poll" | "next") => {
+  const first: Position = { offset: 0n, after: "", tokens: [] }
+  async function read(peer: string, previous: SiteReplicationResyncResponse, view: "refresh" | "poll" | "next") {
     const page = pages.get(previous)
     const id = previous.resyncId
     if (previous.nativePage || page) expect(page && page.peer === peer && page.id === id)
@@ -54,11 +62,40 @@ export function siteResyncReader(
     }
     expect(typeof id === "string" && /^[-A-Za-z0-9_.]{1,255}$/.test(id) && id !== "." && id !== "..")
     directoryId(peer)
-    const first: Position = { offset: 0n, after: "", tokens: [] }
     const position = view === "next" ? page?.next : view === "poll" && page ? page.current : first
     expect(position)
+    const wire = await get(id, pageQuery({ pageSize: 50, pageToken: position.tokens.at(-1) }))
+    return project(peer, id, wire, position, page, page && view === "poll" ? previous : undefined)
+  }
+
+  async function create(peer: string) {
+    const wire = await writes?.create(siteId(peer))
+    if (wire === undefined) return undefined
+    const id = siteId(wire?.name?.slice("siteResyncs/".length))
+    return project(peer, id, wire, first)
+  }
+
+  async function cancel(peer: string, previous: SiteReplicationResyncResponse) {
+    const page = pages.get(previous)
+    if (previous.nativePage || page) expect(page && page.peer === peer && page.id === previous.resyncId)
+    if (!writes || !(await writes.canCancel())) return undefined
+    // Only the reader that owns this page can target its immutable job and revision.
+    expect(page && page.peer === siteId(peer) && (previous.state === "running" || previous.state === "pending"))
+    const wire = await writes.cancel(page.id, page.etag)
+    const result = project(peer, page.id, wire, first, page)
+    expect(result.state === "canceling" || result.state === "canceled")
+    return result
+  }
+
+  function project(
+    peer: string,
+    id: string,
+    wire: GetSiteResyncResponse,
+    position: Position,
+    page?: Page,
+    previous?: SiteReplicationResyncResponse,
+  ) {
     const query = { pageSize: 50, pageToken: position.tokens.at(-1) }
-    const wire = await get(id, pageQuery(query))
     expect(wire?.name === `siteResyncs/${id}` && wire.site === `replicationSites/${peer}` && validEtag(wire.etag))
     expect(wire.progress && Array.isArray(wire.buckets))
     const { progress, nextPageToken: token } = wire
@@ -80,8 +117,7 @@ export function siteResyncReader(
       failedBuckets > 0n ? issue?.field === "buckets" && issue.reason === "REPLICATION_FAILED" : issue === undefined,
     )
     // A poll may advance progress, but keeps its immutable slice of the same manifest.
-    const pollingPage = page && view === "poll"
-    if (pollingPage) expect(wire.buckets.length === previous.buckets.length)
+    if (previous) expect(wire.buckets.length === previous.buckets.length)
     const remaining = {
       pending: pendingBuckets,
       running: runningBuckets,
@@ -92,7 +128,7 @@ export function siteResyncReader(
     let after = position.after
     const buckets = wire.buckets.map((row, index) => {
       expect(directoryId(row?.bucket) > after)
-      if (pollingPage) expect(row.bucket === previous.buckets[index].bucket)
+      if (previous) expect(row.bucket === previous.buckets[index].bucket)
       after = row.bucket
       const status = state(row.state)
       const group =
@@ -141,6 +177,7 @@ export function siteResyncReader(
       expect(saturated <= result[field] && (BigInt(buckets.length) !== totalBuckets || saturated === result[field]))
     }
     pages.set(result, {
+      etag: wire.etag,
       peer,
       id,
       total: totalBuckets,
@@ -149,4 +186,5 @@ export function siteResyncReader(
     })
     return result
   }
+  return Object.assign(read, { create, cancel })
 }

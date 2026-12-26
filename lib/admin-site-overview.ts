@@ -1,3 +1,4 @@
+import type { SiteActions } from "./admin-site-actions"
 import type { SiteReplicationPeerInfo, SiteReplicationRetryStats } from "@/types/site-replication"
 import type { GetSiteReplicationResponse, GetSiteReplicationStatusResponse } from "./admin-v5-contract"
 import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
@@ -26,7 +27,7 @@ const syncStates = new Map<string, SiteReplicationPeerInfo["syncState"]>([
   ["UNKNOWN", "unknown"],
 ])
 
-function readPeer(row: GetSiteReplicationResponse["sites"][number]) {
+export function readSitePeer(row: GetSiteReplicationResponse["sites"][number]) {
   const { options } = row
   const syncState = syncStates.get(row.state)
   if (
@@ -44,15 +45,18 @@ function readPeer(row: GetSiteReplicationResponse["sites"][number]) {
     endpoint: origin(row.s3Endpoint),
     adminEndpoint: row.adminEndpoint === undefined ? undefined : origin(row.adminEndpoint),
     etag: row.etag,
+    pendingS3Endpoint: options.pendingS3Endpoint === undefined ? undefined : origin(String(options.pendingS3Endpoint)),
     syncState,
     replicateIlmExpiry: options.replicateIlmExpiry,
     defaultBandwidth: { set: options.bandwidthSet, limit: parseUint64(options.bandwidthLimitPerBucket) },
   }
 }
 
-type ProjectedSite = ReturnType<typeof readPeer>
+type ProjectedSite = ReturnType<typeof readSitePeer>
 export type SiteListPeer = SiteReplicationPeerInfo | ProjectedSite
 export type SiteOverview = {
+  actions?: SiteActions
+  needsRefresh?: boolean
   enabled: boolean
   sites: ProjectedSite[]
   etag: string
@@ -148,7 +152,7 @@ export function readSiteOverview(response: GetSiteReplicationResponse, health: b
     !Array.isArray(response.sites)
   )
     invalid()
-  const sites = response.sites.map(readPeer)
+  const sites = response.sites.map(readSitePeer)
   if (new Set(sites.map((site) => site.deploymentId)).size !== sites.length || (response.enabled && !sites.length))
     invalid()
   const overview: SiteOverview = {

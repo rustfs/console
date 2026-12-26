@@ -750,7 +750,16 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
   let hookResult: ReturnType<typeof useSiteReplication> | undefined
   const reads: unknown[][] = []
   let readResult: SiteReplicationResyncResponse | Error | undefined
+  let writeResult: SiteReplicationResyncResponse | Error | undefined
+  const writes: unknown[][] = []
+  async function apply(...args: unknown[]) {
+    writes.push(args)
+    if (writeResult instanceof Error) throw writeResult
+    return writeResult
+  }
   const admin = {
+    createSiteResync: apply,
+    cancelSiteResync: apply,
     getSiteResync: async (...args: unknown[]) => {
       reads.push(args)
       if (readResult instanceof Error) throw readResult
@@ -883,9 +892,11 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
   await lookup("status", peer, undefined, { previous: resync, view: "poll" })
   assert.equal(requestedUrls.at(-1), "/site-replication/resync/op?operation=status")
   await lookup("start", peer)
-  await lookup("cancel", peer)
-  assert.deepEqual(requestedUrls.slice(-2), [
+  await assert.rejects(lookup("cancel", peer), /Configuration changed/)
+  await lookup("cancel", peer, undefined, { previous: resync, view: "refresh" })
+  assert.deepEqual(requestedUrls.slice(-3), [
     "/site-replication/resync/op?operation=start",
+    "/site-replication/resync/op?operation=status",
     "/site-replication/resync/op?operation=cancel",
   ])
   assert.equal(reads.length, 2)
@@ -897,6 +908,18 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
     replicatedObjects: 18446744073709551615n,
     nextBucketOffset: undefined,
   }
+  assert.deepEqual(writes, [[peer.deploymentId], [peer.deploymentId, resync]])
+  writeResult = native
+  assert.equal(await lookup("start", peer), native)
+  assert.equal(await lookup("cancel", peer, undefined, { previous: native, view: "refresh" }), native)
+  assert.deepEqual(writes.slice(2), [[peer.deploymentId], [peer.deploymentId, native]])
+  writeResult = Object.assign(new Error("private backend detail"), { status: 403 })
+  await assert.rejects(lookup("start", peer), { message: "Permission required" })
+  writeResult = Object.assign(new Error("private backend detail"), { status: 409 })
+  await assert.rejects(
+    lookup("cancel", peer, undefined, { previous: native, view: "refresh" }),
+    /Configuration changed/,
+  )
   readResult = native
   assert.equal(await lookup("status", peer, undefined, { previous: resync, view: "prepare" }), native)
   const pages: unknown[] = []
@@ -933,6 +956,8 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
   await assert.rejects(lookup("status", peer, undefined, { previous: native, view: "poll" }), {
     message: "Permission required",
   })
+  await assert.rejects(lookup("start", peer), { message: "Permission required" })
   assert.equal(reads.length, 6)
-  assert.equal(requestedUrls.length, 6)
+  assert.equal(writes.length, 6)
+  assert.equal(requestedUrls.length, 7)
 })

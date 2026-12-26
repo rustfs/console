@@ -2,6 +2,7 @@ import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
+import { withSiteActions, type SiteWriteMethod } from "./admin-site-actions"
 import { siteResyncReader } from "./admin-site-resync"
 import { readSiteOverview, siteStatusReader, withSiteStatus } from "./admin-site-overview"
 import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
@@ -302,6 +303,12 @@ const optInMethods = [
   "GetSiteResync",
   "GetSiteReplication",
   "GetSiteReplicationStatus",
+  "AddReplicationSites",
+  "RemoveReplicationSites",
+  "UpdateReplicationSite",
+  "UpdateSiteReplication",
+  "CreateSiteResync",
+  "CancelSiteResync",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
@@ -418,12 +425,13 @@ export function createAdminClient(
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(
-        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|setup|job)\}/,
+        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|site|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // Allow the server to report incomplete work after its own deadline.
     let timeout = 10_000
+    if (route === adminV5.RemoveReplicationSites || route === adminV5.AddReplicationSites) timeout = 60_000
     if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
     if (route === adminV5.GetTierDeletionCheck) timeout = 15_000
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(timeout)])
@@ -1953,11 +1961,15 @@ export function createAdminClient(
     const basic = advertised(offer, "GetSiteReplication", "BASIC")
     if (!health && !basic) return undefined
     const combined = health && (view === "HEALTH" || !basic)
-    const topology = readSiteOverview(
-      combined
-        ? await loadSiteHealth()
-        : await sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: "BASIC" }) }),
-      combined && view === "HEALTH",
+    const topology = withSiteActions(
+      readSiteOverview(
+        combined
+          ? await loadSiteHealth()
+          : await sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: "BASIC" }) }),
+        combined && view === "HEALTH",
+      ),
+      (method) => enabled.includes(method) && advertised(offer, method),
+      sendV5,
     )
     if (
       view === "HEALTH" &&
@@ -1980,6 +1992,16 @@ export function createAdminClient(
   const getSiteResync = siteResyncReader(
     () => supports("GetSiteResync"),
     (id, query) => sendV5(adminV5.GetSiteResync, { id, query }),
+    {
+      async create(peer) {
+        if (!(await supports("CreateSiteResync"))) return undefined
+        const query = new URLSearchParams({ requestId: randomUUID() })
+        return sendV5(adminV5.CreateSiteResync, { query, body: JSON.stringify({ site: "replicationSites/" + peer }) })
+      },
+      canCancel: () => supports("CancelSiteResync"),
+      cancel: (id, etag) =>
+        sendV5(adminV5.CancelSiteResync, { id, body: JSON.stringify({ etag, requestId: randomUUID() }) }),
+    },
   )
 
   async function getKms(): Promise<KmsServiceStatusResponse> {
@@ -2239,6 +2261,9 @@ export function createAdminClient(
     getKms,
     getKmsConfig,
     getSiteResync,
+    createSiteResync: getSiteResync.create,
+    cancelSiteResync: getSiteResync.cancel,
+    hasSiteWrite: (method: SiteWriteMethod) => supports(method),
     getSiteOverview,
     getKmsStatus,
     updateStorageUnits,

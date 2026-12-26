@@ -1321,6 +1321,8 @@
   "Unsupported": "Nicht unterstützt",
   "Up to {max} files per upload": "Maximal {max} Dateien pro Upload",
   "Update Failed": "Aktualisieren fehlgeschlagen",
+  "A tier with this name already exists.": "Eine Speicherebene mit diesem Namen ist bereits vorhanden.",
+  "This provider does not support a custom storage class.": "Dieser Anbieter unterstützt keine benutzerdefinierte Speicherklasse.",
   "Update Key": "Schlüssel aktualisieren",
   "Update License": "Lizenz aktualisieren",
   "Update Success": "Aktualisieren erfolgreich",

@@ -1321,6 +1321,8 @@
   "Unsupported": "غير مدعوم",
   "Up to {max} files per upload": "حتى {max} ملف لكل تحميل",
   "Update Failed": "فشل التحديث",
+  "A tier with this name already exists.": "توجد طبقة تخزين بهذا الاسم بالفعل.",
+  "This provider does not support a custom storage class.": "لا يدعم هذا المزوّد فئة تخزين مخصّصة.",
   "Update Key": "تحديث المفتاح",
   "Update License": "تحديث الرخصة",
   "Update Success": "تم التحديث بنجاح",

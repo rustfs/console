@@ -1321,6 +1321,8 @@
   "Unsupported": "Desteklenmiyor",
   "Up to {max} files per upload": "Yükleme başına en fazla {max} dosya",
   "Update Failed": "Güncelleme Başarısız",
+  "A tier with this name already exists.": "Bu adda bir depolama katmanı zaten var.",
+  "This provider does not support a custom storage class.": "Bu sağlayıcı özel depolama sınıflarını desteklemiyor.",
   "Update Key": "Anahtar Güncelle",
   "Update License": "Lisans Güncelle",
   "Update Success": "Güncelleme Başarılı",

@@ -8,6 +8,7 @@ import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { GroupEditor } from "../../lib/admin-client"
 import { groupMemberOperation } from "../../lib/admin-directory"
+import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 
 type Context = { bucket?: string; objectKey?: string; keyId?: string }
 type Check = { action: string; context?: Context }
@@ -228,9 +229,6 @@ async function mount(
     }),
     updateGroupMembers: async (...args: unknown[]) => {
       requests.push({ method: "updateGroupMembers", args })
-    },
-    updateTiers: async (...args: unknown[]) => {
-      requests.push({ method: "updateTiers", args })
     },
     createTable: async (...args: unknown[]) => {
       requests.push({ method: "createTable", args })
@@ -681,12 +679,43 @@ test("group creation submits once and retains the draft on conflict", async (t) 
 })
 
 test("revoked tier credentials write permission prevents the update request", async (t) => {
-  const ui = await mount(t, TiersChangeKey, { tierName: "ARCHIVE" }, { freshAllowed: () => false })
+  const writes: unknown[] = []
+  const editor = {
+    name: "ARCHIVE",
+    json: false,
+    save: async (value: unknown) => {
+      writes.push(value)
+    },
+  }
+  const ui = await mount(t, TiersChangeKey, { editor, onClose: () => {} }, { freshAllowed: () => false })
   await ui.change("tier-change-access-key", "fixture-key")
   await ui.change("tier-change-secret-key", "fixture-secret")
   await ui.click("Submit")
+  assert.deepEqual(writes, [])
   assert.deepEqual(ui.requests, [])
   assert.equal(ui.checks[0]?.action, "admin:SetTier")
+})
+
+test("tier credential changes submit GCS JSON alone and block resubmission without a receipt", async (t) => {
+  const writes: unknown[] = []
+  const editor = {
+    name: "ARCHIVE",
+    json: true,
+    async save(value: unknown) {
+      writes.push(value)
+      throw new TierChangeError(tierWriteUnconfirmed)
+    },
+  }
+  const ui = await mount(t, TiersChangeKey, { editor, onClose: () => assert.fail("unconfirmed update closed") })
+  assert.equal(ui.container.querySelector("#tier-change-access-key"), null)
+  assert.equal(ui.container.querySelector("#tier-change-secret-key"), null)
+  const creds = '{"project_id":"fixture"}'
+  await ui.change("tier-change-credentials", creds)
+  await ui.click("Submit")
+  assert.deepEqual(writes, [{ creds }])
+  assert.equal(ui.checks[0]?.action, "admin:SetTier")
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.equal(ui.container.querySelector('[role="alert"]')?.textContent, tierWriteUnconfirmed)
 })
 
 test("a namespace-scoped create grant authorizes table creation on its actual parent resource", async (t) => {

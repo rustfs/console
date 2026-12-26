@@ -32,6 +32,7 @@ import { TiersTransitionJob } from "@/components/tiers/transition-job"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { TIER_PROVIDERS } from "@/lib/tier-config"
+import { tierChangeMessage, type TierEditor, type TierDeletionConfirmation } from "@/lib/admin-tier-changes"
 import type { DirectoryQuery } from "@/lib/admin-directory"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -84,7 +85,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
   const message = useMessage()
   const dialog = useDialog()
   const adminClient = useAdminOptional()
-  const { listTiers, getTierStats, removeTiers, checkTierDeletion } = useTiers()
+  const { listTiers, getTierStats, prepareTierUpdate, removeTiers, checkTierDeletion } = useTiers()
   const { checkAction } = usePermissions()
   const [search, setSearch] = useState("")
   const [recent, setRecent] = useState<ManualTransitionJobResponse[]>([])
@@ -108,12 +109,15 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
   const loading = page.legacy ? legacyLoading : page.pending
   const loadError = page.legacy ? legacyLoadError : page.error
   const [newFormOpen, setNewFormOpen] = useState(false)
-  const [changeKeyOpen, setChangeKeyOpen] = useState(false)
+  const [editor, setEditor] = useState<TierEditor | null>(null)
+  const preparingEditor = useRef(false)
   const [transitionJobOpen, setTransitionJobOpen] = useState(false)
   const [selectedTierName, setSelectedTierName] = useState("")
 
   const [diagnosis, setDiagnosis] = useState<{
     name: string
+    etag?: string
+    confirmation?: TierDeletionConfirmation
     error: string
     initial?: TierDeletionCheck | null
   } | null>(null)
@@ -153,7 +157,8 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
         return
       }
 
-      setData(tiersResult.value ?? [])
+      // Only a negotiated ListTiers snapshot can supply a v5 write precondition.
+      setData(tiersResult.value.map((row) => ({ ...row, etag: undefined })))
 
       const stats = statsResult.status === "fulfilled" ? statsResult.value : null
       setTierStats(stats)
@@ -175,6 +180,23 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
 
   const loadTiers = page.legacy ? loadLegacy : page.refresh
 
+  const changeKey = useCallback(
+    async (row: TierRow) => {
+      const name = getConfig(row)?.name
+      if (!name || !canManageAction || preparingEditor.current) return
+      preparingEditor.current = true
+      try {
+        const selected = await prepareTierUpdate(name, row.type, row.etag)
+        if (mounted.current) setEditor(selected)
+      } catch (error) {
+        if (mounted.current) message.error(tierChangeMessage(error, "Update Failed", t))
+      } finally {
+        preparingEditor.current = false
+      }
+    },
+    [canManageAction, prepareTierUpdate, message, t],
+  )
+
   const deleteTier = useCallback(
     async (row: TierRow) => {
       if (deleting.current) return
@@ -185,20 +207,24 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
         const initial = parseTierDeletionCheck(await checkTierDeletion(name), name)
         if (!mounted.current) return
         if (!canRetryTierDeletion(initial)) {
-          setDiagnosis({ name, error: "", initial })
+          setDiagnosis({ name, etag: row.etag, error: "", initial })
           return
         }
         if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
         if (!mounted.current) return
-        await removeTiers(name)
+        const confirmation = await removeTiers(name, row.etag)
         if (!mounted.current) return
+        if (confirmation) {
+          setDiagnosis({ name, etag: row.etag, error: "", confirmation })
+          return
+        }
         message.success(t("Delete Success"))
         void loadTiers()
       } catch (error) {
         if (!mounted.current) return
-        const errorText = (error as Error).message || t("Delete Failed")
+        const errorText = tierChangeMessage(error, "Delete Failed", t)
         message.error(errorText)
-        if (isTierDeletionBlocked(error)) setDiagnosis({ name, error: errorText })
+        if (isTierDeletionBlocked(error)) setDiagnosis({ name, etag: row.etag, error: errorText })
       } finally {
         deleting.current = false
       }
@@ -329,11 +355,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
               variant="outline"
               size="sm"
               disabled={!canManageAction || !getConfig(row.original)?.name}
-              onClick={() => {
-                const cfg = getConfig(row.original)
-                setSelectedTierName(cfg?.name || "")
-                setChangeKeyOpen(true)
-              }}
+              onClick={() => void changeKey(row.original)}
             >
               <RiKey2Line className="size-4" aria-hidden />
               <span>{t("Update Key")}</span>
@@ -361,7 +383,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
                 if (!name) return
                 deletionTarget.current = name
                 deletionTrigger.current = event.currentTarget
-                setDiagnosis({ name, error: "" })
+                setDiagnosis({ name, etag: row.original.etag, error: "" })
               }}
             >
               {t("Tier deletion check")}
@@ -386,7 +408,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
         ),
       },
     ],
-    [formatBytes, canManageAction, t, confirmDelete, statsError, tierStats],
+    [formatBytes, canManageAction, t, changeKey, confirmDelete, statsError, tierStats],
   )
 
   const statsNotices = useMemo(() => {
@@ -527,6 +549,8 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
         <TierDeletionDialog
           key={diagnosis.name}
           tierName={diagnosis.name}
+          etag={diagnosis.etag}
+          initialConfirmation={diagnosis.confirmation}
           originalError={diagnosis.error}
           initialCheck={diagnosis.initial}
           onClose={() => setDiagnosis(null)}
@@ -534,12 +558,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
         />
       ) : null}
       <TiersNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadTiers} />
-      <TiersChangeKey
-        open={changeKeyOpen}
-        onOpenChange={setChangeKeyOpen}
-        tierName={selectedTierName}
-        onSuccess={loadTiers}
-      />
+      {editor && <TiersChangeKey editor={editor} onClose={() => setEditor(null)} onSuccess={loadTiers} />}
       {canManageAction && (
         <TiersTransitionJob
           open={transitionJobOpen}

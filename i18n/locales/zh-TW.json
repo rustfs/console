@@ -1321,6 +1321,8 @@
   "Unsupported": "不支援",
   "Up to {max} files per upload": "單次最多可上傳 {max} 個檔案",
   "Update Failed": "更新失敗",
+  "A tier with this name already exists.": "此名稱的儲存層已存在。",
+  "This provider does not support a custom storage class.": "此供應商不支援自訂儲存類別。",
   "Update Key": "更新金鑰",
   "Update License": "更新授權",
   "Update Success": "更新成功",

@@ -91,6 +91,22 @@ export const adminV5 = {
   RemoveBucketReplicationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replication:removeRule" },
   ListReplicationTargets: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
   DeleteReplicationTarget: { method: "DELETE", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}" },
+  CreateReplicationTarget: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets" },
+  UpdateReplicationTarget: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}" },
+  CreateSiteResync: { method: "POST", path: "/rustfs/admin/v5/siteResyncs" },
+  CancelSiteResync: { method: "POST", path: "/rustfs/admin/v5/siteResyncs/{resync}:cancel" },
+  UpdateSiteReplication: { method: "PATCH", path: "/rustfs/admin/v5/siteReplication" },
+  EditSiteReplicationState: { method: "POST", path: "/rustfs/admin/v5/siteReplication:editState" },
+  UpdateReplicationSite: { method: "PATCH", path: "/rustfs/admin/v5/replicationSites/{site}" },
+  RotateSiteServiceAccount: { method: "POST", path: "/rustfs/admin/v5/siteReplication:rotateServiceAccount" },
+  CreateReplicationDiff: { method: "POST", path: "/rustfs/admin/v5/replicationDiffs" },
+  RepairLegacyReplicaMetadata: { method: "POST", path: "/rustfs/admin/v5/legacyReplicaMetadata:repair" },
+  RepairReplicaMetadata: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}:repairReplicaMetadata" },
+  RepairReplicaTags: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}:repairReplicaTags" },
+  CreateBucketMetadataExport: { method: "POST", path: "/rustfs/admin/v5/bucketMetadataExports" },
+  CreateBucketMetadataImport: { method: "POST", path: "/rustfs/admin/v5/bucketMetadataImports" },
+  CreateTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs" },
+  CancelTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs/{job}:cancel" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
   RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
@@ -114,6 +130,12 @@ export const adminV5 = {
   SaveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:saveRule" },
   RemoveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule" },
   ListTiers: { method: "GET", path: "/rustfs/admin/v5/tiers" },
+  CreateTier: { method: "POST", path: "/rustfs/admin/v5/tiers" },
+  UpdateTier: { method: "PATCH", path: "/rustfs/admin/v5/tiers/{tier}" },
+  DeleteTier: { method: "DELETE", path: "/rustfs/admin/v5/tiers/{tier}" },
+  ClearTiers: { method: "POST", path: "/rustfs/admin/v5/tiers:clear" },
+  RetryTierCleanup: { method: "POST", path: "/rustfs/admin/v5/tiers/{tier}:retryCleanup" },
+  CancelTierMutation: { method: "POST", path: "/rustfs/admin/v5/tiers/{tier}/mutations/{mutation}:cancel" },
   GetTierDeletionCheck: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/deletionCheck" },
   GetTierStats: { method: "GET", path: "/rustfs/admin/v5/tierStats" },
   VerifyTier: { method: "POST", path: "/rustfs/admin/v5/tiers/{tier}:verify" },
@@ -124,6 +146,7 @@ export const adminV5 = {
   GetTransitionState: { method: "GET", path: "/rustfs/admin/v5/transitionState" },
   ListRecoveryRecords: { method: "GET", path: "/rustfs/admin/v5/recoveryRecords" },
   GetRecoveryRecord: { method: "GET", path: "/rustfs/admin/v5/recoveryRecords/{record}" },
+  ExportRecoveryRecord: { method: "POST", path: "/rustfs/admin/v5/recoveryRecords/{record}:export" },
   GetReplicationMetrics: { method: "GET", path: "/rustfs/admin/v5/replicationMetrics" },
   ListReplicationFailures: { method: "GET", path: "/rustfs/admin/v5/replicationFailures" },
   GetLegacyReplicaMetadata: { method: "GET", path: "/rustfs/admin/v5/legacyReplicaMetadata" },
@@ -260,7 +283,55 @@ export type GetOperationResponse = {
         operation: string
         progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
       }
-    | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+    | {
+        name: string
+        mediaType: "application/zip" | "application/json"
+        sizeBytes: string
+        sha256: string
+        expireTime: string
+      }
+    | {
+        name: string
+        progress: {
+          state:
+            | "SCANNING"
+            | "CANCELLING"
+            | "TIMING_OUT"
+            | "COMMITTING"
+            | "ABORTING"
+            | "CANCEL_CLEANUP_PENDING"
+            | "TIMEOUT_CLEANUP_PENDING"
+            | "CANCELLED"
+            | "TIMED_OUT"
+            | "COMMITTED"
+            | "ABORTED"
+        }
+        etag: string
+      }
+    | {
+        applied: string
+        skipped: string
+        failed: string
+        unconfirmed?: string
+        failures?: Array<{ field: string; reason: string; message?: string }>
+        artifact?: string
+        planId?: string
+      }
+    | {
+        name: "siteReplication/status"
+        state: string
+        unreachable?: Array<string>
+        sampleTime?: string
+        peers?: Array<{
+          site: string
+          state: string
+          lastError?: { field: string; reason: string; message?: string }
+          queue?: { pendingCount: string; failedCount?: string }
+          resync?: string
+        }>
+        drift?: Array<{ field: string; reason: string; message?: string }>
+        nextPageToken?: string
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -359,7 +430,55 @@ export type ListOperationsResponse = {
           operation: string
           progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
         }
-      | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+      | {
+          name: string
+          mediaType: "application/zip" | "application/json"
+          sizeBytes: string
+          sha256: string
+          expireTime: string
+        }
+      | {
+          name: string
+          progress: {
+            state:
+              | "SCANNING"
+              | "CANCELLING"
+              | "TIMING_OUT"
+              | "COMMITTING"
+              | "ABORTING"
+              | "CANCEL_CLEANUP_PENDING"
+              | "TIMEOUT_CLEANUP_PENDING"
+              | "CANCELLED"
+              | "TIMED_OUT"
+              | "COMMITTED"
+              | "ABORTED"
+          }
+          etag: string
+        }
+      | {
+          applied: string
+          skipped: string
+          failed: string
+          unconfirmed?: string
+          failures?: Array<{ field: string; reason: string; message?: string }>
+          artifact?: string
+          planId?: string
+        }
+      | {
+          name: "siteReplication/status"
+          state: string
+          unreachable?: Array<string>
+          sampleTime?: string
+          peers?: Array<{
+            site: string
+            state: string
+            lastError?: { field: string; reason: string; message?: string }
+            queue?: { pendingCount: string; failedCount?: string }
+            resync?: string
+          }>
+          drift?: Array<{ field: string; reason: string; message?: string }>
+          nextPageToken?: string
+        }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
@@ -384,12 +503,17 @@ export type CancelOperationRequest = { requestId?: string }
 
 export type CancelOperationResponse = Record<string, never>
 
-export type CreateUploadRequest = { purpose: "IAM_IMPORT"; target: "iamImports"; sizeBytes: string; sha256: string }
+export type CreateUploadRequest = {
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
+  target: "iamImports" | "bucketMetadataImports"
+  sizeBytes: string
+  sha256: string
+}
 
 export type CreateUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT"
-  target: "iamImports"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
+  target: "iamImports" | "bucketMetadataImports"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -399,8 +523,8 @@ export type CreateUploadResponse = {
 
 export type GetUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT"
-  target: "iamImports"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
+  target: "iamImports" | "bucketMetadataImports"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -519,20 +643,68 @@ export type CreateIamExportResponse = {
         operation: string
         progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
       }
-    | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+    | {
+        name: string
+        mediaType: "application/zip" | "application/json"
+        sizeBytes: string
+        sha256: string
+        expireTime: string
+      }
+    | {
+        name: string
+        progress: {
+          state:
+            | "SCANNING"
+            | "CANCELLING"
+            | "TIMING_OUT"
+            | "COMMITTING"
+            | "ABORTING"
+            | "CANCEL_CLEANUP_PENDING"
+            | "TIMEOUT_CLEANUP_PENDING"
+            | "CANCELLED"
+            | "TIMED_OUT"
+            | "COMMITTED"
+            | "ABORTED"
+        }
+        etag: string
+      }
+    | {
+        applied: string
+        skipped: string
+        failed: string
+        unconfirmed?: string
+        failures?: Array<{ field: string; reason: string; message?: string }>
+        artifact?: string
+        planId?: string
+      }
+    | {
+        name: "siteReplication/status"
+        state: string
+        unreachable?: Array<string>
+        sampleTime?: string
+        peers?: Array<{
+          site: string
+          state: string
+          lastError?: { field: string; reason: string; message?: string }
+          queue?: { pendingCount: string; failedCount?: string }
+          resync?: string
+        }>
+        drift?: Array<{ field: string; reason: string; message?: string }>
+        nextPageToken?: string
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
 export type GetArtifactResponse = {
   name: string
-  mediaType: "application/zip"
+  mediaType: "application/zip" | "application/json"
   sizeBytes: string
   sha256: string
   expireTime: string
 }
 
-export type DownloadArtifactResponse = Uint8Array
+export type DownloadArtifactResponse = Uint8Array | Record<string, unknown>
 
 export type GetBucketQuotaResponse = {
   name: string
@@ -991,6 +1163,22 @@ export type GetSiteReplicationResponse = {
     }>
     drift?: Array<{ field: string; reason: string; message?: string }>
     nextPageToken?: string
+  }
+  sitesStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  propagationStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
   }
 }
 
@@ -1862,6 +2050,418 @@ export type ListReplicationTargetsResponse = {
 
 export type DeleteReplicationTargetResponse = Record<string, never>
 
+export type CreateReplicationTargetRequest = {
+  source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
+  credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
+  options?: {
+    replicationSync?: boolean
+    bandwidthLimit?: number
+    disableProxy?: boolean
+    skipTlsVerify?: boolean
+    caCertPem?: string
+    path?: string
+    adminEndpoint?: string
+  }
+} & Record<"source" | "credentials", unknown>
+
+export type CreateReplicationTargetResponse = {
+  name: string
+  arn: string
+  source: { provider: string; bucket: string; endpoint?: string; region?: string }
+  state: "UNKNOWN"
+  etag: string
+  referenceCount?: number
+  options?: { replicationSync: boolean; adminEndpoint?: string }
+}
+
+export type UpdateReplicationTargetRequest = {
+  source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
+  credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
+  options?: {
+    replicationSync?: boolean
+    bandwidthLimit?: number
+    disableProxy?: boolean
+    skipTlsVerify?: boolean
+    caCertPem?: string
+    path?: string
+    adminEndpoint?: string
+  }
+  name: string
+  etag: string
+}
+
+export type UpdateReplicationTargetResponse = {
+  name: string
+  arn: string
+  source: { provider: string; bucket: string; endpoint?: string; region?: string }
+  state: "UNKNOWN"
+  etag: string
+  referenceCount?: number
+  options?: { replicationSync: boolean; adminEndpoint?: string }
+}
+
+export type CreateSiteResyncRequest = { site: string; buckets?: Array<string> }
+
+export type CreateSiteResyncResponse = {
+  name: string
+  site: string
+  etag: string
+  progress: {
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    completed: string
+    total: string
+    updateTime?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  pendingBuckets: string
+  runningBuckets: string
+  failedBuckets: string
+  canceledBuckets: string
+  replicatedObjects: string
+  replicatedBytes: string
+  failedObjects: string
+  failedBytes: string
+  buckets: Array<{
+    bucket: string
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    reason?: "RESYNC_CONFLICT" | "REPLICATION_FAILED"
+    replicatedObjects: string
+    replicatedBytes: string
+    failedObjects: string
+    failedBytes: string
+    updateTime?: string
+  }>
+  nextPageToken?: string
+}
+
+export type CancelSiteResyncRequest = { etag: string; requestId?: string }
+
+export type CancelSiteResyncResponse = {
+  name: string
+  site: string
+  etag: string
+  progress: {
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    completed: string
+    total: string
+    updateTime?: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  pendingBuckets: string
+  runningBuckets: string
+  failedBuckets: string
+  canceledBuckets: string
+  replicatedObjects: string
+  replicatedBytes: string
+  failedObjects: string
+  failedBytes: string
+  buckets: Array<{
+    bucket: string
+    state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLING" | "CANCELLED" | "CONFLICT" | "UNKNOWN"
+    reason?: "RESYNC_CONFLICT" | "REPLICATION_FAILED"
+    replicatedObjects: string
+    replicatedBytes: string
+    failedObjects: string
+    failedBytes: string
+    updateTime?: string
+  }>
+  nextPageToken?: string
+}
+
+export type UpdateSiteReplicationRequest = { name: "siteReplication"; etag: string; replicateIlmExpiry: boolean }
+
+export type UpdateSiteReplicationResponse = {
+  name: "siteReplication"
+  sites: Array<{
+    name: string
+    displayName: string
+    s3Endpoint: string
+    adminEndpoint?: string
+    options?: Record<string, unknown>
+    state: string
+    etag: string
+  }>
+  etag: string
+  enabled: boolean
+  replicateIlmExpiry?: boolean
+  identityStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  localSite?: string
+  healthStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  health?: {
+    name: "siteReplication/status"
+    state: string
+    unreachable?: Array<string>
+    sampleTime?: string
+    peers?: Array<{
+      site: string
+      state: string
+      lastError?: { field: string; reason: string; message?: string }
+      queue?: { pendingCount: string; failedCount?: string }
+      resync?: string
+    }>
+    drift?: Array<{ field: string; reason: string; message?: string }>
+    nextPageToken?: string
+  }
+  sitesStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  propagationStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+}
+
+export type EditSiteReplicationStateRequest = {
+  etag: string
+  changes: { peers: Array<{ name: string; replicateIlmExpiry: boolean }> }
+  reason: string
+  requestId?: string
+}
+
+export type EditSiteReplicationStateResponse = {
+  name: "siteReplication"
+  sites: Array<{
+    name: string
+    displayName: string
+    s3Endpoint: string
+    adminEndpoint?: string
+    options?: Record<string, unknown>
+    state: string
+    etag: string
+  }>
+  etag: string
+  enabled: boolean
+  replicateIlmExpiry?: boolean
+  identityStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  localSite?: string
+  healthStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  health?: {
+    name: "siteReplication/status"
+    state: string
+    unreachable?: Array<string>
+    sampleTime?: string
+    peers?: Array<{
+      site: string
+      state: string
+      lastError?: { field: string; reason: string; message?: string }
+      queue?: { pendingCount: string; failedCount?: string }
+      resync?: string
+    }>
+    drift?: Array<{ field: string; reason: string; message?: string }>
+    nextPageToken?: string
+  }
+  sitesStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  propagationStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+}
+
+export type UpdateReplicationSiteRequest = {
+  name: string
+  etag: string
+  displayName?: string
+  adminEndpoint?: string
+  s3Endpoint?: string
+  options?: {
+    sync?: "ENABLED" | "DISABLED"
+    replicateIlmExpiry?: boolean
+    bandwidthSet?: boolean
+    bandwidthLimitPerBucket?: string
+  }
+}
+
+export type UpdateReplicationSiteResponse = {
+  name: string
+  displayName?: string
+  s3Endpoint?: string
+  adminEndpoint?: string
+  options?: Record<string, unknown>
+  state?: string
+  etag: string
+  detailsStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  propagationStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+}
+
+export type RotateSiteServiceAccountRequest = { etag: string; sites: Array<string>; requestId?: string }
+
+export type RotateSiteServiceAccountResponse = GetOperationResponse
+
+export type CreateReplicationDiffRequest = { bucket: string; prefix?: string }
+
+export type CreateReplicationDiffResponse = GetOperationResponse
+
+export type RepairLegacyReplicaMetadataRequest = {
+  planId: string
+  etag: string
+  validateOnly: boolean
+  requestId?: string
+}
+
+export type RepairLegacyReplicaMetadataResponse = GetOperationResponse
+
+export type RepairReplicaMetadataRequest = {
+  object: string
+  versionId: string
+  expectedDigest: string
+  metadata: {
+    key: string
+    source_release: "1.0.0-beta.11"
+    source: {
+      bucket: string
+      bucket_incarnation_id: string
+      version_id: string
+      data_dir: string
+      etag: string
+      object_mtime: string
+      user_metadata: Record<string, string>
+      tags: Array<{ key: string; value: string }>
+    }
+    target: {
+      bucket: string
+      bucket_incarnation_id: string
+      version_id: string
+      data_dir: string
+      etag: string
+      object_mtime: string
+      user_metadata: Record<string, string>
+      tags: Array<{ key: string; value: string }>
+    }
+    body_size: number
+    body_sha256: string
+    source_target_receipt_id: string
+    target_receipt_id: string
+    target_last_category_write_id: string
+    repair:
+      | { kind: "tags"; source_tag_request_id: string; source_tagging_timestamp: string }
+      | {
+          kind: "crc32"
+          value: string
+          target_receipt: "single_put_without_protocol_checksum" | "single_put_with_matching_protocol_crc32"
+        }
+  }
+  reason: string
+  requestId?: string
+}
+
+export type RepairReplicaMetadataResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type RepairReplicaTagsRequest = {
+  object: string
+  versionId: string
+  expectedDigest: string
+  tags: Array<{ key: string; value: string }>
+  requestId?: string
+}
+
+export type RepairReplicaTagsResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type CreateBucketMetadataExportRequest = { buckets: Array<string> }
+
+export type CreateBucketMetadataExportResponse = GetOperationResponse
+
+export type CreateBucketMetadataImportRequest = { upload: string; validateOnly: boolean; planId?: string }
+
+export type CreateBucketMetadataImportResponse = GetOperationResponse
+
+export type CreateTransitionJobRequest = {
+  bucket: string
+  prefix?: string
+  tier?: string
+  mode: "ASYNC"
+  dryRun?: boolean
+}
+
+export type CreateTransitionJobResponse = {
+  name: string
+  bucket: string
+  progress: {
+    state: "RUNNING" | "CANCELLING" | "CANCELLED" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "UNKNOWN"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
+export type CancelTransitionJobRequest = { etag: string; requestId?: string }
+
+export type CancelTransitionJobResponse = {
+  name: string
+  bucket: string
+  progress: {
+    state: "RUNNING" | "CANCELLING" | "CANCELLED" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "UNKNOWN"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
 export type GetBucketNotificationsResponse = {
   name: string
   rules: {
@@ -2071,8 +2671,8 @@ export type GetBucketLifecycleResponse = {
     }>
   }
   versioning?: "ENABLED" | "SUSPENDED"
-  tierChoices?: Array<{ name: string; provider: string }>
-  referencedTiers?: Array<{ name: string; provider: string }>
+  tierChoices?: Array<{ name: string; provider: string; etag?: string }>
+  referencedTiers?: Array<{ name: string; provider: string; etag?: string }>
   nextTierPageToken?: string
 }
 
@@ -2371,8 +2971,8 @@ export type SaveBucketLifecycleRuleResponse = {
     }>
   }
   versioning?: "ENABLED" | "SUSPENDED"
-  tierChoices?: Array<{ name: string; provider: string }>
-  referencedTiers?: Array<{ name: string; provider: string }>
+  tierChoices?: Array<{ name: string; provider: string; etag?: string }>
+  referencedTiers?: Array<{ name: string; provider: string; etag?: string }>
   nextTierPageToken?: string
 }
 
@@ -2452,8 +3052,8 @@ export type RemoveBucketLifecycleRuleResponse = {
     }>
   }
   versioning?: "ENABLED" | "SUSPENDED"
-  tierChoices?: Array<{ name: string; provider: string }>
-  referencedTiers?: Array<{ name: string; provider: string }>
+  tierChoices?: Array<{ name: string; provider: string; etag?: string }>
+  referencedTiers?: Array<{ name: string; provider: string; etag?: string }>
   nextTierPageToken?: string
 }
 
@@ -2468,6 +3068,7 @@ export type ListTiersResponse = {
     inventory?: { totalSize: string; numVersions: string; numObjects: string }
     transitionsLast24h?: { totalSize: string; numVersions: string; numObjects: string }
     transitionsUpdatedAt?: string
+    etag?: string
   }>
   nextPageToken?: string
   statsStatus?: {
@@ -2477,6 +3078,93 @@ export type ListTiersResponse = {
     nodesExpected: number
     activityComplete: boolean
   }
+}
+
+export type CreateTierRequest = {
+  source: {
+    provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
+    bucket: string
+    endpoint?: string
+    prefix?: string
+    region?: string
+    options?: { storageClass?: string }
+  }
+  credentials: { accessKey?: string; secretKey?: string; creds?: string }
+}
+
+export type CreateTierResponse = {
+  name: string
+  source: {
+    provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
+    bucket: string
+    endpoint?: string
+    prefix?: string
+    region?: string
+    options?: { storageClass?: string }
+  }
+  credentialsConfigured: boolean
+  state: "ACTIVE" | "VALIDATED"
+  etag?: string
+}
+
+export type UpdateTierRequest = {
+  name: string
+  etag: string
+  source?: {
+    provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
+    bucket: string
+    endpoint?: string
+    prefix?: string
+    region?: string
+    options?: { storageClass?: string }
+  }
+  credentials?: { accessKey?: string; secretKey?: string; creds?: string }
+}
+
+export type UpdateTierResponse = {
+  name: string
+  source: {
+    provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
+    bucket: string
+    endpoint?: string
+    prefix?: string
+    region?: string
+    options?: { storageClass?: string }
+  }
+  credentialsConfigured: boolean
+  state: "ACTIVE" | "VALIDATED"
+  etag?: string
+}
+
+export type DeleteTierResponse = GetOperationResponse
+
+export type ClearTiersRequest = { tiers: Array<{ name: string; etag: string }>; confirm: true; requestId?: string }
+
+export type ClearTiersResponse = GetOperationResponse
+
+export type RetryTierCleanupRequest = { mutationId: string; etag: string; requestId?: string }
+
+export type RetryTierCleanupResponse = GetOperationResponse
+
+export type CancelTierMutationRequest = { etag: string; requestId?: string }
+
+export type CancelTierMutationResponse = {
+  name: string
+  progress: {
+    state:
+      | "SCANNING"
+      | "CANCELLING"
+      | "TIMING_OUT"
+      | "COMMITTING"
+      | "ABORTING"
+      | "CANCEL_CLEANUP_PENDING"
+      | "TIMEOUT_CLEANUP_PENDING"
+      | "CANCELLED"
+      | "TIMED_OUT"
+      | "COMMITTED"
+      | "ABORTED"
+  }
+  etag: string
 }
 
 export type GetTierDeletionCheckResponse = {
@@ -2599,6 +3287,10 @@ export type GetRecoveryRecordResponse = {
   observationReceipt?: string
   sourceGenerationSha256?: string
 }
+
+export type ExportRecoveryRecordRequest = { observationReceipt: string; requestId?: string }
+
+export type ExportRecoveryRecordResponse = GetOperationResponse
 
 export type GetReplicationMetricsResponse = {
   name: "replicationMetrics"

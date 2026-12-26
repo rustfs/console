@@ -107,6 +107,16 @@ import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierInventory, tierStatsPage } from "./tier-stats"
 import { transitionJob, transitionJobId } from "./tier-transition"
+import {
+  createTierBody,
+  deleteTierOnce,
+  saveTier,
+  tierCredentialsBody,
+  tierRevision,
+  TierChangeError,
+  type TierEditor,
+} from "./admin-tier-changes"
+import type { TierFormValues, TierProviderType } from "./tier-config"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
 import {
   getHourlyLifecycle,
@@ -266,6 +276,9 @@ const optInMethods = [
   "GetTierStats",
   "GetTransitionJob",
   "GetTierDeletionCheck",
+  "CreateTier",
+  "UpdateTier",
+  "DeleteTier",
   "CheckVectorKeys",
   "QueryVectorsByKey",
   "VerifyKvEntryRead",
@@ -426,10 +439,11 @@ export function createAdminClient(
       throw await adminError(response)
     }
     const expectedStatus = route === adminV5.SaveBucketReplicationRule ? 202 : 200
-    const acceptedObjectJob =
-      response.status === 202 && (route === adminV5.CreateObjectDeletion || route === adminV5.CreateObjectTransfer)
+    const acceptedJob =
+      response.status === 202 &&
+      (route === adminV5.CreateObjectDeletion || route === adminV5.CreateObjectTransfer || route === adminV5.DeleteTier)
     if (
-      (response.status !== expectedStatus && !acceptedObjectJob) ||
+      (response.status !== expectedStatus && !acceptedJob) ||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")
     ) {
       throw new Error("Expected an Admin API JSON response")
@@ -1120,6 +1134,43 @@ export function createAdminClient(
   async function getTierStats() {
     if (!(await supports("GetTierStats"))) return undefined
     return tierInventory(await sendV5(adminV5.GetTierStats))
+  }
+
+  async function createTier(provider: TierProviderType, input: TierFormValues) {
+    if (!(await supports("CreateTier"))) return undefined
+    const query = new URLSearchParams({ tierId: input.name, requestId: randomUUID() })
+    const body = JSON.stringify(createTierBody(provider, input))
+    await saveTier(input.name, provider, () => sendV5(adminV5.CreateTier, { query, body }), "Create Failed")
+    return true
+  }
+
+  async function prepareTierUpdate(name: string, provider: string, revision?: string): Promise<TierEditor | undefined> {
+    if (!(await supports("UpdateTier"))) return undefined
+    const etag = tierRevision(revision)
+    const json = provider === "gcs"
+    return {
+      name,
+      json,
+      async save(credentials) {
+        const hasJson = "creds" in credentials
+        if (json !== hasJson) throw new TierChangeError("Update Failed")
+        const body = JSON.stringify(tierCredentialsBody(name, etag, credentials))
+        const query = new URLSearchParams({ updateMask: "credentials", requestId: randomUUID() })
+        await saveTier(name, provider, () => sendV5(adminV5.UpdateTier, { id: name, query, body }), "Update Failed")
+      },
+    }
+  }
+
+  async function deleteTier(name: string, revision?: string) {
+    if (!(await supports("DeleteTier"))) return undefined
+    if (!(await supports("GetOperation"))) throw new TierChangeError("Delete Failed")
+    const requestId = randomUUID()
+    const query = new URLSearchParams({ etag: tierRevision(revision), requestId })
+    return deleteTierOnce(
+      requestId,
+      () => sendV5(adminV5.DeleteTier, { id: directoryId(name), query }),
+      (id) => sendV5(adminV5.GetOperation, { id }),
+    )
   }
 
   async function getTransitionJob(id: string) {
@@ -2107,6 +2158,9 @@ export function createAdminClient(
     getTierStats,
     getTransitionJob,
     getTierDeletionCheck,
+    createTier,
+    prepareTierUpdate,
+    deleteTier,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,
     inspectObject,

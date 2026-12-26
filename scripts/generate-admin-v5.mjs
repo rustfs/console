@@ -43,6 +43,24 @@ const diagnosticReads = [
   "GetProfilingStatus",
   "GetTlsDiagnostics",
 ]
+const replicationWrites = {
+  CreateReplicationTarget: "BucketReplicationTarget",
+  UpdateReplicationTarget: "BucketReplicationTarget",
+  CreateSiteResync: "SiteResync",
+  CancelSiteResync: "SiteResync",
+  UpdateSiteReplication: "SiteReplication",
+  EditSiteReplicationState: "SiteReplication",
+  UpdateReplicationSite: "UpdatedReplicationSite",
+  RotateSiteServiceAccount: "Operation",
+  CreateReplicationDiff: "Operation",
+  RepairLegacyReplicaMetadata: "Operation",
+  RepairReplicaMetadata: "Receipt",
+  RepairReplicaTags: "Receipt",
+  CreateBucketMetadataExport: "Operation",
+  CreateBucketMetadataImport: "Operation",
+  CreateTransitionJob: "TransitionJob",
+  CancelTransitionJob: "TransitionJob",
+}
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -130,6 +148,7 @@ const operationNames = [
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
   "DeleteReplicationTarget",
+  ...Object.keys(replicationWrites),
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
@@ -153,6 +172,12 @@ const operationNames = [
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
   "ListTiers",
+  "CreateTier",
+  "UpdateTier",
+  "DeleteTier",
+  "ClearTiers",
+  "RetryTierCleanup",
+  "CancelTierMutation",
   "GetTierDeletionCheck",
   "GetTierStats",
   "VerifyTier",
@@ -163,6 +188,7 @@ const operationNames = [
   "GetTransitionState",
   "ListRecoveryRecords",
   "GetRecoveryRecord",
+  "ExportRecoveryRecord",
   "GetReplicationMetrics",
   "ListReplicationFailures",
   "GetLegacyReplicaMetadata",
@@ -244,6 +270,11 @@ for (const name of operationNames) {
   const integrityCreate = name === "CreateIntegrityJob"
   const integrityControl = ["PauseIntegrityJob", "ResumeIntegrityJob", "CancelIntegrityJob"].includes(name)
   const verifyTier = name === "VerifyTier"
+  const tierWrite = name === "CreateTier" || name === "UpdateTier"
+  const tierDelete = name === "DeleteTier"
+  const tierOperation = tierDelete || name === "ClearTiers" || name === "RetryTierCleanup"
+  const mutationPath = name === "GetTierMutation" || name === "CancelTierMutation"
+  const exportRecovery = name === "ExportRecoveryRecord"
   const recoverBucket = name === "RecoverOrphanedBucket"
   const reportOperation = name === "MigrateQuotaProtocol" || name === "TestSiteNetwork"
   const setup = name === "ProvisionBucket" || name === "ResumeBucketProvisioning"
@@ -257,12 +288,20 @@ for (const name of operationNames) {
   const backfillCancel = name === "CancelBucketBackfill"
   const bucketDelete = name === "DeleteBucket"
   const targetDelete = name === "DeleteReplicationTarget"
+  const writeResponse = replicationWrites[name]
+  const writePatch = writeResponse && name.startsWith("Update")
   const createUpload = name === "CreateUpload"
   const deleteUpload = name === "DeleteUpload"
   const writeUpload = name === "WriteUpload"
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    (writeResponse && !writePatch) ||
+    name === "CreateTier" ||
+    name === "CancelTierMutation" ||
+    name === "ClearTiers" ||
+    name === "RetryTierCleanup" ||
+    exportRecovery ||
     quotaCheck ||
     reportOperation ||
     recoverBucket ||
@@ -296,9 +335,9 @@ for (const name of operationNames) {
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
-    : bucketDelete || targetDelete || deleteUpload
+    : bucketDelete || targetDelete || deleteUpload || tierDelete
       ? "delete"
-      : quotaUpdate || settingsUpdate || migrationUpdate || configUpdate
+      : quotaUpdate || settingsUpdate || migrationUpdate || configUpdate || name === "UpdateTier" || writePatch
         ? "patch"
         : usesPost
           ? "post"
@@ -331,6 +370,9 @@ for (const name of operationNames) {
     backfillCancel ||
     bucketDelete ||
     targetDelete ||
+    writeResponse === "BucketReplicationTarget" ||
+    name === "RepairReplicaMetadata" ||
+    name === "RepairReplicaTags" ||
     kvPost ||
     objectPost ||
     [
@@ -359,14 +401,22 @@ for (const name of operationNames) {
     DownloadArtifact: "artifact",
     GetPool: "pool",
     GetSiteResync: "resync",
+    CancelSiteResync: "resync",
+    UpdateReplicationSite: "site",
     GetUsageRecoveryIntent: "intent",
     GetTierDeletionCheck: "tier",
     VerifyTier: "tier",
     GetLatestTierMutation: "tier",
     GetTierMutation: "tier",
+    UpdateTier: "tier",
+    DeleteTier: "tier",
+    RetryTierCleanup: "tier",
+    CancelTierMutation: "tier",
     GetTransitionJob: "job",
+    CancelTransitionJob: "job",
     GetTransitionTransaction: "transaction",
     GetRecoveryRecord: "record",
+    ExportRecoveryRecord: "record",
     GetUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
@@ -392,15 +442,16 @@ for (const name of operationNames) {
       assert.equal(segment.schema.maxLength, 63)
     }
   } else {
-    const segments = targetDelete
-      ? ["{bucket}", "{target}"]
-      : name === "GetIntegrityJob" || integrityControl
-        ? ["{bucket}", "{job}"]
-        : name === "GetTierMutation"
-          ? ["{tier}", "{mutation}"]
-          : parameter
-            ? ["{" + parameter + "}"]
-            : []
+    const segments =
+      targetDelete || name === "UpdateReplicationTarget"
+        ? ["{bucket}", "{target}"]
+        : name === "GetIntegrityJob" || integrityControl
+          ? ["{bucket}", "{job}"]
+          : mutationPath
+            ? ["{tier}", "{mutation}"]
+            : parameter
+              ? ["{" + parameter + "}"]
+              : []
     assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], segments)
   }
   if (resource) {
@@ -426,10 +477,11 @@ for (const name of operationNames) {
     name === "GetIntegrityJob" ||
     integrityControl ||
     name === "GetTransitionJob" ||
+    name === "CancelTransitionJob" ||
     name === "GetTransitionTransaction" ||
-    name === "GetTierMutation"
+    mutationPath
   ) {
-    const id = name === "GetTierMutation" ? "mutation" : name === "GetTransitionTransaction" ? "transaction" : "job"
+    const id = mutationPath ? "mutation" : name === "GetTransitionTransaction" ? "transaction" : "job"
     const key = operation.parameters.find((parameter) => parameter.in === "path" && parameter.name === id)
     assert.equal(key.required, true)
     assert.equal(key.schema.format, "uuid")
@@ -567,7 +619,27 @@ for (const name of operationNames) {
       }
     }
   }
-  if (bucketDelete) {
+  if (name === "ListTiers") {
+    const entry = spec.components.schemas.TierListEntry
+    assert.ok(!entry.required.includes("etag"))
+    assert.equal(entry.properties.etag.type, "string")
+  }
+  if (tierOperation || exportRecovery) {
+    for (const code of exportRecovery ? ["200"] : ["200", "202"]) {
+      assert.equal(operation.responses[code].content["application/json"].schema.$ref, "#/components/schemas/Operation")
+    }
+  }
+  if (tierDelete) {
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.in, p.required]),
+      [
+        ["tier", "path", true],
+        ["etag", "query", true],
+        ["requestId", "query", false],
+      ],
+    )
+  } else if (bucketDelete) {
     assert.equal(path, "/buckets/{bucket}")
     assert.equal(operation.requestBody, undefined)
     assert.deepEqual(
@@ -687,9 +759,11 @@ for (const name of operationNames) {
     const request = operation.requestBody.content["application/json"].schema
     const schemaName = integrityControl
       ? "ControlIntegrityJobRequest"
-      : name === "UpdateHourlyLifecycle"
-        ? "HourlyLifecycleResource"
-        : name + "Request"
+      : name === "CreateReplicationTarget"
+        ? "ReplicationTargetWrite"
+        : name === "UpdateHourlyLifecycle"
+          ? "HourlyLifecycleResource"
+          : name + "Request"
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
     if (configUpdate || configReset) {
@@ -700,6 +774,62 @@ for (const name of operationNames) {
       )
       assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
       if (configReset) assert.equal(schema.properties.requestId.format, "uuid")
+    } else if (writeResponse) {
+      for (const code of operation.responses["202"] ? ["200", "202"] : ["200"]) {
+        assert.equal(
+          operation.responses[code].content["application/json"].schema.$ref,
+          "#/components/schemas/" + writeResponse,
+        )
+      }
+      assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+      const target = writeResponse === "BucketReplicationTarget"
+      const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
+      assert.deepEqual(
+        queries.map((p) => [p.name, !!p.required, p.schema.format ?? p.schema.type]),
+        [
+          ...(writePatch ? [["updateMask", true, "string"]] : []),
+          ...(target ? [["validateOnly", false, "boolean"]] : []),
+          ...(writePatch || name.startsWith("Create") ? [["requestId", false, "uuid"]] : []),
+        ],
+      )
+      if (name === "CreateReplicationTarget") {
+        assert.deepEqual(schema.allOf[1].required, ["source", "credentials"])
+      } else {
+        assert.equal(schema.additionalProperties, false)
+        if (writePatch) assert.ok(schema.required.includes("name") && schema.required.includes("etag"))
+        else if (!name.startsWith("Create")) assert.equal(schema.properties.requestId.format, "uuid")
+      }
+    } else if (tierWrite) {
+      const create = name === "CreateTier"
+      assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Tier")
+      const parameters = operation.parameters.filter((p) => p.in === "query")
+      assert.deepEqual(
+        parameters.map((p) => [p.name, p.required]),
+        create
+          ? [
+              ["tierId", true],
+              ["validateOnly", false],
+              ["requestId", false],
+            ]
+          : [
+              ["updateMask", true],
+              ["requestId", false],
+            ],
+      )
+      assert.deepEqual(schema.required, create ? ["source", "credentials"] : ["name", "etag"])
+      assert.equal(schema.properties.credentials.$ref, "#/components/schemas/TierCredentials")
+      assert.equal(spec.components.schemas.TierCredentials.writeOnly, true)
+      assert.equal(spec.components.schemas.Tier.properties.credentials, undefined)
+      if (!create) assert.ok(parameters[0].schema.enum.includes("credentials"))
+    } else if (tierOperation || name === "CancelTierMutation" || exportRecovery) {
+      const fields = {
+        ClearTiers: ["tiers", "confirm"],
+        RetryTierCleanup: ["mutationId", "etag"],
+        CancelTierMutation: ["etag"],
+        ExportRecoveryRecord: ["observationReceipt"],
+      }
+      assert.deepEqual(schema.required, fields[name])
+      assert.equal(schema.additionalProperties, false)
     } else if (integrityCreate || integrityControl) {
       assert.equal(schema.additionalProperties, false)
       assert.equal(
@@ -1116,10 +1246,11 @@ for (const name of operationNames) {
     assert.deepEqual(operation.servers, [{ url: "/rustfs/admin/media/v5/artifacts" }])
     assert.deepEqual(operation.responses["200"].content, {
       "application/zip": { schema: { type: "string", format: "binary" } },
+      "application/json": { schema: { type: "object" } },
     })
     assert.equal(operation.responses.default.$ref, "#/components/responses/Error")
     routes[name] = { method: "GET", path: operation.servers[0].url + path }
-    types.push("export type DownloadArtifactResponse = Uint8Array")
+    types.push("export type DownloadArtifactResponse = Uint8Array | Record<string, unknown>")
     continue
   }
   const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
@@ -1128,7 +1259,15 @@ for (const name of operationNames) {
   const schema =
     operation.responses[replicationSave || startBackfill ? "202" : "200"].content["application/json"].schema
   const responseType =
-    setup || replicationSave || startBackfill || objectJob || reportOperation || name === "BatchModifyGroupMembers"
+    setup ||
+    replicationSave ||
+    startBackfill ||
+    objectJob ||
+    reportOperation ||
+    tierOperation ||
+    exportRecovery ||
+    writeResponse === "Operation" ||
+    name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"
       : settingsUpdate || settingsClear
         ? "GetBucketSettingsResponse"

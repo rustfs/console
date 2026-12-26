@@ -1321,6 +1321,8 @@
   "Unsupported": "Không được hỗ trợ",
   "Up to {max} files per upload": "Tối đa {max} tệp mỗi lần tải lên",
   "Update Failed": "Cập nhật thất bại",
+  "A tier with this name already exists.": "Đã có tầng lưu trữ mang tên này.",
+  "This provider does not support a custom storage class.": "Nhà cung cấp này không hỗ trợ lớp lưu trữ tùy chỉnh.",
   "Update Key": "Cập nhật khóa",
   "Update License": "Cập nhật giấy phép",
   "Update Success": "Cập nhật thành công",

@@ -1321,6 +1321,8 @@
   "Unsupported": "Non pris en charge",
   "Up to {max} files per upload": "Jusqu'à {max} fichiers par téléchargement",
   "Update Failed": "Échec de la mise à jour",
+  "A tier with this name already exists.": "Un niveau de stockage porte déjà ce nom.",
+  "This provider does not support a custom storage class.": "Ce fournisseur ne prend pas en charge les classes de stockage personnalisées.",
   "Update Key": "Mettre à jour la clé",
   "Update License": "Mettre à jour la licence",
   "Update Success": "Mise à jour réussie",

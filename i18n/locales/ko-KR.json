@@ -1321,6 +1321,8 @@
   "Unsupported": "지원 안 됨",
   "Up to {max} files per upload": "업로드당 최대 {max}개 파일",
   "Update Failed": "업데이트 실패",
+  "A tier with this name already exists.": "이 이름의 스토리지 계층이 이미 있습니다.",
+  "This provider does not support a custom storage class.": "이 공급자는 사용자 지정 스토리지 클래스를 지원하지 않습니다.",
   "Update Key": "키 업데이트",
   "Update License": "라이선스 업데이트",
   "Update Success": "업데이트 성공",

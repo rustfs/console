@@ -3,6 +3,8 @@
 import { useCallback } from "react"
 import { useAdminOptional, useApi } from "@/contexts/api-context"
 import { parseTierStatsResponse } from "@/lib/tier-stats"
+import type { TierEditor, TierDeletionConfirmation } from "@/lib/admin-tier-changes"
+import { buildTierPayload, type TierFormValues, type TierProviderType } from "@/lib/tier-config"
 
 export interface TierConfig {
   name?: string
@@ -15,6 +17,7 @@ export interface TierConfig {
 
 export interface TierRow {
   type: string
+  etag?: string
   summary?: TierConfig
   wasabi?: TierConfig
   rustfs?: TierConfig
@@ -83,17 +86,27 @@ export function useTiers() {
   const admin = useAdminOptional()
 
   const addTiers = useCallback(
-    async (data: Record<string, unknown>) => {
-      return api.put("/tier?force=false", data)
+    async (provider: TierProviderType, values: TierFormValues) => {
+      if (await admin?.createTier(provider, values)) return
+      await api.put("/tier?force=false", buildTierPayload(provider, values))
     },
-    [api],
+    [admin, api],
   )
 
-  const updateTiers = useCallback(
-    async (name: string, data: Record<string, unknown>) => {
-      return api.post(`/tier/${encodeURIComponent(name)}`, data)
+  const prepareTierUpdate = useCallback(
+    async (name: string, provider: string, etag?: string): Promise<TierEditor> => {
+      const selected = await admin?.prepareTierUpdate(name, provider, etag)
+      return (
+        selected ?? {
+          name,
+          json: false,
+          async save(credentials) {
+            await api.post(`/tier/${encodeURIComponent(name)}`, credentials)
+          },
+        }
+      )
     },
-    [api],
+    [admin, api],
   )
 
   const listTiers = useCallback(
@@ -110,10 +123,12 @@ export function useTiers() {
   }, [admin, api])
 
   const removeTiers = useCallback(
-    async (name: string) => {
-      return api.delete(`/tier/${encodeURIComponent(name)}?force=false`, {})
+    async (name: string, etag?: string): Promise<TierDeletionConfirmation | undefined> => {
+      const result = await admin?.deleteTier(name, etag)
+      if (result === undefined) await api.delete(`/tier/${encodeURIComponent(name)}?force=false`, {})
+      else if (result !== true) return result
     },
-    [api],
+    [admin, api],
   )
 
   const checkTierDeletion = useCallback(
@@ -174,7 +189,7 @@ export function useTiers() {
 
   return {
     addTiers,
-    updateTiers,
+    prepareTierUpdate,
     listTiers,
     getTierStats,
     removeTiers,

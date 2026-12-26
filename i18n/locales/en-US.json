@@ -1321,6 +1321,8 @@
   "Unsupported": "Unsupported",
   "Up to {max} files per upload": "Up to {max} files per upload",
   "Update Failed": "Update Failed",
+  "A tier with this name already exists.": "A tier with this name already exists.",
+  "This provider does not support a custom storage class.": "This provider does not support a custom storage class.",
   "Update Key": "Update Key",
   "Update License": "Update License",
   "Update Success": "Update Success",

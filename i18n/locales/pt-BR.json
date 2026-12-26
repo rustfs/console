@@ -1321,6 +1321,8 @@
   "Unsupported": "Não suportado",
   "Up to {max} files per upload": "Até {max} arquivos por upload",
   "Update Failed": "Falha ao Atualizar",
+  "A tier with this name already exists.": "Já existe uma camada de armazenamento com este nome.",
+  "This provider does not support a custom storage class.": "Este provedor não aceita classes de armazenamento personalizadas.",
   "Update Key": "Atualizar Chave",
   "Update License": "Atualizar Licença",
   "Update Success": "Atualização Bem-sucedida",

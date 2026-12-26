@@ -120,7 +120,7 @@ export function tierStatsPage(query: DirectoryQuery, value: ListTiersResponse) {
 
   checkPage(query, value.tiers.length, value.nextPageToken)
   const tiersByName: Record<string, TierStatsEntry> = Object.create(null)
-  const rows = value.tiers.map(({ name, provider, endpoint, bucket, prefix, region, ...stats }) => {
+  const rows = value.tiers.map(({ name, provider, endpoint, bucket, prefix, region, etag, ...stats }) => {
     const key = normalizeTierKey(directoryId(name))
     if (
       tiersByName[key] ||
@@ -138,7 +138,7 @@ export function tierStatsPage(query: DirectoryQuery, value: ListTiersResponse) {
       transitionsLast24h: readV5Counters(stats.transitionsLast24h),
       transitionsUpdatedAt: listingTimestamp(stats.transitionsUpdatedAt) || undefined,
     }
-    return { type, summary: { name, endpoint, bucket, prefix, region } }
+    return { type, summary: { name, endpoint, bucket, prefix, region }, etag }
   })
   const metadata: TierStatsSnapshot = {
     contractVersion: 2,

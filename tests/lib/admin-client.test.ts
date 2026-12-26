@@ -1129,6 +1129,22 @@ test("generated routes use the selected management origin and reverse-proxy pref
     RemoveBucketReplicationRule: "/buckets/{bucket}/replication:removeRule",
     ListReplicationTargets: "/buckets/{bucket}/replicationTargets",
     DeleteReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
+    CreateReplicationTarget: "/buckets/{bucket}/replicationTargets",
+    UpdateReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
+    CreateSiteResync: "/siteResyncs",
+    CancelSiteResync: "/siteResyncs/{resync}:cancel",
+    UpdateSiteReplication: "/siteReplication",
+    EditSiteReplicationState: "/siteReplication:editState",
+    UpdateReplicationSite: "/replicationSites/{site}",
+    RotateSiteServiceAccount: "/siteReplication:rotateServiceAccount",
+    CreateReplicationDiff: "/replicationDiffs",
+    RepairLegacyReplicaMetadata: "/legacyReplicaMetadata:repair",
+    RepairReplicaMetadata: "/buckets/{bucket}:repairReplicaMetadata",
+    RepairReplicaTags: "/buckets/{bucket}:repairReplicaTags",
+    CreateBucketMetadataExport: "/bucketMetadataExports",
+    CreateBucketMetadataImport: "/bucketMetadataImports",
+    CreateTransitionJob: "/transitionJobs",
+    CancelTransitionJob: "/transitionJobs/{job}:cancel",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     GetHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
     UpdateHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
@@ -1149,6 +1165,12 @@ test("generated routes use the selected management origin and reverse-proxy pref
     SaveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:saveRule",
     RemoveBucketLifecycleRule: "/buckets/{bucket}/lifecycle:removeRule",
     ListTiers: "/tiers",
+    CreateTier: "/tiers",
+    UpdateTier: "/tiers/{tier}",
+    DeleteTier: "/tiers/{tier}",
+    ClearTiers: "/tiers:clear",
+    RetryTierCleanup: "/tiers/{tier}:retryCleanup",
+    CancelTierMutation: "/tiers/{tier}/mutations/{mutation}:cancel",
     GetTierDeletionCheck: "/tiers/{tier}/deletionCheck",
     GetTierStats: "/tierStats",
     VerifyTier: "/tiers/{tier}:verify",
@@ -1159,6 +1181,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetTransitionState: "/transitionState",
     ListRecoveryRecords: "/recoveryRecords",
     GetRecoveryRecord: "/recoveryRecords/{record}",
+    ExportRecoveryRecord: "/recoveryRecords/{record}:export",
     GetReplicationMetrics: "/replicationMetrics",
     ListReplicationFailures: "/replicationFailures",
     GetLegacyReplicaMetadata: "/legacyReplicaMetadata",
@@ -1202,7 +1225,12 @@ test("generated routes use the selected management origin and reverse-proxy pref
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
         continue
       }
-      if (name === "DeleteReplicationTarget" || name === "DeleteUpload" || name === "DeleteBucket") {
+      if (
+        name === "DeleteReplicationTarget" ||
+        name === "DeleteUpload" ||
+        name === "DeleteBucket" ||
+        name === "DeleteTier"
+      ) {
         assert.equal(method, "DELETE")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -1215,6 +1243,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateBucketDurability",
           "UpdateBucketEtagConfig",
           "UpdateHourlyLifecycle",
+          "UpdateTier",
+          "UpdateReplicationSite",
+          "UpdateReplicationTarget",
+          "UpdateSiteReplication",
         ].includes(name)
       ) {
         assert.equal(method, "PATCH")
@@ -1236,6 +1268,24 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "ResumeIntegrityJob",
           "CancelIntegrityJob",
           "VerifyTier",
+          "CreateTier",
+          "ClearTiers",
+          "RetryTierCleanup",
+          "CancelTierMutation",
+          "ExportRecoveryRecord",
+          "CreateReplicationTarget",
+          "CreateSiteResync",
+          "CancelSiteResync",
+          "EditSiteReplicationState",
+          "RotateSiteServiceAccount",
+          "CreateReplicationDiff",
+          "RepairLegacyReplicaMetadata",
+          "RepairReplicaMetadata",
+          "RepairReplicaTags",
+          "CreateBucketMetadataExport",
+          "CreateBucketMetadataImport",
+          "CreateTransitionJob",
+          "CancelTransitionJob",
           "TestSiteNetwork",
           "RecoverOrphanedBucket",
           "ResetBucketMigration",
@@ -3262,6 +3312,20 @@ test("site HEALTH reads topology, management reachability and backlog once witho
   assert.equal(data?.retryStats?.pending, 2)
   assert.equal(data?.retryStats?.failed, 1)
   assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
+})
+
+test("site HEALTH never treats a redacted site write receipt as complete peer details", async () => {
+  for (const field of ["state", "s3Endpoint", "options"]) {
+    const sites = siteOverview.sites.map((site) => ({ ...site, [field]: undefined }))
+    const f = fixture(
+      [Response.json(siteOffer), Response.json({ ...siteOverview, sites })],
+      "auto",
+      baseUrl,
+      siteMethods,
+    )
+    await assert.rejects(f.client.getSiteOverview("HEALTH"), /Invalid site replication response/)
+    assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
+  }
 })
 
 test("site HEALTH shares only concurrent scans and samples again on refresh", async () => {
@@ -6991,6 +7055,229 @@ test("transition job reads isolate unknown IDs and reject wrong jobs, state and 
     )
     await assert.rejects(client.getTransitionJob(transitionJobId))
     assert.deepEqual(requests, [probe, transitionRoute])
+  }
+})
+
+const tierChanges = ["CreateTier", "UpdateTier", "DeleteTier", "GetOperation"]
+const tierOffer = { ...capabilities, methods: tierChanges }
+const tierId = "67f3cc26-1ee6-452e-afe0-1674b0c526ea"
+const tierEtag = '"' + "a".repeat(64) + '"'
+const tierInput = {
+  name: "COLD",
+  endpoint: "https://s3.example.test",
+  bucket: "cold-storage",
+  prefix: "folder/+%2F",
+  region: "west",
+  storageClass: "STANDARD",
+  accessKey: "test-access",
+  secretKey: "test-private",
+  creds: "test-json",
+}
+const tierSaved = {
+  name: "tiers/COLD",
+  source: {
+    provider: "rustfs",
+    endpoint: tierInput.endpoint,
+    bucket: tierInput.bucket,
+    prefix: tierInput.prefix,
+    region: tierInput.region,
+    options: { storageClass: "STANDARD" },
+  },
+  credentialsConfigured: true,
+  state: "ACTIVE",
+  etag: '"' + "b".repeat(64) + '"',
+}
+const tierDone = {
+  name: "operations/tier-change-" + tierId,
+  done: true,
+  metadata: { target: "tiers", state: "SUCCEEDED" },
+  response: {},
+}
+
+test("tier mutations split provider fields and credentials, keep S3 addresses and omit unrelated secrets", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  for (const provider of ["rustfs", "s3", "azure", "gcs", "aliyun", "minio", "r2"] as const) {
+    const { client, requests, options } = fixture(
+      [Response.json(tierOffer), Response.json({ ...tierSaved, source: { ...tierSaved.source, provider } })],
+      "auto",
+      baseUrl,
+      "CreateTier",
+    )
+    assert.equal(await client.createTier(provider, tierInput), true)
+    assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/tiers?tierId=COLD&requestId=${tierId}`])
+    assert.equal(options[1]?.method, "POST")
+    const body = JSON.parse(String(options[1]?.body))
+    assert.deepEqual(
+      body.credentials,
+      provider === "gcs"
+        ? { creds: tierInput.creds }
+        : { accessKey: tierInput.accessKey, secretKey: tierInput.secretKey },
+    )
+    const { options: storage, ...source } = body.source
+    assert.deepEqual({ ...source, options: { storageClass: "STANDARD" } }, { ...tierSaved.source, provider })
+    if (["rustfs", "s3", "azure", "gcs"].includes(provider)) assert.deepEqual(storage, { storageClass: "STANDARD" })
+    else assert.equal(storage, undefined)
+  }
+  const invalid = fixture([Response.json(tierOffer)], "auto", baseUrl, "CreateTier")
+  await assert.rejects(invalid.client.createTier("minio", { ...tierInput, storageClass: "GLACIER" }), /storage class/)
+  assert.deepEqual(invalid.requests, [probe])
+})
+
+test("tier mutations pin the listed revision while editing only credentials, including GCS and encoded names", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  for (const provider of ["rustfs", "gcs"]) {
+    const name = "COLD+百分%2F!*"
+    const resource = "tiers/COLD%2B%E7%99%BE%E5%88%86%252F%21%2A"
+    const { client, requests, options } = fixture(
+      [
+        Response.json(tierOffer),
+        Response.json({ ...tierSaved, name: resource, source: { ...tierSaved.source, provider } }),
+      ],
+      "auto",
+      baseUrl,
+      "UpdateTier",
+    )
+    const editor = await client.prepareTierUpdate(name, provider, tierEtag)
+    assert.ok(editor)
+    assert.equal(editor.json, provider === "gcs")
+    const pair = { accessKey: "test-access", secretKey: "test-private" }
+    const gcs = { creds: "test-json" }
+    await assert.rejects(editor.save(editor.json ? pair : gcs))
+    assert.deepEqual(requests, [probe])
+    const credentials = editor.json ? gcs : pair
+    const draft = { ...credentials, ...(editor.json ? pair : {}), endpoint: tierInput.endpoint }
+    await editor.save(draft)
+    assert.equal(requests.length, 2)
+    const sent = new URL(requests[1])
+    assert.equal(decodeURIComponent(sent.pathname), "/proxy/rustfs/admin/v5/tiers/" + name)
+    assert.equal(sent.search, "?updateMask=credentials&requestId=" + tierId)
+    assert.equal(options[1]?.method, "PATCH")
+    assert.deepEqual(JSON.parse(String(options[1]?.body)), { name: resource, etag: tierEtag, credentials })
+  }
+})
+
+test("tier mutations only allow legacy selection before a writable method is chosen", async () => {
+  for (const { client, requests } of [
+    fixture([Response.json(capabilities)], "auto", baseUrl, tierChanges.join(",")),
+    fixture([], "legacy", baseUrl, tierChanges.join(",")),
+  ]) {
+    assert.equal(await client.createTier("rustfs", tierInput), undefined)
+    assert.equal(await client.prepareTierUpdate("COLD", "rustfs"), undefined)
+    assert.equal(await client.deleteTier("COLD"), undefined)
+    assert.ok(requests.every((url) => url === probe))
+  }
+  const selected = fixture([Response.json(tierOffer)], "auto", baseUrl, tierChanges.join(","))
+  for (const revision of [undefined, "", "not-quoted", '"old"', '"' + "A".repeat(64) + '"']) {
+    await assert.rejects(selected.client.deleteTier("COLD", revision), /Configuration changed/)
+    await assert.rejects(selected.client.prepareTierUpdate("COLD", "rustfs", revision), /Configuration changed/)
+  }
+  assert.deepEqual(selected.requests, [probe])
+  const noRead = fixture(
+    [Response.json({ ...capabilities, methods: ["DeleteTier"] })],
+    "auto",
+    baseUrl,
+    tierChanges.join(","),
+  )
+  await assert.rejects(noRead.client.deleteTier("COLD", tierEtag))
+  assert.deepEqual(noRead.requests, [probe])
+})
+
+test("tier mutations never retry a selected save or expose diagnostics from the credential request", async () => {
+  for (const result of [
+    Response.json({ ...tierSaved, name: "tiers/OTHER" }),
+    Response.json({ ...tierSaved, state: "VALIDATED" }),
+    Response.json({ ...tierSaved, credentialsConfigured: false }),
+    Response.json({ error: { message: "test-private" } }, { status: 403 }),
+    Response.json({ error: { message: "test-private" } }, { status: 500 }),
+    Response.json({ error: { message: "test-private" } }, { status: 409 }),
+  ]) {
+    const { client, requests } = fixture([Response.json(tierOffer), result], "auto", baseUrl, "CreateTier")
+    await assert.rejects(
+      client.createTier("rustfs", tierInput),
+      (error: Error) => !error.message.includes("test-private"),
+    )
+    assert.equal(requests.length, 2)
+    assert.ok(requests[1].includes("/v5/tiers?"))
+  }
+})
+
+test("tier mutations distinguish a stale editor, a duplicate name and a tier in use", async () => {
+  const conflict = (reason: string) =>
+    Response.json(
+      {
+        error: {
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "admin.rustfs.com", reason }],
+        },
+      },
+      { status: 409 },
+    )
+  const { client, requests } = fixture(
+    [Response.json(tierOffer), conflict("TIER_ALREADY_EXISTS"), conflict("ETAG_MISMATCH"), conflict("TIER_IN_USE")],
+    "auto",
+    baseUrl,
+    tierChanges.join(","),
+  )
+  await assert.rejects(client.createTier("rustfs", tierInput), /already exists/)
+  const editor = await client.prepareTierUpdate("COLD", "rustfs", tierEtag)
+  assert.ok(editor)
+  await assert.rejects(
+    editor.save({ accessKey: tierInput.accessKey, secretKey: tierInput.secretKey }),
+    /Configuration changed/,
+  )
+  await assert.rejects(client.deleteTier("COLD", tierEtag), { code: "TierDeletionBlocked" })
+  assert.equal(requests.length, 4)
+})
+
+test("tier deletion queries only its own operation after a lost or pending receipt", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  for (const first of [
+    Response.json({ error: { message: "unknown" } }, { status: 503 }),
+    Response.json(
+      { name: tierDone.name, done: false, metadata: { target: "tiers", state: "RUNNING" } },
+      { status: 202 },
+    ),
+    Response.json({ ...tierDone, name: "operations/tier-change-unrelated" }),
+    Response.json({ ...tierDone, response: { completed: "1" } }),
+    Response.json({ ...tierDone, metadata: { state: "SUCCEEDED", target: "other" } }),
+  ]) {
+    const { client, requests, options } = fixture(
+      [Response.json(tierOffer), first, Response.json({}, { status: 404 }), Response.json(tierDone)],
+      "auto",
+      baseUrl,
+      tierChanges.join(","),
+    )
+    const pending = await client.deleteTier("COLD", tierEtag)
+    assert.ok(pending && pending !== true)
+    assert.equal(await pending.refresh(), true)
+    const get = origin + "/rustfs/admin/v5/" + tierDone.name
+    assert.deepEqual(requests, [
+      probe,
+      `${origin}/rustfs/admin/v5/tiers/COLD?etag=${encodeURIComponent(tierEtag)}&requestId=${tierId}`,
+      get,
+      get,
+    ])
+    assert.deepEqual(
+      options.map((it) => it?.method),
+      ["GET", "DELETE", "GET", "GET"],
+    )
+    assert.equal(options[1]?.body, undefined)
+  }
+})
+
+test("tier deletion accepts only a successful empty operation and keeps explicit rejections on the selected route", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => tierId)
+  const done = fixture([Response.json(tierOffer), Response.json(tierDone)], "auto", baseUrl, tierChanges.join(","))
+  assert.equal(await done.client.deleteTier("COLD", tierEtag), true)
+  assert.equal(done.requests.length, 2)
+  for (const status of [400, 403, 404, 409, 412]) {
+    const { client, requests } = fixture(
+      [Response.json(tierOffer), Response.json({}, { status })],
+      "auto",
+      baseUrl,
+      tierChanges.join(","),
+    )
+    await assert.rejects(client.deleteTier("COLD", tierEtag))
+    assert.equal(requests.length, 2)
   }
 })
 

@@ -1321,6 +1321,8 @@
   "Unsupported": "Tidak didukung",
   "Up to {max} files per upload": "Hingga {max} file per unggah",
   "Update Failed": "Gagal Memperbarui",
+  "A tier with this name already exists.": "Tingkat penyimpanan dengan nama ini sudah ada.",
+  "This provider does not support a custom storage class.": "Penyedia ini tidak mendukung kelas penyimpanan kustom.",
   "Update Key": "Perbarui Kunci",
   "Update License": "Perbarui Lisensi",
   "Update Success": "Berhasil Memperbarui",

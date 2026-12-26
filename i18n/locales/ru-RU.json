@@ -1321,6 +1321,8 @@
   "Unsupported": "Не поддерживается",
   "Up to {max} files per upload": "До {max} файлов за загрузку",
   "Update Failed": "Ошибка обновления",
+  "A tier with this name already exists.": "Уровень хранения с таким именем уже существует.",
+  "This provider does not support a custom storage class.": "Этот поставщик не поддерживает пользовательские классы хранения.",
   "Update Key": "Обновить ключ",
   "Update License": "Обновить лицензию",
   "Update Success": "Обновление успешно",

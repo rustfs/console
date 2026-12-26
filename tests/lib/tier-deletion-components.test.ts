@@ -119,7 +119,12 @@ async function mount(
     tierStats?: unknown
     tierStatsStatus?: number
     transition?: { read?: (id: string) => Promise<unknown> }
-    admin?: { listTiersWithStats: () => Promise<unknown>; getTierStats: () => Promise<unknown> }
+    admin?: {
+      listTiersWithStats?: () => Promise<unknown>
+      getTierStats?: () => Promise<unknown>
+      getTierDeletionCheck?: () => Promise<unknown>
+      deleteTier?: (name: string, etag?: string) => Promise<unknown>
+    }
   } = {},
 ) {
   const browser = new Window()
@@ -453,6 +458,53 @@ test("cleanup failures remain visible and allow retry without a deletion success
   assert.match(ui.text(), /cleanup denied/)
   assert.deepEqual(ui.successes, [])
   assert.equal(ui.isDisabled("Retry object cleanup"), false)
+})
+
+test("tier deletion retains the selected revision and refreshes only the pending receipt", async (t) => {
+  const revision = '"' + "a".repeat(64) + '"'
+  const deleted: Array<[string, string | undefined]> = []
+  let refreshes = 0
+  const ui = await mount(t, {
+    admin: {
+      getTierDeletionCheck: async () => clear,
+      deleteTier: async (name, etag) => {
+        deleted.push([name, etag])
+        return { refresh: async () => ++refreshes === 2 }
+      },
+    },
+  })
+  await ui.render({ etag: revision })
+  await ui.click("Retry deletion", true)
+  assert.equal(ui.hasButton("Recheck"), false)
+  assert.equal(ui.hasButton("Retry deletion"), false)
+  assert.match(ui.text() ?? "", /may have taken effect/)
+  await ui.click("Refresh Status")
+  assert.deepEqual(ui.successes, [])
+  await ui.click("Refresh Status")
+  assert.deepEqual(deleted, [["ARCHIVE", revision]])
+  assert.deepEqual(ui.successes, ["Delete Success"])
+  assert.equal(ui.counts().deleted, 1)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("tier deletion opens on an unresolved receipt without checking or deleting the tier again", async (t) => {
+  const ui = await mount(t, {
+    page: true,
+    admin: {
+      listTiersWithStats: async () => undefined,
+      getTierStats: async () => undefined,
+      getTierDeletionCheck: async () => clear,
+      deleteTier: async () => ({ refresh: async () => true }),
+    },
+  })
+  await ui.click("Delete")
+  await ui.confirmDelete()
+  assert.ok(ui.hasButton("Refresh Status"))
+  assert.equal(ui.hasButton("Retry deletion"), false)
+  assert.deepEqual(ui.successes, [])
+  await ui.click("Refresh Status")
+  assert.deepEqual(ui.successes, ["Delete Success"])
+  assert.ok(ui.calls.every((call) => call.method === "GET"))
 })
 
 test("successful advisory recheck still requires an authoritative DELETE with force=false", async (t) => {

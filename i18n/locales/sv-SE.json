@@ -1321,6 +1321,8 @@
   "Unsupported": "Stöds inte",
   "Up to {max} files per upload": "Upp till {max} filer per uppladdning",
   "Update Failed": "Kunde inte uppdatera",
+  "A tier with this name already exists.": "Det finns redan en lagringsnivå med det här namnet.",
+  "This provider does not support a custom storage class.": "Den här leverantören stöder inte anpassade lagringsklasser.",
   "Update Key": "Uppdatera nyckel",
   "Update License": "Uppdatera licens",
   "Update Success": "Uppdaterat",

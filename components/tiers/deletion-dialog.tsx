@@ -24,9 +24,17 @@ import {
   tierDeletionReasonKeys,
   type TierDeletionCheck,
 } from "@/lib/tier-deletion"
+import {
+  TierChangeError,
+  tierChangeMessage,
+  tierWriteUnconfirmed,
+  type TierDeletionConfirmation,
+} from "@/lib/admin-tier-changes"
 
 interface TierDeletionDialogProps {
   tierName: string
+  etag?: string
+  initialConfirmation?: TierDeletionConfirmation
   originalError: string
   initialCheck?: TierDeletionCheck | null
   onClose: () => void
@@ -35,6 +43,8 @@ interface TierDeletionDialogProps {
 
 export function TierDeletionDialog({
   tierName,
+  etag,
+  initialConfirmation,
   originalError,
   initialCheck,
   onClose,
@@ -52,6 +62,7 @@ export function TierDeletionDialog({
   const [retryStatus, setRetryStatus] = React.useState("")
   const [busy, setBusy] = React.useState(true)
   const [deleteError, setDeleteError] = React.useState(originalError)
+  const [confirmation, setConfirmation] = React.useState(initialConfirmation)
   const generation = React.useRef(0)
   const pending = React.useRef(false)
 
@@ -86,6 +97,10 @@ export function TierDeletionDialog({
   }, [checkAction, checkTierDeletion, tierName, t])
 
   const startInitialCheck = React.useEffectEvent(() => {
+    if (initialConfirmation) {
+      setBusy(false)
+      return
+    }
     if (initialCheck !== undefined) {
       setCheck(initialCheck)
       setBusy(false)
@@ -97,11 +112,12 @@ export function TierDeletionDialog({
     pending.current = false
     setRetryStatus("")
     setDeleteError(originalError)
+    setConfirmation(initialConfirmation)
     startInitialCheck()
     return () => {
       generation.current += 1
     }
-  }, [tierName, originalError, initialCheck])
+  }, [tierName, originalError, initialCheck, initialConfirmation, etag])
 
   const retryCleanup = async () => {
     if (pending.current || !check?.reasons.includes("CLEANUP_PENDING")) return
@@ -142,21 +158,34 @@ export function TierDeletionDialog({
   }
 
   const retryDelete = async () => {
-    if (pending.current || !canRetryTierDeletion(check)) return
+    if (pending.current || (!confirmation && !canRetryTierDeletion(check))) return
     pending.current = true
     const request = generation.current
     setBusy(true)
     setError("")
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      await removeTiers(tierName)
+      if (confirmation) {
+        if (!(await confirmation.refresh())) return
+      } else {
+        const receipt = await removeTiers(tierName, etag)
+        if (request !== generation.current) return
+        if (receipt) {
+          setConfirmation(receipt)
+          setDeleteError("")
+          setCheck(null)
+          setRetryStatus("")
+          return
+        }
+      }
       if (request !== generation.current) return
       message.success(t("Delete Success"))
       onDeleted()
       onClose()
     } catch (caught) {
       if (request !== generation.current) return
-      setDeleteError((caught as Error).message || t("Delete Failed"))
+      setDeleteError(tierChangeMessage(caught, "Delete Failed", t))
+      if (caught instanceof TierChangeError) setConfirmation(undefined)
       setCheck(null)
       setRetryStatus("")
     } finally {
@@ -189,6 +218,7 @@ export function TierDeletionDialog({
           )}
           <div role="status" aria-live="polite" className="space-y-3 text-sm">
             {busy ? <p>{t("Checking or submitting request…")}</p> : null}
+            {confirmation && <p>{t(tierWriteUnconfirmed)}</p>}
             {check ? (
               <>
                 {canRetryTierDeletion(check) ? (
@@ -246,9 +276,20 @@ export function TierDeletionDialog({
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             {t("Close")}
           </Button>
-          <Button type="button" variant="outline" disabled={!canReadTier || busy} onClick={() => void runCheck()}>
-            {t("Recheck")}
-          </Button>
+          {confirmation ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!canManageTier || busy}
+              onClick={() => void retryDelete()}
+            >
+              {t("Refresh Status")}
+            </Button>
+          ) : (
+            <Button type="button" variant="outline" disabled={!canReadTier || busy} onClick={() => void runCheck()}>
+              {t("Recheck")}
+            </Button>
+          )}
           {check?.reasons.includes("CLEANUP_PENDING") ? (
             <Button type="button" disabled={!canManageTier || busy} onClick={() => void retryCleanup()}>
               {t("Retry object cleanup")}

@@ -1321,6 +1321,8 @@
   "Unsupported": "未サポート",
   "Up to {max} files per upload": "1回のアップロードで最大{max}ファイル",
   "Update Failed": "更新に失敗しました",
+  "A tier with this name already exists.": "この名前のストレージ階層は既に存在します。",
+  "This provider does not support a custom storage class.": "このプロバイダーはカスタムストレージクラスに対応していません。",
   "Update Key": "キーを更新",
   "Update License": "ライセンスを更新",
   "Update Success": "更新に成功しました",

@@ -55,15 +55,7 @@ export function useSSE() {
     return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
   }, [api])
 
-  const getConfiguration = useCallback(async () => {
-    return api.get("/kms/config", { suppress403Redirect: true }) as Promise<{
-      backend: string
-      default_key_id?: string | null
-      cache_enabled: boolean
-      cache_max_keys: number
-      cache_ttl_seconds: number
-    }>
-  }, [api])
+  const getConfiguration = useCallback(() => admin.getKmsConfig(), [admin])
 
   const clearCache = useCallback(async (): Promise<KmsMutationResponse> => {
     return (await api.post("/kms/clear-cache", {}, { suppress403Redirect: true })) as KmsMutationResponse

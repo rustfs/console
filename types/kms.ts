@@ -50,6 +50,15 @@ export interface KmsBackendCapabilities {
   production_supported?: boolean
 }
 
+// Read-only response of GET /kms/config.
+export interface KmsConfigResponse {
+  backend: string
+  default_key_id?: string | null
+  cache_enabled: boolean
+  cache_max_keys: number
+  cache_ttl_seconds: number
+}
+
 // Response of GET /kms/status (only available while KMS is running).
 export interface KmsDetailedStatusResponse {
   backend_type?: string | null

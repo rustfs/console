@@ -1,9 +1,9 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
-import { readKms, readKmsStatus } from "./admin-kms"
+import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
 import { siteResyncReader } from "./admin-site-resync"
-import type { KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
+import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
 import { cancelledBackfill } from "./admin-migration"
 import {
   adminV5,
@@ -192,6 +192,7 @@ const optInMethods = [
   "GetModuleSwitches",
   "GetKms",
   "GetKmsStatus",
+  "GetKmsConfig",
   "ListUsers",
   "GetUser",
   "ListServiceAccounts",
@@ -1692,6 +1693,13 @@ export function createAdminClient(
     return value as KmsServiceStatusResponse
   }
 
+  async function getKmsConfig(): Promise<KmsConfigResponse> {
+    if (await supports("GetKmsConfig")) return readKmsConfig(await sendV5(adminV5.GetKmsConfig))
+    const value = await legacy.get("/kms/config", legacyOptions)
+    signal.throwIfAborted()
+    return value as KmsConfigResponse
+  }
+
   async function getKmsStatus(): Promise<KmsDetailedStatusResponse> {
     if (await supports("GetKmsStatus")) return readKmsStatus(await sendV5(adminV5.GetKmsStatus))
     const value = await legacy.get("/kms/status", legacyOptions)
@@ -1870,6 +1878,7 @@ export function createAdminClient(
     saveModuleSwitches,
     getStorageUnits,
     getKms,
+    getKmsConfig,
     getSiteResync,
     getKmsStatus,
     updateStorageUnits,

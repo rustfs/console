@@ -1,5 +1,10 @@
-import type { KmsBackendSummary, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
-import type { GetKmsResponse, GetKmsStatusResponse } from "./admin-v5-contract"
+import type {
+  KmsBackendSummary,
+  KmsConfigResponse,
+  KmsDetailedStatusResponse,
+  KmsServiceStatusResponse,
+} from "@/types/kms"
+import type { GetKmsConfigResponse, GetKmsResponse, GetKmsStatusResponse } from "./admin-v5-contract"
 import { parseUint64, validEtag } from "./admin-values"
 
 const providers = {
@@ -130,6 +135,21 @@ export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
       },
       backend_summary: backendSummary(config.backendSummary),
     },
+  }
+}
+
+// Configure-only readers get a redacted summary, never a reconfiguration baseline.
+export function readKmsConfig(value: GetKmsConfigResponse): KmsConfigResponse {
+  expect(value?.name === "kms/config" && validEtag(value.etag))
+  expect(typeof value.provider === "string" && Object.hasOwn(providers, value.provider))
+  expect(typeof value.credentialsConfigured === "boolean" && typeof value.settings?.cacheEnabled === "boolean")
+  expect(value.defaultKey === undefined || text(value.defaultKey))
+  return {
+    backend: value.provider,
+    default_key_id: value.defaultKey ?? null,
+    cache_enabled: value.settings.cacheEnabled,
+    cache_max_keys: setting(value.settings.cacheMaxKeys),
+    cache_ttl_seconds: setting(value.settings.cacheTtlSeconds),
   }
 }
 

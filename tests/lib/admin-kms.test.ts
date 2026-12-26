@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { readKms } from "../../lib/admin-kms"
+import { readKms, readKmsConfig } from "../../lib/admin-kms"
 import { buildFormStateFromStatus } from "../../lib/sse/config"
 
 const service = { name: "kms", state: "CONFIGURED", provider: "local", etag: '"v1"' } as const
@@ -24,6 +24,46 @@ const configuration = {
   backendSummary: local,
 }
 const configured = { ...service, configEtag: '"cfg1"', configuration }
+
+test("GetKmsConfig returns the redacted legacy view with exact settings and no reusable credentials", () => {
+  const value = {
+    name: "kms/config",
+    provider: "vault-kv2",
+    defaultKey: "key/id",
+    credentialsConfigured: true,
+    etag: '"config-v2"',
+    settings: { cacheEnabled: true, cacheMaxKeys: "9007199254740991", cacheTtlSeconds: "0" },
+  } as const
+  const extended = {
+    ...value,
+    extra: "private backend detail",
+    settings: { ...value.settings, endpoint: "private endpoint" },
+  }
+  assert.deepEqual(readKmsConfig(extended), {
+    backend: "vault-kv2",
+    default_key_id: "key/id",
+    cache_enabled: true,
+    cache_max_keys: Number.MAX_SAFE_INTEGER,
+    cache_ttl_seconds: 0,
+  })
+  for (const changes of [
+    { name: "kms" },
+    { provider: "other" },
+    { provider: "constructor" },
+    { defaultKey: " " },
+    { credentialsConfigured: null },
+    { etag: "plain" },
+    { settings: undefined },
+    { settings: { ...value.settings, cacheEnabled: "true" } },
+    { settings: { ...value.settings, cacheMaxKeys: 100 } },
+    { settings: { ...value.settings, cacheMaxKeys: "9007199254740992" } },
+    { settings: { ...value.settings, cacheTtlSeconds: "-1" } },
+    { settings: { ...value.settings, cacheTtlSeconds: "18446744073709551615" } },
+  ]) {
+    const invalid = { ...value, ...changes } as Parameters<typeof readKmsConfig>[0]
+    assert.throws(() => readKmsConfig(invalid), /Invalid KMS|[Uu]int64/)
+  }
+})
 
 test("GetKms distinguishes absent configuration, redacted configuration and failure", () => {
   assert.deepEqual(readKms({ ...service, state: "NOT_CONFIGURED", provider: "unknown" }), {

@@ -1,10 +1,28 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import * as browserZip from "../../lib/object-zip-download.js"
 import {
   buildObjectZipDownloadPayload,
   getObjectZipDownloadFilename,
   normalizeObjectZipDownloadUrl,
 } from "../../lib/object-zip-download.ts"
+
+test("the browser entry supports scoped ZIP requests and rejects active protocols", () => {
+  assert.deepEqual(
+    browserZip.objectZipSelection({ bucket: "photos", basePrefix: "", rows: [{ Key: "raw/", type: "prefix" }] }),
+    {
+      bucket: "photos",
+      basePrefix: "",
+      prefixes: ["raw/"],
+      fileName: "photos.zip",
+    },
+  )
+  assert.throws(() => browserZip.objectZipArtifact("test", {}), /Invalid or expired/)
+  assert.throws(
+    () => browserZip.normalizeObjectZipDownloadUrl("javascript:alert(1)", "https://admin.example.test"),
+    /Unsupported download/,
+  )
+})
 
 test("buildObjectZipDownloadPayload separates object keys and prefixes", () => {
   const payload = buildObjectZipDownloadPayload({

@@ -457,6 +457,16 @@ for (const name of operationNames) {
       assert.deepEqual(schema.required, quotaUpdate ? ["name", "etag", "limitBytes"] : ["etag"])
       const mask = operation.parameters.find((parameter) => parameter.in === "query" && parameter.name === "updateMask")
       assert.equal(mask?.required, quotaUpdate ? true : undefined)
+      const requestId = operation.parameters.find(
+        (parameter) => parameter.in === "query" && parameter.name === "requestId",
+      )
+      assert.equal(Boolean(requestId), quotaUpdate)
+      assert.equal(requestId?.required ?? false, false)
+      assert.equal("requestId" in schema.properties, quotaClear)
+      const id = quotaUpdate ? requestId.schema : schema.properties.requestId
+      assert.equal(id.type, "string")
+      assert.equal(id.format, "uuid")
+      assert.equal(id.pattern, "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
       assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
     } else if (settingsUpdate || settingsClear) {
       assert.equal(path, settingsUpdate ? "/buckets/{bucket}/settings" : "/buckets/{bucket}/settings:clear")

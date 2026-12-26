@@ -7,7 +7,7 @@ import { Window } from "happy-dom"
 import { createInstance } from "i18next"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
-import type { AdminClient } from "../../lib/admin-client"
+import { UnconfirmedQuotaWrite, type AdminClient } from "../../lib/admin-client"
 import { bucketSettings } from "../../lib/admin-bucket-settings"
 
 const mocksKey = Symbol.for("bucket-versioning-confirmation")
@@ -112,6 +112,7 @@ async function mountBucket(
     canEditQuota?: boolean
     pendingRead?: Promise<unknown>
     readSettings?: AdminClient["getBucketSettings"]
+    writeQuota?: AdminClient["saveBucketQuota"]
     readQuotaConfig?: AdminClient["getBucketQuotaConfig"]
     readVersioning?: AdminClient["getBucketVersioningSettings"]
     writeVersioning?: AdminClient["saveBucketVersioning"]
@@ -173,6 +174,7 @@ async function mountBucket(
     useMessage: () => message,
     useAdmin: () => ({
       getBucketQuotaConfig: options.readQuotaConfig,
+      saveBucketQuota: options.writeQuota,
       getBucketVersioningSettings: options.readVersioning,
       saveBucketVersioning: options.writeVersioning,
     }),
@@ -184,7 +186,8 @@ async function mountBucket(
       quotaEditMode: options.canEditQuota ? "v5" : "legacy",
       canCapability: (capability: string) =>
         capability === "bucket.versioning.edit" ? canEdit : capability === "bucket.quota.edit" && options.canEditQuota,
-      checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
+      checkCapability: async (capability: string) =>
+        capability === "bucket.versioning.edit" ? canEdit : capability === "bucket.quota.edit" && options.canEditQuota,
     }),
     SectionNavigation: () => null,
     OnDemandMigrationSettingsRow: () => null,
@@ -480,6 +483,124 @@ test("a quota configuration editor can open after the full quota view denies acc
     readQuotaConfig.mock.calls.map(({ arguments: args }) => args),
     [["test-bucket"]],
   )
+})
+
+async function mountQuotaRecovery(
+  t: TestContext,
+  after: "current" | "newer" | "unavailable" | "denied" | "reused" = "current",
+) {
+  const receipt = { quota: 4096n, size: null, etag: '"applied"' }
+  const retry = t.mock.fn<UnconfirmedQuotaWrite["retry"]>(async () => {
+    if (after === "reused")
+      throw Object.assign(new Error("Request ID already used"), { status: 409, reason: "REQUEST_ID_REUSED" })
+    if (after === "denied") throw Object.assign(new Error("Access denied"), { status: 403 })
+    return { quota: receipt, reloadState: "INCOMPLETE" }
+  })
+  const writeQuota = t.mock.fn<AdminClient["saveBucketQuota"]>(async () => {
+    throw new UnconfirmedQuotaWrite(new TypeError("connection lost"), retry)
+  })
+  let reads = 0
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => {
+    if (++reads === 1) return receipt
+    if (after === "unavailable") throw new TypeError("offline")
+    return after === "newer" ? { ...receipt, quota: 8193n, etag: '"v3"' } : receipt
+  })
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readQuotaConfig,
+    writeQuota,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: { quota: { state: "AVAILABLE", etag: '"original"' } },
+        quota: {
+          name: "buckets/" + bucket + "/quota",
+          mode: "HARD",
+          limitBytes: "4096",
+          etag: '"original"',
+          usageState: "UNKNOWN",
+        },
+      }),
+  })
+  const edit = () =>
+    view.click(
+      [...view.container.querySelectorAll("button")].find(
+        (button) => button.getAttribute("aria-label") === "Edit Bucket Quota",
+      ) ?? null,
+    )
+  await edit()
+  await view.click(view.button("Save Quota"))
+  assert.deepEqual(
+    writeQuota.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket", '"original"', 4096n]],
+  )
+  assert.equal(retry.mock.callCount(), 0)
+  assert.equal(readQuotaConfig.mock.callCount(), 1)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  return { ...view, edit, writeQuota, readQuotaConfig, retry }
+}
+
+test("only explicit quota recovery checks the original receipt and then refreshes CONFIG", async (t) => {
+  const view = await mountQuotaRecovery(t)
+  await view.click(view.button("Retry original request"))
+  assert.equal(view.retry.mock.callCount(), 1)
+  assert.equal(view.writeQuota.mock.callCount(), 1)
+  assert.equal(view.readQuotaConfig.mock.callCount(), 2)
+  assert.equal(view.message.success.mock.callCount(), 1)
+  assert.match(view.container.textContent, /Reload on all nodes is still unconfirmed/)
+})
+
+test("a recovered quota receipt cannot overwrite a later v3 change", async (t) => {
+  const view = await mountQuotaRecovery(t, "newer")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /8193 B/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request|Reload on all nodes/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.writeQuota.mock.callCount(), 1)
+})
+
+test("a confirmed quota write never supplies a stale value when the fresh read fails", async (t) => {
+  const view = await mountQuotaRecovery(t, "unavailable")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /Unable to load this setting/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request|4096 B/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.retry.mock.callCount(), 1)
+})
+
+test("a quota request ID conflict must not replay another change", async (t) => {
+  const view = await mountQuotaRecovery(t, "reused")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /This request ID was used for a different quota change/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.retry.mock.callCount(), 1)
+  assert.equal(view.message.success.mock.callCount(), 0)
+})
+
+test("a denied quota replay retires the attempt and closing the dialog discards the action", async (t) => {
+  const view = await mountQuotaRecovery(t, "denied")
+  await view.click(view.button("Retry original request"))
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.readQuotaConfig.mock.callCount(), 1)
+  assert.equal(view.retry.mock.callCount(), 1)
+  await view.click(view.button("Cancel"))
+  await view.edit()
+  assert.equal(view.button("Save Quota").disabled, false)
+})
+
+test("quota replay is not offered again on reopen or in another bucket", async (t) => {
+  const view = await mountQuotaRecovery(t)
+  assert.ok(view.button("Retry original request"))
+  await view.click(view.button("Cancel"))
+  await view.edit()
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  await view.render({ bucketName: "other-bucket" })
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.retry.mock.callCount(), 0)
 })
 
 test("a conflicting v5 confirmation reads only versioning and requires a new confirmation", async (t) => {

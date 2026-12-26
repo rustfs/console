@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import test from "node:test"
-import { createAdminClient, type AdminClient } from "@/lib/admin-client"
+import { createAdminClient, UnconfirmedQuotaWrite, type AdminClient } from "@/lib/admin-client"
 import { readUserDetailView } from "@/lib/user-detail-view"
 import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
@@ -109,6 +109,116 @@ test("quota editing reads CONFIG and sends one conditional request per save", as
   })
   assert.equal(options[3]?.method, "POST")
   assert.deepEqual(JSON.parse(String(options[3]?.body)), { etag: '"q8"' })
+})
+
+const quotaRequestIdCapabilities = { ...quotaEditCapabilities, features: ["BUCKET_QUOTA_REQUEST_ID"] }
+
+test("quota retries require explicit confirmation and replay the exact same scoped PATCH or clear", async () => {
+  for (const limit of [9007199254740993n, null]) {
+    const receipt = {
+      ...measured,
+      etag: '"q8"',
+      reloadState: "COMPLETE",
+      ...(limit === null ? { mode: "UNLIMITED", limitBytes: undefined } : {}),
+    }
+    const { client, requests, options } = fixture(
+      [Response.json(quotaRequestIdCapabilities), new Response(null, { status: 503 }), Response.json(receipt)],
+      "auto",
+      baseUrl,
+      quotaEditMethods,
+    )
+    const error = await client.saveBucketQuota("photos", '"q7"', limit).catch((error: unknown) => error)
+    assert.ok(error instanceof UnconfirmedQuotaWrite)
+    assert.equal(requests.length, 2)
+    const url = new URL(requests[1])
+    const body = JSON.parse(String(options[1]?.body))
+    const id = limit === null ? body.requestId : url.searchParams.get("requestId")
+    assert.match(id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+    if (limit === null) {
+      assert.equal(requests[1], quota + ":clear")
+      assert.deepEqual(body, { etag: '"q7"', requestId: id })
+    } else {
+      assert.equal(requests[1], quota + "?updateMask=limitBytes&requestId=" + id)
+      assert.deepEqual(body, { etag: '"q7"', name: "buckets/photos/quota", limitBytes: limit.toString() })
+    }
+    assert.equal((await error.retry()).quota.quota, limit)
+    assert.deepEqual(requests, [probe, requests[1], requests[1]])
+    assert.equal(options[1]?.body, options[2]?.body)
+    assert.equal(options[1]?.method, options[2]?.method)
+  }
+})
+
+test("quota request IDs belong to one submission and cannot be replayed after a session change", async () => {
+  const { client, requests, session } = fixture(
+    [
+      Response.json(quotaRequestIdCapabilities),
+      new Response(null, { status: 500 }),
+      new Response(null, { status: 500 }),
+    ],
+    "auto",
+    baseUrl,
+    quotaEditMethods,
+  )
+  const failed = () => client.saveBucketQuota("photos", '"q7"', 10n).catch((error: unknown) => error)
+  const first = await failed()
+  assert.ok(first instanceof UnconfirmedQuotaWrite)
+  await failed()
+  assert.notEqual(requests[1], requests[2])
+  session.abort()
+  await assert.rejects(first.retry(), { name: "AbortError" })
+  assert.equal(requests.length, 3)
+})
+
+test("explicit denials, conflicts, incomplete capabilities and old services cannot acquire a quota replay", async () => {
+  for (const [offer, status] of [
+    [quotaRequestIdCapabilities, 403],
+    [quotaRequestIdCapabilities, 409],
+    [quotaEditCapabilities, 503],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(offer), new Response(null, { status })],
+      "auto",
+      baseUrl,
+      quotaEditMethods,
+    )
+    await assert.rejects(
+      client.saveBucketQuota("photos", '"q7"', 10n),
+      (error: unknown) => error instanceof Error && !("retry" in error),
+    )
+    assert.equal(requests.length, 2)
+    if (status === 503) assert.equal(requests[1], quota + "?updateMask=limitBytes")
+  }
+  for (const omitted of ["GetBucketQuota", "ClearBucketQuota", "UpdateBucketQuota", "CONFIG"]) {
+    const offer = {
+      ...quotaRequestIdCapabilities,
+      methods: quotaRequestIdCapabilities.methods.filter((name) => name !== omitted),
+      ...(omitted === "CONFIG" ? { supportedViews: undefined } : {}),
+    }
+    const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, quotaEditMethods)
+    await assert.rejects(client.saveBucketQuota("photos", '"q7"', 10n), /unavailable/)
+    assert.deepEqual(requests, [probe])
+  }
+})
+
+test("a lost quota response never replays against downgraded discovery", async (t) => {
+  let now = 10_000
+  t.mock.method(Date, "now", () => now)
+  const { client, requests } = fixture(
+    [
+      Response.json(quotaRequestIdCapabilities),
+      Promise.reject(new TypeError("connection lost")),
+      Response.json(quotaEditCapabilities),
+    ],
+    "auto",
+    baseUrl,
+    quotaEditMethods,
+  )
+  const lost = await client.saveBucketQuota("photos", '"q7"', null).catch((error: unknown) => error)
+  assert.ok(lost instanceof UnconfirmedQuotaWrite)
+  assert.deepEqual(requests, [probe, quota + ":clear"])
+  now += 60_000
+  await assert.rejects(lost.retry(), /unavailable/)
+  assert.deepEqual(requests, [probe, quota + ":clear", probe])
 })
 
 test("quota write conflicts surface without sending a second write", async () => {

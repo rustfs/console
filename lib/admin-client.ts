@@ -163,6 +163,16 @@ import { randomUUID } from "./functions"
 
 export type { BucketQuota } from "./admin-bucket-settings"
 
+type QuotaReceipt = { quota: ReturnType<typeof readQuota>; reloadState: UpdateBucketQuotaResponse["reloadState"] }
+
+export class UnconfirmedQuotaWrite extends Error {
+  readonly retry: () => Promise<QuotaReceipt>
+  constructor(cause: unknown, retry: () => Promise<QuotaReceipt>) {
+    super("Could not confirm the quota change", { cause })
+    this.retry = retry
+  }
+}
+
 // Generated routes alone do not opt new operations into the Console rollout.
 const autoMethods = [
   "GetBucketQuota",
@@ -1761,14 +1771,24 @@ export function createAdminClient(
     }
   }
 
-  async function supportsBucketQuotaEdits() {
-    return (
-      enabled.includes("UpdateBucketQuota") &&
-      enabled.includes("ClearBucketQuota") &&
-      (await supports("GetBucketQuota", "CONFIG")) &&
-      (await supports("UpdateBucketQuota")) &&
-      (await supports("ClearBucketQuota"))
+  async function quotaEditOffer() {
+    if (
+      !enabled.includes("GetBucketQuota") ||
+      !enabled.includes("UpdateBucketQuota") ||
+      !enabled.includes("ClearBucketQuota")
     )
+      return
+    const offer = await capabilities()
+    if (
+      advertised(offer, "GetBucketQuota", "CONFIG") &&
+      advertised(offer, "UpdateBucketQuota") &&
+      advertised(offer, "ClearBucketQuota")
+    )
+      return offer
+  }
+
+  async function supportsBucketQuotaEdits() {
+    return Boolean(await quotaEditOffer())
   }
 
   async function getBucketQuotaConfig(bucket: string) {
@@ -1781,29 +1801,49 @@ export function createAdminClient(
 
   async function saveBucketQuota(bucket: string, etag: string, limit: bigint | null) {
     if (!validBucket(bucket) || !validEtag(etag)) throw new Error("Invalid quota revision")
-    if (!(await supportsBucketQuotaEdits())) throw new Error("Quota editing is unavailable")
     const limitBytes = limit?.toString()
     if (limitBytes !== undefined) parseUint64(limitBytes, true)
-    const result: UpdateBucketQuotaResponse | ClearBucketQuotaResponse =
-      limitBytes === undefined
-        ? await sendV5(adminV5.ClearBucketQuota, {
-            bucket,
-            body: JSON.stringify({ etag } satisfies ClearBucketQuotaRequest),
-          })
-        : await sendV5(adminV5.UpdateBucketQuota, {
-            bucket,
-            query: new URLSearchParams({ updateMask: "limitBytes" }),
-            body: JSON.stringify({
-              name: `buckets/${bucket}/quota`,
-              etag,
-              limitBytes,
-            } satisfies UpdateBucketQuotaRequest),
-          })
-    const quota = readQuota(bucket, result)
-    const reloadState = result.reloadState
-    if (quota.quota !== limit || quota.etag === etag || !["COMPLETE", "INCOMPLETE", "UNKNOWN"].includes(reloadState))
-      throw new Error("Invalid quota mutation response")
-    return { quota, reloadState }
+
+    // The caller may explicitly replay only this submission, using this session and original revision.
+    async function submit(previousId?: string): Promise<QuotaReceipt> {
+      const offer = await quotaEditOffer()
+      const replayable = offer?.features?.includes("BUCKET_QUOTA_REQUEST_ID")
+      if (!offer || (previousId && !replayable)) throw new Error("Quota editing is unavailable")
+      const requestId = previousId ?? (replayable ? randomUUID() : undefined)
+      const query = new URLSearchParams({ updateMask: "limitBytes" })
+      if (requestId) query.set("requestId", requestId)
+      try {
+        const result: UpdateBucketQuotaResponse | ClearBucketQuotaResponse =
+          limitBytes === undefined
+            ? await sendV5(adminV5.ClearBucketQuota, {
+                bucket,
+                body: JSON.stringify({ etag, requestId } satisfies ClearBucketQuotaRequest),
+              })
+            : await sendV5(adminV5.UpdateBucketQuota, {
+                bucket,
+                query,
+                body: JSON.stringify({
+                  name: `buckets/${bucket}/quota`,
+                  etag,
+                  limitBytes,
+                } satisfies UpdateBucketQuotaRequest),
+              })
+        const quota = readQuota(bucket, result)
+        const reloadState = result.reloadState
+        if (
+          quota.quota !== limit ||
+          quota.etag === etag ||
+          !["COMPLETE", "INCOMPLETE", "UNKNOWN"].includes(reloadState)
+        )
+          throw new Error("Invalid quota mutation response")
+        return { quota, reloadState }
+      } catch (error) {
+        const status = (error as { status?: number })?.status
+        if (!requestId || signal.aborted || (status && status < 500)) throw error
+        throw new UnconfirmedQuotaWrite(error, () => submit(requestId))
+      }
+    }
+    return submit()
   }
 
   return {

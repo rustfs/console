@@ -362,7 +362,7 @@ export type UpdateBucketQuotaResponse = {
   usedBytes?: string
 } & { reloadState: "COMPLETE" | "INCOMPLETE" | "UNKNOWN" }
 
-export type ClearBucketQuotaRequest = { etag: string }
+export type ClearBucketQuotaRequest = { etag: string; requestId?: string }
 
 export type ClearBucketQuotaResponse = {
   name: string

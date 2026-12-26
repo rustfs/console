@@ -4,6 +4,7 @@
 // because crypto.subtle is not available in non-secure contexts
 // https://developer.mozilla.org/zh-CN/docs/Web/API/SubtleCrypto
 import forge from "node-forge"
+import { getApiPrefix } from "./api-prefix"
 
 /**
  * @license MIT <https://opensource.org/licenses/MIT>
@@ -217,6 +218,7 @@ export class AwsV4Signer {
     appendSessionToken,
     allHeaders,
     singleEncode,
+    apiPrefix = getApiPrefix(),
   }: {
     method?: string
     url: string
@@ -233,6 +235,7 @@ export class AwsV4Signer {
     appendSessionToken?: boolean
     allHeaders?: boolean
     singleEncode?: boolean
+    apiPrefix?: string
   }) {
     if (url == null) throw new TypeError("url is a required option")
     if (accessKeyId == null) throw new TypeError("accessKeyId is a required option")
@@ -300,9 +303,8 @@ export class AwsV4Signer {
       params.set("X-Amz-SignedHeaders", this.signedHeaders)
     }
 
-    const apiPrefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
     let signingPathname = this.url.pathname
-    if (apiPrefix && signingPathname.startsWith(apiPrefix)) {
+    if (apiPrefix && (signingPathname === apiPrefix || signingPathname.startsWith(`${apiPrefix}/`))) {
       signingPathname = signingPathname.slice(apiPrefix.length) || "/"
     }
 

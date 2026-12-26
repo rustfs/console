@@ -1,3 +1,4 @@
+import { getApiPrefix } from "./api-prefix"
 import { isBucketNameValid } from "./bucket-name"
 
 export const TABLE_CATALOG_PREFIX = "/iceberg/v1"
@@ -39,12 +40,6 @@ export function resolveTableCatalogPrefix(
   )
 }
 
-function apiPrefix() {
-  const value = (process.env.NEXT_PUBLIC_API_PREFIX ?? "").trim().replace(/\/+$/, "")
-  if (!value) return ""
-  return value.startsWith("/") ? value : `/${value}`
-}
-
 /**
  * Build a table-catalog path while preserving the reverse-proxy prefix.
  * The ApiClient signs the resulting absolute URL after resolving it.
@@ -52,7 +47,7 @@ function apiPrefix() {
 export function buildTableCatalogPath(path = "", catalogPrefix = TABLE_CATALOG_PREFIX) {
   const suffix = path.replace(/^\/+/, "")
   const prefix = normalizeTableCatalogPrefix(catalogPrefix)
-  return `${apiPrefix()}${prefix}${suffix ? `/${suffix}` : ""}`
+  return `${getApiPrefix()}${prefix}${suffix ? `/${suffix}` : ""}`
 }
 
 export function encodeCatalogSegment(value: string) {

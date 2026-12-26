@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import { replicationDiscoveryDenied } from "@/lib/bucket-replication-rules"
 import { useApi } from "@/contexts/api-context"
 import { normalizeRuntimeCapabilities, type RuntimeCapabilitiesSnapshot } from "@/lib/runtime-capabilities"
+import { adminEndpoint } from "@/lib/admin-endpoint"
 
 export function useRuntimeCapabilities() {
   const api = useApi()
@@ -18,7 +19,7 @@ export function useRuntimeCapabilities() {
     setError(null)
 
     try {
-      const response = await api.get(api.resolveUrl("/rustfs/admin/v4/runtime/capabilities"), {
+      const response = await api.get(adminEndpoint(api.resolveUrl(""), "/v4/runtime/capabilities"), {
         suppress403Redirect: true,
       })
       const normalized = normalizeRuntimeCapabilities(response)

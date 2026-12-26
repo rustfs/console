@@ -4,6 +4,7 @@ import { Readable } from "node:stream"
 import { createHash } from "node:crypto"
 import { S3Client } from "@aws-sdk/client-s3"
 import { ApiClient } from "../../lib/api-client"
+import { resolveAwsEndpoint } from "../../lib/api-prefix"
 import { addApiPrefixMiddleware } from "../../lib/api-prefix-middleware"
 import { AwsClient } from "../../lib/aws4fetch"
 import { createKvClient, isKvMissing, kvEndpoint } from "../../lib/kv-cache/client"
@@ -30,10 +31,11 @@ function harness(t: TestContext, ...results: Reply[]) {
     assert.ok(result, "Unexpected network operation")
     return result
   }
+  const route = resolveAwsEndpoint(endpoint, endpoint)
   const s3 = new S3Client({
     region,
     credentials,
-    endpoint,
+    endpoint: route.endpoint,
     forcePathStyle: true,
     maxAttempts: 1,
     requestChecksumCalculation: "WHEN_REQUIRED",
@@ -52,7 +54,7 @@ function harness(t: TestContext, ...results: Reply[]) {
     },
   })
   t.after(() => s3.destroy())
-  addApiPrefixMiddleware(s3)
+  addApiPrefixMiddleware(s3, route)
   addS3ErrorMiddleware(s3, () => {})
   const expired = t.mock.fn(async () => {})
   const forbidden = t.mock.fn(async () => {})
@@ -89,7 +91,7 @@ test("KV requests sign the S3 endpoint with the session, retaining u64 placement
   })
   const query = { hits: 1, present: [true, false, true] }
   const { kv, requests, s3 } = harness(t, { body: placement }, { body: JSON.stringify(query) })
-  assert.equal(await kvEndpoint(s3), "https://objects.example.test:9443/gateway/s3")
+  assert.equal(await kvEndpoint(s3), "https://objects.example.test:9443/s3/gateway")
   const view = await kv.placement(bucket)
   assert.equal(view.version, "18446744073709551615")
   assert.equal(view.raw, placement)
@@ -100,7 +102,7 @@ test("KV requests sign the S3 endpoint with the session, retaining u64 placement
   for (const [i, operation] of ["placement-view", "prefix-query"].entries()) {
     const req = requests[i]
     assert.equal(req.method, "POST")
-    assert.equal(req.url, `https://objects.example.test:9443/gateway/s3/${bucket}?x-rustfs-engine-op=${operation}`)
+    assert.equal(req.url, `https://objects.example.test:9443/s3/gateway/${bucket}?x-rustfs-engine-op=${operation}`)
     assert.match(
       req.headers.get("authorization") ?? "",
       /AWS4-HMAC-SHA256 Credential=test-access\/\d+\/ap-southeast-1\/s3\/aws4_request/,

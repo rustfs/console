@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react"
 import { S3Client } from "@aws-sdk/client-s3"
 import { useAuth } from "@/contexts/auth-context"
+import { resolveAwsEndpoint } from "@/lib/api-prefix"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
 import { addDeleteReplicationMiddleware } from "@/lib/bucket-replication-delete"
 import { configManager } from "@/lib/config"
@@ -48,8 +49,9 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     configManager.loadConfig().then((siteConfig: SiteConfig) => {
       if (cancelled) return
 
+      const route = resolveAwsEndpoint(siteConfig.serverHost, siteConfig.s3.endpoint)
       const client = new S3Client({
-        endpoint: siteConfig.s3.endpoint,
+        endpoint: route.endpoint,
         region: siteConfig.s3.region || "us-east-1",
         forcePathStyle: true,
         // https://github.com/aws/aws-sdk-js-v3/issues/6834#issuecomment-2611346849
@@ -61,7 +63,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         },
       })
 
-      addApiPrefixMiddleware(client)
+      addApiPrefixMiddleware(client, route)
 
       addDeleteReplicationMiddleware(client)
 

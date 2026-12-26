@@ -43,11 +43,24 @@ const diagnosticReads = [
   "GetProfilingStatus",
   "GetTlsDiagnostics",
 ]
+function assertRequestId(schema) {
+  assert.equal(schema.type, "string")
+  assert.equal(schema.pattern, "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+}
+
+function assertOptionalBodyId(schema) {
+  assert.ok(!schema.required.includes("requestId"))
+  assertRequestId(schema.properties.requestId)
+}
+
 const replicationWrites = {
   CreateReplicationTarget: "BucketReplicationTarget",
   UpdateReplicationTarget: "BucketReplicationTarget",
   CreateSiteResync: "SiteResync",
   CancelSiteResync: "SiteResync",
+  AddReplicationSites: "Operation",
+  RemoveReplicationSites: "Operation",
+  RepairSiteReplication: "Operation",
   UpdateSiteReplication: "SiteReplication",
   EditSiteReplicationState: "SiteReplication",
   UpdateReplicationSite: "UpdatedReplicationSite",
@@ -60,6 +73,10 @@ const replicationWrites = {
   CreateBucketMetadataImport: "Operation",
   CreateTransitionJob: "TransitionJob",
   CancelTransitionJob: "TransitionJob",
+  ReconcileTransitionState: "Operation",
+  ReconcileTransitionTransaction: "Operation",
+  RetryTransitionRecovery: "Operation",
+  AbandonRemoteCleanup: "RecoveryResult",
 }
 const operationNames = [
   "GetApiCapabilities",
@@ -415,8 +432,11 @@ for (const name of operationNames) {
     GetTransitionJob: "job",
     CancelTransitionJob: "job",
     GetTransitionTransaction: "transaction",
+    ReconcileTransitionTransaction: "transaction",
     GetRecoveryRecord: "record",
     ExportRecoveryRecord: "record",
+    RetryTransitionRecovery: "record",
+    AbandonRemoteCleanup: "record",
     GetUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
@@ -479,9 +499,10 @@ for (const name of operationNames) {
     name === "GetTransitionJob" ||
     name === "CancelTransitionJob" ||
     name === "GetTransitionTransaction" ||
+    name === "ReconcileTransitionTransaction" ||
     mutationPath
   ) {
-    const id = mutationPath ? "mutation" : name === "GetTransitionTransaction" ? "transaction" : "job"
+    const id = mutationPath ? "mutation" : parameter === "transaction" ? "transaction" : "job"
     const key = operation.parameters.find((parameter) => parameter.in === "path" && parameter.name === id)
     assert.equal(key.required, true)
     assert.equal(key.schema.format, "uuid")
@@ -647,9 +668,11 @@ for (const name of operationNames) {
       [
         ["bucket", "path", true],
         ["etag", "query", true],
+        ["requestId", "query", false],
       ],
     )
     assert.equal(operation.parameters[1].schema.$ref, "#/components/schemas/Etag")
+    assertRequestId(operation.parameters[2].schema)
     assert.deepEqual(operation.responses["200"].content["application/json"].schema, {
       type: "object",
       additionalProperties: false,
@@ -663,8 +686,10 @@ for (const name of operationNames) {
         ["bucket", "path", true],
         ["target", "path", true],
         ["etag", "query", true],
+        ["requestId", "query", false],
       ],
     )
+    assertRequestId(operation.parameters[3].schema)
     assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
   } else if (verifyTier) {
     assert.equal(path, "/tiers/{tier}:verify")
@@ -766,6 +791,13 @@ for (const name of operationNames) {
           : name + "Request"
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
+    if (settingsClear || lifecycleWrite || backfillCancel || replicationRemove || name === "ModifyObjectTags") {
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in]),
+        [["bucket", "path"]],
+      )
+      if (!settingsClear) assertOptionalBodyId(schema)
+    }
     if (configUpdate || configReset) {
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(
@@ -797,6 +829,7 @@ for (const name of operationNames) {
       } else {
         assert.equal(schema.additionalProperties, false)
         if (writePatch) assert.ok(schema.required.includes("name") && schema.required.includes("etag"))
+        else if (name === "RetryTransitionRecovery" || name === "AbandonRemoteCleanup") assertOptionalBodyId(schema)
         else if (!name.startsWith("Create")) assert.equal(schema.properties.requestId.format, "uuid")
         if (name === "CreateTransitionJob") {
           assert.deepEqual(schema.required, ["bucket", "mode"])
@@ -905,6 +938,10 @@ for (const name of operationNames) {
         for (const part of schema.oneOf) {
           assert.ok(part.required.includes("confirm"))
           assert.equal(part.properties.confirm.const, true)
+          assert.ok(!part.required.includes("bindingEtag"))
+          if (part.properties.scope.const === "SELECTION")
+            assert.equal(part.properties.bindingEtag.$ref, "#/components/schemas/Etag")
+          else assert.equal(part.properties.bindingEtag, undefined)
         }
         assert.equal(schema.oneOf[3].properties.objects.maxItems, 1000)
       } else {
@@ -960,6 +997,17 @@ for (const name of operationNames) {
       assert.equal(encryption.properties.bindingEtag, undefined)
       assert.equal(policy.properties.bindingEtag.$ref, "#/components/schemas/Etag")
       if (settingsUpdate) {
+        const queries = operation.parameters.filter((p) => p.in === "query")
+        assert.deepEqual(
+          queries.map((p) => [p.name, p.required]),
+          [
+            ["updateMask", true],
+            ["requestId", false],
+          ],
+        )
+        assertRequestId(queries[1].schema)
+        for (const body of [tags, cors, encryption, policy, objectLock, versioning])
+          assert.equal(body.properties.requestId, undefined)
         assert.equal(mask?.required, true)
         assert.deepEqual(mask.schema.enum, ["tags", "cors", "encryption", "policy", "objectLock", "versioning"])
         assert.equal(objectLock.additionalProperties, false)
@@ -979,6 +1027,7 @@ for (const name of operationNames) {
         assert.equal(policy.properties.policy.type, "object")
       } else {
         assert.equal(mask, undefined)
+        for (const body of [tags, cors, encryption, policy]) assertOptionalBodyId(body)
         assert.deepEqual(tags.required, ["section", "etag"])
         assert.deepEqual(cors.required, ["section", "etag"])
         assert.equal(tags.properties.section.const, "tags")

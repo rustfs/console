@@ -95,6 +95,9 @@ export const adminV5 = {
   UpdateReplicationTarget: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/replicationTargets/{target}" },
   CreateSiteResync: { method: "POST", path: "/rustfs/admin/v5/siteResyncs" },
   CancelSiteResync: { method: "POST", path: "/rustfs/admin/v5/siteResyncs/{resync}:cancel" },
+  AddReplicationSites: { method: "POST", path: "/rustfs/admin/v5/siteReplication:addSites" },
+  RemoveReplicationSites: { method: "POST", path: "/rustfs/admin/v5/siteReplication:removeSites" },
+  RepairSiteReplication: { method: "POST", path: "/rustfs/admin/v5/siteReplication:repair" },
   UpdateSiteReplication: { method: "PATCH", path: "/rustfs/admin/v5/siteReplication" },
   EditSiteReplicationState: { method: "POST", path: "/rustfs/admin/v5/siteReplication:editState" },
   UpdateReplicationSite: { method: "PATCH", path: "/rustfs/admin/v5/replicationSites/{site}" },
@@ -107,6 +110,13 @@ export const adminV5 = {
   CreateBucketMetadataImport: { method: "POST", path: "/rustfs/admin/v5/bucketMetadataImports" },
   CreateTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs" },
   CancelTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs/{job}:cancel" },
+  ReconcileTransitionState: { method: "POST", path: "/rustfs/admin/v5/transitionState:reconcile" },
+  ReconcileTransitionTransaction: {
+    method: "POST",
+    path: "/rustfs/admin/v5/transitionTransactions/{transaction}:reconcile",
+  },
+  RetryTransitionRecovery: { method: "POST", path: "/rustfs/admin/v5/recoveryRecords/{record}:retryTransition" },
+  AbandonRemoteCleanup: { method: "POST", path: "/rustfs/admin/v5/recoveryRecords/{record}:abandonRemoteCleanup" },
   GetBucketNotifications: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/notifications" },
   SaveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:saveRule" },
   RemoveBucketNotificationRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/notifications:removeRule" },
@@ -257,6 +267,13 @@ export type GetOperationResponse = {
         failures?: Array<{ field: string; reason: string; message?: string }>
         artifact?: string
         planId?: string
+        sites?: Array<{
+          site: string
+          planned: string
+          completed: string
+          failed: string
+          state: "VALIDATED" | "PENDING" | "RUNNING" | "PARTIAL" | "SUCCEEDED" | "FAILED" | "UNKNOWN"
+        }>
       }
     | { samples: Array<{ site: string; latency: string }> }
     | {
@@ -332,6 +349,84 @@ export type GetOperationResponse = {
         drift?: Array<{ field: string; reason: string; message?: string }>
         nextPageToken?: string
       }
+    | {
+        state: string
+        receipt?: string
+        findings?: Array<{ field: string; reason: string; message?: string }>
+        planId?: string
+      }
+    | {
+        name: "siteReplication"
+        sites: Array<{
+          name: string
+          displayName: string
+          s3Endpoint: string
+          adminEndpoint?: string
+          options?: Record<string, unknown>
+          state: string
+          etag: string
+        }>
+        etag: string
+        enabled: boolean
+        replicateIlmExpiry?: boolean
+        identityStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        localSite?: string
+        healthStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        health?: {
+          name: "siteReplication/status"
+          state: string
+          unreachable?: Array<string>
+          sampleTime?: string
+          peers?: Array<{
+            site: string
+            state: string
+            lastError?: { field: string; reason: string; message?: string }
+            queue?: { pendingCount: string; failedCount?: string }
+            resync?: string
+          }>
+          drift?: Array<{ field: string; reason: string; message?: string }>
+          nextPageToken?: string
+        }
+        sitesStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        propagationStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        planId?: string
+        removalProtocol?: "DURABLE_ALL_PEERS_V2"
+        addProgress?: {
+          remoteCount: number
+          serviceAccountReady: boolean
+          joinedCount: number
+          synchronizedCount: number
+          topologyCommitted: boolean
+        }
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -404,6 +499,13 @@ export type ListOperationsResponse = {
           failures?: Array<{ field: string; reason: string; message?: string }>
           artifact?: string
           planId?: string
+          sites?: Array<{
+            site: string
+            planned: string
+            completed: string
+            failed: string
+            state: "VALIDATED" | "PENDING" | "RUNNING" | "PARTIAL" | "SUCCEEDED" | "FAILED" | "UNKNOWN"
+          }>
         }
       | { samples: Array<{ site: string; latency: string }> }
       | {
@@ -478,6 +580,84 @@ export type ListOperationsResponse = {
           }>
           drift?: Array<{ field: string; reason: string; message?: string }>
           nextPageToken?: string
+        }
+      | {
+          state: string
+          receipt?: string
+          findings?: Array<{ field: string; reason: string; message?: string }>
+          planId?: string
+        }
+      | {
+          name: "siteReplication"
+          sites: Array<{
+            name: string
+            displayName: string
+            s3Endpoint: string
+            adminEndpoint?: string
+            options?: Record<string, unknown>
+            state: string
+            etag: string
+          }>
+          etag: string
+          enabled: boolean
+          replicateIlmExpiry?: boolean
+          identityStatus?: {
+            state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+            sampleTime?: string
+            etag?: string
+            stale?: boolean
+            reason?: string
+            canEdit?: boolean
+          }
+          localSite?: string
+          healthStatus?: {
+            state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+            sampleTime?: string
+            etag?: string
+            stale?: boolean
+            reason?: string
+            canEdit?: boolean
+          }
+          health?: {
+            name: "siteReplication/status"
+            state: string
+            unreachable?: Array<string>
+            sampleTime?: string
+            peers?: Array<{
+              site: string
+              state: string
+              lastError?: { field: string; reason: string; message?: string }
+              queue?: { pendingCount: string; failedCount?: string }
+              resync?: string
+            }>
+            drift?: Array<{ field: string; reason: string; message?: string }>
+            nextPageToken?: string
+          }
+          sitesStatus?: {
+            state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+            sampleTime?: string
+            etag?: string
+            stale?: boolean
+            reason?: string
+            canEdit?: boolean
+          }
+          propagationStatus?: {
+            state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+            sampleTime?: string
+            etag?: string
+            stale?: boolean
+            reason?: string
+            canEdit?: boolean
+          }
+          planId?: string
+          removalProtocol?: "DURABLE_ALL_PEERS_V2"
+          addProgress?: {
+            remoteCount: number
+            serviceAccountReady: boolean
+            joinedCount: number
+            synchronizedCount: number
+            topologyCommitted: boolean
+          }
         }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
@@ -617,6 +797,13 @@ export type CreateIamExportResponse = {
         failures?: Array<{ field: string; reason: string; message?: string }>
         artifact?: string
         planId?: string
+        sites?: Array<{
+          site: string
+          planned: string
+          completed: string
+          failed: string
+          state: "VALIDATED" | "PENDING" | "RUNNING" | "PARTIAL" | "SUCCEEDED" | "FAILED" | "UNKNOWN"
+        }>
       }
     | { samples: Array<{ site: string; latency: string }> }
     | {
@@ -691,6 +878,84 @@ export type CreateIamExportResponse = {
         }>
         drift?: Array<{ field: string; reason: string; message?: string }>
         nextPageToken?: string
+      }
+    | {
+        state: string
+        receipt?: string
+        findings?: Array<{ field: string; reason: string; message?: string }>
+        planId?: string
+      }
+    | {
+        name: "siteReplication"
+        sites: Array<{
+          name: string
+          displayName: string
+          s3Endpoint: string
+          adminEndpoint?: string
+          options?: Record<string, unknown>
+          state: string
+          etag: string
+        }>
+        etag: string
+        enabled: boolean
+        replicateIlmExpiry?: boolean
+        identityStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        localSite?: string
+        healthStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        health?: {
+          name: "siteReplication/status"
+          state: string
+          unreachable?: Array<string>
+          sampleTime?: string
+          peers?: Array<{
+            site: string
+            state: string
+            lastError?: { field: string; reason: string; message?: string }
+            queue?: { pendingCount: string; failedCount?: string }
+            resync?: string
+          }>
+          drift?: Array<{ field: string; reason: string; message?: string }>
+          nextPageToken?: string
+        }
+        sitesStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        propagationStatus?: {
+          state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+          sampleTime?: string
+          etag?: string
+          stale?: boolean
+          reason?: string
+          canEdit?: boolean
+        }
+        planId?: string
+        removalProtocol?: "DURABLE_ALL_PEERS_V2"
+        addProgress?: {
+          remoteCount: number
+          serviceAccountReady: boolean
+          joinedCount: number
+          synchronizedCount: number
+          topologyCommitted: boolean
+        }
       }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
@@ -1179,6 +1444,15 @@ export type GetSiteReplicationResponse = {
     stale?: boolean
     reason?: string
     canEdit?: boolean
+  }
+  planId?: string
+  removalProtocol?: "DURABLE_ALL_PEERS_V2"
+  addProgress?: {
+    remoteCount: number
+    serviceAccountReady: boolean
+    joinedCount: number
+    synchronizedCount: number
+    topologyCommitted: boolean
   }
 }
 
@@ -1880,7 +2154,7 @@ export type StartBucketBackfillRequest = {
 
 export type StartBucketBackfillResponse = GetOperationResponse
 
-export type CancelBucketBackfillRequest = { runId: string }
+export type CancelBucketBackfillRequest = { runId: string; requestId?: string }
 
 export type CancelBucketBackfillResponse = {
   name: string
@@ -2027,7 +2301,7 @@ export type SaveBucketReplicationRuleRequest = {
 
 export type SaveBucketReplicationRuleResponse = GetOperationResponse
 
-export type RemoveBucketReplicationRuleRequest = { ruleId: string; etag: string }
+export type RemoveBucketReplicationRuleRequest = { ruleId: string; etag: string; requestId?: string }
 
 export type RemoveBucketReplicationRuleResponse = {
   state: "SUCCEEDED" | "PARTIAL"
@@ -2168,6 +2442,38 @@ export type CancelSiteResyncResponse = {
   nextPageToken?: string
 }
 
+export type AddReplicationSitesRequest = {
+  sites: Array<{
+    displayName: string
+    s3Endpoint: string
+    adminEndpoint: string
+    credentials: { accessKey: string; secretKey: string; dataCaCertPem?: string }
+  }>
+  etag: string
+  requestId?: string
+}
+
+export type AddReplicationSitesResponse = GetOperationResponse
+
+export type RemoveReplicationSitesRequest = {
+  sites: Array<string>
+  etag: string
+  planId?: string
+  validateOnly: boolean
+  requestId?: string
+}
+
+export type RemoveReplicationSitesResponse = GetOperationResponse
+
+export type RepairSiteReplicationRequest = {
+  sites: Array<string>
+  buckets?: Array<string>
+  validateOnly: boolean
+  requestId?: string
+}
+
+export type RepairSiteReplicationResponse = GetOperationResponse
+
 export type UpdateSiteReplicationRequest = { name: "siteReplication"; etag: string; replicateIlmExpiry: boolean }
 
 export type UpdateSiteReplicationResponse = {
@@ -2231,6 +2537,15 @@ export type UpdateSiteReplicationResponse = {
     stale?: boolean
     reason?: string
     canEdit?: boolean
+  }
+  planId?: string
+  removalProtocol?: "DURABLE_ALL_PEERS_V2"
+  addProgress?: {
+    remoteCount: number
+    serviceAccountReady: boolean
+    joinedCount: number
+    synchronizedCount: number
+    topologyCommitted: boolean
   }
 }
 
@@ -2302,6 +2617,15 @@ export type EditSiteReplicationStateResponse = {
     stale?: boolean
     reason?: string
     canEdit?: boolean
+  }
+  planId?: string
+  removalProtocol?: "DURABLE_ALL_PEERS_V2"
+  addProgress?: {
+    remoteCount: number
+    serviceAccountReady: boolean
+    joinedCount: number
+    synchronizedCount: number
+    topologyCommitted: boolean
   }
 }
 
@@ -2461,6 +2785,52 @@ export type CancelTransitionJobResponse = {
     updateTime?: string
   }
   etag: string
+}
+
+export type ReconcileTransitionStateRequest = {
+  etag: string
+  validateOnly: boolean
+  planId?: string
+  requestId?: string
+}
+
+export type ReconcileTransitionStateResponse = GetOperationResponse
+
+export type ReconcileTransitionTransactionRequest = {
+  etag: string
+  observationReceipt: string
+  validateOnly: boolean
+  requestId?: string
+}
+
+export type ReconcileTransitionTransactionResponse = GetOperationResponse
+
+export type RetryTransitionRecoveryRequest = {
+  mode: "DRY_RUN" | "EXECUTE"
+  expectedControlRevision: string
+  expectedSourceGenerationSha256: string
+  confirm?: true
+  requestId?: string
+}
+
+export type RetryTransitionRecoveryResponse = GetOperationResponse
+
+export type AbandonRemoteCleanupRequest = {
+  mode: "DRY_RUN" | "EXECUTE"
+  observationReceipt: string
+  exportId: string
+  exportSha256: string
+  reasonCode: "LEGACY_REMOTE_CLEANUP_ABANDONED"
+  confirm?: true
+  acknowledgeRemoteCleanupAbandoned?: true
+  requestId?: string
+}
+
+export type AbandonRemoteCleanupResponse = {
+  state: string
+  receipt?: string
+  findings?: Array<{ field: string; reason: string; message?: string }>
+  planId?: string
 }
 
 export type GetBucketNotificationsResponse = {
@@ -2896,6 +3266,7 @@ export type SaveBucketLifecycleRuleRequest = {
           objectSizeLessThan?: number
         }
       }
+  requestId?: string
 }
 
 export type SaveBucketLifecycleRuleResponse = {
@@ -2977,7 +3348,12 @@ export type SaveBucketLifecycleRuleResponse = {
   nextTierPageToken?: string
 }
 
-export type RemoveBucketLifecycleRuleRequest = { kind: "STANDARD" | "HOURLY"; ruleId: string; etag: string }
+export type RemoveBucketLifecycleRuleRequest = {
+  kind: "STANDARD" | "HOURLY"
+  ruleId: string
+  etag: string
+  requestId?: string
+}
 
 export type RemoveBucketLifecycleRuleResponse = {
   name: string
@@ -3678,10 +4054,10 @@ export type UpdateBucketSettingsRequest =
 export type UpdateBucketSettingsResponse = GetBucketSettingsResponse
 
 export type ClearBucketSettingRequest =
-  | { section: "tags"; etag: string; bindingEtag?: string }
-  | { section: "cors"; etag: string }
-  | { section: "encryption"; etag: string }
-  | { section: "policy"; etag: string; bindingEtag?: string }
+  | { section: "tags"; etag: string; bindingEtag?: string; requestId?: string }
+  | { section: "cors"; etag: string; requestId?: string }
+  | { section: "encryption"; etag: string; requestId?: string }
+  | { section: "policy"; etag: string; bindingEtag?: string; requestId?: string }
 
 export type ClearBucketSettingResponse = GetBucketSettingsResponse
 
@@ -3747,6 +4123,7 @@ export type ModifyObjectTagsRequest = {
   etag: string
   upsert?: Array<{ key: string; value: string }>
   remove?: Array<string>
+  requestId?: string
 }
 
 export type ModifyObjectTagsResponse = {
@@ -3770,7 +4147,13 @@ export type CreateObjectDeletionRequest =
   | { scope: "EXACT"; object: string; allVersions: boolean; confirm: true }
   | { scope: "EXACT"; object: string; versionId: string; allVersions: false; confirm: true }
   | { scope: "PREFIX"; prefix: string; allVersions: boolean; confirm: true }
-  | { scope: "SELECTION"; objects: Array<{ object: string; versionId?: string }>; allVersions: false; confirm: true }
+  | {
+      scope: "SELECTION"
+      objects: Array<{ object: string; versionId?: string }>
+      allVersions: false
+      confirm: true
+      bindingEtag?: string
+    }
 
 export type CreateObjectDeletionResponse = GetOperationResponse
 

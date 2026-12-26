@@ -348,6 +348,22 @@ test("object transfer after a lost POST only reads the same job and distinguishe
   }
 })
 const provisionOffer = { ...capabilities, methods: [...capabilities.methods, ...provisionMethods] }
+test("ordinary object deletion never dispatches a selection bound to a KV engine", async () => {
+  const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, objectMethods.join(","))
+  const submit = await client.getObjectDeletion()
+  assert.ok(submit)
+  await assert.rejects(
+    submit("photos", {
+      scope: "SELECTION",
+      objects: [{ object: "cat" }],
+      bindingEtag: '"binding-v2"',
+      confirm: true,
+      allVersions: false,
+    }),
+  )
+  assert.deepEqual(requests, [probe])
+})
+
 test("object deletion rejects mixed scopes, invalid versions and unbounded selections before sending", async () => {
   const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, objectMethods.join(","))
   const submit = await client.getObjectDeletion()
@@ -1133,6 +1149,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     UpdateReplicationTarget: "/buckets/{bucket}/replicationTargets/{target}",
     CreateSiteResync: "/siteResyncs",
     CancelSiteResync: "/siteResyncs/{resync}:cancel",
+    AddReplicationSites: "/siteReplication:addSites",
+    RemoveReplicationSites: "/siteReplication:removeSites",
+    RepairSiteReplication: "/siteReplication:repair",
     UpdateSiteReplication: "/siteReplication",
     EditSiteReplicationState: "/siteReplication:editState",
     UpdateReplicationSite: "/replicationSites/{site}",
@@ -1145,6 +1164,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
     CreateBucketMetadataImport: "/bucketMetadataImports",
     CreateTransitionJob: "/transitionJobs",
     CancelTransitionJob: "/transitionJobs/{job}:cancel",
+    ReconcileTransitionState: "/transitionState:reconcile",
+    ReconcileTransitionTransaction: "/transitionTransactions/{transaction}:reconcile",
+    RetryTransitionRecovery: "/recoveryRecords/{record}:retryTransition",
+    AbandonRemoteCleanup: "/recoveryRecords/{record}:abandonRemoteCleanup",
     GetBucketLifecycle: "/buckets/{bucket}/lifecycle",
     GetHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
     UpdateHourlyLifecycle: "/buckets/{bucket}/hourlyLifecycle",
@@ -1276,6 +1299,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateReplicationTarget",
           "CreateSiteResync",
           "CancelSiteResync",
+          "AddReplicationSites",
+          "RemoveReplicationSites",
+          "RepairSiteReplication",
           "EditSiteReplicationState",
           "RotateSiteServiceAccount",
           "CreateReplicationDiff",
@@ -1286,6 +1312,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateBucketMetadataImport",
           "CreateTransitionJob",
           "CancelTransitionJob",
+          "ReconcileTransitionState",
+          "ReconcileTransitionTransaction",
+          "RetryTransitionRecovery",
+          "AbandonRemoteCleanup",
           "TestSiteNetwork",
           "RecoverOrphanedBucket",
           "ResetBucketMigration",

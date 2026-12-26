@@ -20,7 +20,6 @@ import {
   PutBucketCorsCommand,
   PutBucketEncryptionCommand,
   PutBucketLifecycleConfigurationCommand,
-  PutBucketPolicyCommand,
   PutBucketReplicationCommand,
   PutBucketTaggingCommand,
   PutBucketVersioningCommand,
@@ -29,7 +28,6 @@ import {
   DeleteBucketTaggingCommand,
   DeleteBucketEncryptionCommand,
   DeleteBucketLifecycleCommand,
-  DeleteBucketPolicyCommand,
   DeleteBucketReplicationCommand,
   PutBucketNotificationConfigurationCommand,
   GetBucketNotificationConfigurationCommand,
@@ -40,6 +38,7 @@ import { useS3 } from "@/contexts/s3-context"
 import { useAdmin, useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
+import { deleteBucketPolicy as removePolicy, putBucketPolicy as savePolicy } from "@/lib/bucket-policy-write"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
@@ -196,19 +195,9 @@ export function useBucket() {
     [client],
   )
 
-  const putBucketPolicy = useCallback(
-    async (bucket: string, policy: string) => {
-      return client.send(new PutBucketPolicyCommand({ Bucket: bucket, Policy: policy }))
-    },
-    [client],
-  )
+  const putBucketPolicy = useCallback((bucket: string, policy: string) => savePolicy(client, bucket, policy), [client])
 
-  const deleteBucketPolicy = useCallback(
-    async (bucket: string) => {
-      return client.send(new DeleteBucketPolicyCommand({ Bucket: bucket }))
-    },
-    [client],
-  )
+  const deleteBucketPolicy = useCallback((bucket: string) => removePolicy(client, bucket), [client])
 
   const getObjectLockConfiguration = useCallback(
     async (bucket: string) => {

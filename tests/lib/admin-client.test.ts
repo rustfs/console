@@ -18,6 +18,7 @@ import { bindKvClient, removeCacheBucket } from "@/lib/kv-cache/workspace"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
 import { getVersionCheckDisplayState } from "@/lib/version-check"
 import { createByteFormatter } from "@/lib/storage-units"
+import { normalizeResyncResponse } from "@/lib/site-replication-operations"
 
 const origin = "https://admin.example.test:9043/proxy"
 const baseUrl = `${origin}/rustfs/admin/v3`
@@ -1581,11 +1582,73 @@ test("an operator can roll back one method before dispatch without changing othe
   assert.deepEqual(requests, [probe, legacyQuota, unitsUrl])
 })
 
+test("site resync refresh reads the named RustFS job through the selected management origin", async () => {
+  const legacy = readFileSync(new URL("../contracts/golden/site_replication_resync.json", import.meta.url), "utf8")
+  const wire = readFileSync(new URL("../contracts/golden/v5/site_replication_resync.json", import.meta.url), "utf8")
+  const initial = normalizeResyncResponse(JSON.parse(legacy))
+  const offer = { ...capabilities, methods: ["GetApiCapabilities", "GetSiteResync"] }
+  const { client, requests } = fixture(
+    [Response.json(offer), new Response(wire, { headers: { "Content-Type": "application/json" } })],
+    "auto",
+    baseUrl,
+    "GetSiteResync",
+  )
+  const job = await client.getSiteResync("site-b", initial, "refresh")
+  assert.ok(job)
+  assert.equal(job.state, initial.state)
+  assert.equal(job.status, initial.status)
+  assert.equal(job.completedBuckets, 0n)
+  assert.equal(job.replicatedBytes, 524288000n)
+  assert.equal(job.failedBuckets, 1n)
+  assert.equal(job.buckets[0].errorDetail, "REPLICATION_FAILED")
+  assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v5/siteResyncs/${initial.resyncId}?pageSize=50`])
+})
+
+test("site resync reads require rollout and explicit support, and never resend or downgrade a failed native request", async () => {
+  const initial = normalizeResyncResponse({ id: "job.1", truncated: true, nextContinuationToken: "old-token" })
+  const path = `${origin}/rustfs/admin/v5/siteResyncs/job.1?pageSize=50`
+  const offer = { ...capabilities, methods: ["GetApiCapabilities", "GetSiteResync"] }
+  for (const [mode, methods] of [
+    ["legacy", "GetSiteResync"],
+    ["auto", "GetBucketQuota"],
+    ["auto", undefined],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(offer)], mode, baseUrl, methods)
+    assert.equal(await client.getSiteResync("remote", initial, "poll"), undefined)
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
+  }
+  const missing = fixture([Response.json(capabilities)], "auto", baseUrl, "GetSiteResync")
+  assert.equal(await missing.client.getSiteResync("remote", initial, "refresh"), undefined)
+  assert.deepEqual(missing.requests, [probe])
+  for (const status of [404, 503]) {
+    const discovery = fixture([new Response(null, { status })], "auto", baseUrl, "GetSiteResync")
+    await assert.rejects(discovery.client.getSiteResync("remote", initial, "refresh"), { status })
+    assert.deepEqual(discovery.requests, [probe])
+  }
+  for (const status of [401, 403, 404, 503, 200]) {
+    const response = status === 200 ? Response.json({}) : new Response(null, { status })
+    const { client, requests, handled, options } = fixture(
+      [Response.json(offer), response],
+      "auto",
+      baseUrl,
+      "GetSiteResync",
+    )
+    await assert.rejects(
+      client.getSiteResync("remote", initial, "poll"),
+      status === 200 ? /Invalid site resync/ : { status },
+    )
+    assert.deepEqual(requests, [probe, path])
+    assert.equal(options[1]?.method, "GET")
+    assert.equal(options[1]?.body, undefined)
+    assert.deepEqual(handled, status === 401 ? [401] : [])
+  }
+})
+
 test("empty and unknown rollout lists do not enable v5, and legacy mode always wins", async () => {
   for (const [mode, methods] of [
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
-    ["auto", "GetSiteResync,GetBackgroundHeal"],
+    ["auto", "GetBackgroundHeal"],
     ["legacy", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)

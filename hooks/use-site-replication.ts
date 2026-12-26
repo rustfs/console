@@ -3,7 +3,7 @@
 import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
-import { normalizeResyncResponse, siteActions } from "@/lib/site-replication-operations"
+import { normalizeResyncResponse, siteActions, SiteResyncReadError } from "@/lib/site-replication-operations"
 import {
   localSiteDeployment,
   readSiteBinding,
@@ -14,7 +14,7 @@ import {
   type RegisteredSite,
   type SiteBinding,
 } from "@/lib/site-replication-bindings"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import type {
   SiteReplicationAddResponse,
   SiteReplicationEditResponse,
@@ -31,6 +31,7 @@ import type {
   SiteReplicationRemoveResponse,
   SiteReplicationResyncOperation,
   SiteReplicationResyncPagination,
+  SiteReplicationResyncResponse,
   SiteReplicationRetryStats,
   SiteReplicationSiteSummary,
   SiteReplicationStateInfo,
@@ -417,11 +418,15 @@ const requestOptions = {
 
 export function useSiteReplication() {
   const api = useApi()
+  const admin = useAdmin()
   const { t } = useTranslation()
   const { checkAction } = usePermissions()
   const requireAction = useCallback(
     async (operation: keyof typeof siteActions) => {
-      if (!(await checkAction(siteActions[operation]))) throw new Error(t("Permission required"))
+      if (!(await checkAction(siteActions[operation]))) {
+        if (operation === "resync") throw new SiteResyncReadError(t("Permission required"))
+        throw new Error(t("Permission required"))
+      }
     },
     [checkAction, t],
   )
@@ -542,14 +547,29 @@ export function useSiteReplication() {
       operation: SiteReplicationResyncOperation,
       peer: SiteReplicationPeerInfo,
       pagination?: SiteReplicationResyncPagination,
+      read?: { previous: SiteReplicationResyncResponse; view: "prepare" | "refresh" | "poll" | "next" },
     ) => {
       await requireAction("resync")
+      if (operation === "status" && read && (!pagination || read.previous.nativePage)) {
+        try {
+          const page = await admin.getSiteResync(
+            peer.deploymentId,
+            read.previous,
+            read.view === "prepare" ? "refresh" : read.view,
+          )
+          if (page) return page
+          if (read.view === "prepare") return read.previous
+        } catch (error) {
+          throw new SiteResyncReadError(asRecord(error).status === 403 ? t("Permission required") : t("Load Failed"))
+        }
+      }
       const response = await api.put(
         `/site-replication/resync/op${buildQuery({
           operation,
           offset: pagination?.offset !== undefined ? String(pagination.offset) : undefined,
           limit: pagination?.limit !== undefined ? String(pagination.limit) : undefined,
           cursor: pagination?.cursor,
+          continuationToken: pagination?.continuationToken,
         })}`,
         buildPeerPayload(peer),
         requestOptions,
@@ -561,7 +581,7 @@ export function useSiteReplication() {
       }
       return result
     },
-    [api, requireAction, t],
+    [admin, api, requireAction, t],
   )
 
   return {

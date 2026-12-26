@@ -215,10 +215,10 @@ export interface SiteReplicationResyncBucketStatus {
   bucket: string
   status: string
   errorDetail: string
-  replicatedObjects?: number
-  failedObjects?: number
-  replicatedBytes?: number
-  failedBytes?: number
+  replicatedObjects?: number | bigint
+  failedObjects?: number | bigint
+  replicatedBytes?: number | bigint
+  failedBytes?: number | bigint
   updatedAt?: string
 }
 
@@ -226,6 +226,7 @@ export interface SiteReplicationResyncPagination {
   offset?: number
   limit?: number
   cursor?: string
+  continuationToken?: string
 }
 
 export interface SiteReplicationResyncResponse {
@@ -234,16 +235,16 @@ export interface SiteReplicationResyncResponse {
   status: string
   state: string
   buckets: SiteReplicationResyncBucketStatus[]
-  totalBuckets: number
-  pendingBuckets: number
-  runningBuckets: number
-  completedBuckets: number
-  canceledBuckets: number
-  replicatedBytes: number
-  failedBytes: number
-  failedBuckets: number
-  replicatedObjects: number
-  failedObjects: number
+  totalBuckets: number | bigint
+  pendingBuckets: number | bigint
+  runningBuckets: number | bigint
+  completedBuckets: number | bigint
+  canceledBuckets: number | bigint
+  replicatedBytes: number | bigint
+  failedBytes: number | bigint
+  failedBuckets: number | bigint
+  replicatedObjects: number | bigint
+  failedObjects: number | bigint
   updatedAt?: string
   errorDetail: string
   bucketOffset?: number
@@ -252,4 +253,6 @@ export interface SiteReplicationResyncResponse {
   hasMoreBuckets?: boolean
   nextBucketOffset?: number
   nextCursor?: string
+  nextContinuationToken?: string
+  nativePage?: { first: bigint; last: bigint }
 }

@@ -6,6 +6,8 @@ import type {
 
 export const RESYNC_FAILURE_PAGE_SIZE = 10
 
+export class SiteResyncReadError extends Error {}
+
 export const siteActions = {
   read: "admin:SiteReplicationInfo",
   configure: "admin:SiteReplicationAdd",
@@ -81,7 +83,10 @@ export function normalizeResyncResponse(value: unknown): SiteReplicationResyncRe
   )
   const nextBucketOffset = asOptionalNumber(record.nextBucketOffset ?? record.nextOffset)
   const nextCursor = asString(record.nextCursor ?? record.nextMarker ?? record.cursor) || undefined
-  const hasMoreBuckets = asOptionalBoolean(record.hasMoreBuckets ?? record.hasMore ?? record.isTruncated)
+  const nextContinuationToken = asString(record.nextContinuationToken) || undefined
+  const hasMoreBuckets = asOptionalBoolean(
+    record.truncated ?? record.hasMoreBuckets ?? record.hasMore ?? record.isTruncated,
+  )
 
   return {
     opType: asString(record.op),
@@ -107,6 +112,7 @@ export function normalizeResyncResponse(value: unknown): SiteReplicationResyncRe
     ...(hasMoreBuckets !== undefined ? { hasMoreBuckets } : {}),
     ...(nextBucketOffset !== undefined ? { nextBucketOffset } : {}),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
+    ...(nextContinuationToken !== undefined ? { nextContinuationToken } : {}),
   }
 }
 
@@ -148,12 +154,12 @@ export function resyncActivity(result: SiteReplicationResyncResponse) {
     failures.length,
   )
   const percent =
-    Number.isSafeInteger(result.totalBuckets) &&
-    Number.isSafeInteger(result.completedBuckets) &&
+    (typeof result.totalBuckets === "bigint" || Number.isSafeInteger(result.totalBuckets)) &&
+    (typeof result.completedBuckets === "bigint" || Number.isSafeInteger(result.completedBuckets)) &&
     result.totalBuckets > 0 &&
     result.completedBuckets >= 0 &&
     result.completedBuckets <= result.totalBuckets
-      ? Math.floor((100 * result.completedBuckets) / result.totalBuckets)
+      ? Number((100n * BigInt(result.completedBuckets)) / BigInt(result.totalBuckets))
       : null
   return { running, hasFailures, failures, percent }
 }

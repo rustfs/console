@@ -62,6 +62,8 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
   const [page, setPage] = useState(1)
   const { running, failures } = resyncActivity(result)
   const paginatedFailures = paginateResyncFailures(failures, page)
+  const range =
+    result.nativePage && (result.hasMoreBuckets || result.nativePage.first > 1n) ? result.nativePage : undefined
   const metrics = [
     [
       t("Buckets"),
@@ -79,7 +81,9 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
     [t("Failed data"), formatBytes(result.failedBytes)],
   ]
   const canLoadNextServerPage = Boolean(
-    onLoadPage && result.hasMoreBuckets && (result.nextBucketOffset !== undefined || result.nextCursor),
+    onLoadPage &&
+    result.hasMoreBuckets &&
+    (result.nativePage || result.nextBucketOffset !== undefined || result.nextCursor || result.nextContinuationToken),
   )
   return (
     <Dialog
@@ -125,30 +129,43 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
                   {result.errorDetail}
                 </p>
               ) : null}
-              {paginatedFailures.totalItems > 0 ? (
+              {paginatedFailures.totalItems > 0 || canLoadNextServerPage || range ? (
                 <div className="space-y-3">
-                  <ul className="divide-y border-y text-sm">
-                    {paginatedFailures.items.map((bucket, i) => (
-                      <li className="space-y-1 break-all py-3" key={`${bucket.bucket}-${paginatedFailures.page}-${i}`}>
-                        <p className="font-medium">{bucket.bucket}</p>
-                        <p className="text-destructive">{bucket.errorDetail || bucket.status}</p>
-                        {bucket.failedObjects || bucket.failedBytes ? (
-                          <p className="text-xs text-muted-foreground tabular-nums">
-                            {bucket.failedObjects
-                              ? `${t("Failed objects")}: ${formatInteger(bucket.failedObjects)}`
-                              : ""}
-                            {bucket.failedObjects && bucket.failedBytes ? " · " : ""}
-                            {bucket.failedBytes ? `${t("Failed data")}: ${formatBytes(bucket.failedBytes)}` : ""}
-                          </p>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
+                  {range && (
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {t("Buckets")} {formatInteger(range.first)}–{formatInteger(range.last)} /{" "}
+                      {formatInteger(result.totalBuckets)}
+                    </p>
+                  )}
+                  {paginatedFailures.totalItems > 0 && (
+                    <ul className="divide-y border-y text-sm">
+                      {paginatedFailures.items.map((bucket, i) => (
+                        <li
+                          className="space-y-1 break-all py-3"
+                          key={`${bucket.bucket}-${paginatedFailures.page}-${i}`}
+                        >
+                          <p className="font-medium">{bucket.bucket}</p>
+                          <p className="text-destructive">{bucket.errorDetail || bucket.status}</p>
+                          {bucket.failedObjects || bucket.failedBytes ? (
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              {bucket.failedObjects
+                                ? `${t("Failed objects")}: ${formatInteger(bucket.failedObjects)}`
+                                : ""}
+                              {bucket.failedObjects && bucket.failedBytes ? " · " : ""}
+                              {bucket.failedBytes ? `${t("Failed data")}: ${formatBytes(bucket.failedBytes)}` : ""}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {paginatedFailures.totalPages > 1 || canLoadNextServerPage ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="tabular-nums">
-                        {paginatedFailures.page} / {paginatedFailures.totalPages}
-                      </span>
+                      {paginatedFailures.totalPages > 1 && (
+                        <span className="tabular-nums">
+                          {paginatedFailures.page} / {paginatedFailures.totalPages}
+                        </span>
+                      )}
                       <div className="flex items-center gap-2">
                         {paginatedFailures.totalPages > 1 ? (
                           <>
@@ -180,11 +197,17 @@ export function SiteResyncDialog({ name, result, busy, error, onClose, onRefresh
                             disabled={busy}
                             onClick={() => {
                               setPage(1)
-                              onLoadPage?.({
-                                offset: result.nextBucketOffset,
-                                limit: result.bucketLimit,
-                                cursor: result.nextCursor,
-                              })
+                              onLoadPage?.(
+                                result.nativePage
+                                  ? {}
+                                  : result.nextContinuationToken
+                                    ? { continuationToken: result.nextContinuationToken }
+                                    : {
+                                        offset: result.nextBucketOffset,
+                                        limit: result.bucketLimit,
+                                        cursor: result.nextCursor,
+                                      },
+                              )
                             }}
                           >
                             {t("Load more")}

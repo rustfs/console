@@ -2,6 +2,7 @@ import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { readKms, readKmsStatus } from "./admin-kms"
+import { siteResyncReader } from "./admin-site-resync"
 import type { KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
 import { cancelledBackfill } from "./admin-migration"
 import {
@@ -237,6 +238,7 @@ const optInMethods = [
   "GetPoolMaintenance",
   "ListDecommissions",
   "GetRebalance",
+  "GetSiteResync",
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
@@ -352,8 +354,9 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
-      .replace(/\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation)\}/, () =>
-        encodeURIComponent(directoryId(id ?? "")),
+      .replace(
+        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync)\}/,
+        () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // Allow the server to report incomplete work after its own deadline.
@@ -1677,6 +1680,11 @@ export function createAdminClient(
     return result
   }
 
+  const getSiteResync = siteResyncReader(
+    () => supports("GetSiteResync"),
+    (id, query) => sendV5(adminV5.GetSiteResync, { id, query }),
+  )
+
   async function getKms(): Promise<KmsServiceStatusResponse> {
     if (await supports("GetKms")) return readKms(await sendV5(adminV5.GetKms))
     const value = await legacy.get("/kms/service-status", legacyOptions)
@@ -1862,6 +1870,7 @@ export function createAdminClient(
     saveModuleSwitches,
     getStorageUnits,
     getKms,
+    getSiteResync,
     getKmsStatus,
     updateStorageUnits,
     getRuntimeCapabilities,

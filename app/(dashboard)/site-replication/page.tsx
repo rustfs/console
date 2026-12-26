@@ -20,7 +20,13 @@ import { PageHeader } from "@/components/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { DataTable } from "@/components/data-table/data-table"
 import { SiteResyncDialog, SiteResyncState } from "@/components/site-replication/resync-dialog"
-import { siteActions, sitePermissions, resyncActivity, removalProblem } from "@/lib/site-replication-operations"
+import {
+  siteActions,
+  sitePermissions,
+  resyncActivity,
+  removalProblem,
+  SiteResyncReadError,
+} from "@/lib/site-replication-operations"
 import { SiteReplicationEditForm } from "@/components/site-replication/edit-form"
 import { SiteReplicationNewForm } from "@/components/site-replication/new-form"
 import { Badge } from "@/components/ui/badge"
@@ -270,6 +276,7 @@ export default function SiteReplicationPage() {
     deploymentId: string
     result: SiteReplicationResyncResponse
     error?: string
+    pollingPaused?: boolean
   } | null>(null)
   const [jobOpen, setJobOpen] = useState(false)
   const [operationNotice, setOperationNotice] = useState("")
@@ -396,9 +403,12 @@ export default function SiteReplicationPage() {
       if (!canResyncSites || !localDeploymentId || !peer.deploymentId || peer.deploymentId === localDeploymentId) return
       const request = ++resyncRequestIdRef.current
       setPendingResyncDeploymentId(peer.deploymentId)
+      let initial: SiteReplicationResyncResponse | undefined
       try {
         // A cancel request targets the current job, so check its identity again.
-        if (operation === "cancel" && job?.deploymentId === peer.deploymentId) {
+        let changed: SiteReplicationResyncResponse | undefined
+        if (operation === "cancel") {
+          if (job?.deploymentId !== peer.deploymentId || !job.result.resyncId) return
           const current = await resyncSiteReplication("status", peer)
           if (request !== resyncRequestIdRef.current) return
           if (
@@ -406,21 +416,50 @@ export default function SiteReplicationPage() {
             !resyncActivity(current).running ||
             current.state === "canceling"
           ) {
-            setJob({ deploymentId: peer.deploymentId, result: current })
-            setJobOpen(true)
+            changed = current
             message.warning(t("Configuration changed. Refresh and try again."))
-            return
           }
         }
-        const result = await resyncSiteReplication(operation, peer, pagination)
+        const previous =
+          operation === "status" && job?.deploymentId === peer.deploymentId && job.result.resyncId
+            ? job.result
+            : undefined
+        let result =
+          changed ??
+          (await resyncSiteReplication(
+            operation,
+            peer,
+            pagination,
+            previous
+              ? {
+                  previous,
+                  view: pagination ? "next" : quiet ? "poll" : "refresh",
+                }
+              : undefined,
+          ))
         if (request !== resyncRequestIdRef.current) return
+        // A legacy lookup supplies the job ID, but its continuation is unusable on v5.
+        if (!previous && !pagination && result.resyncId && result.hasMoreBuckets) {
+          initial = result
+          result = await resyncSiteReplication("status", peer, undefined, { previous: result, view: "prepare" })
+          if (request !== resyncRequestIdRef.current) return
+        }
         setJob({ deploymentId: peer.deploymentId, result })
         if (!quiet) setJobOpen(true)
-        if (operation !== "status" || !resyncActivity(result).running) void loadData({ quiet: true })
+        if (!changed && (operation !== "status" || !resyncActivity(result).running)) void loadData({ quiet: true })
       } catch (resyncError) {
         if (request !== resyncRequestIdRef.current) return
         const error = (resyncError as Error).message || t("Operation Failed")
-        setJob((previous) => (previous?.deploymentId === peer.deploymentId ? { ...previous, error } : previous))
+        const pollingPaused = resyncError instanceof SiteResyncReadError
+        if (initial) {
+          setJob({ deploymentId: peer.deploymentId, result: initial, error, pollingPaused })
+          setJobOpen(true)
+        } else {
+          setJob((previous) =>
+            previous?.deploymentId === peer.deploymentId ? { ...previous, error, pollingPaused } : previous,
+          )
+          if (!quiet && operation === "status" && job?.deploymentId === peer.deploymentId) setJobOpen(true)
+        }
         if (!quiet) message.error(error)
       } finally {
         if (request === resyncRequestIdRef.current) setPendingResyncDeploymentId("")
@@ -436,7 +475,8 @@ export default function SiteReplicationPage() {
   }, [jobPeer])
 
   useEffect(() => {
-    if (!jobPeer || !job || pendingResyncDeploymentId || !resyncActivity(job.result).running) return
+    if (!jobPeer || !job || job.pollingPaused || pendingResyncDeploymentId || !resyncActivity(job.result).running)
+      return
     const update = () => {
       if (document.visibilityState === "visible") void handleResync(jobPeer, "status", true)
     }
@@ -1273,7 +1313,9 @@ export default function SiteReplicationPage() {
           onClose={() => setJobOpen(false)}
           onRefresh={() => void handleResync(jobPeer, "status")}
           onCancel={() => confirmResync(jobPeer, "cancel")}
-          onLoadPage={(pagination) => void handleResync(jobPeer, "status", false, pagination)}
+          onLoadPage={
+            job.pollingPaused ? undefined : (pagination) => void handleResync(jobPeer, "status", false, pagination)
+          }
         />
       ) : null}
 

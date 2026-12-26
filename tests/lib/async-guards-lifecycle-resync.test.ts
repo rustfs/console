@@ -6,7 +6,11 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import { getLifecycleActions } from "../../lib/lifecycle-display"
-import type { SiteReplicationPeerInfo, SiteReplicationResyncResponse } from "../../types/site-replication"
+import type {
+  SiteReplicationPeerInfo,
+  SiteReplicationResyncResponse,
+  SiteReplicationResyncPagination,
+} from "../../types/site-replication"
 
 type Props = {
   children?: React.ReactNode
@@ -593,11 +597,21 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
   }))
   const requestedUrls: string[] = []
   let hookResult: ReturnType<typeof useSiteReplication> | undefined
+  const reads: unknown[][] = []
+  let readResult: SiteReplicationResyncResponse | Error | undefined
+  const admin = {
+    getSiteResync: async (...args: unknown[]) => {
+      reads.push(args)
+      if (readResult instanceof Error) throw readResult
+      return readResult
+    },
+  }
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
 
   const translation = { t: (key: string) => key }
   const formatBytes = (v?: number) => `${v ?? 0} B`
-  const permissions = { checkAction: async () => true }
+  let allowed = true
+  const permissions = { checkAction: async () => allowed }
   const api = {
     put: async (url: string) => {
       requestedUrls.push(url)
@@ -632,6 +646,7 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
       if (name === "useFormatBytes") return formatBytes
       if (name === "usePermissions") return permissions
       if (name === "useApi") return api
+      if (name === "useAdmin") return admin
       const props = (args[0] ?? {}) as Props
       if (name === "Dialog") return props.open ? passthrough(props) : null
       if (name === "Button") {
@@ -669,7 +684,8 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
     skipTlsVerify: false,
     caCertPem: "",
   }
-  const resync = (await hookResult.resyncSiteReplication("status", peer)) as unknown as Record<string, unknown>
+  const resync = await hookResult.resyncSiteReplication("status", peer)
+  assert.deepEqual(reads, [])
 
   assert.equal(resync.pendingBuckets, 5)
   assert.equal(resync.runningBuckets, 3)
@@ -682,7 +698,7 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
     root.render(
       React.createElement(SiteResyncDialog, {
         name: "site-b",
-        result: resync as unknown as SiteReplicationResyncResponse,
+        result: resync,
         busy: false,
         onClose: () => {},
         onRefresh: () => {},
@@ -706,4 +722,66 @@ test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyn
   // Verify pagination options forward offset and limit to the resync status endpoint
   await hookResult.resyncSiteReplication("status", peer, { offset: 25, limit: 25 })
   assert.equal(requestedUrls.at(-1), "/site-replication/resync/op?operation=status&offset=25&limit=25")
+
+  const lookup = hookResult.resyncSiteReplication
+  assert.equal(await lookup("status", peer, undefined, { previous: resync, view: "prepare" }), resync)
+  assert.deepEqual(reads, [[peer.deploymentId, resync, "refresh"]])
+  assert.equal(requestedUrls.length, 2)
+  await lookup("status", peer, { continuationToken: "a+/=" }, { previous: resync, view: "next" })
+  assert.equal(requestedUrls.at(-1), "/site-replication/resync/op?operation=status&continuationToken=a%2B%2F%3D")
+  await lookup("status", peer, undefined, { previous: resync, view: "poll" })
+  assert.equal(requestedUrls.at(-1), "/site-replication/resync/op?operation=status")
+  await lookup("start", peer)
+  await lookup("cancel", peer)
+  assert.deepEqual(requestedUrls.slice(-2), [
+    "/site-replication/resync/op?operation=start",
+    "/site-replication/resync/op?operation=cancel",
+  ])
+  assert.equal(reads.length, 2)
+
+  const native: SiteReplicationResyncResponse = {
+    ...resync,
+    nativePage: { first: 1n, last: 25n },
+    buckets: [],
+    replicatedObjects: 18446744073709551615n,
+    nextBucketOffset: undefined,
+  }
+  readResult = native
+  assert.equal(await lookup("status", peer, undefined, { previous: resync, view: "prepare" }), native)
+  const pages: unknown[] = []
+  await React.act(async () => {
+    root.render(
+      React.createElement(SiteResyncDialog, {
+        name: "site-b",
+        result: native,
+        busy: false,
+        onClose: () => {},
+        onRefresh: () => {},
+        onCancel: () => {},
+        onLoadPage: (page: SiteReplicationResyncPagination) => pages.push(page),
+      }),
+    )
+  })
+  assert.ok(container.textContent?.replaceAll(",", "").includes("18446744073709551615"))
+  assert.match(container.textContent ?? "", /Buckets 1–25 \/ 40/)
+  const loadMore = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Load more")
+  assert.ok(loadMore)
+  await React.act(async () => loadMore.click())
+  assert.deepEqual(pages, [{}])
+  assert.equal(await lookup("status", peer, {}, { previous: native, view: "next" }), native)
+  assert.deepEqual(reads.at(-1), [peer.deploymentId, native, "next"])
+  readResult = Object.assign(new Error("private backend detail"), { status: 403 })
+  await assert.rejects(lookup("status", peer, undefined, { previous: native, view: "poll" }), {
+    message: "Permission required",
+  })
+  readResult = new Error("private backend detail")
+  await assert.rejects(lookup("status", peer, undefined, { previous: native, view: "refresh" }), {
+    message: "Load Failed",
+  })
+  allowed = false
+  await assert.rejects(lookup("status", peer, undefined, { previous: native, view: "poll" }), {
+    message: "Permission required",
+  })
+  assert.equal(reads.length, 6)
+  assert.equal(requestedUrls.length, 6)
 })

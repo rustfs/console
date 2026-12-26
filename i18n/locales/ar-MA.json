@@ -1119,6 +1119,7 @@
   "Select encryption type": "تحديد نوع التشفير",
   "Select events": "تحديد الأحداث",
   "Select the KMS key to use for encryption": "تحديد مفتاح KMS للاستخدام في التشفير",
+  "Adding and removing members in one change is unavailable.": "لا يمكن إضافة أعضاء وإزالتهم في التغيير نفسه.",
   "Select user group members": "تحديد أعضاء مجموعة المستخدمين",
   "Select user group policies": "تحديد سياسات مجموعة المستخدمين",
   "Selected Pool": "التجمع المحدد",

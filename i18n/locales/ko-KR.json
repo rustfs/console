@@ -1119,6 +1119,7 @@
   "Select encryption type": "암호화 유형 선택",
   "Select events": "이벤트 선택",
   "Select the KMS key to use for encryption": "암호화에 사용할 KMS 키 선택",
+  "Adding and removing members in one change is unavailable.": "한 번에 멤버를 추가하고 삭제할 수 없습니다.",
   "Select user group members": "사용자 그룹 멤버 선택",
   "Select user group policies": "사용자 그룹 정책 선택",
   "Selected Pool": "선택한 풀",

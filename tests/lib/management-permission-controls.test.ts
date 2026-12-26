@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import type { GroupEditor } from "../../lib/admin-client"
 
 type Context = { bucket?: string; objectKey?: string; keyId?: string }
 type Check = { action: string; context?: Context }
@@ -63,6 +64,8 @@ function moduleUrl(path: string) {
 }
 
 const { UserGroupNewForm } = await import(moduleUrl("components/user-group/new-form.tsx"))
+const { UserGroupEditForm } = await import(moduleUrl("components/user-group/edit-form.tsx"))
+const { UserGroupMembers } = await import(moduleUrl("components/user-group/members.tsx"))
 const { TiersChangeKey } = await import(moduleUrl("components/tiers/change-key.tsx"))
 const { TableDialog } = await import(moduleUrl("components/table-catalog/table-dialog.tsx"))
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
@@ -83,6 +86,8 @@ async function mount(
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
     groupCreationError?: Error
+    groupEditor?: GroupEditor
+    firstGroupReadError?: Error
     kmsStatusError?: Error
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
@@ -101,6 +106,7 @@ async function mount(
   const reads: string[] = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
   let selectUploadFile: ((file: File | null) => void) | undefined
+  let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
   const translate = (value: string) => value
   const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
@@ -196,6 +202,18 @@ async function mount(
     },
     getUser: async (name: string) => ({ accessKey: name, memberOf: [], policyName: "", status: "enabled" }),
     listGroup: async () => [],
+    getGroupForEdit: async (name: string, pinned: boolean) => {
+      reads.push(`${name}:${pinned}`)
+      if (options.firstGroupReadError) {
+        if (reads.length === 1) throw options.firstGroupReadError
+        if (pinned) throw new Error("Group editing is unavailable")
+        return undefined
+      }
+      return { group: { name, status: "disabled", members: ["alice"] }, editor: options.groupEditor }
+    },
+    updateGroupStatus: async (...args: unknown[]) => {
+      requests.push({ method: "updateGroupStatus", args })
+    },
     listPolicies: async () => ({}),
     prepareGroupCreation: async () => ({
       createOnly: true,
@@ -262,11 +280,22 @@ async function mount(
         selectUploadFile = value.onChange as (file: File | null) => void
         return React.createElement("div", { "data-upload-disabled": String(Boolean(value.disabled)) }, value.children)
       }
-      if (name === "UserSelector") return null
+      if (name === "UserGroupMembers") return React.createElement(UserGroupMembers, value)
+      if (name === "useDataTable") return { table: { getColumn: () => undefined } }
+      if (name === "UserSelector") {
+        selectMembers = value.onChange as (members: string[]) => void
+        return null
+      }
       if (name === "UserEditSecretKey")
         return React.createElement("input", { "data-permission-field": "secret", disabled: value.disabled })
       if (name === "Switch")
-        return React.createElement("input", { id: String(value.id), type: "checkbox", disabled: value.disabled })
+        return React.createElement("input", {
+          id: String(value.id),
+          type: "checkbox",
+          disabled: value.disabled,
+          onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+            (value.onCheckedChange as ((checked: boolean) => void) | undefined)?.(event.target.checked),
+        })
       if (specifier.startsWith(".")) return null
       if (specifier.startsWith("@/components/")) return passthrough(value)
       throw new Error(`Unexpected mock ${specifier}:${name}`)
@@ -302,6 +331,10 @@ async function mount(
     checks,
     errors,
     button,
+    selectMembers: async (members: string[]) => {
+      assert.ok(selectMembers)
+      await React.act(async () => selectMembers!(members))
+    },
     change: async (id: string, value: string) => {
       assert.ok(inputs.has(id))
       await React.act(async () => inputs.get(id)!({ target: { value } }))
@@ -319,6 +352,122 @@ async function mount(
     },
   }
 }
+
+const editGroup = { row: { name: "team", readOnly: false } }
+const groupEditor: GroupEditor = {
+  canToggle: true,
+  canAdd: true,
+  canRemove: true,
+  toggleStatus: async () => assert.fail("Unexpected status write"),
+  changeMembers: async () => assert.fail("Unexpected membership write"),
+}
+
+test("conditional group edits keep mixed drafts local and never send two membership writes", async (t) => {
+  const changes: string[][][] = []
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      changeMembers: async (...args) => {
+        changes.push(args)
+      },
+    },
+  })
+  await ui.click("Edit User")
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-status")?.disabled, true)
+  await ui.selectMembers(["bob"])
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Adding and removing/)
+  await ui.click("Save")
+  assert.deepEqual(changes, [])
+  await ui.selectMembers(["alice", "bob"])
+  await ui.click("Save")
+  assert.deepEqual(changes, [[["bob"], []]])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a failed first conditional read never allows Refresh to reopen a legacy editor", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, { firstGroupReadError: new Error("Missing group revision") })
+  assert.match(ui.container.textContent, /Missing group revision/)
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.match(ui.container.textContent, /Group editing is unavailable/)
+  assert.equal(ui.container.querySelector("#user-group-status"), null)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a conflicting membership write preserves the draft until explicit refresh", async (t) => {
+  const changes: string[][][] = []
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      canAdd: false,
+      changeMembers: async (...args) => {
+        changes.push(args)
+        throw Object.assign(new Error("Group changed"), { status: 409, reason: "ETAG_MISMATCH" })
+      },
+    },
+    allowed: (action) => action !== "admin:ListUsers",
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers([])
+  await ui.click("Save")
+  assert.deepEqual(changes, [[[], ["alice"]]])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:RemoveUserFromGroup"],
+  )
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(
+    ui.container.querySelector('[role="alert"]')?.textContent ?? "",
+    /Configuration changed. Refresh and try again./,
+  )
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("group controls enforce the advertised method and recheck permissions before submitting", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: { ...groupEditor, canToggle: false },
+    freshAllowed: () => false,
+  })
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-status")?.disabled, true)
+  await ui.click("Edit User")
+  await ui.selectMembers(["alice", "bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Access Denied/)
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.reads, ["team:false"])
+})
+
+test("a status change uses its own permission and refreshes the bound group", async (t) => {
+  let toggled = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      toggleStatus: async () => {
+        toggled++
+      },
+    },
+    allowed: (action) => action === "admin:EnableGroup",
+  })
+  const toggle = ui.container.querySelector<TestInputElement>("#user-group-status")
+  assert.ok(toggle && !toggle.disabled)
+  await React.act(async () => toggle.click())
+  assert.equal(toggled, 1)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:EnableGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
 
 test("query-only group permissions disable adding a group", async (t) => {
   const ui = await mount(t, UserGroupNewForm, {}, { allowed: (action) => action === "admin:GetGroup" })

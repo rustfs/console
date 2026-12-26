@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { useGroups } from "@/hooks/use-groups"
+import type { GroupEditor } from "@/lib/admin-client"
 import { UserGroupMembers } from "./members"
 import { UserGroupPolicies } from "./policies"
 
@@ -34,9 +35,13 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:EnableGroup" }, { action: "admin:DisableGroup" }])
-  const { getGroup, viewGroup, updateGroupStatus } = useGroups()
+  const { getGroup, viewGroup, getGroupForEdit, updateGroupStatus } = useGroups()
   const readOnly = !!row?.readOnly
   const loadGroup = readOnly ? viewGroup : getGroup
+  const [editor, setEditor] = React.useState<GroupEditor>()
+  const [editingMembers, setEditingMembers] = React.useState(false)
+  const [editError, setEditError] = React.useState("")
+  const conditionalGroup = React.useRef("")
 
   const [group, setGroup] = React.useState<GroupInfo>({
     name: "",
@@ -44,7 +49,9 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     status: "enabled",
   })
   const canChangeStatus =
-    !readOnly && canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
+    !readOnly &&
+    (!editor || (editor.canToggle && !editingMembers && !editError)) &&
+    canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
   const [activeTab, setActiveTab] = React.useState("users")
   const [statusBoolean, setStatusBoolean] = React.useState(true)
   const [loadedName, setLoadedName] = React.useState("")
@@ -58,9 +65,13 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   React.useEffect(() => {
     const targetName = open ? (row?.name ?? "") : ""
     activeNameRef.current = targetName
+    if (conditionalGroup.current !== targetName) conditionalGroup.current = ""
     if (!targetName) return
 
     let cancelled = false
+    setEditor(undefined)
+    setEditError("")
+    setEditingMembers(false)
     setGroup({ name: targetName, members: [], status: "enabled" })
     setLoadedName("")
     setStatusBoolean(false)
@@ -68,10 +79,27 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     setLoadError("")
     setLoading(true)
 
-    loadGroup(targetName)
-      .then((data) => {
-        if (cancelled || activeNameRef.current !== targetName) return
-        const nextGroup = data as GroupInfo
+    const load = async () => {
+      if (!readOnly) {
+        const pinned = conditionalGroup.current === targetName
+        try {
+          const snapshot = await getGroupForEdit(targetName, pinned)
+          if (snapshot) return snapshot
+        } catch (error) {
+          // A failed conditional read must not turn Refresh into an unconditional edit.
+          if (!cancelled) conditionalGroup.current = targetName
+          throw error
+        }
+      }
+      if (cancelled) return
+      return { group: await loadGroup(targetName), editor: undefined }
+    }
+    load()
+      .then((snapshot) => {
+        if (!snapshot || cancelled || activeNameRef.current !== targetName) return
+        if (snapshot.editor) conditionalGroup.current = targetName
+        setEditor(snapshot.editor)
+        const nextGroup = snapshot.group as GroupInfo
         setGroup(nextGroup)
         setStatusBoolean(nextGroup.status === "enabled")
         setLoadedName(targetName)
@@ -87,7 +115,18 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     return () => {
       cancelled = true
     }
-  }, [loadGroup, loadVersion, open, row?.name, t])
+  }, [getGroupForEdit, loadGroup, loadVersion, open, readOnly, row?.name, t])
+
+  const reportEditError = (error: unknown) => {
+    const rejected = error as { status?: number; reason?: string }
+    if (rejected?.status === 409 && rejected.reason === "ETAG_MISMATCH") {
+      setEditError(t("Configuration changed. Refresh and try again."))
+    } else if (rejected?.status === 403) {
+      setEditError(t("Access Denied"))
+    } else {
+      setEditError((error as Error)?.message || t("Edit Failed"))
+    }
+  }
 
   const handleStatusToggle = async (checked: boolean) => {
     if (!canChangeStatus || !isCurrentGroup || loading || loadError || statusUpdating) return
@@ -101,13 +140,16 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     try {
       if (!(await checkAction(checked ? "admin:EnableGroup" : "admin:DisableGroup")))
         throw new Error(t("Access Denied"))
-      await updateGroupStatus(targetName, { ...group, status: nextStatus })
+      if (editor) await editor.toggleStatus()
+      else await updateGroupStatus(targetName, { ...group, status: nextStatus })
       if (activeNameRef.current !== targetName) return
-      setGroup((current) => ({ ...current, status: nextStatus }))
+      if (editor) refreshGroup()
+      else setGroup((current) => ({ ...current, status: nextStatus }))
       onSuccess()
     } catch (error) {
-      message.error((error as Error).message || t("Edit Failed"))
       if (activeNameRef.current === targetName) {
+        if (editor) reportEditError(error)
+        else message.error((error as Error)?.message || t("Edit Failed"))
         setStatusBoolean(previousStatus === "enabled")
       }
     } finally {
@@ -165,14 +207,32 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
                 />
               </div>
 
+              {editError ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="break-words text-sm text-destructive">{editError}</p>
+                  <Button type="button" variant="outline" size="sm" onClick={refreshGroup}>
+                    <RiRefreshLine className="size-4" aria-hidden />
+                    {t("Refresh")}
+                  </Button>
+                </div>
+              ) : null}
               <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col gap-4">
                 <TabsList className="justify-start overflow-x-auto overflow-y-hidden">
                   <TabsTrigger value="users">{t("Members")}</TabsTrigger>
-                  <TabsTrigger value="policy">{t("Policies")}</TabsTrigger>
+                  <TabsTrigger value="policy" disabled={!!editor && editingMembers}>
+                    {t("Policies")}
+                  </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="users" className="mt-0">
-                  <UserGroupMembers group={group} readOnly={readOnly} onSearch={refreshGroup} />
+                  <UserGroupMembers
+                    group={group}
+                    readOnly={readOnly || (!!editor && (statusUpdating || !!editError))}
+                    onSearch={refreshGroup}
+                    editor={editor}
+                    onEditingChange={setEditingMembers}
+                    onEditError={reportEditError}
+                  />
                 </TabsContent>
                 <TabsContent value="policy" className="mt-0">
                   <UserGroupPolicies group={group} readOnly={readOnly} onSearch={refreshGroup} />

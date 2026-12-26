@@ -1119,6 +1119,7 @@
   "Select encryption type": "Verschlüsselungstyp auswählen",
   "Select events": "Ereignisse auswählen",
   "Select the KMS key to use for encryption": "KMS-Schlüssel für Verschlüsselung auswählen",
+  "Adding and removing members in one change is unavailable.": "Mitglieder können nicht gleichzeitig hinzugefügt und entfernt werden.",
   "Select user group members": "Benutzergruppenmitglieder auswählen",
   "Select user group policies": "Benutzergruppenrichtlinien auswählen",
   "Selected Pool": "Ausgewählter Pool",

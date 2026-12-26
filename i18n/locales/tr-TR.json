@@ -1119,6 +1119,7 @@
   "Select encryption type": "Şifreleme türünü seçin",
   "Select events": "Etkinlikleri seç",
   "Select the KMS key to use for encryption": "Şifreleme için kullanılacak KMS anahtarını seçin",
+  "Adding and removing members in one change is unavailable.": "Aynı değişiklikte üye eklenemez ve kaldırılamaz.",
   "Select user group members": "Kullanıcı grubu üyelerini seçin",
   "Select user group policies": "Kullanıcı grubu politikalarını seçin",
   "Selected Pool": "Seçilen pool",

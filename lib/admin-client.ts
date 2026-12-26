@@ -8,6 +8,8 @@ import {
   type GetAccountAdminStatusResponse,
   type CreateGroupRequest,
   type CreateGroupResponse,
+  type AddGroupMembersRequest,
+  type EnableGroupRequest,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
@@ -194,6 +196,10 @@ const optInMethods = [
   "GetIdentityProvider",
   "ListGroups",
   "CreateGroup",
+  "AddGroupMembers",
+  "RemoveGroupMembers",
+  "EnableGroup",
+  "DisableGroup",
   "ListPolicies",
   "GetGroup",
   "GetPolicy",
@@ -674,9 +680,69 @@ export function createAdminClient(
     return identityProvider(await sendV5(adminV5.GetIdentityProvider, { id: providerId(id) }), id)
   }
 
+  function groupId(name: string) {
+    if (/\p{Cs}/u.test(directoryId(name)) || new TextEncoder().encode(name).length > 255)
+      throw new Error("Invalid group name")
+    return name
+  }
+
   async function getGroupForView(name: string) {
     if (!(await supports("GetGroup"))) return undefined
-    return groupDetails(name, await sendV5(adminV5.GetGroup, { id: name }))
+    return groupDetails(name, await sendV5(adminV5.GetGroup, { id: groupId(name) }))
+  }
+
+  function groupMember(member: string) {
+    if (/\p{Cs}/u.test(directoryId(member)) || new TextEncoder().encode(member).length > 255)
+      throw new Error("Invalid group member")
+    return `users/${member}`
+  }
+
+  async function getGroupForEdit(name: string, requireV5 = false) {
+    const actions = ["AddGroupMembers", "RemoveGroupMembers", "EnableGroup", "DisableGroup"] as const
+    type Action = (typeof actions)[number]
+    const configured = actions.filter((action) => enabled.includes(action))
+    const offer = configured.length && enabled.includes("GetGroup") ? await capabilities() : undefined
+    const offered =
+      offer && advertised(offer, "GetGroup") ? configured.filter((action) => advertised(offer, action)) : []
+    if (!offered.length) {
+      if (requireV5) throw new Error("Group editing is unavailable")
+      return undefined
+    }
+    const value = await sendV5(adminV5.GetGroup, { id: groupId(name) })
+    const group = groupDetails(name, value)
+    const etag: unknown = value.etag
+    if (!validEtag(etag)) throw new Error("Missing group revision")
+    const toggle = group.status === "enabled" ? "DisableGroup" : "EnableGroup"
+    let used = false
+
+    async function write(action: Action, input: AddGroupMembersRequest | EnableGroupRequest) {
+      const current = await capabilities()
+      if (!offered.includes(action) || !advertised(current, "GetGroup") || !advertised(current, action) || used)
+        throw new Error("Group editing is unavailable")
+      const body = JSON.stringify(input)
+      if (new TextEncoder().encode(body).length > 1024 * 1024) throw new Error("Group edit exceeds 1 MiB")
+      // A failed response can still mean the change was committed. Require a new snapshot before another write.
+      used = true
+      const result = await sendV5(adminV5[action], { id: name, body })
+      const expected = action === "EnableGroup" ? "ENABLED" : action === "DisableGroup" ? "DISABLED" : value.status
+      if (result?.name !== `groups/${name}` || result.status !== expected)
+        throw new Error("Invalid group edit response")
+    }
+
+    return {
+      group,
+      editor: {
+        canToggle: offered.includes(toggle),
+        canAdd: offered.includes("AddGroupMembers"),
+        canRemove: offered.includes("RemoveGroupMembers"),
+        toggleStatus: () => write(toggle, { etag }),
+        async changeMembers(added: string[], removed: string[]) {
+          if (Boolean(added.length) === Boolean(removed.length)) throw new Error("Expected one group membership action")
+          const action = added.length ? "AddGroupMembers" : "RemoveGroupMembers"
+          await write(action, { etag, members: (added.length ? added : removed).map(groupMember) })
+        },
+      },
+    }
   }
 
   // Pin the form's semantics when it opens. The legacy operation can merge an existing group.
@@ -699,13 +765,7 @@ export function createAdminClient(
         if (/[\s\p{Cs}]/u.test(directoryId(group)) || utf8.encode(group).length > 250)
           throw new Error("Invalid group name")
         const input: CreateGroupRequest = {}
-        if (members.length) {
-          input.members = members.map((member) => {
-            if (/\p{Cs}/u.test(directoryId(member)) || utf8.encode(member).length > 255)
-              throw new Error("Invalid group member")
-            return `users/${member}`
-          })
-        }
+        if (members.length) input.members = members.map(groupMember)
         const body = JSON.stringify(input)
         if (utf8.encode(body).length > 1024 * 1024) throw new Error("Group creation exceeds 1 MiB")
         if (!(await supports("CreateGroup"))) throw new Error("Group creation is unavailable")
@@ -1670,6 +1730,7 @@ export function createAdminClient(
     listIdentityProviders,
     getIdentityProvider,
     getGroupForView,
+    getGroupForEdit,
     getPolicyForView,
     listBucketSummaries,
     selectObjectEntries,
@@ -1720,4 +1781,5 @@ export function createAdminClient(
   }
 }
 export type AdminClient = ReturnType<typeof createAdminClient>
+export type GroupEditor = NonNullable<Awaited<ReturnType<AdminClient["getGroupForEdit"]>>>["editor"]
 export type BucketLifecycleRead = NonNullable<Awaited<ReturnType<AdminClient["getBucketLifecycle"]>>>

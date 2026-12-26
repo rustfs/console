@@ -1119,6 +1119,7 @@
   "Select encryption type": "Выбрать тип шифрования",
   "Select events": "Выбрать события",
   "Select the KMS key to use for encryption": "Выберите ключ KMS для использования при шифровании",
+  "Adding and removing members in one change is unavailable.": "Нельзя добавлять и удалять участников одновременно.",
   "Select user group members": "Выбрать участников группы пользователей",
   "Select user group policies": "Выбрать политики группы пользователей",
   "Selected Pool": "Выбранный пул",

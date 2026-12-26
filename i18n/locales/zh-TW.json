@@ -1119,6 +1119,7 @@
   "Select encryption type": "選擇加密類型",
   "Select events": "選擇事件",
   "Select the KMS key to use for encryption": "選擇用於加密的 KMS 金鑰",
+  "Adding and removing members in one change is unavailable.": "暫不支援同時新增和移除成員。",
   "Select user group members": "選擇使用者群組成員",
   "Select user group policies": "選擇使用者群組政策",
   "Selected Pool": "已選儲存池",

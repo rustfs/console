@@ -1119,6 +1119,7 @@
   "Select encryption type": "Pilih tipe enkripsi",
   "Select events": "Pilih event",
   "Select the KMS key to use for encryption": "Pilih KMS key yang akan digunakan untuk enkripsi",
+  "Adding and removing members in one change is unavailable.": "Tidak dapat menambahkan dan menghapus anggota dalam satu perubahan.",
   "Select user group members": "Pilih anggota grup pengguna",
   "Select user group policies": "Pilih kebijakan grup pengguna",
   "Selected Pool": "Pool terpilih",

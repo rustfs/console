@@ -44,6 +44,10 @@ export const adminV5 = {
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
   CreateGroup: { method: "POST", path: "/rustfs/admin/v5/groups" },
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
+  AddGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:addMembers" },
+  RemoveGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:removeMembers" },
+  EnableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:enable" },
+  DisableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:disable" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
@@ -803,6 +807,7 @@ export type ListGroupsResponse = {
   groups: Array<{
     name: string
     status: "ENABLED" | "DISABLED"
+    etag?: string
     members?: Array<string>
     memberCount?: string
     policies?: Array<string>
@@ -815,6 +820,7 @@ export type CreateGroupRequest = { members?: Array<string> }
 export type CreateGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
+  etag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -823,6 +829,51 @@ export type CreateGroupResponse = {
 export type GetGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
+  etag?: string
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
+}
+
+export type AddGroupMembersRequest = { etag: string; members: Array<string> }
+
+export type AddGroupMembersResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  etag?: string
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
+}
+
+export type RemoveGroupMembersRequest = { etag: string; members: Array<string> }
+
+export type RemoveGroupMembersResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  etag?: string
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
+}
+
+export type EnableGroupRequest = { etag: string }
+
+export type EnableGroupResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  etag?: string
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
+}
+
+export type DisableGroupRequest = { etag: string }
+
+export type DisableGroupResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  etag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>

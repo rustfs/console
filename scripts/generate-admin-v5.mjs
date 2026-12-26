@@ -80,6 +80,10 @@ const operationNames = [
   "ListGroups",
   "CreateGroup",
   "GetGroup",
+  "AddGroupMembers",
+  "RemoveGroupMembers",
+  "EnableGroup",
+  "DisableGroup",
   "ListPolicies",
   "GetPolicy",
   "ListAuditTargets",
@@ -142,7 +146,14 @@ assert.deepEqual(
 
 const routes = {}
 const types = []
+const groupActions = {
+  AddGroupMembers: "addMembers",
+  RemoveGroupMembers: "removeMembers",
+  EnableGroup: "enable",
+  DisableGroup: "disable",
+}
 for (const name of operationNames) {
+  const groupAction = groupActions[name]
   const objectPost = name === "InspectObject" || name === "SearchObjectVersions"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
@@ -180,6 +191,7 @@ for (const name of operationNames) {
     operationCancel ||
     createUpload ||
     createIamExport ||
+    groupAction ||
     name === "CreateGroup" ||
     name === "CheckAccountPermissions"
   const verb = writeUpload
@@ -239,6 +251,10 @@ for (const name of operationNames) {
     GetAccessKey: "key",
     GetTemporaryAccount: "temporaryAccount",
     GetGroup: "group",
+    AddGroupMembers: "group",
+    RemoveGroupMembers: "group",
+    EnableGroup: "group",
+    DisableGroup: "group",
     GetPolicy: "policy",
     GetIdentityProvider: "provider",
   }[name]
@@ -331,6 +347,16 @@ for (const name of operationNames) {
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)
+  } else if (groupAction) {
+    assert.equal(path, "/groups/{group}:" + groupAction)
+    assert.equal(operation.parameters.length, 1)
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    const schema = name.endsWith("Members") ? "GroupMembersRequest" : "GroupStatusRequest"
+    assert.equal(request.$ref, "#/components/schemas/" + schema)
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Group")
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (name === "CreateGroup") {
     assert.equal(path, "/groups")
     assert.deepEqual(

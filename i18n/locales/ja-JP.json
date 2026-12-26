@@ -1119,6 +1119,7 @@
   "Select encryption type": "暗号化タイプを選択",
   "Select events": "イベントを選択",
   "Select the KMS key to use for encryption": "暗号化に使用するKMSキーを選択",
+  "Adding and removing members in one change is unavailable.": "メンバーの追加と削除を同時に行うことはできません。",
   "Select user group members": "ユーザーグループメンバーを選択",
   "Select user group policies": "ユーザーグループポリシーを選択",
   "Selected Pool": "選択したプール",

@@ -37,6 +37,7 @@ export default function UserGroupsPage() {
     { action: "admin:AddUserToGroup" },
     { action: "admin:RemoveUserFromGroup" },
     { action: "admin:EnableGroup" },
+    { action: "admin:DisableGroup" },
     { action: "admin:AttachUserOrGroupPolicy" },
   ])
   const canCreateGroup = canAction("admin:AddUserToGroup")

@@ -204,6 +204,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListGroups: "/groups",
     CreateGroup: "/groups",
     GetGroup: "/groups/{group}",
+    AddGroupMembers: "/groups/{group}:addMembers",
+    RemoveGroupMembers: "/groups/{group}:removeMembers",
+    EnableGroup: "/groups/{group}:enable",
+    DisableGroup: "/groups/{group}:disable",
     ListPolicies: "/policies",
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
@@ -297,6 +301,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateUpload",
           "CreateIamExport",
           "CreateGroup",
+          "AddGroupMembers",
+          "RemoveGroupMembers",
+          "EnableGroup",
+          "DisableGroup",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -711,6 +719,157 @@ const policyDetail = {
   },
 }
 const userSummary = { name: "users/alice", accessKey: "alice", status: "ENABLED" }
+
+const groupMethods = "GetGroup,AddGroupMembers,RemoveGroupMembers,EnableGroup,DisableGroup"
+const groupOffer = { ...capabilities, methods: groupMethods.split(",") }
+const revision = '"group+revision/1"'
+
+test("each group change binds one signed POST to the observed ID and revision", async () => {
+  for (const [verb, before, after, members] of [
+    ["enable", "DISABLED", "ENABLED", undefined],
+    ["disable", "ENABLED", "DISABLED", undefined],
+    ["addMembers", "DISABLED", "DISABLED", ["one+人", "two%2F"]],
+    ["removeMembers", "DISABLED", "DISABLED", ["alice"]],
+  ] as const) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json(groupOffer),
+        Response.json({ ...groupDetail, etag: revision, status: before }),
+        Response.json({ name: groupDetail.name, status: after }),
+      ],
+      "auto",
+      baseUrl,
+      groupMethods,
+    )
+    const snapshot = await client.getGroupForEdit(directoryName)
+    assert.ok(snapshot)
+    assert.equal(snapshot.group.status, before.toLowerCase())
+    assert.deepEqual(snapshot.group.members, ["alice"])
+    const { editor } = snapshot
+    assert.ok(editor.canToggle && editor.canAdd && editor.canRemove)
+    if (members) {
+      await editor.changeMembers(
+        verb === "addMembers" ? [...members] : [],
+        verb === "removeMembers" ? [...members] : [],
+      )
+    } else {
+      await editor.toggleStatus()
+    }
+    await assert.rejects(editor.toggleStatus(), /unavailable/)
+    assert.deepEqual(requests, [probe, groupDetailUrl, groupDetailUrl + ":" + verb])
+    assert.equal(options[2]?.method, "POST")
+    assert.equal(options[2]?.redirect, "error")
+    const body = String(options[2]?.body)
+    assert.deepEqual(JSON.parse(body), {
+      etag: revision,
+      ...(members && { members: members.map((name) => "users/" + name) }),
+    })
+    assert.equal(
+      new Headers(options[2]?.headers).get("X-Amz-Content-Sha256"),
+      createHash("sha256").update(body).digest("hex"),
+    )
+  }
+})
+
+test("group editing selects the legacy adapter only before a conditional read", async () => {
+  for (const [mode, configured, methods] of [
+    ["legacy", groupMethods, groupOffer.methods],
+    ["auto", "GetGroup", groupOffer.methods],
+    ["auto", "EnableGroup", groupOffer.methods],
+    ["auto", groupMethods, ["GetGroup"]],
+    ["auto", groupMethods, ["EnableGroup"]],
+  ] as const) {
+    const { client, requests } = fixture([Response.json({ ...capabilities, methods })], mode, baseUrl, configured)
+    assert.equal(await client.getGroupForEdit(directoryName), undefined)
+    await assert.rejects(client.getGroupForEdit(directoryName, true), /unavailable/)
+    assert.deepEqual(requests, mode === "legacy" ? [] : [probe])
+  }
+  for (const bad of [
+    groupDetail,
+    { ...groupDetail, etag: "weak" },
+    { ...groupDetail, etag: revision, memberCount: "2" },
+  ]) {
+    const { client, requests } = fixture([Response.json(groupOffer), Response.json(bad)], "auto", baseUrl, groupMethods)
+    await assert.rejects(client.getGroupForEdit(directoryName))
+    assert.deepEqual(requests, [probe, groupDetailUrl])
+  }
+})
+
+test("group edit methods are independent and reject mixed, empty and oversized deltas before sending", async () => {
+  const id = "组".repeat(85)
+  const { client, requests, session } = fixture(
+    [
+      Response.json({ ...capabilities, methods: ["GetGroup", "AddGroupMembers", "DisableGroup"] }),
+      Response.json({ ...groupDetail, name: "groups/" + id, etag: revision }),
+    ],
+    "auto",
+    baseUrl,
+    groupMethods,
+  )
+  await assert.rejects(client.getGroupForView(id + "x"))
+  await assert.rejects(client.getGroupForEdit(id + "x"))
+  const snapshot = await client.getGroupForEdit(id)
+  assert.ok(snapshot)
+  const { editor } = snapshot
+  assert.ok(editor.canAdd && !editor.canRemove && !editor.canToggle)
+  await assert.rejects(editor.toggleStatus())
+  await assert.rejects(editor.changeMembers([], ["alice"]))
+  await assert.rejects(editor.changeMembers(["bob"], ["alice"]))
+  await assert.rejects(editor.changeMembers([], []))
+  for (const invalid of [["a/b"], ["\ud800"], [id + "x"], Array(4200).fill("a".repeat(250))])
+    await assert.rejects(editor.changeMembers(invalid, []))
+  session.abort()
+  await assert.rejects(editor.changeMembers(["bob"], []), { name: "AbortError" })
+  assert.deepEqual(requests, [probe, directoryBase + "groups/" + encodeURIComponent(id)])
+})
+
+test("conditional editing never downgrades or silently refreshes a revision after conflict or an uncertain write", async () => {
+  for (const result of [
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 409 }),
+    new Response(null, { status: 503 }),
+    Response.json({ name: "groups/wrong", status: "ENABLED" }),
+    Response.json({ name: groupDetail.name, status: "DISABLED" }),
+    new Response("bad", { headers: { "Content-Type": "application/json" } }),
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(groupOffer), Response.json({ ...groupDetail, etag: revision }), result],
+      "auto",
+      baseUrl,
+      groupMethods,
+    )
+    const snapshot = await client.getGroupForEdit(directoryName)
+    assert.ok(snapshot)
+    await assert.rejects(snapshot.editor.toggleStatus())
+    await assert.rejects(snapshot.editor.changeMembers(["bob"], []))
+    assert.deepEqual(requests, [probe, groupDetailUrl, groupDetailUrl + ":enable"])
+  }
+})
+
+test("the same group revision cannot drive concurrent writes or survive withdrawn capabilities", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  for (const revoked of [false, true]) {
+    const { client, requests } = fixture(
+      [
+        Response.json(groupOffer),
+        Response.json({ ...groupDetail, etag: revision }),
+        revoked
+          ? Response.json({ ...capabilities, methods: ["GetGroup"] })
+          : Response.json({ name: groupDetail.name, status: "ENABLED" }),
+      ],
+      "auto",
+      baseUrl,
+      groupMethods,
+    )
+    const snapshot = await client.getGroupForEdit(directoryName)
+    assert.ok(snapshot)
+    if (revoked) now += 61_000
+    const result = await Promise.allSettled([snapshot.editor.toggleStatus(), snapshot.editor.toggleStatus()])
+    assert.equal(result.filter((item) => item.status === "fulfilled").length, revoked ? 0 : 1)
+    assert.deepEqual(requests, [probe, groupDetailUrl, revoked ? probe : groupDetailUrl + ":enable"])
+  }
+})
 
 test("IAM pages require explicit rollout and discovery, preserving complete legacy rows and local search", async () => {
   for (const [mode, methods, advertised] of [

@@ -47,6 +47,7 @@ export function useGroups() {
     listGroup,
     getGroup,
     viewGroup,
+    getGroupForEdit: admin.getGroupForEdit,
     prepareGroupCreation: admin.prepareGroupCreation,
     removeGroup,
     updateGroup,

@@ -1119,6 +1119,7 @@
   "Select encryption type": "Välj krypteringstyp",
   "Select events": "Välj händelser",
   "Select the KMS key to use for encryption": "Välj den KMS-nyckel som ska användas för kryptering",
+  "Adding and removing members in one change is unavailable.": "Det går inte att lägga till och ta bort medlemmar i samma ändring.",
   "Select user group members": "Välj medlemmar i användargruppen",
   "Select user group policies": "Välj policyer för användargruppen",
   "Selected Pool": "Vald pool",

@@ -1,5 +1,6 @@
 import type { SiteConfig } from "@/types/config"
 import { AwsClient } from "@/lib/aws4fetch"
+import { clearUnscopedSession, isValidCredentials, sessionScope, type StoredSession } from "./auth-session"
 import { logger } from "./logger"
 
 type ConfigSource = "browser" | "localStorage" | "server" | "default"
@@ -30,8 +31,6 @@ export interface ServerHealthCheckResult {
 }
 
 const STORAGE_KEY = "rustfs-server-host"
-const CREDENTIALS_KEY = "auth.credentials"
-const LEGACY_PERMANENT_CREDENTIALS_KEY = "auth.permanent"
 const DEFAULT_REGION = "us-east-1"
 const API_PATH = "/rustfs/admin/v3"
 const CONSOLE_BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "/rustfs/console"
@@ -140,55 +139,30 @@ const parseStoredJson = <T>(value: string | null): T | null => {
   }
 }
 
-const isExpired = (expiration?: string) => {
-  if (!expiration) return false
-  return new Date(expiration) < new Date()
-}
-
-const getStoredSigningCredentials = (): {
-  accessKeyId: string
-  secretAccessKey: string
-  sessionToken: string
-} | null => {
-  const stored = parseStoredJson<{
-    AccessKeyId?: string
-    SecretAccessKey?: string
-    SessionToken?: string
-    Expiration?: string
-  }>(localStorage.getItem(CREDENTIALS_KEY))
-
-  if (stored?.AccessKeyId && stored?.SecretAccessKey && stored?.SessionToken && !isExpired(stored.Expiration)) {
-    return {
-      accessKeyId: stored.AccessKeyId,
-      secretAccessKey: stored.SecretAccessKey,
-      sessionToken: stored.SessionToken,
-    }
-  }
-
-  return null
-}
-
-export const fetchVersionConfigFromServer = async (serverHost: string): Promise<VersionConfigResponse | null> => {
+export const fetchVersionConfigFromServer = async (config: SiteConfig): Promise<VersionConfigResponse | null> => {
+  const { serverHost } = config
   const configUrl = `${serverHost}${VERSION_PATH}`
 
   try {
     if (!isBrowser()) return null
-    localStorage.removeItem(LEGACY_PERMANENT_CREDENTIALS_KEY)
+    clearUnscopedSession()
 
     // A separate management listener can serve Admin without the embedded Console.
     if (process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" && new URL(serverHost).origin !== window.location.origin) {
       return null
     }
-    const credentials = getStoredSigningCredentials()
-    if (!credentials) {
+    const { key, targets } = sessionScope(config)
+    const session = parseStoredJson<StoredSession>(localStorage.getItem(key))
+    const credentials = session?.targets === targets ? session.credentials : undefined
+    if (!credentials || !isValidCredentials(credentials)) {
       logger.warn("Skip version config fetch: no signing credentials available")
       return null
     }
 
     const client = new AwsClient({
-      accessKeyId: credentials.accessKeyId,
-      secretAccessKey: credentials.secretAccessKey,
-      sessionToken: credentials.sessionToken,
+      accessKeyId: credentials.AccessKeyId,
+      secretAccessKey: credentials.SecretAccessKey,
+      sessionToken: credentials.SessionToken,
       service: "s3",
       region: DEFAULT_REGION,
     })

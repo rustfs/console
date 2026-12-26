@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 import { Window } from "happy-dom"
 import { configManager } from "../../lib/config"
+import { consumeOidcFragment } from "../../lib/oidc"
 import { getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "../../lib/config-helpers"
 
 const consoleHost = "http://storage.example.com:9001"
@@ -37,6 +38,35 @@ test("a legacy standalone S3-only setting preserves same-origin STS and manageme
   assert.equal(config.s3.endpoint, dataHost)
   assert.equal(config.stsEndpoint, consoleHost)
   assert.equal(config.api.baseURL, consoleHost + "/rustfs/admin/v3")
+})
+
+test("OIDC returns bind the initiating deployment and leave newer sessions intact", (t) => {
+  const storage = setupBrowser(t)
+  const initial = configManager.getSessionScope()
+  const callback = () => {
+    window.sessionStorage.setItem("auth.oidcDeployment", JSON.stringify(initial))
+    window.history.replaceState({}, "", "/auth/oidc-callback/#sessionToken=temporary")
+    const result = consumeOidcFragment()
+    assert.equal(window.location.hash, "")
+    assert.equal(window.sessionStorage.getItem("auth.oidcDeployment"), null)
+    return result
+  }
+  storage.setItem("rustfs-server-host", "https://other.example.test")
+  assert.equal(callback(), "")
+  storage.removeItem("rustfs-server-host")
+  assert.equal(callback(), "#sessionToken=temporary")
+  const newer = JSON.stringify({
+    targets: initial.targets,
+    credentials: {
+      AccessKeyId: "new",
+      SecretAccessKey: "test",
+      SessionToken: "new-session",
+      Expiration: "2099-01-01T00:00:00Z",
+    },
+  })
+  storage.setItem(initial.key, newer)
+  assert.equal(callback(), "")
+  assert.equal(storage.getItem(initial.key), newer)
 })
 
 test("a saved data endpoint applies only to its server and can be reset", async (t) => {
@@ -176,9 +206,20 @@ test("a different stored server or effective Admin API cannot inherit page endpo
 test("invalid or repeated active endpoint hints fail before signing and can be corrected", async (t) => {
   const storage = setupBrowser(t)
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }))
+  const original = endpointMeta("s3", dataHost)
+  const { key, targets } = configManager.getSessionScope()
+  original.remove()
   storage.setItem(
-    "auth.credentials",
-    JSON.stringify({ AccessKeyId: "fixture", SecretAccessKey: "example", SessionToken: "test" }),
+    key,
+    JSON.stringify({
+      targets,
+      credentials: {
+        AccessKeyId: "fixture",
+        SecretAccessKey: "example",
+        SessionToken: "test",
+        Expiration: "2099-01-01T00:00:00Z",
+      },
+    }),
   )
   for (const name of ["s3", "sts"] as const) {
     const node = endpointMeta(name)
@@ -229,7 +270,7 @@ test("invalid or repeated active endpoint hints fail before signing and can be c
     node.remove()
   }
   assert.equal(fetch.mock.callCount(), 0)
-  assert.ok(storage.getItem("auth.credentials"))
+  assert.ok(storage.getItem(key))
   endpointMeta("s3", dataHost)
   assert.equal((await configManager.loadConfig()).s3.endpoint, dataHost)
   assert.equal(fetch.mock.callCount(), 1)

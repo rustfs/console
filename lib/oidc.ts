@@ -1,5 +1,29 @@
 import type { OidcProvider } from "@/types/config"
 import { isSafeRedirectPath } from "@/lib/routes"
+import { captureOidcFragment } from "./oidc-callback.js"
+import { configManager } from "./config"
+import { isValidCredentials, type StoredSession } from "./auth-session"
+
+const pendingLogin = "auth.oidcDeployment"
+
+export function consumeOidcFragment() {
+  const page = window as Window & { takeRustfsOidcFragment?: () => string }
+  // Navigation during development has no exported HTML bootstrap.
+  if (!page.takeRustfsOidcFragment) captureOidcFragment()
+  const fragment = page.takeRustfsOidcFragment?.() ?? ""
+  try {
+    const expected = window.sessionStorage.getItem(pendingLogin)
+    window.sessionStorage.removeItem(pendingLogin)
+    // Older login pages did not mark the starting deployment.
+    if (!expected) return fragment
+    const scope = configManager.getSessionScope()
+    if (!scope.targets || expected !== JSON.stringify(scope)) return ""
+    const active: StoredSession | null = JSON.parse(window.localStorage.getItem(scope.key) ?? "null")
+    return active?.targets === scope.targets && isValidCredentials(active.credentials) ? "" : fragment
+  } catch {
+    return ""
+  }
+}
 
 export interface OidcLogoutSession {
   logoutToken: string
@@ -35,6 +59,9 @@ export function buildOidcLoginUrl(serverHost: string, providerId: string, redire
  */
 export function initiateOidcLogin(serverHost: string, providerId: string, redirectAfter?: string): void {
   const url = buildOidcLoginUrl(serverHost, providerId, redirectAfter)
+  const scope = configManager.getSessionScope()
+  if (!scope.targets) throw new Error("Invalid login deployment")
+  window.sessionStorage.setItem(pendingLogin, JSON.stringify(scope))
   window.location.href = new URL(url, window.location.origin).href
 }
 

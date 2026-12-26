@@ -3,11 +3,10 @@
 import { useEffect, useState } from "react"
 import Image from "next/image"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { useTheme } from "next-themes"
 import { RiLogoutBoxRLine, RiMore2Line, RiShieldKeyholeLine, RiUserSettingsLine } from "@remixicon/react"
-import { buildRoute, getLoginRoute } from "@/lib/routes"
+import { buildRoute } from "@/lib/routes"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -47,7 +46,6 @@ function withDarkVariant(path: string): string {
 
 export function UserDropdown() {
   const { t } = useTranslation()
-  const router = useRouter()
   const { resolvedTheme } = useTheme()
   const { logoutWithOidcRedirect, isAdmin } = useAuth()
   const { userInfo } = usePermissions()
@@ -78,13 +76,6 @@ export function UserDropdown() {
   useEffect(() => {
     setAvatar(resolveAvatarPath(preferredAvatarPath))
   }, [preferredAvatarPath])
-
-  const handleLogout = async () => {
-    const redirected = await logoutWithOidcRedirect()
-    if (!redirected) {
-      router.push(getLoginRoute())
-    }
-  }
 
   const roleLabel = isAdmin ? t("Administrator") : t("User")
 
@@ -158,7 +149,7 @@ export function UserDropdown() {
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem onClick={handleLogout}>
+          <DropdownMenuItem onClick={() => void logoutWithOidcRedirect()}>
             <RiLogoutBoxRLine className="size-4" aria-hidden />
             <span>{t("Logout")}</span>
           </DropdownMenuItem>

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
 import { useMessage } from "@/lib/feedback/message"
-import { parseOidcCallback } from "@/lib/oidc"
+import { consumeOidcFragment, parseOidcCallback } from "@/lib/oidc"
 import { isSafeRedirectPath } from "@/lib/routes"
 import { useTranslation } from "react-i18next"
 
@@ -21,11 +21,7 @@ export default function OidcCallbackPage() {
     if (processed.current) return
     processed.current = true
 
-    const { hash, pathname, search } = window.location
-    if (hash) {
-      window.history.replaceState(window.history.state, "", pathname + search)
-    }
-    const credentials = parseOidcCallback(hash)
+    const credentials = parseOidcCallback(consumeOidcFragment())
 
     if (!credentials) {
       message.error(t("SSO login failed: invalid callback"))

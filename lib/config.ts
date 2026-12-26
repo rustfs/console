@@ -7,6 +7,7 @@ import {
   fetchVersionConfigFromServer,
 } from "./config-helpers"
 import { applyConsoleEndpoints, InvalidConsoleEndpointError } from "./console-endpoints"
+import { sessionScope } from "./auth-session"
 import { handleConfigError } from "./error-handler"
 import { logger } from "./logger"
 
@@ -50,8 +51,29 @@ function loadRuntimeConfig(): SiteConfig | null {
   return null
 }
 
+function selectEndpoints() {
+  const runtimeConfig = loadRuntimeConfig()
+  const config =
+    runtimeConfig ??
+    getStoredHostConfig().config ??
+    getCurrentBrowserConfig().config ??
+    getServerDefaultConfig().config!
+  return { config, runtime: !!runtimeConfig }
+}
+
 export const configManager = {
   loadRuntimeConfig,
+
+  getSessionScope() {
+    const { config, runtime } = selectEndpoints()
+    try {
+      return sessionScope(applyConsoleEndpoints(config, runtime))
+    } catch (error) {
+      if (!(error instanceof InvalidConsoleEndpointError)) throw error
+      // Keep the existing login while the endpoint error blocks every client.
+      return { key: sessionScope(config).key, targets: undefined }
+    }
+  },
 
   async loadConfig(): Promise<SiteConfig> {
     const now = Date.now()
@@ -63,30 +85,11 @@ export const configManager = {
     }
 
     configPromise = (async () => {
-      let config: SiteConfig
-
-      const runtimeConfig = this.loadRuntimeConfig()
-      if (runtimeConfig) {
-        config = runtimeConfig
-      } else {
-        const storedResult = getStoredHostConfig()
-        if (storedResult.config) {
-          config = storedResult.config
-        } else {
-          const browserResult = getCurrentBrowserConfig()
-          if (browserResult.config) {
-            config = browserResult.config
-          } else {
-            const defaultResult = getServerDefaultConfig()
-            config = defaultResult.config!
-          }
-        }
-      }
-
-      config = applyConsoleEndpoints(config, !!runtimeConfig)
+      const selected = selectEndpoints()
+      let config = applyConsoleEndpoints(selected.config, selected.runtime)
 
       try {
-        const serverConfig = await fetchVersionConfigFromServer(config.serverHost)
+        const serverConfig = await fetchVersionConfigFromServer(config)
         if (serverConfig?.version && serverConfig?.date) {
           config = {
             ...config,

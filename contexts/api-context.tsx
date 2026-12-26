@@ -66,7 +66,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
       if (!session.signal.aborted) setEndpointError(error)
     }
     configManager.loadSessionConfig(onError).then((siteConfig) => {
-      if (session.signal.aborted || !siteConfig) return
+      if (session.signal.aborted || !siteConfig || !isCurrentSession(credentials, siteConfig)) return
 
       const accessKeyId = credentials?.AccessKeyId || ""
       const secretAccessKey = credentials?.SecretAccessKey || ""

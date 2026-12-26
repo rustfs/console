@@ -24,7 +24,7 @@ const S3Context = createContext<S3ContextValue>({
 })
 
 export function S3Provider({ children }: { children: React.ReactNode }) {
-  const { credentials, isAuthenticated, expireSession } = useAuth()
+  const { credentials, isAuthenticated, expireSession, isCurrentSession } = useAuth()
   const [s3Client, setS3Client] = useState<{
     client: S3Client
     credentials: SessionCredentials
@@ -45,7 +45,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     let cancelled = false
 
     configManager.loadSessionConfig().then((siteConfig) => {
-      if (cancelled || !siteConfig) return
+      if (cancelled || !siteConfig || !isCurrentSession(credentials, siteConfig)) return
 
       const client = new S3Client({
         endpoint: siteConfig.s3.endpoint,
@@ -78,7 +78,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [isAuthenticated, credentials, expireSession])
+  }, [isAuthenticated, credentials, expireSession, isCurrentSession])
 
   const currentClient =
     isAuthenticated && s3Client && isSameSession(credentials, s3Client.credentials) ? s3Client : null

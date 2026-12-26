@@ -99,7 +99,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
   const [editConfig, setEditConfig] = React.useState<OnDemandMigrationConfig | null>(null)
   const [configDialogOpen, setConfigDialogOpen] = React.useState(false)
   const [backfillDialogOpen, setBackfillDialogOpen] = React.useState(false)
-  const [cancelRequested, setCancelRequested] = React.useState<string | null>(null)
   const [mutation, setMutation] = React.useState<"disable" | "edit" | null>(null)
   const requestVersionRef = React.useRef(0)
 
@@ -137,9 +136,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
             }
             return nextJob
           })
-          setCancelRequested((requested) =>
-            snapshot.job?.job_id === requested && !migrationSourceChangeAllowed(snapshot.job?.state) ? requested : null,
-          )
           setSupported(true)
           setAccessDenied(false)
           setLoadError("")
@@ -151,7 +147,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         setAccessDenied(false)
 
         const configPromise = nextStatus.configured ? getConfig(bucketName) : Promise.resolve(null)
-        const runId = nextStatus.backfill?.job_id ?? cancelRequested
+        const runId = nextStatus.backfill?.job_id
         const backfillPromise = runId
           ? getBackfill(bucketName, runId, nextStatus.revision?.bucketIncarnationId)
           : Promise.resolve(null)
@@ -168,12 +164,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         }
 
         if (backfillResult.status === "fulfilled") {
-          const next = backfillResult.value
-          setJob(next ?? null)
-          if (next)
-            setCancelRequested((requested) =>
-              next.job_id !== requested || migrationSourceChangeAllowed(next.state) ? null : requested,
-            )
+          setJob(backfillResult.value ?? null)
         } else if (getOnDemandMigrationErrorKind(backfillResult.reason) === "backfill_missing") {
           setJob(null)
         } else {
@@ -198,7 +189,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         }
       }
     },
-    [bucketName, canView, getBackfill, getConfig, getManagement, getStatus, permissionsReady, cancelRequested],
+    [bucketName, canView, getBackfill, getConfig, getManagement, getStatus, permissionsReady],
   )
 
   React.useEffect(() => {
@@ -210,8 +201,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
 
   const currentJob = job ?? status?.backfill
   const activeBackfill = isOnDemandMigrationBackfillActive(currentJob?.state)
-  const cancelling = cancelRequested !== null
-  const sourceLocked = cancelling || !migrationSourceChangeAllowed(currentJob?.state)
+  const sourceLocked = !migrationSourceChangeAllowed(currentJob?.state)
   const revision = status?.revision
   const incarnation = revision?.bucketIncarnationId
   const refreshBackfill = React.useCallback(
@@ -224,7 +214,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         if (version !== requestVersionRef.current) return
         if (!next) return await loadData({ quiet: true })
         setJob((current) => (current?.job_id === runId && migrationSourceChangeAllowed(current.state) ? current : next))
-        if (migrationSourceChangeAllowed(next.state)) setCancelRequested(null)
         setLoadError("")
       } catch (error) {
         if (version !== requestVersionRef.current) return
@@ -693,7 +682,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
                     )
                   : t("Start a job when you are ready to migrate the remaining source objects.")
               }
-              status={cancelling ? t("Waiting for cancellation") : backfillStateLabel(backfillState)}
+              status={backfillStateLabel(backfillState)}
               statusVariant={backfillVariant}
               action={
                 <Button
@@ -703,7 +692,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
                   onClick={() => setBackfillDialogOpen(true)}
                   disabled={
                     !canEdit ||
-                    cancelling ||
                     (sourceLocked && ((!activeBackfill && currentJob?.state !== "paused") || !job)) ||
                     !configResponse ||
                     (!activeBackfill && (!status.enabled || !status.module_enabled)) ||
@@ -813,7 +801,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         onCancelResult={(cancelled) =>
           setJob((current) => (current?.job_id === cancelled.job_id ? cancelled : current))
         }
-        onCancelRequested={setCancelRequested}
         configUpdatedAt={configResponse?.updated_at}
         onChanged={refreshBackfill}
       />

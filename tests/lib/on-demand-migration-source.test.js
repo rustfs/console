@@ -8,11 +8,13 @@ const backfillSource = fs.readFileSync("components/on-demand-migration/backfill-
 const managementSource = fs.readFileSync("components/on-demand-migration/management.tsx", "utf8")
 const settingsRowSource = fs.readFileSync("components/on-demand-migration/settings-row.tsx", "utf8")
 
-test("on-demand migration hook follows the frozen RustFS admin route family", () => {
+test("on-demand migration keeps legacy reads and start but never cancels a bucket by name", () => {
   assert.match(hookSource, /`\/on-demand-migration\/\$\{encodeURIComponent\(bucket\)\}`/)
   assert.match(hookSource, /params: dryRun \? \{ "dry-run": "true" \}/)
   assert.match(hookSource, /params: \{ op: "start" \}/)
-  assert.match(hookSource, /params: \{ op: "cancel" \}/)
+  assert.doesNotMatch(hookSource, /op: "cancel"/)
+  assert.doesNotMatch(backfillSource, /cancelBackfillLegacy/)
+  assert.match(backfillSource, /The legacy API cannot cancel a backfill by job ID/)
 })
 
 test("native Azure and GCS are first-class provider forms", () => {

@@ -2135,6 +2135,7 @@
   "Breaker open": "サーキットブレーカーはオープン状態です",
   "CA certificate (PEM, optional)": "CA 証明書（PEM、任意）",
   "CA certificate must be PEM encoded.": "CA 証明書は PEM エンコードされている必要があります。",
+  "This view is read-only. The legacy API cannot cancel a backfill by job ID.": "ここでは進捗の確認のみ可能です。旧 API ではジョブ ID を指定してバックフィルをキャンセルできません。",
   "Cancel backfill": "バックフィルをキャンセル",
   "Cancel the running backfill?": "実行中のバックフィルをキャンセルしますか？",
   "Cancelling": "キャンセル中",

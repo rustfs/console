@@ -2135,6 +2135,7 @@
   "Breaker open": "Breaker open",
   "CA certificate (PEM, optional)": "CA certificate (PEM, optional)",
   "CA certificate must be PEM encoded.": "CA certificate must be PEM encoded.",
+  "This view is read-only. The legacy API cannot cancel a backfill by job ID.": "Cette vue est en lecture seule. L’ancienne API ne permet pas d’annuler un remplissage à partir de l’identifiant de la tâche.",
   "Cancel backfill": "Cancel backfill",
   "Cancel the running backfill?": "Cancel the running backfill?",
   "Cancelling": "Cancelling",

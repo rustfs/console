@@ -2309,6 +2309,7 @@ export function createAdminClient(
     resetBucketMigration,
     getBucketBackfill,
     startBucketBackfill,
+    supportsBucketBackfillCancellation: () => supports("CancelBucketBackfill"),
     cancelBucketBackfill,
     getOperation,
     saveBucketReplicationRule,

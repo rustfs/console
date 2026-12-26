@@ -43,7 +43,6 @@ interface BackfillDialogProps {
   configUpdatedAt?: string
   bucketIncarnationId?: string
   onCancelResult: (job: OnDemandMigrationJobView) => void
-  onCancelRequested: (jobId: string) => void
   onChanged: (runId?: string) => void | Promise<void>
 }
 
@@ -60,32 +59,48 @@ export function OnDemandMigrationBackfillDialog({
   configUpdatedAt,
   bucketIncarnationId,
   onCancelResult,
-  onCancelRequested,
   onChanged,
 }: BackfillDialogProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { startBackfill, cancelBackfill, cancelBackfillLegacy, getStatus } = useOnDemandMigration()
+  const { startBackfill, cancelBackfill, supportsBackfillCancellation, getStatus } = useOnDemandMigration()
   const { checkCapability } = usePermissions()
   const [prefix, setPrefix] = React.useState("")
   const [skipExisting, setSkipExisting] = React.useState<OnDemandMigrationSkipExisting>("always")
   const [dryRun, setDryRun] = React.useState(true)
   const [operationError, setOperationError] = React.useState<unknown>(null)
   const [submitting, setSubmitting] = React.useState<"start" | "cancel" | null>(null)
+  const [canCancel, setCanCancel] = React.useState<boolean>()
   const active = isOnDemandMigrationBackfillActive(job?.state)
 
   React.useEffect(() => {
     if (!open) return
+    let disposed = false
     scheduleMicrotask(() => {
+      if (disposed) return
       setPrefix("")
       setSkipExisting("always")
       setDryRun(true)
       setOperationError(null)
       setSubmitting(null)
+      setCanCancel(undefined)
+      if (active) {
+        void supportsBackfillCancellation().then(
+          (supported) => {
+            if (!disposed) setCanCancel(supported)
+          },
+          (error) => {
+            if (!disposed) setOperationError(error)
+          },
+        )
+      }
     })
-  }, [open])
+    return () => {
+      disposed = true
+    }
+  }, [open, active, supportsBackfillCancellation])
 
   const handleStart = async () => {
     if (!moduleEnabled || active || submitting) return
@@ -125,29 +140,20 @@ export function OnDemandMigrationBackfillDialog({
   }
 
   const performCancel = async () => {
-    if (!active || !job || submitting) return
+    if (!active || !job?.job_id || !canCancel || submitting) return
     setSubmitting("cancel")
     setOperationError(null)
     try {
       if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
       const result = await cancelBackfill(bucketName, job.job_id, bucketIncarnationId)
-      if (result) {
-        onCancelResult(result)
-      } else {
-        const current = await getStatus(bucketName)
-        if (
-          (bucketIncarnationId !== undefined && current.revision?.bucketIncarnationId !== bucketIncarnationId) ||
-          current.backfill?.job_id !== job.job_id ||
-          !isOnDemandMigrationBackfillActive(current.backfill.state)
-        ) {
-          throw new Error(t("Configuration changed. Refresh and try again."))
-        }
-        await cancelBackfillLegacy(bucketName)
-        onCancelRequested(job.job_id)
+      if (!result) {
+        // A bucket-only cancel could stop a replacement run even after a fresh status check.
+        setCanCancel(false)
+        return
       }
+      onCancelResult(result)
       message.success(t("Backfill cancellation requested"))
-      if (!result) await onChanged()
       onOpenChange(false)
     } catch (error) {
       setOperationError(
@@ -230,6 +236,13 @@ export function OnDemandMigrationBackfillDialog({
 
           {active && job ? (
             <div className="space-y-4">
+              {canCancel === false ? (
+                <Alert>
+                  <AlertDescription>
+                    {t("This view is read-only. The legacy API cannot cancel a backfill by job ID.")}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <p className="text-sm text-muted-foreground">
                 {t("The source is still being scanned, so no completion percentage is shown.")}
               </p>
@@ -362,7 +375,7 @@ export function OnDemandMigrationBackfillDialog({
               variant="destructive"
               className="min-h-11 sm:min-h-0"
               onClick={confirmCancel}
-              disabled={Boolean(submitting)}
+              disabled={!canCancel || !job?.job_id || Boolean(submitting)}
             >
               {submitting === "cancel" ? (
                 <Spinner data-icon="inline-start" />

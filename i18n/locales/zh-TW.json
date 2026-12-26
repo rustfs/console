@@ -2135,6 +2135,7 @@
   "Breaker open": "斷路器已開啟",
   "CA certificate (PEM, optional)": "CA 憑證（PEM，選填）",
   "CA certificate must be PEM encoded.": "CA 憑證必須使用 PEM 編碼。",
+  "This view is read-only. The legacy API cannot cancel a backfill by job ID.": "這裡只能查看進度。舊版 API 無法依工作 ID 取消回填。",
   "Cancel backfill": "取消回填",
   "Cancel the running backfill?": "取消正在執行的回填任務？",
   "Cancelling": "正在取消",

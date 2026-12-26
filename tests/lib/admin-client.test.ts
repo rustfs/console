@@ -8014,6 +8014,8 @@ test("backfill cancellation binds one run and preserves conflicts and permission
     baseUrl,
     method,
   )
+  assert.equal(await client.supportsBucketBackfillCancellation(), true)
+  assert.deepEqual(requests, [probe])
   assert.equal((await client.cancelBucketBackfill("photos", runId))?.state, "cancelled")
   await assert.rejects(client.cancelBucketBackfill("photos", runId), /binding/)
   await assert.rejects(client.cancelBucketBackfill("photos", runId), { status: 409 })
@@ -8023,8 +8025,25 @@ test("backfill cancellation binds one run and preserves conflicts and permission
   assert.deepEqual(JSON.parse(String(options[1]?.body)), { runId })
 
   const disabled = fixture([Response.json({ ...offer, methods: [] })], "auto", baseUrl, method)
+  assert.equal(await disabled.client.supportsBucketBackfillCancellation(), false)
   assert.equal(await disabled.client.cancelBucketBackfill("photos", runId), undefined)
   assert.deepEqual(disabled.requests, [probe])
+})
+
+test("legacy and disabled backfill cancellation never target a bucket without a run ID", async () => {
+  const runId = "75a6a76d-49a5-4876-b382-96ecc6be7996"
+  const offer = { name: "apiCapabilities", apiVersion: "v5", methods: ["GetBucketBackfill", "CancelBucketBackfill"] }
+  const legacy = fixture([], "legacy", baseUrl, offer.methods.join(","))
+  const disabled = fixture([Response.json(offer)], "auto", baseUrl, "GetBucketBackfill")
+  for (const { client } of [legacy, disabled]) {
+    assert.equal(await client.supportsBucketBackfillCancellation(), false)
+    assert.equal(await client.cancelBucketBackfill("photos", runId), undefined)
+  }
+  assert.deepEqual(legacy.requests, [])
+  assert.deepEqual(disabled.requests, [probe])
+  const denied = fixture([new Response(null, { status: 403 })], "auto", baseUrl, "CancelBucketBackfill")
+  await assert.rejects(denied.client.supportsBucketBackfillCancellation(), { status: 403 })
+  assert.deepEqual(denied.requests, [probe])
 })
 
 test("replication save accepts a 202 receipt and reads its signed operation separately", async () => {

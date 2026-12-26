@@ -79,13 +79,9 @@ export function useOnDemandMigration() {
           params: { op: "start" },
         })
       },
+      supportsBackfillCancellation: () => admin?.supportsBucketBackfillCancellation() ?? Promise.resolve(false),
       cancelBackfill: (bucket: string, runId: string, incarnation?: string) =>
         admin?.cancelBucketBackfill(bucket, runId, incarnation),
-      cancelBackfillLegacy: (bucket: string) =>
-        api.post(`${pathFor(bucket)}/backfill`, undefined, {
-          ...requestOptions,
-          params: { op: "cancel" },
-        }) as Promise<OnDemandMigrationBackfillResponse>,
     }),
     [api, admin],
   )

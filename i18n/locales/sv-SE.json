@@ -2135,6 +2135,7 @@
   "Breaker open": "Kretsbrytare öppen",
   "CA certificate (PEM, optional)": "CA-certifikat (PEM, valfritt)",
   "CA certificate must be PEM encoded.": "CA-certifikatet måste vara PEM-kodat.",
+  "This view is read-only. The legacy API cannot cancel a backfill by job ID.": "Den här vyn är skrivskyddad. Det äldre API:et kan inte avbryta en efterfyllnad med hjälp av jobbets ID.",
   "Cancel backfill": "Avbryt efterfyllnad",
   "Cancel the running backfill?": "Avbryta den pågående efterfyllnaden?",
   "Cancelling": "Avbryter",

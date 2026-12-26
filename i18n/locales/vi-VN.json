@@ -2135,6 +2135,7 @@
   "Breaker open": "Cầu dao đang mở",
   "CA certificate (PEM, optional)": "Chứng chỉ CA (PEM, tùy chọn)",
   "CA certificate must be PEM encoded.": "Chứng chỉ CA phải được mã hóa PEM.",
+  "This view is read-only. The legacy API cannot cancel a backfill by job ID.": "Bạn chỉ có thể xem tiến độ tại đây. API cũ không thể hủy việc điền bù theo ID tác vụ.",
   "Cancel backfill": "Hủy backfill",
   "Cancel the running backfill?": "Hủy bỏ tác vụ backfill đang chạy?",
   "Cancelling": "Đang hủy",

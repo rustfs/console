@@ -82,7 +82,306 @@ function fixture(
 }
 
 const provisionMethods = ["ProvisionBucket", "ResumeBucketProvisioning", "GetOperation"]
+const objectMethods = ["CreateObjectDeletion", "CreateObjectTransfer", "GetOperation", "ListOperationResults"]
+const objectOffer = { ...capabilities, methods: [...capabilities.methods, ...objectMethods] }
+const moveRequest = {
+  source: { bucket: "photos", object: "a+%2F& 汉字" },
+  destination: { bucket: "backup", object: "archive/a+%2F& 汉字" },
+  mode: "MOVE" as const,
+}
+const exactDelete = { scope: "EXACT", object: moveRequest.source.object, confirm: true, allVersions: false } as const
+
+test("object jobs keep legacy S3 only before choosing a supported route", async () => {
+  for (const { client, requests } of [
+    fixture([], "legacy", baseUrl, objectMethods.join(",")),
+    fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
+    fixture([Response.json(objectOffer)]),
+  ]) {
+    assert.equal(await client.getObjectTransfer(), undefined)
+    assert.equal(await client.getObjectDeletion(), undefined)
+    assert.ok(requests.every((url) => url === probe))
+  }
+  const { client, requests } = fixture(
+    [Response.json(objectOffer)],
+    "auto",
+    baseUrl,
+    "CreateObjectDeletion,CreateObjectTransfer",
+  )
+  await assert.rejects(client.getObjectDeletion())
+  await assert.rejects(client.getObjectTransfer())
+  assert.deepEqual(requests, [probe])
+})
+
+test("object transfer after a lost POST only reads the same job and distinguishes partial moves", async () => {
+  for (const reason of ["SOURCE_RETAINED", "DELETE_UNCONFIRMED"]) {
+    const result = Promise.withResolvers<Response>()
+    const lost = Promise.withResolvers<Response>()
+    const { client, requests, options } = fixture(
+      [Response.json(objectOffer), lost.promise, result.promise],
+      "auto",
+      baseUrl,
+      objectMethods.join(","),
+    )
+    const submit = await client.getObjectTransfer()
+    assert.ok(submit)
+    const sending = submit(moveRequest)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(JSON.parse(String(options[1]?.body)), moveRequest)
+    assert.equal(new URL(requests[1]).pathname, "/proxy/rustfs/admin/v5/objectTransfers")
+    const id = new URL(requests[1]).searchParams.get("requestId")
+    assert.match(id ?? "", /^[a-f0-9-]{36}$/)
+    lost.reject(new TypeError("connection reset"))
+    const pending = await sending
+    assert.equal(pending.state, "UNCONFIRMED")
+    assert.ok(pending.read)
+    assert.equal(requests.length, 2)
+    const name = "operations/object-transfer-" + id
+    result.resolve(
+      Response.json({
+        name,
+        done: true,
+        metadata: { target: "buckets/backup", state: "PARTIAL", resultsAvailable: false, cancelable: false },
+        response: {
+          "@type": "type.googleapis.com/rustfs.admin.v5.TransferResult",
+          state: "COPIED_" + reason,
+          source: moveRequest.source,
+          destination: moveRequest.destination,
+          steps: [
+            { step: "COPY", state: "SUCCEEDED" },
+            { step: "DELETE_SOURCE", state: "FAILED", reason, retryable: false },
+          ],
+        },
+      }),
+    )
+    const terminal = await pending.read()
+    assert.equal(terminal.state, "COPIED_" + reason)
+    assert.equal(terminal.read, undefined)
+    assert.equal(requests[2], origin + "/rustfs/admin/v5/" + name)
+    assert.deepEqual(
+      options.map((option) => option?.method),
+      ["GET", "POST", "GET"],
+    )
+  }
+})
 const provisionOffer = { ...capabilities, methods: [...capabilities.methods, ...provisionMethods] }
+test("object deletion rejects mixed scopes, invalid versions and unbounded selections before sending", async () => {
+  const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, objectMethods.join(","))
+  const submit = await client.getObjectDeletion()
+  assert.ok(submit)
+  const selection = { scope: "SELECTION", objects: [{ object: "cat" }], confirm: true, allVersions: false }
+  for (const invalid of [
+    { ...exactDelete, confirm: false },
+    { ...exactDelete, allVersions: true, versionId: "null" },
+    { ...exactDelete, versionId: "00000000-0000-0000-0000-000000000000" },
+    { ...exactDelete, prefix: "child/" },
+    { ...exactDelete, object: "x".repeat(1025) },
+    ...["", "///", "not-a-folder"].map((prefix) => ({ scope: "PREFIX", prefix, confirm: true, allVersions: false })),
+    { ...selection, allVersions: true },
+    { ...selection, bindingEtag: "private" },
+    { ...selection, objects: [] },
+    { ...selection, objects: [{ object: "cat" }, { object: "cat" }] },
+    { ...selection, objects: [{ object: "dir/" }] },
+    { ...selection, objects: [{ bucket: "other", object: "cat" }] },
+    { ...selection, objects: Array.from({ length: 1001 }, (_, i) => ({ object: String(i) })) },
+  ])
+    await assert.rejects(submit("photos", invalid as Parameters<typeof submit>[1]))
+  const move = await client.getObjectTransfer()
+  assert.ok(move)
+  for (const invalid of [
+    { ...moveRequest, destination: moveRequest.source },
+    { ...moveRequest, destination: { ...moveRequest.destination, versionId: "null" } },
+    { ...moveRequest, overwrite: true },
+    { ...moveRequest, expectedSourceContentEtag: "bad etag" },
+    { ...moveRequest, source: { ...moveRequest.source, object: "dir/" } },
+  ])
+    await assert.rejects(move(invalid))
+  assert.deepEqual(requests, [probe])
+})
+
+test("object deletion keeps the operation, exact selection and pagination bound to the issuing session", async () => {
+  const first = Promise.withResolvers<Response>()
+  const next = Promise.withResolvers<Response>()
+  const items = Promise.withResolvers<Response>()
+  const last = Promise.withResolvers<Response>()
+  const { client, requests, options, session } = fixture(
+    [Response.json(objectOffer), first.promise, next.promise, items.promise, last.promise],
+    "auto",
+    baseUrl,
+    objectMethods.join(","),
+  )
+  const submit = await client.getObjectDeletion()
+  assert.ok(submit)
+  const input = {
+    scope: "SELECTION" as const,
+    objects: [{ object: moveRequest.source.object }, { object: "two", versionId: "null" }, { object: "three" }],
+    confirm: true as const,
+    allVersions: false as const,
+  }
+  const sending = submit("photos", input)
+  await new Promise((resolve) => setImmediate(resolve))
+  const url = new URL(requests[1])
+  assert.equal(url.pathname, "/proxy/rustfs/admin/v5/buckets/photos/objectDeletions")
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), input)
+  const name = "operations/object-deletion-" + url.searchParams.get("requestId")
+  const metadata = { target: "buckets/photos", state: "PENDING", resultsAvailable: false, cancelable: true }
+  first.resolve(Response.json({ name, done: false, metadata }))
+  const pending = await sending
+  assert.ok(pending.read)
+  next.resolve(
+    Response.json({
+      name,
+      done: true,
+      metadata: { ...metadata, state: "PARTIAL", resultsAvailable: true, cancelable: false },
+      response: {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult",
+        state: "PARTIAL",
+        deletedCount: "1",
+        failedCount: "1",
+        skippedCount: "1",
+      },
+    }),
+  )
+  const done = await pending.read()
+  assert.equal(done.state, "PARTIAL")
+  assert.deepEqual(done.counts, { deleted: "1", failed: "1", skipped: "1" })
+  assert.ok(done.results)
+  const result = (inputIndex: number, state: string) => ({
+    name: name + "/results/" + inputIndex,
+    sequence: String(inputIndex + 1),
+    inputIndex,
+    state,
+    retryable: false,
+  })
+  items.resolve(Response.json({ results: [result(0, "SUCCEEDED"), result(1, "SKIPPED")], nextPageToken: "o+1=&" }))
+  const page = await done.results()
+  assert.deepEqual(page.items[1], { sequence: "2", item: input.objects[1], state: "SKIPPED" })
+  assert.ok(page.next)
+  last.resolve(Response.json({ results: [result(2, "FAILED")] }))
+  assert.equal((await page.next()).items[0].item?.object, "three")
+  const jobUrl = origin + "/rustfs/admin/v5/" + name
+  assert.deepEqual(requests.slice(2), [
+    jobUrl,
+    jobUrl + "/results?pageSize=20",
+    jobUrl + "/results?pageSize=20&pageToken=o%2B1%3D%26",
+  ])
+  session.abort()
+  await assert.rejects(page.next())
+  await assert.rejects(pending.read())
+  assert.equal(requests.length, 5)
+})
+
+test("object job HTTP rejection never falls back and unknown replies cannot report success", async () => {
+  for (const status of [403, 409, 500]) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json(objectOffer),
+        new Response(null, { status }),
+        Response.json({ name: "operations/other", done: true }),
+      ],
+      "auto",
+      baseUrl,
+      objectMethods.join(","),
+    )
+    const submit = await client.getObjectDeletion()
+    assert.ok(submit)
+    if (status === 500) {
+      const job = await submit("photos", exactDelete)
+      assert.equal(job.state, "UNCONFIRMED")
+      assert.ok(job.read)
+      await assert.rejects(job.read())
+    } else await assert.rejects(submit("photos", exactDelete), { status })
+    assert.equal(options.filter((item) => item?.method === "POST").length, 1)
+    assert.ok(requests.every((url) => url.startsWith(origin + "/rustfs/admin/v5/")))
+  }
+})
+
+test("object jobs reject crossed operation results, targets and copy steps without repeating a POST", async () => {
+  for (const fault of ["task", "bucket", "key", "step", "action", "mode", "version", "target"]) {
+    const first = Promise.withResolvers<Response>()
+    const { client, requests } = fixture(
+      [Response.json(objectOffer), first.promise],
+      "auto",
+      baseUrl,
+      objectMethods.join(","),
+    )
+    const submit = await client.getObjectTransfer()
+    assert.ok(submit)
+    const sending = submit(moveRequest)
+    await new Promise((resolve) => setImmediate(resolve))
+    const id = new URL(requests[1]).searchParams.get("requestId")
+    first.resolve(
+      Response.json({
+        name: "operations/object-transfer-" + (fault === "task" ? "other" : id),
+        done: true,
+        metadata: {
+          target: "buckets/" + (fault === "bucket" ? "photos" : "backup"),
+          state: "SUCCEEDED",
+          resultsAvailable: false,
+          cancelable: false,
+        },
+        response: {
+          "@type": "type.googleapis.com/rustfs.admin.v5." + (fault === "action" ? "DeletionResult" : "TransferResult"),
+          state: fault === "mode" ? "COPIED" : "MOVED",
+          source: {
+            ...moveRequest.source,
+            ...(fault === "version" && { versionId: "null" }),
+            ...(fault === "key" && { object: "other" }),
+          },
+          destination: { ...moveRequest.destination, ...(fault === "target" && { bucket: "photos" }) },
+          steps: [
+            { step: "COPY", state: "SUCCEEDED" },
+            { step: "DELETE_SOURCE", state: fault === "step" ? "FAILED" : "SUCCEEDED" },
+          ],
+        },
+      }),
+    )
+    assert.equal((await sending).state, "UNCONFIRMED")
+    assert.equal(requests.length, 2)
+  }
+})
+
+test("object deletion uses exact decimal counts for prefixes and rejects mismatched rows", async () => {
+  const first = Promise.withResolvers<Response>()
+  const results = Promise.withResolvers<Response>()
+  const { client, requests, options } = fixture(
+    [Response.json(objectOffer), first.promise, results.promise],
+    "auto",
+    baseUrl,
+    objectMethods.join(","),
+  )
+  const submit = await client.getObjectDeletion()
+  assert.ok(submit)
+  const input = { scope: "PREFIX" as const, prefix: "a+&%2F/", confirm: true as const, allVersions: true }
+  const sending = submit("photos", input)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), input)
+  const name = "operations/object-deletion-" + new URL(requests[1]).searchParams.get("requestId")
+  first.resolve(
+    Response.json({
+      name,
+      done: true,
+      metadata: { target: "buckets/photos", state: "PARTIAL", resultsAvailable: true, cancelable: false },
+      response: {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult",
+        state: "PARTIAL",
+        deletedCount: "9007199254740993",
+        failedCount: "1",
+        skippedCount: "0",
+      },
+    }),
+  )
+  const done = await sending
+  assert.equal(done.counts?.deleted, "9007199254740993")
+  assert.ok(done.results)
+  results.resolve(
+    Response.json({
+      results: [{ sequence: "1", name: name + "/results/0", inputIndex: 0, state: "FAILED", retryable: false }],
+      nextPageToken: "next",
+    }),
+  )
+  await assert.rejects(done.results())
+})
+
 const setupInput = {
   bucket: "photos",
   objectLock: true,

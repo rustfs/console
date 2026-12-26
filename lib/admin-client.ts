@@ -159,6 +159,8 @@ import {
 import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
 import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
+import { deletionBody, objectJob, transferBody } from "./admin-object-jobs"
+import type { CreateObjectDeletionRequest, CreateObjectTransferRequest } from "./admin-v5-contract"
 import forge from "node-forge"
 import { randomUUID } from "./functions"
 import { bucketProvisioner } from "./admin-bucket-setup"
@@ -240,6 +242,9 @@ const optInMethods = [
   "CancelBucketBackfill",
   "GetBucketReplication",
   "GetOperation",
+  "ListOperationResults",
+  "CreateObjectTransfer",
+  "CreateObjectDeletion",
   "SaveBucketReplicationRule",
   "RemoveBucketReplicationRule",
   "ListReplicationTargets",
@@ -919,6 +924,48 @@ export function createAdminClient(
 
   async function selectObjectEntries() {
     return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+  }
+
+  async function objectSubmitter(method: "CreateObjectTransfer" | "CreateObjectDeletion") {
+    const deletion = method === "CreateObjectDeletion"
+    const available = async () => {
+      if (!enabled.includes(method)) return false
+      const offer = await capabilities()
+      const has = (name: AdminMethod) => enabled.includes(name) && advertised(offer, name)
+      if (!has(method)) return false
+      if (!has("GetOperation") || (deletion && !has("ListOperationResults")))
+        throw new Error("Object operation lookup unavailable")
+      return true
+    }
+    if (!(await available())) return
+    return async (bucket: string, body: string) => {
+      if (!(await available())) throw new Error("Object operation capability changed")
+      const requestId = randomUUID()
+      const id = (deletion ? "object-deletion-" : "object-transfer-") + requestId
+      return objectJob("operations/" + id, bucket, JSON.parse(body), {
+        write: () => sendV5(adminV5[method], { bucket, body, query: new URLSearchParams({ requestId }) }),
+        read: async () => {
+          if (!(await supports("GetOperation"))) throw new Error("Object operation lookup unavailable")
+          return sendV5(adminV5.GetOperation, { id })
+        },
+        results: async (query) => {
+          if (!(await supports("ListOperationResults"))) throw new Error("Object operation results unavailable")
+          return sendV5(adminV5.ListOperationResults, { id, query })
+        },
+      })
+    }
+  }
+
+  async function getObjectTransfer() {
+    const submit = await objectSubmitter("CreateObjectTransfer")
+    if (submit)
+      return async (input: CreateObjectTransferRequest) => submit(input.destination.bucket, transferBody(input))
+  }
+
+  async function getObjectDeletion() {
+    const submit = await objectSubmitter("CreateObjectDeletion")
+    if (submit)
+      return async (bucket: string, input: CreateObjectDeletionRequest) => submit(bucket, deletionBody(bucket, input))
   }
 
   async function getObjectZipDownload(): Promise<ObjectZipCreator | undefined> {
@@ -1983,6 +2030,8 @@ export function createAdminClient(
     getPolicyForView,
     listBucketSummaries,
     getObjectZipDownload,
+    getObjectTransfer,
+    getObjectDeletion,
     selectObjectEntries,
     getBucketSettings,
     getBucketTagSettings,

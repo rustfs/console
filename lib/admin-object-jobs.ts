@@ -24,9 +24,10 @@ export type ObjectJob = {
   code?: number
   counts?: { deleted: string; failed: string; skipped: string }
   read?: () => Promise<ObjectJob>
-  results?: () => Promise<DeletionPage>
+  results?: (filter?: "FAILED") => Promise<DeletionPage>
 }
 export type DeletionPage = {
+  filter?: "FAILED"
   items: Array<{ sequence: string; item?: Item; state: Results["results"][number]["state"] }>
   next?: () => Promise<DeletionPage>
 }
@@ -131,28 +132,42 @@ type Transport = {
   results: (query: URLSearchParams) => Promise<Results>
 }
 
-function resultReader(name: string, items: Item[] | undefined, load: Transport["results"], total?: bigint) {
-  async function page(offset: bigint, pageToken?: string): Promise<DeletionPage> {
+function resultReader(
+  name: string,
+  items: Item[] | undefined,
+  load: Transport["results"],
+  counts?: { total: bigint; failed: bigint },
+) {
+  async function page(filter?: "FAILED", last = 0n, seen = 0n, pageToken?: string): Promise<DeletionPage> {
     const query = { pageSize: 20, pageToken }
-    const { results, nextPageToken } = await load(pageQuery(query))
-    check(Array.isArray(results) && results.length)
+    const params = pageQuery(query)
+    if (filter) params.set("filter", 'state = "FAILED"')
+    const { results, nextPageToken } = await load(params)
+    // A bounded scan can exhaust its budget before it finds a matching row.
+    check(Array.isArray(results) && (filter || results.length))
     checkPage(query, results.length, nextPageToken)
-    const rows = results.map(({ sequence, name: rowName, inputIndex, state }, index) => {
-      const position = offset + BigInt(index)
-      check(rowName === name + "/results/" + position && parseUint64(sequence, true) === position + 1n)
-      check(["SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "UNCONFIRMED"].includes(state))
+    const rows = results.map(({ sequence, name: rowName, inputIndex, state }) => {
+      const current = parseUint64(sequence, true)
+      const position = current - 1n
+      check(rowName === name + "/results/" + position)
+      if (filter) check(state === filter && current > last)
+      else
+        check(current === last + 1n && ["SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "UNCONFIRMED"].includes(state))
+      last = current
       check(
         inputIndex === undefined ||
           (items && Number.isSafeInteger(inputIndex) && inputIndex < items.length && BigInt(inputIndex) === position),
       )
       return { sequence, item: inputIndex === undefined ? undefined : items?.[inputIndex], state }
     })
-    const end = offset + BigInt(rows.length)
-    check(!items || end <= BigInt(items.length))
-    check(total === undefined || (nextPageToken ? end < total : end === total))
-    return { items: rows, next: nextPageToken ? () => page(end, nextPageToken) : undefined }
+    const end = seen + BigInt(rows.length)
+    const upper = counts?.total ?? (items && BigInt(items.length))
+    check(upper === undefined || (nextPageToken ? last < upper : last <= upper))
+    const expected = filter ? counts?.failed : counts?.total
+    check(expected === undefined || (nextPageToken ? end <= expected : end === expected))
+    return { filter, items: rows, next: nextPageToken ? () => page(filter, last, end, nextPageToken) : undefined }
   }
-  return () => page(0n)
+  return (filter?: "FAILED") => page(filter)
 }
 
 export async function objectJob(
@@ -197,7 +212,8 @@ export async function objectJob(
     check((state === "SUCCEEDED" || state === "PARTIAL") && state === response.state)
     const { deletedCount: deleted, failedCount: failed, skippedCount: skipped } = response
     const removed = parseUint64(deleted)
-    const incomplete = parseUint64(failed) + parseUint64(skipped)
+    const failedCount = parseUint64(failed)
+    const incomplete = failedCount + parseUint64(skipped)
     const total = removed + incomplete
     check(
       (state === "SUCCEEDED" ? incomplete === 0n : removed > 0n && incomplete > 0n) &&
@@ -208,7 +224,9 @@ export async function objectJob(
       name,
       state,
       counts: { deleted, failed, skipped },
-      results: resultsAvailable ? resultReader(name, items, transport.results, total) : undefined,
+      results: resultsAvailable
+        ? resultReader(name, items, transport.results, { total, failed: failedCount })
+        : undefined,
     }
   }
   try {

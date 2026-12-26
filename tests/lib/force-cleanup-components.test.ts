@@ -713,10 +713,14 @@ test("mixed scopes only submit the exact displayed selection and require each pr
 
 test("a lost deletion reply is only refreshed and partial result pages never trigger the next selection", async (t) => {
   const next = t.mock.fn(async () => ({ items: [{ sequence: "2", item: { object: "other.txt" }, state: "SKIPPED" }] }))
-  const results = t.mock.fn(async () => ({
-    items: [{ sequence: "1", item: { object: "file.txt" }, state: "SUCCEEDED" }],
-    next,
-  }))
+  const results = t.mock.fn(async (filter?: "FAILED") =>
+    filter === "FAILED"
+      ? { filter, items: [] }
+      : {
+          items: [{ sequence: "1", item: { object: "file.txt" }, state: "SUCCEEDED" }],
+          next,
+        },
+  )
   const read = t.mock.fn(async () => ({
     name: "operations/job",
     state: "PARTIAL",
@@ -736,16 +740,63 @@ test("a lost deletion reply is only refreshed and partial result pages never tri
   await ui.click(ui.findButton("Refresh Status"))
   assert.equal(read.mock.callCount(), 1)
   assert.match(ui.container.textContent ?? "", /Some objects were not deleted\./)
+  assert.equal(results.mock.callCount(), 0)
   await ui.click(ui.findButton("Details"))
   await ui.click(ui.findButton("Next"))
   assert.equal(next.mock.callCount(), 1)
   assert.match(ui.container.textContent ?? "", /Skipped/)
+  const filters = ui.container.querySelector('[role="group"][aria-label="Details"]')
+  assert.ok(filters)
+  await ui.click(ui.findButton("Failed Status", filters))
+  assert.match(ui.container.textContent ?? "", /No results found/)
+  assert.equal(ui.findButton("Next"), null)
+  await ui.click(ui.findButton("Refresh", filters))
+  await ui.click(ui.findButton("All", filters))
+  assert.deepEqual(
+    results.mock.calls.map((call) => call.arguments[0]),
+    [undefined, "FAILED", "FAILED", undefined],
+  )
+  assert.equal(next.mock.callCount(), 1)
+  assert.equal(read.mock.callCount(), 1)
   await ui.click(ui.findButton("Close"))
   assert.equal(deletion.mock.callCount(), 1)
   assert.equal(ui.container.querySelector('[role="alertdialog"]'), null)
   assert.deepEqual(ui.successes, [])
   assert.deepEqual(ui.folderTasks, [])
   assert.deepEqual(ui.objectTasks, [])
+})
+
+test("losing permission on a failed deletion page hides old rows and resumes only by refreshing the same filter", async (t) => {
+  const next = t.mock.fn(async () => {
+    throw Object.assign(new Error("private"), { status: 403 })
+  })
+  const results = t.mock.fn(async (filter?: "FAILED") => ({
+    filter,
+    items: [{ sequence: "1", item: { object: "retained.txt" }, state: "FAILED" }],
+    next,
+  }))
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "PARTIAL", results }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], deletion })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  await ui.click(ui.findButton("Details"))
+  const controls = ui.container.querySelector('[role="group"][aria-label="Details"]')
+  assert.ok(controls)
+  await ui.click(ui.findButton("Failed Status", controls))
+  assert.match(ui.container.textContent ?? "", /retained\.txt/)
+  await ui.click(ui.findButton("Next"))
+  assert.equal(ui.container.querySelector('[role="alert"]')?.textContent, "Access Denied")
+  assert.doesNotMatch(ui.container.textContent ?? "", /retained\.txt|private|No results found/)
+  assert.equal(ui.findButton("Next"), null)
+  await ui.click(ui.findButton("Refresh", controls))
+  assert.match(ui.container.textContent ?? "", /retained\.txt/)
+  assert.equal(ui.container.querySelector('[role="alert"]'), null)
+  assert.deepEqual(
+    results.mock.calls.map((call) => call.arguments[0]),
+    [undefined, "FAILED", "FAILED"],
+  )
+  assert.equal(next.mock.callCount(), 1)
+  assert.equal(deletion.mock.callCount(), 1)
 })
 
 test("the ordinary deletion confirmation never converts a literal object with a trailing slash to a prefix", async (t) => {

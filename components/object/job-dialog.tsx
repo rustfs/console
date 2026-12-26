@@ -27,25 +27,31 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
   const [job, setJob] = React.useState(initial)
   const [page, setPage] = React.useState<DeletionPage>()
   const [busy, setBusy] = React.useState(false)
-  const [failed, setFailed] = React.useState(false)
+  const [failed, setFailed] = React.useState<"denied" | "unavailable">()
   const [polls, setPolls] = React.useState(0)
   const refreshing = React.useRef(false)
   const done = React.useRef(false)
+  const readFailed = React.useCallback((error: unknown) => {
+    if ((error as { status?: number })?.status === 403) {
+      setPage((current) => current && { filter: current.filter, items: [] })
+      setFailed("denied")
+    } else setFailed("unavailable")
+  }, [])
   const refresh = React.useCallback(async () => {
     if (refreshing.current || !job.read) return
     refreshing.current = true
     setBusy(true)
     try {
       setJob(await job.read())
-      setFailed(false)
+      setFailed(undefined)
       setPolls((n) => n + 1)
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      readFailed(error)
     } finally {
       setBusy(false)
       refreshing.current = false
     }
-  }, [job])
+  }, [job, readFailed])
   React.useEffect(() => {
     if (job.state === "SUCCEEDED" && !done.current) {
       done.current = true
@@ -58,16 +64,17 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
     return () => clearTimeout(timer)
   }, [job, failed, busy, polls, refresh])
 
-  const details = page ? page.next : job.results
-  async function showResults() {
-    if (!details || refreshing.current) return
+  const firstPage = job.results
+  const details = page ? page.next : firstPage
+  async function showResults(load: DeletionPage["next"]) {
+    if (!load || refreshing.current) return
     refreshing.current = true
     setBusy(true)
     try {
-      setPage(await details())
-      setFailed(false)
-    } catch {
-      setFailed(true)
+      setPage(await load())
+      setFailed(undefined)
+    } catch (error) {
+      readFailed(error)
     } finally {
       refreshing.current = false
       setBusy(false)
@@ -121,12 +128,17 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription aria-live="polite">{status()}</DialogDescription>
+          {failed && (
+            <p role="alert" className="text-sm text-destructive">
+              {failed === "denied" ? t("Access Denied") : t("Failed to refresh status")}
+            </p>
+          )}
         </DialogHeader>
         <DialogBody className="space-y-3 text-sm">
           <p className="break-all text-muted-foreground">
             {t("Job ID")} <bdi>{job.name}</bdi>
           </p>
-          {job.counts && (
+          {job.counts && failed !== "denied" && (
             <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 tabular-nums">
               <dt>{t("Deleted")}</dt>
               <dd>{job.counts.deleted}</dd>
@@ -136,7 +148,36 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
               <dd>{job.counts.skipped}</dd>
             </dl>
           )}
-          {page && (
+          {page && firstPage && (
+            <div role="group" aria-label={t("Details")} className="flex flex-wrap items-center gap-2">
+              {([undefined, "FAILED"] as const).map((filter) => (
+                <Button
+                  key={filter ?? "all"}
+                  variant={page.filter === filter ? "secondary" : "outline"}
+                  className="aria-pressed:opacity-100"
+                  aria-pressed={page.filter === filter}
+                  disabled={busy || page.filter === filter}
+                  onClick={() => void showResults(() => firstPage(filter))}
+                >
+                  {filter ? t("Failed Status") : t("All")}
+                </Button>
+              ))}
+              <Button
+                variant="ghost"
+                className="ms-auto"
+                disabled={busy}
+                onClick={() => void showResults(() => firstPage(page.filter))}
+              >
+                {t("Refresh")}
+              </Button>
+            </div>
+          )}
+          {page && !failed && !page.items.length && (
+            <p role="status" className="text-muted-foreground">
+              {t("No results found")}
+            </p>
+          )}
+          {page && page.items.length > 0 && (
             <ul className="divide-y">
               {page.items.map(({ sequence, item, state }) => (
                 <li key={sequence} className="flex items-start justify-between gap-3 py-2">
@@ -149,18 +190,13 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
               ))}
             </ul>
           )}
-          {failed && (
-            <p role="alert" className="text-destructive">
-              {t("Failed to refresh status")}
-            </p>
-          )}
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             {t("Close")}
           </Button>
           {(job.read || details) && (
-            <Button onClick={() => void (job.read ? refresh() : showResults())} disabled={busy}>
+            <Button onClick={() => void (job.read ? refresh() : showResults(details))} disabled={busy}>
               {busy && <Spinner data-icon="inline-start" aria-hidden />}
               {job.read ? t("Refresh Status") : page ? t("Next") : t("Details")}
             </Button>

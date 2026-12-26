@@ -490,6 +490,80 @@ test("object deletion keeps the operation, exact selection and pagination bound 
   assert.equal(requests.length, 5)
 })
 
+test("failed deletion pages keep original sparse positions and restart without mixing filters or repeating writes", async () => {
+  const first = Promise.withResolvers<Response>()
+  const responses: Array<Response | Promise<Response>> = [Response.json(objectOffer), first.promise]
+  const { client, requests, options, session } = fixture(responses, "auto", baseUrl, objectMethods.join(","))
+  const submit = await client.getObjectDeletion()
+  assert.ok(submit)
+  const objects = Array.from({ length: 8 }, (_, index) => ({ object: "object-" + index }))
+  const sending = submit("photos", { scope: "SELECTION", objects, confirm: true, allVersions: false })
+  await new Promise((resolve) => setImmediate(resolve))
+  const name = "operations/object-deletion-" + new URL(requests[1]).searchParams.get("requestId")
+  first.resolve(
+    Response.json({
+      name,
+      done: true,
+      metadata: { target: "buckets/photos", state: "PARTIAL", resultsAvailable: true, cancelable: false },
+      response: {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult",
+        state: "PARTIAL",
+        deletedCount: "6",
+        failedCount: "2",
+        skippedCount: "0",
+      },
+    }),
+  )
+  const job = await sending
+  assert.ok(job.results)
+  assert.equal(requests.length, 2)
+  const row = (index: number, state = "FAILED") => ({
+    name: name + "/results/" + index,
+    sequence: String(index + 1),
+    inputIndex: index,
+    state,
+    retryable: false,
+  })
+  responses.push(
+    Response.json({ results: [row(0, "SUCCEEDED")], nextPageToken: "all" }),
+    Response.json({ results: [row(2)], nextPageToken: "f+&=" }),
+    Response.json({ results: [row(6)] }),
+    Response.json({ results: [row(2), row(6)] }),
+    Response.json({ results: [row(0, "SUCCEEDED")], nextPageToken: "new-all" }),
+  )
+  const all = await job.results()
+  assert.ok(all.next)
+  const page = await job.results("FAILED")
+  assert.deepEqual(page.items[0], { sequence: "3", item: objects[2], state: "FAILED" })
+  assert.ok(page.next)
+  assert.equal((await page.next()).items[0].item?.object, objects[6].object)
+  assert.equal((await job.results("FAILED")).items.length, 2)
+  assert.equal((await job.results()).items[0].item?.object, objects[0].object)
+  const url = origin + "/rustfs/admin/v5/" + name + "/results?pageSize=20"
+  const filter = "&filter=state%20%3D%20%22FAILED%22"
+  assert.deepEqual(requests.slice(2), [url, url + filter, url + "&pageToken=f%2B%26%3D" + filter, url + filter, url])
+  assert.ok(options.slice(2).every((option) => option?.method === "GET"))
+  for (const results of [
+    [row(2)],
+    [row(2), row(6), row(7)],
+    [row(2), row(2)],
+    [row(2), row(1)],
+    [row(2), row(8)],
+    [row(2), row(6, "SKIPPED")],
+    [row(2), { ...row(6), inputIndex: 1 }],
+    [row(2), { ...row(6), sequence: "8" }],
+    [row(2), { ...row(6), name: "operations/other/results/6" }],
+  ]) {
+    responses.push(Response.json({ results }))
+    await assert.rejects(job.results("FAILED"))
+  }
+  responses.push(Response.json({ results: [row(2)] }))
+  await assert.rejects(page.next())
+  session.abort()
+  await assert.rejects(page.next())
+  assert.equal(options.filter((option) => option?.method === "POST").length, 1)
+})
+
 test("object transfer accepts a 202 receipt and only polls the original copy", async () => {
   const first = Promise.withResolvers<Response>()
   const next = Promise.withResolvers<Response>()
@@ -604,8 +678,16 @@ test("object jobs reject crossed operation results, targets and copy steps witho
 test("object deletion uses exact decimal counts for prefixes and rejects mismatched rows", async () => {
   const first = Promise.withResolvers<Response>()
   const results = Promise.withResolvers<Response>()
+  const end = Promise.withResolvers<Response>()
   const { client, requests, options } = fixture(
-    [Response.json(objectOffer), first.promise, results.promise],
+    [
+      Response.json(objectOffer),
+      first.promise,
+      results.promise,
+      Response.json({ results: [], nextPageToken: "scan" }),
+      Response.json({ results: [], nextPageToken: "scan" }),
+      end.promise,
+    ],
     "auto",
     baseUrl,
     objectMethods.join(","),
@@ -641,6 +723,19 @@ test("object deletion uses exact decimal counts for prefixes and rejects mismatc
     }),
   )
   await assert.rejects(done.results())
+  const empty = await done.results("FAILED")
+  assert.deepEqual(empty.items, [])
+  assert.ok(empty.next)
+  assert.equal(requests.length, 4)
+  await assert.rejects(empty.next())
+  end.resolve(
+    Response.json({
+      results: [
+        { sequence: "9007199254740994", name: name + "/results/9007199254740993", state: "FAILED", retryable: false },
+      ],
+    }),
+  )
+  assert.deepEqual((await empty.next()).items, [{ sequence: "9007199254740994", state: "FAILED", item: undefined }])
 })
 
 const setupInput = {

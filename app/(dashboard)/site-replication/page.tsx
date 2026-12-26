@@ -936,7 +936,11 @@ export default function SiteReplicationPage() {
     getRowId: (row) => row.deploymentId || row.endpoint,
   })
 
-  const showSetup = info?.enabled === false && peers.length === 0 && !legacyInfo?.pendingOperation && !info.retryStats
+  const showSetup =
+    info?.enabled === false &&
+    (!peers.length || (peers.length === 1 && peers[0].deploymentId === projection?.localDeploymentId)) &&
+    !legacyInfo?.pendingOperation &&
+    !info.retryStats
   const remotePeers = localPeer ? peers.filter((peer) => peer.deploymentId !== localDeploymentId) : []
 
   if (!canReadSites) {

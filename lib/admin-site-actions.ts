@@ -267,7 +267,14 @@ export function withSiteActions(
         expect(result.removalProtocol === plan.removalProtocol)
         const updated = next(result)
         const remaining = sites.filter((site) => !selected.includes(site))
-        if (remaining.length <= 1) expect(!updated.enabled && updated.sites.length === 0)
+        // The coordinator can retain its own registration after the last
+        // remote leaves. Its identity and revision remain valid for a new join.
+        if (remaining.length === 1)
+          expect(
+            !updated.enabled &&
+              (updated.sites.length === 0 ||
+                (updated.sites.length === 1 && updated.sites[0].deploymentId === localDeploymentId)),
+          )
         else
           expect(
             updated.enabled &&

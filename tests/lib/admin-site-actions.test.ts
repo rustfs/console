@@ -310,6 +310,29 @@ test("only the separate confirmed removal consumes this plan, deployment selecti
   assert.deepEqual(calls[2].body, { ...first.body, validateOnly: false, planId })
 })
 
+test("after the last remote leaves the disabled topology may retain only its actual local site", async () => {
+  for (const sites of [[row("west")], [row("east")], [row("unexpected")], topology.sites]) {
+    const { client, calls } = fixture([
+      () => topology,
+      preview,
+      (body) => receipt("remove-replication-sites", body, { ...empty, sites, removalProtocol }),
+    ])
+    const current = (await client.getSiteOverview())!
+    const confirm = await current.actions!.previewRemoval!([current.sites[1]])
+    if (sites.length === 1 && sites[0].name === topology.localSite) {
+      const result = await confirm()
+      assert.equal(result.enabled, false)
+      assert.equal(result.localDeploymentId, "west")
+      assert.equal(result.etag, empty.etag)
+      assert.deepEqual(
+        result.sites.map((site) => site.deploymentId),
+        ["west"],
+      )
+    } else await assert.rejects(confirm())
+    assert.equal(calls.length, 3)
+  }
+})
+
 test("remove rejects local peers, stale previews, invalid plans and old protocols before execution", async () => {
   for (const mismatch of [
     { planId: "" },

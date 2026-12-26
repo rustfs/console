@@ -299,6 +299,7 @@
   "Create": "创建",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "在此服务器上，请在创建后进入存储桶设置，单独配置版本控制、保留期和配额。",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "无法确认存储桶是否已创建。请先检查存储桶列表，再决定是否重试。",
+  "Bucket metadata reload": "重新加载存储桶元数据",
   "Bucket created. Some settings are incomplete.": "桶已创建，部分设置未完成。",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "尚未确认存储桶设置是否生效。重发原请求可能会应用这些设置。",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "存储桶状态与本次请求冲突。请核实存储桶及其设置。",

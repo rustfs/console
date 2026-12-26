@@ -302,6 +302,7 @@
   "Create": "إنشاء",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "على هذا الخادم، اضبط إدارة الإصدارات ومدة الاحتفاظ والحصة في إعدادات الحاوية بعد إنشائها.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "تعذر تأكيد إنشاء الحاوية. تحقّق من قائمة الحاويات قبل إعادة المحاولة.",
+  "Bucket metadata reload": "إعادة تحميل بيانات الحاوية الوصفية",
   "Bucket created. Some settings are incomplete.": "تم إنشاء الحاوية. بعض الإعدادات غير مكتملة.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "لم يتم تأكيد إعداد الحاوية. قد تؤدي إعادة إرسال الطلب الأصلي إلى تطبيق الإعدادات.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "يتعارض الطلب مع حالة الحاوية الحالية. تحقّق من الحاوية وإعداداتها.",

@@ -272,7 +272,13 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
                 <AlertDescription>
                   {progress.failed
                     .map((step) =>
-                      step === "QUOTA" ? t("Bucket Quota") : step === "RETENTION" ? t("Retention") : t("Version"),
+                      step === "RELOAD"
+                        ? t("Bucket metadata reload")
+                        : step === "QUOTA"
+                          ? t("Bucket Quota")
+                          : step === "RETENTION"
+                            ? t("Retention")
+                            : t("Version"),
                     )
                     .join(", ")}
                 </AlertDescription>

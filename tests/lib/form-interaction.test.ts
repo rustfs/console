@@ -1085,6 +1085,58 @@ test("enabling bucket retention explains lifecycle expiration limits", async (t)
   assert.equal(container.textContent?.includes(warning), true)
 })
 
+test("a partially provisioned bucket identifies metadata reload separately from versioning", async (t) => {
+  let name: Props
+  let submit: Props
+  const calls: string[] = []
+  const api = {
+    getBucketProvisioner: async () => async () => {
+      calls.push("provision")
+      return {
+        state: "PARTIAL",
+        failed: ["RELOAD"],
+        next: async () => {
+          calls.push("resume")
+          return { state: "SUCCEEDED" }
+        },
+      }
+    },
+  }
+  const { container } = await mount(
+    t,
+    React.createElement(BucketNewForm, { show: true, onShowChange: () => calls.push("closed") }),
+    {
+      useBucket: () => api,
+      usePermissions: () => ({
+        canCapability: () => true,
+        mayCapability: () => true,
+        checkCapability: async () => true,
+      }),
+      useMessage: () => ({ success: () => calls.push("success"), error: () => calls.push("error") }),
+      getOptionalBucketNameError: () => null,
+      cn: () => "",
+      Input: (props: Props) => {
+        if (props.id === "bucket-name") name = props
+        return null
+      },
+      Button: (props: Props) => {
+        if (props.variant === "default") submit = props
+        return pass(props)
+      },
+    },
+  )
+  await React.act(async () =>
+    (name.onChange as (e: { target: { value: string } }) => void)({ target: { value: "research-archive" } }),
+  )
+  const click = () => React.act(async () => (submit.onClick as () => Promise<void>)())
+  await click()
+  assert.deepEqual(calls, ["provision"])
+  assert.match(container.textContent ?? "", /Bucket metadata reload/)
+  assert.equal(submit!.disabled, false)
+  await click()
+  assert.deepEqual(calls, ["provision", "resume", "success", "closed"])
+})
+
 test("bucket setup keeps the draft for an explicit confirmation, status refresh and partial resume", async (t) => {
   let submit: Props
   const inputs = new Map<string, Props>()

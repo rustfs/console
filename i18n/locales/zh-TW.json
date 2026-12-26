@@ -299,6 +299,7 @@
   "Create": "建立",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "在此伺服器上，請在建立後前往儲存貯體設定，分別設定版本控制、保留期和配額。",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "無法確認是否已建立儲存貯體。請先檢查儲存貯體清單，再決定是否重試。",
+  "Bucket metadata reload": "重新載入儲存貯體中繼資料",
   "Bucket created. Some settings are incomplete.": "儲存貯體已建立，部分設定尚未完成。",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "尚未確認儲存貯體設定是否生效。重送原始請求可能會套用這些設定。",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "目前的儲存貯體狀態與此請求衝突。請檢查儲存貯體及其設定。",

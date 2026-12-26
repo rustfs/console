@@ -302,6 +302,7 @@
   "Create": "Создать",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "На этом сервере управление версиями, срок хранения и квота задаются в настройках бакета после его создания.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Не удалось подтвердить создание бакета. Перед повторной попыткой проверьте список бакетов.",
+  "Bucket metadata reload": "Повторная загрузка метаданных бакета",
   "Bucket created. Some settings are incomplete.": "Бакет создан. Некоторые настройки не завершены.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Настройка бакета не подтверждена. Повторная отправка исходного запроса может применить настройки.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "Запрос конфликтует с текущим состоянием бакета. Проверьте бакет и его настройки.",

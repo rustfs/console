@@ -302,6 +302,7 @@
   "Create": "作成",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "このサーバーでは、バケットの作成後に設定画面でバージョニング、保持期間、クォータを設定してください。",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "バケットの作成を確認できませんでした。再試行する前にバケット一覧を確認してください。",
+  "Bucket metadata reload": "バケットメタデータの再読み込み",
   "Bucket created. Some settings are incomplete.": "バケットを作成しました。一部の設定が完了していません。",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "バケットの設定を確認できません。元のリクエストを再送信すると設定が適用される場合があります。",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "リクエストが現在のバケットの状態と競合しています。バケットと設定を確認してください。",

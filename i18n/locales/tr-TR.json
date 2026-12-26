@@ -302,6 +302,7 @@
   "Create": "Oluştur",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "Bu sunucuda sürüm oluşturma, saklama ve kota ayarlarını kovayı oluşturduktan sonra kova ayarlarından yapılandırın.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Kovanın oluşturulduğu doğrulanamadı. Yeniden denemeden önce kova listesini kontrol edin.",
+  "Bucket metadata reload": "Kova meta verilerini yeniden yükleme",
   "Bucket created. Some settings are incomplete.": "Kova oluşturuldu. Bazı ayarlar tamamlanmadı.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Kova ayarları doğrulanmadı. İlk isteği yeniden göndermek ayarları uygulayabilir.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "İstek, kovanın mevcut durumuyla çakışıyor. Kovayı ve ayarlarını kontrol edin.",

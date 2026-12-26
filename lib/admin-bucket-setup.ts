@@ -4,7 +4,7 @@ import { getBucketNameError } from "./bucket-name"
 import { randomUUID } from "./functions"
 
 type Input = Omit<ProvisionBucketRequest, "requestId">
-type Step = "CREATE" | "CREATE_WITH_LOCK" | "VERSIONING" | "RETENTION" | "QUOTA"
+type Step = "CREATE" | "CREATE_WITH_LOCK" | "VERSIONING" | "RETENTION" | "QUOTA" | "RELOAD"
 type Continue = () => Promise<BucketSetupResult>
 export type BucketSetupResult =
   | { state: "SUCCEEDED" }
@@ -95,12 +95,18 @@ function checkSetup(
     (previous && previous.name !== setup.name) ||
     !validEtag(setup.etag) ||
     setup.state !== metadata.state ||
-    !Array.isArray(setup.steps) ||
-    setup.steps.length !== requested.length
+    !Array.isArray(setup.steps)
   )
     throw new Error("Invalid bucket setup identity")
+  // A failed metadata reload is reported separately only for buckets without an initial quota.
+  const reload =
+    !requested.includes("QUOTA") &&
+    setup.state === "PARTIAL" &&
+    setup.steps.some((step) => step?.step === "RELOAD" && step.state === "FAILED")
+  const expected: Step[] = reload ? [...requested, "RELOAD"] : requested
+  if (setup.steps.length !== expected.length) throw new Error("Invalid bucket setup steps")
   const failed: Step[] = []
-  for (const name of requested) {
+  for (const name of expected) {
     const step = setup.steps.find((item) => item?.step === name)
     if (
       !step ||

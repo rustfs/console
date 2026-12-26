@@ -197,6 +197,40 @@ test("provisioning refuses an invalid combination before writing and never reviv
   assert.equal(requests.length, 2)
 })
 
+test("a metadata reload failure without a quota can resume without creating the same bucket again", async () => {
+  const replies = [Response.json(provisionOffer), new Response(null, { status: 503 })]
+  const { client, requests, options } = fixture(replies, "auto", baseUrl, provisionMethods.join(","))
+  const provision = await client.getBucketProvisioner()
+  assert.ok(provision)
+  const retry = await provision({ bucket: "photos", objectLock: false, versioning: false })
+  assert.equal(retry.state, "UNCONFIRMED")
+  const { requestId } = JSON.parse(String(options[1]?.body))
+  const created = { step: "CREATE", state: "SUCCEEDED" }
+  const reload = { step: "RELOAD", state: "FAILED", reason: "METADATA_RELOAD_UNCONFIRMED", retryable: true }
+  const partial = setupOperation(requestId, "PARTIAL")
+  partial.response!.steps = [created, reload]
+  replies.push(
+    Response.json({
+      ...partial,
+      response: { ...partial.response, steps: [created, { ...reload, state: "SUCCEEDED" }] },
+    }),
+  )
+  await assert.rejects(retry.next(), /setup steps/)
+  replies.push(Response.json(partial), new Response(null, { status: 503 }))
+  const result = await retry.next()
+  assert.equal(result.state, "PARTIAL")
+  assert.deepEqual(result.failed, ["RELOAD"])
+  assert.ok(result.next)
+  const resume = await result.next()
+  assert.equal(resume.state, "UNCONFIRMED")
+  const complete = setupOperation(JSON.parse(String(options[4]?.body)).requestId, "SUCCEEDED", true)
+  complete.response!.steps = [created]
+  replies.push(Response.json(complete))
+  assert.deepEqual(await resume.next(), { state: "SUCCEEDED" })
+  assert.deepEqual(requests.slice(4), Array(2).fill(origin + "/rustfs/admin/v5/bucketSetups/" + setupId + ":resume"))
+  assert.equal(options[4]?.body, options[5]?.body)
+})
+
 test("a partial or mismatched bucket operation is never a success or a new provisioning request", async () => {
   const replies = [Response.json(provisionOffer), new Response(null, { status: 503 })]
   const { client, requests, options } = fixture(replies, "auto", baseUrl, provisionMethods.join(","))
@@ -215,6 +249,11 @@ test("a partial or mismatched bucket operation is never a success or a new provi
     { ...valid, response: { ...expected, name: "bucketSetups/../../elsewhere" } },
     { ...valid, response: { ...expected, etag: "invalid" } },
     { ...valid, response: { ...expected, steps: expected.steps.slice(0, -1) } },
+    {
+      ...valid,
+      metadata: { ...valid.metadata, state: "PARTIAL" },
+      response: { ...expected, state: "PARTIAL", steps: [...expected.steps, { step: "RELOAD", state: "FAILED" }] },
+    },
     { ...valid, response: { ...expected, steps: [...expected.steps.slice(1), expected.steps[1]] } },
     { ...valid, response: { ...expected, steps: setupOperation(requestId, "PARTIAL").response!.steps } },
     { ...valid, done: false },

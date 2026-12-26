@@ -302,6 +302,7 @@
   "Create": "Tạo mới",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "Trên máy chủ này, hãy thiết lập phiên bản, thời gian lưu giữ và hạn mức trong phần cài đặt bucket sau khi tạo.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Không thể xác nhận việc tạo bucket. Hãy kiểm tra danh sách bucket trước khi thử lại.",
+  "Bucket metadata reload": "Tải lại siêu dữ liệu bucket",
   "Bucket created. Some settings are incomplete.": "Đã tạo bucket. Một số thiết lập chưa hoàn tất.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Chưa xác nhận thiết lập bucket. Gửi lại yêu cầu ban đầu có thể áp dụng các thiết lập này.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "Yêu cầu xung đột với trạng thái hiện tại của bucket. Hãy kiểm tra bucket và các thiết lập.",

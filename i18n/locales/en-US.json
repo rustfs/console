@@ -299,6 +299,7 @@
   "Create": "Create",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "On this server, configure versioning, retention and quota in bucket settings after creation.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Bucket creation could not be confirmed. Check the bucket list before trying again.",
+  "Bucket metadata reload": "Bucket metadata reload",
   "Bucket created. Some settings are incomplete.": "Bucket created. Some settings are incomplete.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Bucket setup is unconfirmed. Retrying the original request may apply it.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "Bucket setup conflicts with the current bucket. Check the bucket and its settings.",

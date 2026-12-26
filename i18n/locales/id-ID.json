@@ -302,6 +302,7 @@
   "Create": "Buat",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "Di server ini, atur versi, retensi, dan kuota di pengaturan bucket setelah pembuatan.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Pembuatan bucket tidak dapat dikonfirmasi. Periksa daftar bucket sebelum mencoba lagi.",
+  "Bucket metadata reload": "Pemuatan ulang metadata bucket",
   "Bucket created. Some settings are incomplete.": "Bucket dibuat. Beberapa pengaturan belum selesai.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Pengaturan bucket belum dikonfirmasi. Mengirim ulang permintaan awal dapat menerapkan pengaturan tersebut.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "Permintaan bertentangan dengan kondisi bucket saat ini. Periksa bucket dan pengaturannya.",

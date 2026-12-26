@@ -302,6 +302,7 @@
   "Create": "생성",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "이 서버에서는 버킷을 만든 후 버킷 설정에서 버전 관리, 보존 기간 및 할당량을 구성하세요.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "버킷 생성 여부를 확인하지 못했습니다. 다시 시도하기 전에 버킷 목록을 확인하세요.",
+  "Bucket metadata reload": "버킷 메타데이터 다시 로드",
   "Bucket created. Some settings are incomplete.": "버킷이 생성되었습니다. 일부 설정이 완료되지 않았습니다.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "버킷 설정이 확인되지 않았습니다. 원래 요청을 다시 보내면 설정이 적용될 수 있습니다.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "요청이 현재 버킷 상태와 충돌합니다. 버킷과 설정을 확인하세요.",

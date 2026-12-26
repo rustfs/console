@@ -299,6 +299,7 @@
   "Create": "Skapa",
   "On this server, configure versioning, retention and quota in bucket settings after creation.": "På den här servern anger du versionshantering, kvarhållning och kvot i bucketens inställningar efter att den har skapats.",
   "Bucket creation could not be confirmed. Check the bucket list before trying again.": "Det gick inte att bekräfta att bucketen skapades. Kontrollera listan med buckets innan du försöker igen.",
+  "Bucket metadata reload": "Omladdning av bucketens metadata",
   "Bucket created. Some settings are incomplete.": "Bucketen har skapats. Vissa inställningar är ofullständiga.",
   "Bucket setup is unconfirmed. Retrying the original request may apply it.": "Bucketens inställningar har inte bekräftats. De kan tillämpas om du skickar den ursprungliga begäran igen.",
   "Bucket setup conflicts with the current bucket. Check the bucket and its settings.": "Begäran strider mot bucketens aktuella tillstånd. Kontrollera bucketen och dess inställningar.",

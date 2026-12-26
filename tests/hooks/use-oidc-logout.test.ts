@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import { sessionScope } from "../../lib/auth-session"
+import { managementRoute } from "../lib/management-route"
 import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import type { ApiErrorHandler } from "../../lib/api-error-handler"
 import type { useAuth as UseAuth } from "../../contexts/auth-context"
@@ -83,9 +84,10 @@ const { DashboardAuthGuard } = (await import(
 type Auth = ReturnType<typeof UseAuth>
 type Middleware = (next: (args: unknown) => Promise<unknown>) => (args: unknown) => Promise<unknown>
 const config = {
-  serverHost: "https://s3.example.test",
-  api: { baseURL: "https://s3.example.test/rustfs/admin/v3" },
+  serverHost: "https://admin.example.test",
+  api: { baseURL: "https://admin.example.test/gateway/rustfs/admin/v3" },
   s3: { endpoint: "https://s3.example.test", region: "us-east-1" },
+  stsEndpoint: "https://sts.example.test",
 }
 const logoutUrl = `${config.serverHost}/rustfs/admin/v3/oidc/logout?logout_token=test-logout-token`
 const credentials = {
@@ -886,6 +888,42 @@ test("a late federated logout cannot redirect or erase a new login", async (t) =
   assert.equal(mounted.browser.localStorage.getItem(sessionKey()), replacement)
   assert.equal(mounted.auth.getIsLoggingOut(), false)
 })
+
+for (const mode of ["legacy", "auto"] as const) {
+  test(`${mode} late session errors do not replace a pending federated logout or resend the read`, async (t) => {
+    const mounted = await mountDashboard(t)
+    const root = config.serverHost + "/gateway/rustfs/admin"
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<Response>()
+    const { admin, requests } = managementRoute(
+      root,
+      mode,
+      "GetBucketQuota",
+      () => {
+        started.resolve()
+        return reply.promise
+      },
+      mounted.apiHandler,
+    )
+    const rejected = assert.rejects(admin.getBucketQuota("photos"), { status: 401 })
+    await started.promise
+    const pending = await pendingLogout(mounted)
+    reply.resolve(new Response(null, { status: 401 }))
+    await rejected
+    assert.deepEqual(
+      requests,
+      mode === "auto"
+        ? [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`]
+        : [`GET ${root}/v3/quota/photos`],
+    )
+    assert.equal(mounted.router.replace.mock.callCount(), 0)
+    await pending.finish()
+    assert.deepEqual(
+      mounted.navigate.mock.calls.map((call) => call.arguments),
+      [[logoutUrl]],
+    )
+  })
+}
 
 test("an existing session still expires when the browser refuses localStorage", async (t) => {
   const mounted = await mountDashboard(t)

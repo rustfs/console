@@ -1563,3 +1563,55 @@ test("a failed session cannot fall through to old account reads or grant from a 
   assert.equal(mounted.permissions.isAdmin, false)
   assert.equal(mounted.permissions.hasFetchedPolicy, true)
 })
+
+for (const protocol of ["v4", "v5"]) {
+  test(`${protocol} changing only the API discards an existing grant and never retries a rejected object check`, async (t) => {
+    const target = { bucket: "photos", objectKey: "reports/one.txt" }
+    const mounted = await mountBrowser(t, { effective: () => ({ decision: "allowed" }) })
+    await mounted.resolve(0)
+    const render = () => mounted.permissions.canAction("s3:GetObject", target)
+    await act(async () => {
+      assert.equal(render(), false)
+    })
+    assert.equal(render(), true)
+    const rejected: string[] = []
+    const next = makeApi(false, () => ({ decision: "allowed" }))
+    next.api.resolveUrl = () => "https://next.example.test/prefix/rustfs/admin/v3"
+    const post = next.api.post!
+    next.api.post = async (url, body) => {
+      if ((body as { checks: PermissionRequest[] }).checks.some((check) => check.object === target.objectKey)) {
+        rejected.push(url)
+        throw Object.assign(new Error("denied"), { status: 403 })
+      }
+      return post(url, body)
+    }
+    const admin: IdentityClient = {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        if (protocol === "v4") return
+        if (checks.some((check) => check.object === target.objectKey)) {
+          rejected.push("v5")
+          throw new DOMException("timeout", "TimeoutError")
+        }
+        return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" })) }
+      },
+    }
+    await mounted.changeIdentity(
+      { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" },
+      next.api,
+      admin,
+    )
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    await act(async () => {
+      assert.equal(render(), false)
+    })
+    await act(async () => {
+      t.mock.timers.tick(30000)
+      assert.equal(render(), false)
+    })
+    assert.deepEqual(rejected, [
+      protocol === "v5" ? "v5" : "https://next.example.test/prefix/rustfs/admin/v4/account/permissions",
+    ])
+    assert.equal(next.requests.length + next.ownerRequests.length, 0)
+  })
+}

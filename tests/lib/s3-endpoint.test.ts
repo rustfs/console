@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 import { Window } from "happy-dom"
+import { STSClient } from "@aws-sdk/client-sts"
 import { configManager } from "../../lib/config"
+import { fetchMfaChallenge } from "../../lib/mfa-challenge"
+import { getStsToken } from "../../lib/sts"
 import { consumeOidcFragment } from "../../lib/oidc"
 import { getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "../../lib/config-helpers"
 
@@ -118,6 +121,60 @@ function buildEndpoints(t: TestContext, settings: Record<string, string>) {
       else process.env[name] = before
     })
   }
+}
+
+for (const mode of ["legacy", "auto"]) {
+  test(`${mode} signs only the selected management and STS routes when switching deployments`, async (t) => {
+    setupBrowser(t)
+    const credentials = { accessKeyId: "fixture", secretAccessKey: "test" }
+    const sdk = new STSClient({ credentials, region: "us-east-1" })
+    t.after(() => sdk.destroy())
+    const sent: string[] = []
+    const expected: string[] = []
+    t.mock.method(globalThis, "fetch", async (request: Request) => {
+      sent.push(request.method + " " + request.url)
+      assert.ok(request.headers.has("authorization"))
+      return request.url.endsWith("apiCapabilities")
+        ? Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: ["BeginMfaChallenge"] })
+        : Response.json({ required: false })
+    })
+    t.mock.method(
+      Object.getPrototypeOf(sdk.config.requestHandler),
+      "handle",
+      async (request: { hostname: string; path: string; headers: Record<string, string> }) => {
+        sent.push("STS " + request.hostname + request.path)
+        assert.match(request.headers.authorization, /\/sts\/aws4_request/)
+        throw new Error("denied")
+      },
+    )
+    for (const site of ["east", "west"]) {
+      await t.test(site, async (child) => {
+        const admin = `https://${site}-admin.example.test`
+        const api = admin + "/tenant/rustfs/admin"
+        const s3 = `https://${site}-s3.example.test/objects`
+        const sts = `${site}-sts.example.test`
+        buildEndpoints(child, {
+          NEXT_PUBLIC_SERVER_HOST: admin,
+          NEXT_PUBLIC_API_BASE_URL: api + "/v3",
+          NEXT_PUBLIC_S3_ENDPOINT: s3,
+          NEXT_PUBLIC_STS_ENDPOINT: "https://" + sts,
+          NEXT_PUBLIC_ADMIN_API_MODE: mode,
+          NEXT_PUBLIC_ADMIN_API_METHODS: "BeginMfaChallenge",
+        })
+        configManager.clearCache()
+        const config = await configManager.loadConfig()
+        assert.equal(window.location.origin, consoleHost)
+        assert.equal(config.s3.endpoint, s3)
+        assert.deepEqual(await fetchMfaChallenge(credentials, config), { required: false })
+        await assert.rejects(getStsToken(credentials, "arn:aws:iam::*:role/Admin", config), /denied/)
+        if (mode === "auto")
+          expected.push("GET " + api + "/v5/apiCapabilities", "POST " + api + "/v5/account:beginMfaChallenge")
+        else expected.push("GET " + api + "/v3/mfa/challenge")
+        expected.push("STS " + sts + "/")
+        assert.deepEqual(sent, expected)
+      })
+    }
+  })
 }
 
 test("same-origin Console endpoint hints route S3 and STS independently without changing Admin", async (t) => {

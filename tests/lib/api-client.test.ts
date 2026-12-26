@@ -2,8 +2,31 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { redactRequestOptionsForLog } from "../../lib/api-request-log"
 import { logger } from "../../lib/logger"
+import { managementRoute } from "./management-route"
 
 const loadApiClient = () => import(new URL("../../lib/api-client.ts", import.meta.url).href)
+
+for (const mode of ["legacy", "auto"] as const) {
+  test(`${mode} quota reads stay on the selected management prefix after rejection or timeout`, async () => {
+    for (const [index, failure] of [403, 401, "timeout"].entries()) {
+      const root = `https://admin-${index}.example.test/front/rustfs/admin`
+      const { admin, requests } = managementRoute(root, mode, "GetBucketQuota", async () => {
+        if (failure === "timeout") throw new DOMException("timeout", "TimeoutError")
+        return Response.json({ error: { status: "REQUEST_FAILED" } }, { status: Number(failure) })
+      })
+      await assert.rejects(
+        admin.getBucketQuota("photos"),
+        failure === "timeout" ? { name: "TimeoutError" } : { status: failure },
+      )
+      assert.deepEqual(
+        requests,
+        mode === "auto"
+          ? [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`]
+          : [`GET ${root}/v3/quota/photos`],
+      )
+    }
+  })
+}
 
 test("permission bodies reach the transport while user tag values stay out of logs", async (t) => {
   const { ApiClient } = await loadApiClient()

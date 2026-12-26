@@ -1,6 +1,7 @@
 import type { AdminClient } from "./admin-client"
 import type { CheckAccountPermissionsRequest } from "./admin-v5-contract"
 import { permissionLimits } from "./admin-account"
+import { isSessionError } from "./auth-session"
 import type { PermissionResourceContext } from "./permission-resources"
 import { scheduleMicrotask } from "./schedule-microtask"
 
@@ -345,7 +346,16 @@ export class EffectivePermissionClient {
         legacy = unsupported
       }
       if (this.active && generation === this.generation) this.status = unsupported ? "unsupported" : "unavailable"
-      retry = legacy && !unsupported
+      // A render may retry transient legacy failures, but never a rejected or timed-out check.
+      const name = error && typeof error === "object" && "name" in error ? error.name : undefined
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined
+      retry =
+        legacy &&
+        !unsupported &&
+        ![401, 403, 408, 504].includes(Number(status)) &&
+        name !== "TimeoutError" &&
+        name !== "AbortError" &&
+        !(typeof code === "string" && isSessionError(code))
       results = requests.map(() => UNKNOWN)
     }
     for (const [index, [key, { resolve, promise }]] of batch.entries()) {

@@ -13,12 +13,14 @@ export interface ApiTransport {
 }
 
 interface ApiClientOptions {
+  runtimeDataEndpoint?: boolean
   baseUrl?: string
   headers?: Record<string, string>
   errorHandler?: IApiErrorHandler
 }
 
 interface RequestOptions {
+  dataRequest?: boolean
   method?: string
   redirect?: RequestRedirect
   headers?: Record<string, string>
@@ -49,6 +51,7 @@ async function createHttpError(response: Response): Promise<HttpError> {
 }
 
 export class ApiClient {
+  readonly runtimeDataEndpoint: boolean
   private $api: ApiTransport
   private config?: ApiClientOptions
   private errorHandler?: IApiErrorHandler
@@ -56,6 +59,7 @@ export class ApiClient {
 
   constructor(api: ApiTransport, options?: ApiClientOptions) {
     this.$api = api
+    this.runtimeDataEndpoint = !!options?.runtimeDataEndpoint
     this.config = options
     this.errorHandler = options?.errorHandler
   }
@@ -73,9 +77,11 @@ export class ApiClient {
 
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
     url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
-    const { params, suppressBodyLogging, ...providedOptions } = options
+    const { params, suppressBodyLogging, dataRequest, ...providedOptions } = options
+    const direct = dataRequest && this.runtimeDataEndpoint
     const requestOptions: RequestOptions = {
       ...providedOptions,
+      ...(direct && { aws: { skipApiPrefix: true } }),
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }
     const method = (requestOptions.method ?? "GET").toUpperCase()
@@ -102,7 +108,7 @@ export class ApiClient {
       requestOptions.dedupe !== false &&
       !providedOptions.headers &&
       !requestOptions.signal
-    const dedupeKey = shouldDedupe ? `${method}:${url}` : null
+    const dedupeKey = shouldDedupe ? `${method}:${direct ? "data:" : ""}${url}` : null
 
     const executeRequest = async () => {
       logger.log("[request] url:", url)

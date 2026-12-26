@@ -76,12 +76,14 @@ export function createVectorClient(
   endpoint: string,
   credentials: ConstructorParameters<typeof AwsClient>[0],
   errorHandler?: IApiErrorHandler,
+  runtimeDataEndpoint = false,
 ) {
   const configured = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-  const prefix = configured.startsWith("/") ? configured : ""
+  const prefix = !runtimeDataEndpoint && configured.startsWith("/") ? configured : ""
   const baseUrl = endpoint.replace(/\/$/, "")
   const signer = new AwsClient({ ...credentials, service: "s3vectors" })
   const api = new ApiClient(signer, {
+    runtimeDataEndpoint,
     baseUrl: prefix && !baseUrl.endsWith(prefix) ? baseUrl + prefix : baseUrl,
     errorHandler,
   })
@@ -89,6 +91,7 @@ export function createVectorClient(
     const json = body ? JSON.stringify(body) : ""
     const digest = forge.md.sha256.create().update(json, "utf8").digest().toHex()
     return api.request(path, {
+      dataRequest: true,
       method,
       body: body ? new TextEncoder().encode(json) : undefined,
       signal,

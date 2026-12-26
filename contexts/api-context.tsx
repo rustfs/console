@@ -2,6 +2,8 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
+import { useTranslation } from "react-i18next"
+import type { InvalidConsoleEndpointError } from "@/lib/console-endpoints"
 import { ApiClient } from "@/lib/api-client"
 import { createAdminClient, type AdminClient } from "@/lib/admin-client"
 import { AwsClient } from "@/lib/aws4fetch"
@@ -37,6 +39,8 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     vectors: VectorClient
     credentials: SessionCredentials
   } | null>(null)
+  const { t } = useTranslation()
+  const [endpointError, setEndpointError] = useState<InvalidConsoleEndpointError>()
   const [isReady, setIsReady] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
@@ -58,8 +62,11 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     scheduleMicrotask(() => setIsReady(false))
     const session = new AbortController()
 
-    configManager.loadConfig().then((siteConfig) => {
-      if (session.signal.aborted) return
+    const onError = (error: InvalidConsoleEndpointError) => {
+      if (!session.signal.aborted) setEndpointError(error)
+    }
+    configManager.loadSessionConfig(onError).then((siteConfig) => {
+      if (session.signal.aborted || !siteConfig) return
 
       const accessKeyId = credentials?.AccessKeyId || ""
       const secretAccessKey = credentials?.SecretAccessKey || ""
@@ -88,6 +95,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
 
       const client = new ApiClient(adminApiClient, {
         baseUrl: siteConfig.api.baseURL,
+        runtimeDataEndpoint: siteConfig.s3.runtimeEndpoint,
         headers: { "Content-Type": "application/json" },
         errorHandler,
       })
@@ -103,6 +111,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         siteConfig.s3.endpoint,
         { accessKeyId, secretAccessKey, sessionToken, region },
         errorHandler,
+        siteConfig.s3.runtimeEndpoint,
       )
       setApiClient({ client, dataEndpoint: siteConfig.s3.endpoint, admin, vectors, credentials })
       setIsReady(true)
@@ -112,6 +121,14 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
       session.abort()
     }
   }, [isAuthenticated, credentials, expireSession, isCurrentSession, getIsLoggingOut, router])
+
+  if (isAuthenticated && endpointError) {
+    return (
+      <div role="alert" className="flex min-h-64 items-center justify-center p-4 text-sm text-muted-foreground">
+        {endpointError.displayMessage(t)}
+      </div>
+    )
+  }
 
   const currentClient =
     isAuthenticated && apiClient && isSameSession(credentials, apiClient.credentials) ? apiClient.client : null

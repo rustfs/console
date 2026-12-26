@@ -7,6 +7,7 @@ import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
+import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import { StsEndpointUnavailableError } from "../../lib/sts-error"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
@@ -30,6 +31,7 @@ async function load(file: string) {
         specifier === "@/hooks/use-resource" ||
         specifier === "@/lib/mfa" ||
         (file.includes("oidc-callback") && (specifier === "@/lib/oidc" || specifier === "@/lib/routes")) ||
+        specifier === "@/lib/console-endpoints" ||
         specifier === "@/lib/sts-error" ||
         specifier === "@/lib/kv-cache/entries" ||
         specifier.startsWith("@/lib/vectors/")
@@ -623,6 +625,7 @@ async function loginPage(
     isAuthenticated?: boolean
     strict?: boolean
     secondFactorError?: Error
+    configError?: Error
   } = {},
 ) {
   let props: LoginFormProps
@@ -663,7 +666,12 @@ async function loginPage(
     useSearchParams: () => params,
     useAuth: () => api,
     useMessage: () => feedback,
-    configManager: { loadConfig: async () => ({ serverHost: "http://fixture.test" }) },
+    configManager: {
+      loadConfig: async () => {
+        if (options.configError) throw options.configError
+        return { serverHost: "http://fixture.test" }
+      },
+    },
     fetchOidcProviders: async () => [],
   })
   return {
@@ -725,6 +733,16 @@ test("login blocks duplicate submissions and binds MFA to the credentials accept
     { code: "123456", challenge: "challenge-1" },
     { serverHost: "http://fixture.test" },
   ])
+})
+
+test("an invalid runtime endpoint blocks the login and names the setting without including its value", async (t) => {
+  const ui = await loginPage(t, { configError: new InvalidConsoleEndpointError("rustfs-sts-endpoint", true) })
+  await React.act(async () => ui.props.handleLogin(submitEvent))
+  assert.equal(ui.attempts.length, 0)
+  assert.equal(ui.props.exchangeError, "Invalid configuration (rustfs-sts-endpoint). Endpoint must be unique")
+  assert.deepEqual(ui.errors, [])
+  await React.act(async () => ui.props.setMethod("sts"))
+  assert.match(ui.props.exchangeError!, /rustfs-sts-endpoint/)
 })
 
 test("a failed login restores the submit action and reports the failure", async (t) => {

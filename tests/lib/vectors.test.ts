@@ -629,3 +629,21 @@ test("a missing key-query capability keeps the native route, while denial and ca
     undefined,
   ])
 })
+
+test("a runtime vector endpoint keeps its own path instead of appending the management prefix", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://objects.example.test/vectors/PutVectors")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    return Response.json({})
+  })
+  await createVectorClient("https://objects.example.test/vectors", creds, undefined, true).call("PutVectors", {
+    ...scope,
+    vectors: [sample],
+  })
+})

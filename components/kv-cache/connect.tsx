@@ -5,6 +5,7 @@ import { RiArrowRightSLine } from "@remixicon/react"
 import { CopyButton } from "@/components/copy-button"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { useApi } from "@/contexts/api-context"
 import { useS3 } from "@/contexts/s3-context"
 import { useResource } from "@/hooks/use-resource"
 import { kvEndpoint } from "@/lib/kv-cache/client"
@@ -41,10 +42,11 @@ function Snippet({ title, text }: { title: string; text: string }) {
 export function Connect({ bucket, diagnose }: { bucket: string; diagnose: () => void }) {
   const { t } = useTranslation()
   const s3 = useS3()
+  const { runtimeDataEndpoint } = useApi()
   const get = useCallback(async () => {
-    const [endpoint, region] = await Promise.all([kvEndpoint(s3), s3.config.region()])
+    const [endpoint, region] = await Promise.all([kvEndpoint(s3, runtimeDataEndpoint), s3.config.region()])
     return { endpoint, bucket, region }
-  }, [s3, bucket])
+  }, [s3, bucket, runtimeDataEndpoint])
   const { data, error, reload } = useResource(get)
   if (error)
     return (

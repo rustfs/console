@@ -31,7 +31,7 @@ export async function getStsToken(
     credentials: credentials,
   })
 
-  addApiPrefixMiddleware(stsClient)
+  if (!customConfig.runtimeStsEndpoint) addApiPrefixMiddleware(stsClient)
 
   const command = new AssumeRoleCommand({
     RoleArn: roleArn,

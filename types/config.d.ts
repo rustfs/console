@@ -1,6 +1,7 @@
 export type S3Config = {
   region: string
   endpoint: string
+  runtimeEndpoint?: boolean
   accessKeyId?: string
   secretAccessKey?: string
 }
@@ -26,6 +27,7 @@ export type OidcProvider = {
 export interface SiteConfig {
   serverHost: string
   stsEndpoint?: string
+  runtimeStsEndpoint?: boolean
   api: ApiConfig
   s3: S3Config
   session?: SessionConfig

@@ -220,6 +220,7 @@ export class AwsV4Signer {
     allHeaders,
     singleEncode,
     signAllQueryValues,
+    skipApiPrefix,
   }: {
     method?: string
     url: string
@@ -237,6 +238,7 @@ export class AwsV4Signer {
     allHeaders?: boolean
     singleEncode?: boolean
     signAllQueryValues?: boolean
+    skipApiPrefix?: boolean
   }) {
     if (url == null) throw new TypeError("url is a required option")
     if (accessKeyId == null) throw new TypeError("accessKeyId is a required option")
@@ -306,7 +308,7 @@ export class AwsV4Signer {
 
     const apiPrefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
     let signingPathname = this.url.pathname
-    if (apiPrefix && signingPathname.startsWith(apiPrefix)) {
+    if (!skipApiPrefix && apiPrefix && signingPathname.startsWith(apiPrefix)) {
       signingPathname = signingPathname.slice(apiPrefix.length) || "/"
     }
 

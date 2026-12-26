@@ -44,7 +44,7 @@ function header(name: string, value: string) {
     }
 }
 
-export async function kvEndpoint(client: S3Client) {
+export async function kvEndpoint(client: S3Client, runtimeEndpoint = false) {
   const endpoint = await client.config.endpoint?.()
   if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) throw new Error("Missing S3 endpoint")
   const { protocol, hostname, port, path } = endpoint
@@ -52,7 +52,7 @@ export async function kvEndpoint(client: S3Client) {
   const origin = `${protocol}//${host}${port ? `:${port}` : ""}`
   const prefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
   const base = path.replace(/\/$/, "")
-  return origin + (prefix && !base.startsWith(prefix) ? prefix : "") + base
+  return origin + (!runtimeEndpoint && prefix && !base.startsWith(prefix) ? prefix : "") + base
 }
 
 function parsePlacement(raw: string): KvPlacement {
@@ -88,7 +88,7 @@ export function isKvMissing(error: unknown) {
 
 export function createKvClient(client: S3Client, api: ApiClient) {
   async function operation(bucket: string, op: "prefix-query" | "placement-view", json: string, signal?: AbortSignal) {
-    const url = `${await kvEndpoint(client)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
+    const url = `${await kvEndpoint(client, api.runtimeDataEndpoint)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
     const body = new TextEncoder().encode(json)
     if (body.byteLength > MAX_QUERY_BYTES) throw new Error("KV query exceeds request limit")
     // Use the active session's S3 SigV4 signer, but address S3 directly rather than the Admin API.
@@ -96,6 +96,7 @@ export function createKvClient(client: S3Client, api: ApiClient) {
       url,
       {
         method: "POST",
+        dataRequest: true,
         signal,
         body,
         suppress403Redirect: true,

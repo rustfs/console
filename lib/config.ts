@@ -6,6 +6,7 @@ import {
   getStoredHostConfig,
   fetchVersionConfigFromServer,
 } from "./config-helpers"
+import { applyConsoleEndpoints, InvalidConsoleEndpointError } from "./console-endpoints"
 import { handleConfigError } from "./error-handler"
 import { logger } from "./logger"
 
@@ -82,6 +83,8 @@ export const configManager = {
         }
       }
 
+      config = applyConsoleEndpoints(config, !!runtimeConfig)
+
       try {
         const serverConfig = await fetchVersionConfigFromServer(config.serverHost)
         if (serverConfig?.version && serverConfig?.date) {
@@ -106,6 +109,18 @@ export const configManager = {
       return await configPromise
     } finally {
       configPromise = null
+    }
+  },
+
+  // Both providers wait for this configuration. The outer API provider displays errors
+  // without expiring an existing session when a deployment needs correcting.
+  async loadSessionConfig(onError?: (error: InvalidConsoleEndpointError) => void) {
+    try {
+      return await this.loadConfig()
+    } catch (error) {
+      if (!(error instanceof InvalidConsoleEndpointError)) throw error
+      onError?.(error)
+      return null
     }
   },
 

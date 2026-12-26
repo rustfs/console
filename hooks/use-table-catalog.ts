@@ -336,7 +336,7 @@ function appendQuery(path: string, params: Record<string, string>) {
   return `${path}?${query.toString()}`
 }
 
-const catalogOptions = { suppress403Redirect: true, redirect: "error" } as const
+const catalogOptions = { dataRequest: true, suppress403Redirect: true, redirect: "error" } as const
 
 export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   const { api, dataEndpoint } = useApiReady()
@@ -349,7 +349,10 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
     catalogPrefixRef.current = normalizedCatalogPrefix
   }, [normalizedCatalogPrefix])
 
-  const requestUrl = useCallback((path: string) => tableCatalogUrl(dataEndpoint, path), [dataEndpoint])
+  const requestUrl = useCallback(
+    (path: string) => tableCatalogUrl(dataEndpoint, path, api.runtimeDataEndpoint),
+    [api, dataEndpoint],
+  )
 
   const getCatalogConfig = useCallback(async () => {
     // The canonical config route is the discovery bootstrap. Operational

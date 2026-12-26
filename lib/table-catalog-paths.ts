@@ -56,11 +56,11 @@ export function buildTableCatalogPath(path = "", catalogPrefix = TABLE_CATALOG_P
 }
 
 /** The proxy is removed before SigV4 verification. The data endpoint path is part of the signature. */
-export function tableCatalogUrl(endpoint: string, path: string) {
+export function tableCatalogUrl(endpoint: string, path: string, runtimeEndpoint = false) {
   const data = new URL(normalizeS3Endpoint(endpoint))
   const proxy = apiPrefix()
   const mount = data.pathname.replace(/\/+$/, "")
-  const base = proxy && (mount === proxy || mount.startsWith(proxy + "/")) ? mount : proxy + mount
+  const base = runtimeEndpoint || (proxy && (mount === proxy || mount.startsWith(proxy + "/"))) ? mount : proxy + mount
   const index = path.indexOf("?")
   const route = (index === -1 ? path : path.slice(0, index)).slice(proxy.length)
   if (

@@ -68,3 +68,169 @@ test("S3 endpoint input supports IPv6, custom ports and paths, and rejects crede
     assert.throws(() => normalizeS3Endpoint(invalid))
   }
 })
+
+function endpointMeta(name: "s3" | "sts", value?: string) {
+  const item = window.document.createElement("meta")
+  item.name = "rustfs-" + name + "-endpoint"
+  if (value !== undefined) item.content = value
+  window.document.head.appendChild(item)
+  return item
+}
+
+function buildEndpoints(t: TestContext, settings: Record<string, string>) {
+  for (const [name, value] of Object.entries(settings)) {
+    const before = process.env[name]
+    process.env[name] = value
+    t.after(() => {
+      if (before === undefined) delete process.env[name]
+      else process.env[name] = before
+    })
+  }
+}
+
+test("same-origin Console endpoint hints route S3 and STS independently without changing Admin", async (t) => {
+  setupBrowser(t)
+  buildEndpoints(t, { NEXT_PUBLIC_API_PREFIX: "/management" })
+  const s3 = endpointMeta("s3", dataHost + "/objects/")
+  let config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, dataHost + "/objects")
+  assert.equal(config.stsEndpoint, consoleHost)
+  assert.equal(config.api.baseURL, consoleHost + "/management/rustfs/admin/v3")
+  assert.equal(config.s3.runtimeEndpoint, true)
+  assert.ok(!config.runtimeStsEndpoint)
+
+  endpointMeta("sts", "https://[::1]:9443/session/")
+  configManager.clearCache()
+  config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, dataHost + "/objects")
+  assert.equal(config.stsEndpoint, "https://[::1]:9443/session")
+  assert.equal(config.runtimeStsEndpoint, true)
+  s3.remove()
+  configManager.clearCache()
+  config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, consoleHost)
+  assert.equal(config.stsEndpoint, "https://[::1]:9443/session")
+  assert.ok(!config.s3.runtimeEndpoint)
+
+  endpointMeta("s3", consoleHost)
+  configManager.clearCache()
+  assert.equal((await configManager.loadConfig()).s3.runtimeEndpoint, true)
+})
+
+test("stored or built S3 wins over its meta without becoming a runtime STS override", async (t) => {
+  setupBrowser(t)
+  setStoredS3Endpoint(consoleHost, dataHost)
+  endpointMeta("s3", "broken")
+  endpointMeta("s3", "https://ignored.example.test")
+  let config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, dataHost)
+  assert.equal(config.stsEndpoint, consoleHost)
+  assert.ok(!config.s3.runtimeEndpoint)
+
+  endpointMeta("sts", "https://auth.example.test")
+  buildEndpoints(t, { NEXT_PUBLIC_S3_ENDPOINT: "https://objects.example.test" })
+  configManager.clearCache()
+  config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, "https://objects.example.test")
+  assert.equal(config.stsEndpoint, "https://auth.example.test")
+  assert.equal(config.runtimeStsEndpoint, true)
+
+  buildEndpoints(t, { NEXT_PUBLIC_SERVER_HOST: consoleHost })
+  endpointMeta("sts", "broken")
+  configManager.clearCache()
+  config = await configManager.loadConfig()
+  assert.equal(config.stsEndpoint, "https://objects.example.test")
+  assert.ok(!config.runtimeStsEndpoint)
+  buildEndpoints(t, { NEXT_PUBLIC_STS_ENDPOINT: "https://sts.example.test" })
+  configManager.clearCache()
+  assert.equal((await configManager.loadConfig()).stsEndpoint, "https://sts.example.test")
+})
+
+test("a standalone explicit STS keeps its own address and accepts only the S3 hint", async (t) => {
+  setupBrowser(t)
+  buildEndpoints(t, { NEXT_PUBLIC_STS_ENDPOINT: "https://sts.example.test" })
+  endpointMeta("s3", dataHost)
+  endpointMeta("sts", "")
+  const config = await configManager.loadConfig()
+  assert.equal(config.stsEndpoint, "https://sts.example.test")
+  assert.equal(config.s3.endpoint, dataHost)
+  assert.ok(!config.runtimeStsEndpoint)
+})
+
+test("a different stored server or effective Admin API cannot inherit page endpoints", async (t) => {
+  const storage = setupBrowser(t)
+  const foreign = "https://other.example.test"
+  endpointMeta("s3", dataHost)
+  endpointMeta("sts", "malformed")
+  storage.setItem("rustfs-server-host", foreign)
+  let config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, foreign)
+  assert.equal(config.stsEndpoint, foreign)
+  buildEndpoints(t, { NEXT_PUBLIC_SERVER_HOST: consoleHost, NEXT_PUBLIC_API_BASE_URL: foreign + "/custom/admin" })
+  configManager.clearCache()
+  config = await configManager.loadConfig()
+  assert.equal(config.s3.endpoint, consoleHost)
+  assert.equal(config.stsEndpoint, consoleHost)
+})
+
+test("invalid or repeated active endpoint hints fail before signing and can be corrected", async (t) => {
+  const storage = setupBrowser(t)
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }))
+  storage.setItem(
+    "auth.credentials",
+    JSON.stringify({ AccessKeyId: "fixture", SecretAccessKey: "example", SessionToken: "test" }),
+  )
+  for (const name of ["s3", "sts"] as const) {
+    const node = endpointMeta(name)
+    for (const value of [
+      undefined,
+      "",
+      "  ",
+      "/path",
+      "https:host",
+      "https://",
+      "https://user:pass@host",
+      "https://@host",
+      "https://*",
+      "https://*.invalid.test",
+      "https://%2a.invalid.test",
+      "http://0.0.0.0:9000",
+      "http://0",
+      "http://[::]:9000",
+      "http://[0:0:0:0:0:0:0:0]",
+      "https://host:0",
+      "https://host\\other",
+      "https:///host",
+      "https://host/edge\u0085",
+      "https://host/?",
+      "https://host/#",
+      "http://ex\nample.test/path",
+      "ftp://host",
+    ]) {
+      if (value !== undefined) node.content = value
+      await assert.rejects(configManager.loadConfig(), {
+        name: "InvalidConsoleEndpointError",
+        endpoint: node.name,
+        duplicate: false,
+      })
+    }
+    node.content = dataHost
+    const extra = endpointMeta(name, dataHost)
+    await assert.rejects(configManager.loadConfig(), {
+      name: "InvalidConsoleEndpointError",
+      endpoint: node.name,
+      duplicate: true,
+    })
+    const report = t.mock.fn()
+    assert.equal(await configManager.loadSessionConfig(report), null)
+    assert.equal(report.mock.callCount(), 1)
+    assert.equal(await configManager.loadSessionConfig(), null)
+    extra.remove()
+    node.remove()
+  }
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.ok(storage.getItem("auth.credentials"))
+  endpointMeta("s3", dataHost)
+  assert.equal((await configManager.loadConfig()).s3.endpoint, dataHost)
+  assert.equal(fetch.mock.callCount(), 1)
+})

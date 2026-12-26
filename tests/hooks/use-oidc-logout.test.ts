@@ -5,6 +5,7 @@ import { act, cloneElement, createElement, useEffect, type ReactElement, type Re
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import type { ApiErrorHandler } from "../../lib/api-error-handler"
 import type { useAuth as UseAuth } from "../../contexts/auth-context"
 
@@ -29,7 +30,8 @@ const overrides: Record<string, string> = {}
 const dataUrl = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`
 const mocks = 'globalThis[Symbol.for("oidc-logout-navigation")]'
 overrides["@/lib/config"] = dataUrl(
-  `export const configManager = { loadConfig: (...args) => ${mocks}.configManager.loadConfig(...args), clearCache: () => {} }`,
+  `import { configManager as actual } from "@/lib/config";
+  export const configManager = { ...actual, loadConfig: (...args) => ${mocks}.configManager.loadConfig(...args), clearCache: () => {} }`,
 )
 
 function moduleUrl(path: string) {
@@ -99,6 +101,7 @@ async function mountDashboard(
     token?: string | null
     expiration?: string
     expectAuthenticated?: boolean
+    configError?: InvalidConsoleEndpointError
     onCredentials?: (auth: Auth) => void
   } = {},
 ) {
@@ -145,7 +148,12 @@ async function mountDashboard(
   }
 
   const router = { replace: t.mock.fn<(path: string) => void>(), push: t.mock.fn<(path: string) => void>() }
-  const configManager = { loadConfig: t.mock.fn(async () => config) }
+  const configManager = {
+    loadConfig: t.mock.fn(async () => {
+      if (options.configError) throw options.configError
+      return config
+    }),
+  }
   const apiHandlers: ApiErrorHandler[] = []
   const s3Handlers: Middleware[] = []
   let routeAllowed = true
@@ -870,4 +878,15 @@ test("a failed login cannot release pending OIDC logout protection", async (t) =
     mounted.navigate.mock.calls.map((call) => call.arguments),
     [[logoutUrl]],
   )
+})
+
+test("an invalid server endpoint blocks dashboard requests without clearing local or OIDC credentials", async (t) => {
+  const { browser, auth } = await mountDashboard(t, {
+    configError: new InvalidConsoleEndpointError("rustfs-s3-endpoint", false),
+    expectAuthenticated: false,
+  })
+  assert.equal(auth.isAuthenticated, true)
+  assert.match(browser.document.body.textContent!, /rustfs-s3-endpoint/)
+  assert.ok(browser.localStorage.getItem("auth.credentials"))
+  assert.ok(browser.localStorage.getItem("auth.oidcSession"))
 })

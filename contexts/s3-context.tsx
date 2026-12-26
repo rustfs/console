@@ -9,7 +9,6 @@ import { configManager } from "@/lib/config"
 import { getStoredS3Endpoint } from "@/lib/config-helpers"
 import { addS3ErrorMiddleware } from "@/lib/s3-error-middleware"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
-import type { SiteConfig } from "@/types/config"
 import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface S3ContextValue {
@@ -45,8 +44,8 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     scheduleMicrotask(() => setIsReady(false))
     let cancelled = false
 
-    configManager.loadConfig().then((siteConfig: SiteConfig) => {
-      if (cancelled) return
+    configManager.loadSessionConfig().then((siteConfig) => {
+      if (cancelled || !siteConfig) return
 
       const client = new S3Client({
         endpoint: siteConfig.s3.endpoint,
@@ -61,13 +60,14 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         },
       })
 
-      addApiPrefixMiddleware(client)
+      if (!siteConfig.s3.runtimeEndpoint) addApiPrefixMiddleware(client)
 
       addDeleteReplicationMiddleware(client)
 
       addS3ErrorMiddleware(client, () => expireSession(credentials))
 
       const usesDefaultEndpoint =
+        !siteConfig.s3.runtimeEndpoint &&
         siteConfig.s3.endpoint === siteConfig.serverHost &&
         !process.env.NEXT_PUBLIC_S3_ENDPOINT &&
         !getStoredS3Endpoint(siteConfig.serverHost)

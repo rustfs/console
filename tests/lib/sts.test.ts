@@ -57,3 +57,32 @@ test("a credential provider error is not a data endpoint error", async () => {
     (error) => error === failure,
   )
 })
+
+test("STS signs the runtime data path without adding the management proxy prefix", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  const sdk = new STSClient({ credentials, region: config.s3.region })
+  t.after(() => sdk.destroy())
+  const sent: string[] = []
+  const stop = new Error("captured")
+  t.mock.method(
+    Object.getPrototypeOf(sdk.config.requestHandler),
+    "handle",
+    async (request: { hostname: string; path: string; headers: Record<string, string> }) => {
+      sent.push(request.hostname + request.path)
+      assert.match(request.headers.authorization, /us-east-1\/sts\/aws4_request/)
+      throw stop
+    },
+  )
+  const explicit = { ...config, stsEndpoint: "https://sts.example.test/sessions", runtimeStsEndpoint: true }
+  await assert.rejects(getStsToken(credentials, role, explicit), (error) => error === stop)
+  await assert.rejects(
+    getStsToken(credentials, role, { ...config, stsEndpoint: config.serverHost }),
+    (error) => error === stop,
+  )
+  assert.deepEqual(sent, ["sts.example.test/sessions/", "management.example.test/management/"])
+})

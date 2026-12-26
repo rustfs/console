@@ -169,3 +169,45 @@ test("same-host deployments keep the catalog route and existing session error ha
   assert.deepEqual(handled, [401])
   assert.deepEqual(seen, ["https://same.test/iceberg/v1/config", "https://same.test/iceberg/v1/buckets/warehouse"])
 })
+
+test("runtime catalog mounts use their complete signed path even when it overlaps the management prefix", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  const credentials = { accessKeyId: "fixture", secretAccessKey: "example", region: "us-east-1", service: "s3" }
+  const api = new ApiClient(new AwsClient(credentials), {
+    baseUrl: "https://console.test/management/rustfs/admin/v3",
+    runtimeDataEndpoint: true,
+  })
+  const requests: Request[] = []
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request)
+    return Response.json({})
+  })
+  for (const mount of ["/objects", "/management/buckets"]) {
+    await catalog(api, "https://storage.test" + mount).getCatalogConfig()
+  }
+  await api.get("/is-admin")
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [
+      "https://storage.test/objects/iceberg/v1/config",
+      "https://storage.test/management/buckets/iceberg/v1/config",
+      "https://console.test/management/rustfs/admin/v3/is-admin",
+    ],
+  )
+
+  delete process.env.NEXT_PUBLIC_API_PREFIX
+  for (const request of requests) {
+    const upstream = new AwsV4Signer({
+      ...credentials,
+      url: request.url.replace("console.test/management/", "console.test/"),
+      datetime: request.headers.get("X-Amz-Date")!,
+      method: "GET",
+    })
+    assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
+  }
+})

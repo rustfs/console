@@ -285,3 +285,22 @@ test("verification streams to completion, distinguishes empty values and fails o
   await assert.rejects(kv.verify(bucket, "k"), { name: "AccessDenied" })
   await assert.rejects(kv.head(bucket, "k"), isKvMissing)
 })
+
+test("runtime KV operations and connection details use only the explicit data mount", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  const s3 = new S3Client({ endpoint, region, credentials })
+  t.after(() => s3.destroy())
+  assert.equal(await kvEndpoint(s3, true), endpoint)
+  const api = new ApiClient(new AwsClient({ ...credentials, region, service: "s3" }), { runtimeDataEndpoint: true })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, endpoint + "/" + bucket + "?x-rustfs-engine-op=placement-view")
+    assert.ok(request.headers.has("Authorization"))
+    return new Response(placement)
+  })
+  assert.equal((await createKvClient(s3, api).placement(bucket)).version, "18446744073709551615")
+})

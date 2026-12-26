@@ -18,6 +18,7 @@ import {
 import {
   EffectivePermissionClient,
   type ActionPermissionCheck,
+  type PermissionDecision,
   type PermissionRequest,
   type PermissionServiceStatus,
 } from "@/lib/effective-permissions"
@@ -30,6 +31,7 @@ import { useAuth } from "@/contexts/auth-context"
 import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 
 type QuotaEditMode = "pending" | "v5" | "legacy" | "unavailable"
+type CapabilityState = PermissionDecision | "pending"
 
 interface PermissionsContextValue {
   userPolicy: ConsolePolicy | null
@@ -40,6 +42,7 @@ interface PermissionsContextValue {
   sessionIdentity: boolean
   fetchUserPolicy: () => Promise<void>
   hasPermission: (action: string | string[], matchAll?: boolean) => boolean
+  capabilityState: (capability: ConsoleCapability, context?: PermissionResourceContext) => CapabilityState
   canCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
   mayCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
   checkCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => Promise<boolean>
@@ -493,19 +496,31 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     [isAdmin, isOwner, userPolicy, canAction],
   )
 
-  const canCapability = useCallback(
-    (capability: ConsoleCapability, context: PermissionResourceContext = {}) => {
-      if (capability === "objects.forceCleanup" && !isForceCleanupTarget(context)) return false
+  const capabilityState = useCallback(
+    (capability: ConsoleCapability, context: PermissionResourceContext = {}): CapabilityState => {
+      if (capability === "objects.forceCleanup" && !isForceCleanupTarget(context)) return "denied"
       const groups = capabilityCheckGroups(capability, context)
       for (const { checks } of groups) for (const check of checks) void permissionClient.load(check)
       if (permissionClient.status === "unsupported") {
-        if (capability === "objects.forceCleanup")
-          return isOwner || hasConsoleCapability(userPolicy, capability, context)
-        return isAdmin || hasConsoleCapability(userPolicy, capability, context)
+        const privileged = capability === "objects.forceCleanup" ? isOwner : isAdmin
+        if (privileged || hasConsoleCapability(userPolicy, capability, context)) return "allowed"
+        return policyUnavailable ? "unknown" : "denied"
       }
-      return capabilityDecision(groups, (check) => permissionClient.peek(check)) === "allowed"
+      const decision = capabilityDecision(groups, (check) => permissionClient.peek(check))
+      if (
+        decision === "unknown" &&
+        groups.some(({ checks }) => checks.some((check) => permissionClient.hasPending(check)))
+      )
+        return "pending"
+      return decision
     },
-    [isAdmin, isOwner, userPolicy, permissionClient],
+    [isAdmin, isOwner, userPolicy, policyUnavailable, permissionClient],
+  )
+
+  const canCapability = useCallback(
+    (capability: ConsoleCapability, context?: PermissionResourceContext) =>
+      capabilityState(capability, context) === "allowed",
+    [capabilityState],
   )
 
   const mayCapability = useCallback(
@@ -704,6 +719,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       hasFetchedPolicy,
       fetchUserPolicy,
       hasPermission,
+      capabilityState,
       canCapability,
       mayCapability,
       checkCapability,
@@ -732,6 +748,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       hasFetchedPolicy,
       fetchUserPolicy,
       hasPermission,
+      capabilityState,
       canCapability,
       mayCapability,
       checkCapability,

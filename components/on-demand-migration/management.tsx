@@ -76,9 +76,9 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
   const message = useMessage()
   const dialog = useDialog()
   const {
+    capabilityState,
     canCapability,
     checkCapability,
-    hasPendingChecks,
     retryPermissions,
     hasFetchedPolicy,
     hasResolvedAdmin,
@@ -103,7 +103,8 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
   const requestVersionRef = React.useRef(0)
 
   const permissionsReady = hasResolvedAdmin && (isAdmin || hasFetchedPolicy) && !permissionsLoading
-  const canView = canCapability("bucket.onDemandMigration.view")
+  const viewPermission = capabilityState("bucket.onDemandMigration.view")
+  const canView = viewPermission === "allowed"
   const canEdit = canCapability("bucket.onDemandMigration.edit")
 
   const loadData = React.useCallback(
@@ -393,7 +394,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     </Button>
   )
 
-  if (!permissionsReady || loading || (!canView && hasPendingChecks())) {
+  if (!permissionsReady || loading || viewPermission === "pending") {
     return (
       <div className="space-y-6" aria-busy="true" aria-label={t("Loading on-demand migration settings")}>
         {renderHeader?.(null)}
@@ -415,7 +416,9 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
             </EmptyMedia>
             <EmptyTitle>{t("On-demand migration is unavailable")}</EmptyTitle>
             <EmptyDescription>
-              {t("You do not have permission to view this bucket's migration settings.")}
+              {viewPermission === "unknown"
+                ? t("Unable to verify permissions. Refresh and try again.")
+                : t("You do not have permission to view this bucket's migration settings.")}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
@@ -423,7 +426,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
               variant="outline"
               onClick={() => {
                 retryPermissions()
-                void loadData()
+                if (canView) void loadData()
               }}
             >
               {t("Retry")}

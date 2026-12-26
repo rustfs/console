@@ -1457,6 +1457,66 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
   assert.deepEqual(requests, Array(2).fill("https://console.test/rustfs/admin/v5/apiCapabilities"))
 })
 
+test("a failed migration permission probe stays unknown until explicit retry without using legacy checks", async (t) => {
+  const view = "bucket.onDemandMigration.view"
+  let attempts = 0
+  let result: "failure" | "UNKNOWN" | "DENIED" | "ALLOWED" = "failure"
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        if (checks.some(({ action }) => action === "admin:GetBucketOnDemandMigration")) {
+          attempts++
+          if (result === "failure") throw Object.assign(new Error("Unsupported probe"), { status: 501 })
+        }
+        return {
+          results: checks.map(({ id, action }) => ({
+            id,
+            decision: action === "admin:GetBucketOnDemandMigration" && result !== "failure" ? result : "ALLOWED",
+          })),
+        }
+      },
+    },
+  })
+  // The dashboard route probe has already loaded the migration action.
+  const initial = attempts
+  assert.ok(initial > 0)
+  assert.equal(mounted.permissions.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.canCapability(view), false)
+  await act(async () => {
+    assert.equal(await mounted.permissions.checkCapability("bucket.onDemandMigration.edit"), true)
+  })
+  assert.equal(mounted.permissions.permissionServiceStatus, "supported")
+  assert.equal(mounted.permissions.capabilityState(view), "unknown")
+  assert.equal(attempts, initial)
+  for (const outcome of ["UNKNOWN", "DENIED", "ALLOWED"] as const) {
+    result = outcome
+    await act(async () => mounted.permissions.retryPermissions())
+    assert.equal(mounted.permissions.capabilityState(view), outcome.toLowerCase())
+    assert.equal(mounted.permissions.canCapability(view), outcome === "ALLOWED")
+  }
+  assert.equal(attempts, initial + 3)
+  assert.equal(mounted.permissionRequests.length, 0)
+
+  const previous = mounted.permissions
+  const next = makeApi(false, () => ({ decision: "denied" }))
+  const replacement: IdentityClient = {
+    getAccountSession: async () => accountSession("other"),
+    checkAccountPermissions: async (checks) => ({ results: checks.map(({ id }) => ({ id, decision: "DENIED" })) }),
+  }
+  const credentials = { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" }
+  await mounted.changeIdentity(credentials, next.api, replacement)
+  assert.equal(previous.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.capabilityState(view), "denied")
+  assert.equal(mounted.permissions.canCapability(view), false)
+  const beforeLogin = mounted.permissions
+  await mounted.changeIdentity({ ...credentials, SessionToken: "renewed" }, next.api, replacement)
+  assert.equal(beforeLogin.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.capabilityState(view), "denied")
+  assert.equal(next.permissionRequests.length, 0)
+})
+
 test("a late v5 snapshot or authorization cannot repopulate a different identity", async (t) => {
   const stale = Promise.withResolvers<ReturnType<typeof accountSession>>()
   const oldChecks = Promise.withResolvers<{ results: { id: string; decision: "ALLOWED" }[] }>()

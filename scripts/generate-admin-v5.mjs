@@ -78,6 +78,7 @@ const operationNames = [
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
+  "CreateGroup",
   "GetGroup",
   "ListPolicies",
   "GetPolicy",
@@ -179,6 +180,7 @@ for (const name of operationNames) {
     operationCancel ||
     createUpload ||
     createIamExport ||
+    name === "CreateGroup" ||
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
@@ -329,6 +331,18 @@ for (const name of operationNames) {
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
     assert.equal(operation.parameters, undefined)
+  } else if (name === "CreateGroup") {
+    assert.equal(path, "/groups")
+    assert.deepEqual(
+      operation.parameters.map(({ name, in: where, required }) => [name, where, required]),
+      [["groupId", "query", true]],
+    )
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/CreateGroupRequest")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Group")
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (createUpload) {
     assert.equal(path, "/uploads")
     assert.equal(operation.requestBody.required, true)

@@ -202,6 +202,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     ListGroups: "/groups",
+    CreateGroup: "/groups",
     GetGroup: "/groups/{group}",
     ListPolicies: "/policies",
     ListAuditTargets: "/auditTargets",
@@ -295,6 +296,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelOperation",
           "CreateUpload",
           "CreateIamExport",
+          "CreateGroup",
           "ClearBucketQuota",
           "ClearBucketSetting",
           "BeginMfaChallenge",
@@ -604,6 +606,90 @@ test("signs the selected management address once with STS and never follows a re
 })
 
 const directoryBase = origin + "/rustfs/admin/v5/"
+const creationOffer = { ...capabilities, methods: ["CreateGroup"] }
+
+test("CreateGroup sends one signed JSON write with literal member IDs and no readback", async () => {
+  for (const members of [[], ["first+人", "name%2F"]]) {
+    const group = "team+%2F#?组"
+    const { client, requests, options } = fixture(
+      [Response.json(creationOffer), Response.json({ name: "groups/" + group, status: "ENABLED" })],
+      "auto",
+      baseUrl,
+      "CreateGroup",
+    )
+    const creation = await client.prepareGroupCreation()
+    assert.equal(creation.createOnly, true)
+    await creation.submit(group, members)
+    assert.deepEqual(requests, [probe, directoryBase + "groups?groupId=" + encodeURIComponent(group)])
+    const init = options[1]
+    assert.equal(init?.method, "POST")
+    assert.equal(init?.redirect, "error")
+    const body = String(init?.body)
+    assert.deepEqual(JSON.parse(body), members.length ? { members: members.map((name) => "users/" + name) } : {})
+    assert.equal(
+      new Headers(init?.headers).get("X-Amz-Content-Sha256"),
+      createHash("sha256").update(body).digest("hex"),
+    )
+  }
+})
+
+test("group creation chooses the existing membership flow only before a write", async () => {
+  for (const [mode, methods, discovery] of [
+    ["legacy", "CreateGroup", undefined],
+    ["auto", undefined, creationOffer],
+    ["auto", "CreateGroup", capabilities],
+  ] as const) {
+    const { client, requests, options } = fixture(
+      [...(discovery ? [Response.json(discovery)] : []), new Response(null, { status: 204 })],
+      mode,
+      baseUrl,
+      methods,
+    )
+    const creation = await client.prepareGroupCreation()
+    assert.equal(creation.createOnly, false)
+    await creation.submit("team", ["alice"])
+    assert.deepEqual(requests, [...(discovery ? [probe] : []), baseUrl + "/update-group-members"])
+    assert.equal(options.at(-1)?.method, "PUT")
+    assert.deepEqual(JSON.parse(String(options.at(-1)?.body)), {
+      group: "team",
+      members: ["alice"],
+      isRemove: false,
+      groupStatus: "enabled",
+    })
+  }
+})
+
+test("CreateGroup never retries a write or merges members after a failure", async () => {
+  for (const response of [
+    ...[403, 409, 503].map((status) => Response.json({ error: { message: "denied" } }, { status })),
+    Response.json({ name: "groups/other", status: "ENABLED" }),
+    Response.json({ name: "groups/team", status: "DISABLED" }),
+    new Response("not JSON"),
+  ]) {
+    const { client, requests } = fixture([Response.json(creationOffer), response], "auto", baseUrl, "CreateGroup")
+    const creation = await client.prepareGroupCreation()
+    await assert.rejects(creation.submit("team", ["alice"]))
+    assert.deepEqual(requests, [probe, directoryBase + "groups?groupId=team"])
+  }
+})
+
+test("CreateGroup rejects invalid IDs, oversized requests, failed discovery and a closed session before writing", async () => {
+  const { client, session, requests } = fixture([Response.json(creationOffer)], "auto", baseUrl, "CreateGroup")
+  const creation = await client.prepareGroupCreation()
+  for (const name of ["", "a b", "..", "a/b", "\ud800", "组".repeat(84)]) {
+    await assert.rejects(creation.submit(name, []))
+  }
+  for (const members of [["a/b"], ["\ud800"], ["a".repeat(256)], Array(4200).fill("a".repeat(250))]) {
+    await assert.rejects(creation.submit("team", members))
+  }
+  session.abort()
+  await assert.rejects(creation.submit("team", []))
+  assert.deepEqual(requests, [probe])
+  const failed = fixture([new Response(null, { status: 503 })], "auto", baseUrl, "CreateGroup")
+  await assert.rejects(failed.client.prepareGroupCreation())
+  assert.deepEqual(failed.requests, [probe])
+})
+
 const directoryName = "Team +%2F#?中文"
 const directoryMethods = "ListUsers,ListGroups,ListPolicies,GetGroup,GetPolicy"
 const directoryCapabilities = { ...capabilities, methods: directoryMethods.split(",") }

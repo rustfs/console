@@ -82,6 +82,7 @@ async function mount(
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
+    groupCreationError?: Error
     kmsStatusError?: Error
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
@@ -196,6 +197,13 @@ async function mount(
     getUser: async (name: string) => ({ accessKey: name, memberOf: [], policyName: "", status: "enabled" }),
     listGroup: async () => [],
     listPolicies: async () => ({}),
+    prepareGroupCreation: async () => ({
+      createOnly: true,
+      submit: async (...args: unknown[]) => {
+        requests.push({ method: "createGroup", args })
+        if (options.groupCreationError) throw options.groupCreationError
+      },
+    }),
     updateGroupMembers: async (...args: unknown[]) => {
       requests.push({ method: "updateGroupMembers", args })
     },
@@ -325,6 +333,16 @@ test("group creation rechecks the membership endpoint action before mutation", a
   await ui.click("Submit")
   assert.deepEqual(ui.checks, [{ action: "admin:AddUserToGroup", context: undefined }])
   assert.deepEqual(ui.requests, [])
+})
+
+test("group creation submits once and retains the draft on conflict", async (t) => {
+  const ui = await mount(t, UserGroupNewForm, {}, { groupCreationError: new Error("The group already exists.") })
+  await ui.change("user-group-name", "team")
+  await ui.click("Submit", true)
+  assert.deepEqual(ui.requests, [{ method: "createGroup", args: ["team", []] }])
+  assert.deepEqual(ui.errors, ["The group already exists."])
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-name")?.value, "team")
+  assert.equal(ui.button("Submit").disabled, false)
 })
 
 test("revoked tier credentials write permission prevents the update request", async (t) => {

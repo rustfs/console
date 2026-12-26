@@ -6,6 +6,8 @@ import {
   adminV5,
   type GetApiCapabilitiesResponse,
   type GetAccountAdminStatusResponse,
+  type CreateGroupRequest,
+  type CreateGroupResponse,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
@@ -191,6 +193,7 @@ const optInMethods = [
   "ListIdentityProviders",
   "GetIdentityProvider",
   "ListGroups",
+  "CreateGroup",
   "ListPolicies",
   "GetGroup",
   "GetPolicy",
@@ -674,6 +677,46 @@ export function createAdminClient(
   async function getGroupForView(name: string) {
     if (!(await supports("GetGroup"))) return undefined
     return groupDetails(name, await sendV5(adminV5.GetGroup, { id: name }))
+  }
+
+  // Pin the form's semantics when it opens. The legacy operation can merge an existing group.
+  async function prepareGroupCreation() {
+    const createOnly = await supports("CreateGroup")
+    return {
+      createOnly,
+      async submit(group: string, members: string[]) {
+        signal.throwIfAborted()
+        if (!createOnly) {
+          await legacy.put(
+            "/update-group-members",
+            { group, members, isRemove: false, groupStatus: "enabled" },
+            { ...legacyOptions, suppressBodyLogging: true },
+          )
+          signal.throwIfAborted()
+          return
+        }
+        const utf8 = new TextEncoder()
+        if (/[\s\p{Cs}]/u.test(directoryId(group)) || utf8.encode(group).length > 250)
+          throw new Error("Invalid group name")
+        const input: CreateGroupRequest = {}
+        if (members.length) {
+          input.members = members.map((member) => {
+            if (/\p{Cs}/u.test(directoryId(member)) || utf8.encode(member).length > 255)
+              throw new Error("Invalid group member")
+            return `users/${member}`
+          })
+        }
+        const body = JSON.stringify(input)
+        if (utf8.encode(body).length > 1024 * 1024) throw new Error("Group creation exceeds 1 MiB")
+        if (!(await supports("CreateGroup"))) throw new Error("Group creation is unavailable")
+        const result: CreateGroupResponse = await sendV5(adminV5.CreateGroup, {
+          query: new URLSearchParams({ groupId: group }),
+          body,
+        })
+        if (result?.name !== `groups/${group}` || result.status !== "ENABLED")
+          throw new Error("Invalid group creation response")
+      },
+    }
   }
 
   async function getPolicyForView(name: string) {
@@ -1621,6 +1664,7 @@ export function createAdminClient(
     getManagedServiceAccount,
     getUserPolicyPreview,
     listGroups: directoryReader(groupDirectory),
+    prepareGroupCreation,
     listPolicies: directoryReader(policyDirectory),
     getUserForView,
     listIdentityProviders,

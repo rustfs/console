@@ -19,8 +19,6 @@ export function useGroups() {
     [admin, getGroup],
   )
 
-  const createGroup = useCallback(async (data: Record<string, unknown>) => api.post("/groups", data), [api])
-
   const removeGroup = useCallback(
     async (name: string) => api.delete(`/group/${encodeURIComponent(name)}`, { suppress403Redirect: true }),
     [api],
@@ -49,7 +47,7 @@ export function useGroups() {
     listGroup,
     getGroup,
     viewGroup,
-    createGroup,
+    prepareGroupCreation: admin.prepareGroupCreation,
     removeGroup,
     updateGroup,
     updateGroupStatus,

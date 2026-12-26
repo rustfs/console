@@ -24,7 +24,8 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:AddUserToGroup" }])
   const canManageAction = canAction("admin:AddUserToGroup")
-  const { updateGroupMembers } = useGroups()
+  const { prepareGroupCreation } = useGroups()
+  const [creation, setCreation] = React.useState<Awaited<ReturnType<typeof prepareGroupCreation>> | null>()
 
   const [group, setGroup] = React.useState("")
   const [members, setMembers] = React.useState<string[]>([])
@@ -38,12 +39,29 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
     }
   }, [open])
 
+  React.useEffect(() => {
+    setCreation(undefined)
+    if (!open || !canManageAction) return
+    let active = true
+    prepareGroupCreation().then(
+      (plan) => {
+        if (active) setCreation(plan)
+      },
+      () => {
+        if (active) setCreation(null)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [open, canManageAction, prepareGroupCreation])
+
   const closeModal = () => {
     if (!submittingRef.current) onOpenChange(false)
   }
 
   const submitForm = async () => {
-    if (submittingRef.current) return
+    if (submittingRef.current || !canManageAction || !creation) return
     if (!group.trim()) {
       message.error(t("Please enter user group name"))
       return
@@ -53,12 +71,7 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
     setSubmitting(true)
     try {
       if (!(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
-      await updateGroupMembers({
-        group: group.trim(),
-        members,
-        isRemove: false,
-        groupStatus: "enabled",
-      })
+      await creation.submit(group.trim(), members)
       message.success(t("Add success"))
       onOpenChange(false)
       onSuccess()
@@ -80,9 +93,14 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
     >
       <DialogContent className="sm:max-w-lg" aria-busy={submitting}>
         <DialogHeader>
-          <DialogTitle>{t("Add group members")}</DialogTitle>
+          <DialogTitle>{creation?.createOnly === false ? t("Add group members") : t("Add User Group")}</DialogTitle>
         </DialogHeader>
         <DialogBody className="space-y-6">
+          {creation === null && (
+            <p role="alert" className="text-destructive text-sm">
+              {t("Failed to load current configuration")}
+            </p>
+          )}
           <Field>
             <FieldLabel htmlFor="user-group-name" className="text-sm font-medium">
               {t("Name")}
@@ -113,7 +131,7 @@ export function UserGroupNewForm({ open, onOpenChange, onSuccess }: UserGroupNew
           <Button variant="outline" onClick={closeModal} disabled={submitting}>
             {t("Cancel")}
           </Button>
-          <Button onClick={submitForm} disabled={!canManageAction || submitting}>
+          <Button onClick={submitForm} disabled={!canManageAction || !creation || submitting}>
             {submitting && <Spinner className="me-2 size-4" />}
             {t("Submit")}
           </Button>

@@ -42,6 +42,7 @@ export const adminV5 = {
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
+  CreateGroup: { method: "POST", path: "/rustfs/admin/v5/groups" },
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
@@ -807,6 +808,16 @@ export type ListGroupsResponse = {
     policies?: Array<string>
   }>
   nextPageToken?: string
+}
+
+export type CreateGroupRequest = { members?: Array<string> }
+
+export type CreateGroupResponse = {
+  name: string
+  status: "ENABLED" | "DISABLED"
+  members?: Array<string>
+  memberCount?: string
+  policies?: Array<string>
 }
 
 export type GetGroupResponse = {

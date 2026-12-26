@@ -13,10 +13,12 @@ import {
 import { readQuota } from "../../lib/admin-bucket-settings"
 import { serviceAccountDetails } from "../../lib/admin-directory"
 import { identityProvider } from "../../lib/admin-identity-providers"
+import { readKms } from "../../lib/admin-kms"
 import { readPool, readRebalance } from "../../lib/admin-pools"
 import type {
   GetBucketQuotaResponse,
   GetIdentityProviderResponse,
+  GetKmsResponse,
   GetRebalanceResponse,
   GetServiceAccountResponse,
   ListPoolsResponse,
@@ -51,6 +53,7 @@ const EPOCH_ZERO_CLEAR_SENTINEL = "1970-01-01T00:00:00Z"
 
 const PAIRED_FILES = [
   "bucket_quota_unmeasured.json",
+  "kms_status.json",
   "oidc_config.json",
   "pool_status_drained.json",
   "rebalance_status_stopping.json",
@@ -419,7 +422,7 @@ test("golden fixture directory matches the closed RustFS admin wire-contract man
   for (const file of [...EXPECTED_GOLDEN_FILES, ...PAIRED_FILES.map((file) => `v5/${file}`)]) {
     digest.update(readFileSync(join(GOLDEN_DIR, file)))
   }
-  assert.equal(digest.digest("hex"), "3a02ae209503a64e5f541dcb176d21ad52521ca1c0b5a747c126efcce8064e99")
+  assert.equal(digest.digest("hex"), "1b4238cb8c1fc9a67c607fbff137386ddbedf2d785fc5b436cdb90427be10b63")
 })
 
 test("golden fixtures preserve every critical edge value and redaction invariant from Rust", () => {
@@ -508,6 +511,18 @@ test("golden fixtures preserve every critical edge value and redaction invariant
 // ---------------------------------------------------------------------------
 // 2. Real Console lib/ normalizers consuming real Rust golden JSON fixtures
 // ---------------------------------------------------------------------------
+
+test("GetKms preserves the v3 service summary and the redacted Vault configuration form", () => {
+  const legacy = loadGolden<KmsServiceStatusResponse>("kms_status.json")
+  const wire = loadV5<GetKmsResponse>("kms_status.json")
+  const current = readKms(wire)
+  assert.deepEqual(current, legacy)
+  assert.deepEqual(buildFormStateFromStatus(current), buildFormStateFromStatus(legacy))
+  assert.doesNotMatch(
+    JSON.stringify(wire),
+    /"(?:token|vaultToken|caCertPath|clientCertPath|clientKeyPath)"\s*:|hvs\.|\/etc\/rustfs/,
+  )
+})
 
 test("lib/sse/config hydrates real Rust kms_status.json without inventing redacted secrets or TLS paths", () => {
   const kmsStatus = loadGolden<KmsServiceStatusResponse>("kms_status.json")

@@ -1,6 +1,6 @@
 # RustFS Admin Golden Wire-Contract Fixtures
 
-RustFS generates the eight v3 fixtures in `contracts/golden/` from the wire types in [golden_admin_wire_contracts.rs](https://github.com/rustfs/rustfs/blob/4f0eb483125ea11621563ea1de31990b1c658dc0/rustfs/tests/golden_admin_wire_contracts.rs). The [v5 handler tests](https://github.com/rustfs/rustfs/tree/6543a62436153bddde6b374fe515b9c40defd855/rustfs/src/admin/handlers) generate the matching projections in `contracts/golden/v5/`. Console consumes byte-for-byte copies of both sets.
+RustFS generates the eight v3 fixtures in `contracts/golden/` from the wire types in [golden_admin_wire_contracts.rs](https://github.com/rustfs/rustfs/blob/4f0eb483125ea11621563ea1de31990b1c658dc0/rustfs/tests/golden_admin_wire_contracts.rs). The [v5 handler tests](https://github.com/rustfs/rustfs/tree/3764615931f0aaf209c1ac6d7d36fec202dfa5b7/rustfs/src/admin/handlers) generate the matching projections in `contracts/golden/v5/`. Console consumes byte-for-byte copies of both sets.
 
 ## Regenerating and Synchronizing Fixtures
 
@@ -34,8 +34,9 @@ pnpm test:run
 | `pool_status_drained.json`       | `ListPools` item in the `OPERATIONS` view | Lifecycle, decommission progress and update time. Only v3 reports zero used bytes here.          |
 | `rebalance_status_stopping.json` | `GetRebalance`                            | Stop state, moved bytes, failure counts and pending reload. v5 redacts peer names.               |
 | `bucket_quota_unmeasured.json`   | `GetBucketQuota`                          | Bucket, quota type, exact limit, reservation protocol and unknown usage                          |
+| `kms_status.json`                | `GetKms`                                  | Service state and health, default key, cache settings and redacted Vault backend configuration   |
 
-KMS service configuration, site resync and background heal have only v3 fixtures. The v5 KMS rekey operation reports a job. Bucket replication operations omit site resync status. A drive's `healing` flag in the cluster inventory cannot represent a background scan's coverage, state or healed count.
+Site resync and background heal have only v3 fixtures. Bucket replication operations omit site resync status. A drive's `healing` flag in the cluster inventory cannot represent a background scan's coverage, state or healed count.
 
 ## Covered v3 contracts
 

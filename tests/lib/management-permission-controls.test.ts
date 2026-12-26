@@ -355,6 +355,7 @@ async function mount(
 
 const editGroup = { row: { name: "team", readOnly: false } }
 const groupEditor: GroupEditor = {
+  batchModifyMembers: undefined,
   canToggle: true,
   canAdd: true,
   canRemove: true,
@@ -386,6 +387,108 @@ test("conditional group edits keep mixed drafts local and never send two members
     ui.checks.map(({ action }) => action),
     ["admin:AddUserToGroup"],
   )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("legacy group edits still add before removing and submit only once on a double click", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup)
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.deepEqual(ui.requests, [
+    {
+      method: "updateGroupMembers",
+      args: [{ group: "team", members: ["bob"], isRemove: false, groupStatus: "enabled" }],
+    },
+    {
+      method: "updateGroupMembers",
+      args: [{ group: "team", members: ["alice"], isRemove: true, groupStatus: "enabled" }],
+    },
+  ])
+})
+
+test("a mixed draft keeps its operation after a status failure and refreshes without another mutation", async (t) => {
+  const changes: string[][][] = []
+  let lookups = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      canAdd: false,
+      canRemove: false,
+      batchModifyMembers: async (...args) => {
+        changes.push(args)
+        return {
+          name: "operations/group-edit",
+          async check() {
+            if (++lookups === 1) throw new Error("Offline")
+            return { done: true }
+          },
+        }
+      },
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["alice", "bob"])
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Add and remove members together/)
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.deepEqual(changes, [[["bob"], ["alice"]]])
+  assert.match(
+    ui.container.querySelector('[role="alert"]')?.textContent ?? "",
+    /Failed to refresh status.*operations\/group-edit/,
+  )
+  assert.match(ui.container.textContent, /bob/)
+  assert.equal(ui.button("Cancel").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh Status", true)
+  assert.equal(lookups, 2)
+  assert.equal(changes.length, 1)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup", "admin:RemoveUserFromGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("mixed edits reject oversized drafts locally and recheck both permissions before submission", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: { ...groupEditor, batchModifyMembers: async () => assert.fail("Unexpected membership write") },
+    freshAllowed: (action) => action !== "admin:RemoveUserFromGroup",
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(Array.from({ length: 100 }, (_, index) => "new-" + index))
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /at most 100/)
+  await ui.selectMembers(["bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Access Denied/)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup", "admin:RemoveUserFromGroup"],
+  )
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a terminal operation failure preserves the draft until an explicit group reload", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      batchModifyMembers: async () => ({
+        name: "operations/group-edit",
+        check: async () => ({ done: true, error: new Error("Group changed") }),
+      }),
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Group changed/)
+  assert.equal(ui.button("Save").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
   assert.deepEqual(ui.reads, ["team:false", "team:true"])
   assert.deepEqual(ui.requests, [])
 })

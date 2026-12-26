@@ -206,6 +206,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetGroup: "/groups/{group}",
     AddGroupMembers: "/groups/{group}:addMembers",
     RemoveGroupMembers: "/groups/{group}:removeMembers",
+    BatchModifyGroupMembers: "/groups:batchModifyMembers",
     EnableGroup: "/groups/{group}:enable",
     DisableGroup: "/groups/{group}:disable",
     ListPolicies: "/policies",
@@ -303,6 +304,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateGroup",
           "AddGroupMembers",
           "RemoveGroupMembers",
+          "BatchModifyGroupMembers",
           "EnableGroup",
           "DisableGroup",
           "ClearBucketQuota",
@@ -769,6 +771,160 @@ test("each group change binds one signed POST to the observed ID and revision", 
       createHash("sha256").update(body).digest("hex"),
     )
   }
+})
+
+const batchMethods = groupMethods + ",BatchModifyGroupMembers,GetOperation"
+const batchOffer = { ...capabilities, methods: batchMethods.split(",") }
+const batchUrl = directoryBase + "groups:batchModifyMembers"
+const batchName = "operations/batch-modify-group-members-60f69ed1-734c-43b2-9e8c-684a21296d2f"
+const pendingBatch = {
+  name: batchName,
+  done: false,
+  metadata: {
+    target: "groups",
+    state: "RUNNING",
+    totalCount: 1,
+    succeededCount: 0,
+    failedRequests: {},
+    cancelable: false,
+    resultsAvailable: false,
+  },
+}
+const doneBatch = {
+  ...pendingBatch,
+  done: true,
+  response: {},
+  metadata: { ...pendingBatch.metadata, state: "SUCCEEDED", succeededCount: 1 },
+}
+
+function batchFixture(...responses: Response[]) {
+  return fixture(
+    [Response.json(batchOffer), Response.json({ ...groupDetail, etag: revision }), ...responses],
+    "auto",
+    baseUrl,
+    batchMethods,
+  )
+}
+
+test("mixed edits sign the displayed group and read the issued operation without replay after a failed lookup", async () => {
+  const { client, requests, options } = batchFixture(
+    Response.json(pendingBatch),
+    new Response(null, { status: 503 }),
+    Response.json(pendingBatch),
+    Response.json(doneBatch),
+  )
+  const current = await client.getGroupForEdit(directoryName)
+  assert.ok(current?.editor.batchModifyMembers)
+  const op = await current.editor.batchModifyMembers(["new+人", "two%2F"], ["alice"])
+  assert.equal(op.name, batchName)
+  await assert.rejects(op.check())
+  await assert.rejects(current.editor.changeMembers(["carol"], []))
+  assert.deepEqual(await op.check(), { done: false })
+  assert.deepEqual(await op.check(), { done: true })
+  assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl, ...Array(3).fill(directoryBase + batchName)])
+  assert.deepEqual(
+    options.slice(2).map((init) => init?.method),
+    ["POST", "GET", "GET", "GET"],
+  )
+  const body = String(options[2]?.body)
+  const { requestId, ...input } = JSON.parse(body)
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.deepEqual(input, {
+    requests: [
+      { name: groupDetail.name, etag: revision, add: ["users/new+人", "users/two%2F"], remove: ["users/alice"] },
+    ],
+  })
+  assert.equal(
+    new Headers(options[2]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("mixed edits require both negotiated methods at open and submit", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  for (const missing of ["BatchModifyGroupMembers", "GetOperation"]) {
+    const limited = { ...batchOffer, methods: batchOffer.methods.filter((method) => method !== missing) }
+    for (const [methods, offer] of [
+      [batchMethods, limited],
+      [limited.methods.join(","), batchOffer],
+    ] as const) {
+      const { client, requests } = fixture(
+        [Response.json(offer), Response.json({ ...groupDetail, etag: revision })],
+        "auto",
+        baseUrl,
+        methods,
+      )
+      const current = await client.getGroupForEdit(directoryName)
+      assert.ok(current)
+      assert.equal(current.editor.batchModifyMembers, undefined)
+      assert.deepEqual(requests, [probe, groupDetailUrl])
+    }
+    const { client, requests } = batchFixture(Response.json(limited))
+    const current = await client.getGroupForEdit(directoryName)
+    assert.ok(current?.editor.batchModifyMembers)
+    now += 60_001
+    await assert.rejects(current.editor.batchModifyMembers(["bob"], ["alice"]), /unavailable/)
+    assert.deepEqual(requests, [probe, groupDetailUrl, probe])
+  }
+})
+
+test("batch membership changes reject duplicates, overlapping or invalid users and enforce the combined limit", async () => {
+  const { client, requests } = batchFixture(Response.json(doneBatch))
+  const change = (await client.getGroupForEdit(directoryName))?.editor.batchModifyMembers
+  assert.ok(change)
+  const users = Array.from({ length: 100 }, (_, index) => "user-" + index)
+  for (const [add, remove] of [
+    [[], ["alice"]],
+    [["bob"], []],
+    [["bob"], ["bob"]],
+    [["bob", "bob"], ["alice"]],
+    [["../bob"], ["alice"]],
+    [users, ["alice"]],
+  ])
+    await assert.rejects(change(add, remove))
+  const operation = await change(users.slice(1), ["alice"])
+  assert.deepEqual(await operation.check(), { done: true })
+  await assert.rejects(change(["new"], ["alice"]))
+  assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl])
+})
+
+test("a failed or unbound batch submission cannot be replayed against the same group revision", async () => {
+  for (const reply of [
+    new Response(null, { status: 503 }),
+    Response.json({ ...pendingBatch, name: batchName.replace("batch-modify-group-members", "save-replication-rule") }),
+  ]) {
+    const { client, requests } = batchFixture(reply)
+    const change = (await client.getGroupForEdit(directoryName))?.editor.batchModifyMembers
+    assert.ok(change)
+    const writes = await Promise.allSettled([change(["bob"], ["alice"]), change(["bob"], ["alice"])])
+    assert.deepEqual(
+      writes.map(({ status }) => status),
+      ["rejected", "rejected"],
+    )
+    assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl])
+  }
+})
+
+test("a group operation must confirm exactly one success and report errors for the requested group", async () => {
+  const error = { code: 10, message: "Group changed", details: [] }
+  const { client, requests } = batchFixture(
+    Response.json(pendingBatch),
+    Response.json({ ...doneBatch, name: batchName.replace("60f69ed1", "60f69ed2") }),
+    Response.json({ ...doneBatch, metadata: { ...doneBatch.metadata, target: "buckets/photos/replication" } }),
+    Response.json({ ...doneBatch, metadata: { ...doneBatch.metadata, totalCount: 2 } }),
+    Response.json({ ...doneBatch, metadata: { ...doneBatch.metadata, succeededCount: 0 } }),
+    Response.json({ ...doneBatch, response: { ruleId: "other" } }),
+    Response.json({ ...doneBatch, response: undefined }),
+    Response.json({ ...doneBatch, metadata: { ...doneBatch.metadata, failedRequests: { 0: error } } }),
+    Response.json({ ...pendingBatch, done: true, metadata: { ...pendingBatch.metadata, state: "FAILED" }, error }),
+  )
+  const change = (await client.getGroupForEdit(directoryName))?.editor.batchModifyMembers
+  assert.ok(change)
+  const op = await change(["bob"], ["alice"])
+  for (let i = 0; i < 6; i++) await assert.rejects(op.check(), /Invalid group operation/)
+  for (let i = 0; i < 2; i++) assert.equal((await op.check()).error?.message, "Group changed")
+  assert.deepEqual(requests, [probe, groupDetailUrl, batchUrl, ...Array(8).fill(directoryBase + batchName)])
 })
 
 test("group editing selects the legacy adapter only before a conditional read", async () => {

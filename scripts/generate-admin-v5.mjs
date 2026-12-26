@@ -82,6 +82,7 @@ const operationNames = [
   "GetGroup",
   "AddGroupMembers",
   "RemoveGroupMembers",
+  "BatchModifyGroupMembers",
   "EnableGroup",
   "DisableGroup",
   "ListPolicies",
@@ -192,6 +193,7 @@ for (const name of operationNames) {
     createUpload ||
     createIamExport ||
     groupAction ||
+    name === "BatchModifyGroupMembers" ||
     name === "CreateGroup" ||
     name === "CheckAccountPermissions"
   const verb = writeUpload
@@ -355,6 +357,15 @@ for (const name of operationNames) {
     const schema = name.endsWith("Members") ? "GroupMembersRequest" : "GroupStatusRequest"
     assert.equal(request.$ref, "#/components/schemas/" + schema)
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Group")
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
+  } else if (name === "BatchModifyGroupMembers") {
+    assert.equal(path, "/groups:batchModifyMembers")
+    assert.equal(operation.parameters, undefined)
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/BatchModifyGroupMembersRequest")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
     types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (name === "CreateGroup") {
@@ -709,11 +720,12 @@ for (const name of operationNames) {
   if (!writeUpload) assert.equal(operation.servers, undefined)
   routes[name] = { method: verb.toUpperCase(), path: base + path }
   const schema = operation.responses[replicationSave ? "202" : "200"].content["application/json"].schema
-  const responseType = replicationSave
-    ? "GetOperationResponse"
-    : settingsUpdate || settingsClear
-      ? "GetBucketSettingsResponse"
-      : typeOf(schema)
+  const responseType =
+    replicationSave || name === "BatchModifyGroupMembers"
+      ? "GetOperationResponse"
+      : settingsUpdate || settingsClear
+        ? "GetBucketSettingsResponse"
+        : typeOf(schema)
   types.push(`export type ${name}Response = ${responseType}`)
 }
 const source = [

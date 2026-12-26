@@ -1120,6 +1120,8 @@
   "Select events": "Select events",
   "Select the KMS key to use for encryption": "Select the KMS key to use for encryption",
   "Adding and removing members in one change is unavailable.": "Adding and removing members in one change is unavailable.",
+  "Change at most 100 members at once.": "Change at most 100 members at once.",
+  "Add and remove members together.": "Add and remove members together.",
   "Select user group members": "Select user group members",
   "Select user group policies": "Select user group policies",
   "Selected Pool": "Selected Pool",

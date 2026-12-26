@@ -46,6 +46,7 @@ export const adminV5 = {
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
   AddGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:addMembers" },
   RemoveGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:removeMembers" },
+  BatchModifyGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups:batchModifyMembers" },
   EnableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:enable" },
   DisableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:disable" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
@@ -114,6 +115,9 @@ export type GetOperationResponse = {
     updateTime?: string
     resultsAvailable: boolean
     cancelable: boolean
+    totalCount?: number
+    succeededCount?: number
+    failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
   }
   response?:
     | ({
@@ -146,6 +150,7 @@ export type GetOperationResponse = {
         progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
       }
     | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+    | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
@@ -160,6 +165,9 @@ export type ListOperationsResponse = {
       updateTime?: string
       resultsAvailable: boolean
       cancelable: boolean
+      totalCount?: number
+      succeededCount?: number
+      failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
     }
     response?:
       | ({
@@ -192,6 +200,7 @@ export type ListOperationsResponse = {
           progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
         }
       | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+      | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
   nextPageToken?: string
@@ -203,7 +212,7 @@ export type ListOperationResultsResponse = {
     sequence: string
     inputIndex?: number
     target?: string
-    state: "SUCCEEDED" | "FAILED" | "UNCONFIRMED"
+    state: "SUCCEEDED" | "FAILED" | "UNCONFIRMED" | "CANCELLED"
     retryable: boolean
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
     updateTime?: string
@@ -267,6 +276,9 @@ export type CreateIamExportResponse = {
     updateTime?: string
     resultsAvailable: boolean
     cancelable: boolean
+    totalCount?: number
+    succeededCount?: number
+    failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
   }
   response?:
     | ({
@@ -299,6 +311,7 @@ export type CreateIamExportResponse = {
         progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
       }
     | { name: string; mediaType: "application/zip"; sizeBytes: string; sha256: string; expireTime: string }
+    | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
@@ -856,6 +869,13 @@ export type RemoveGroupMembersResponse = {
   memberCount?: string
   policies?: Array<string>
 }
+
+export type BatchModifyGroupMembersRequest = {
+  requestId: string
+  requests: Array<{ name: string; etag: string; add?: Array<string>; remove?: Array<string> }>
+}
+
+export type BatchModifyGroupMembersResponse = GetOperationResponse
 
 export type EnableGroupRequest = { etag: string }
 

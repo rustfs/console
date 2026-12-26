@@ -36,7 +36,7 @@ test("member editor applies additive changes before destructive removals and loc
   assert.match(source, /const addedMembers =/)
   assert.match(source, /const removedMembers =/)
   assert.ok(source.indexOf("members: addedMembers") < source.indexOf("members: removedMembers"))
-  assert.match(source, /disabled=\{submitting\}/)
+  assert.match(source, /onClick=\{cancelEditing\} disabled=\{submitting \|\| !!operation\}/)
   assert.match(source, /setSearchTerm\(""\)/)
   assert.match(source, /\{!editStatus \? <DataTable table=\{table\} caption=\{t\("Members"\)\} \/> : null\}/)
 })

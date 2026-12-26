@@ -9,6 +9,7 @@ import {
   type CreateGroupRequest,
   type CreateGroupResponse,
   type AddGroupMembersRequest,
+  type BatchModifyGroupMembersRequest,
   type EnableGroupRequest,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
@@ -123,6 +124,7 @@ import {
   userPolicyPreview,
   managedServiceAccount,
   groupDetails,
+  groupMemberOperation,
   policyDetails,
   userDirectory,
   groupDirectory,
@@ -154,6 +156,7 @@ import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucke
 import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
+import { randomUUID } from "./functions"
 
 export type { BucketQuota } from "./admin-bucket-settings"
 
@@ -198,6 +201,7 @@ const optInMethods = [
   "CreateGroup",
   "AddGroupMembers",
   "RemoveGroupMembers",
+  "BatchModifyGroupMembers",
   "EnableGroup",
   "DisableGroup",
   "ListPolicies",
@@ -698,12 +702,25 @@ export function createAdminClient(
   }
 
   async function getGroupForEdit(name: string, requireV5 = false) {
-    const actions = ["AddGroupMembers", "RemoveGroupMembers", "EnableGroup", "DisableGroup"] as const
+    const actions = [
+      "AddGroupMembers",
+      "RemoveGroupMembers",
+      "BatchModifyGroupMembers",
+      "EnableGroup",
+      "DisableGroup",
+    ] as const
     type Action = (typeof actions)[number]
+    function available(offer: GetApiCapabilitiesResponse, action: Action) {
+      return (
+        advertised(offer, "GetGroup") &&
+        advertised(offer, action) &&
+        (action !== "BatchModifyGroupMembers" ||
+          (enabled.includes("GetOperation") && advertised(offer, "GetOperation")))
+      )
+    }
     const configured = actions.filter((action) => enabled.includes(action))
     const offer = configured.length && enabled.includes("GetGroup") ? await capabilities() : undefined
-    const offered =
-      offer && advertised(offer, "GetGroup") ? configured.filter((action) => advertised(offer, action)) : []
+    const offered = offer ? configured.filter((action) => available(offer, action)) : []
     if (!offered.length) {
       if (requireV5) throw new Error("Group editing is unavailable")
       return undefined
@@ -715,23 +732,66 @@ export function createAdminClient(
     const toggle = group.status === "enabled" ? "DisableGroup" : "EnableGroup"
     let used = false
 
-    async function write(action: Action, input: AddGroupMembersRequest | EnableGroupRequest) {
+    async function submit(
+      action: Action,
+      input: AddGroupMembersRequest | EnableGroupRequest | BatchModifyGroupMembersRequest,
+    ) {
       const current = await capabilities()
-      if (!offered.includes(action) || !advertised(current, "GetGroup") || !advertised(current, action) || used)
+      if (!offered.includes(action) || !available(current, action) || used)
         throw new Error("Group editing is unavailable")
       const body = JSON.stringify(input)
       if (new TextEncoder().encode(body).length > 1024 * 1024) throw new Error("Group edit exceeds 1 MiB")
       // A failed response can still mean the change was committed. Require a new snapshot before another write.
       used = true
-      const result = await sendV5(adminV5[action], { id: name, body })
+      return sendV5(adminV5[action], { id: name, body })
+    }
+
+    async function write(
+      action: Exclude<Action, "BatchModifyGroupMembers">,
+      input: AddGroupMembersRequest | EnableGroupRequest,
+    ) {
+      const result = await submit(action, input)
       const expected = action === "EnableGroup" ? "ENABLED" : action === "DisableGroup" ? "DISABLED" : value.status
       if (result?.name !== `groups/${name}` || result.status !== expected)
         throw new Error("Invalid group edit response")
     }
 
+    async function batchModifyMembers(added: string[], removed: string[]) {
+      const count = added.length + removed.length
+      if (!added.length || !removed.length || count > 100 || new Set([...added, ...removed]).size !== count)
+        throw new Error("Invalid group membership delta")
+      const receipt = await submit("BatchModifyGroupMembers", {
+        requestId: randomUUID(),
+        requests: [
+          { name: value.name, etag: value.etag, add: added.map(groupMember), remove: removed.map(groupMember) },
+        ],
+      })
+      const operation: string = receipt?.name
+      if (
+        typeof operation !== "string" ||
+        !/^operations\/batch-modify-group-members-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          operation,
+        )
+      )
+        throw new Error("Invalid group operation name")
+      const initial = groupMemberOperation(operation, receipt)
+      return {
+        name: operation,
+        async check() {
+          if (initial.done) return initial
+          if (!(await supports("GetOperation"))) throw new Error("Group operation lookup is unavailable")
+          return groupMemberOperation(
+            operation,
+            await sendV5(adminV5.GetOperation, { id: operation.slice("operations/".length) }),
+          )
+        },
+      }
+    }
+
     return {
       group,
       editor: {
+        batchModifyMembers: offered.includes("BatchModifyGroupMembers") ? batchModifyMembers : undefined,
         canToggle: offered.includes(toggle),
         canAdd: offered.includes("AddGroupMembers"),
         canRemove: offered.includes("RemoveGroupMembers"),

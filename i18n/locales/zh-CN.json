@@ -1120,6 +1120,8 @@
   "Select events": "选择事件",
   "Select the KMS key to use for encryption": "选择用于加密的 KMS 密钥",
   "Adding and removing members in one change is unavailable.": "暂不支持同时添加和移除成员。",
+  "Change at most 100 members at once.": "每次最多变更 100 名成员。",
+  "Add and remove members together.": "请同时添加和移除成员。",
   "Select user group members": "选择用户组成员",
   "Select user group policies": "选择用户组策略",
   "Selected Pool": "已选存储池",

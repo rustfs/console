@@ -1120,6 +1120,8 @@
   "Select events": "Chọn các sự kiện",
   "Select the KMS key to use for encryption": "Chọn khóa KMS để sử dụng cho mã hóa",
   "Adding and removing members in one change is unavailable.": "Không thể thêm và xóa thành viên trong cùng một lần thay đổi.",
+  "Change at most 100 members at once.": "Mỗi lần chỉ được thay đổi tối đa 100 thành viên.",
+  "Add and remove members together.": "Hãy thêm và xóa thành viên cùng lúc.",
   "Select user group members": "Chọn thành viên nhóm người dùng",
   "Select user group policies": "Chọn chính sách nhóm người dùng",
   "Selected Pool": "Pool đã chọn",

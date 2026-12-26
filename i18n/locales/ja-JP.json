@@ -1120,6 +1120,8 @@
   "Select events": "イベントを選択",
   "Select the KMS key to use for encryption": "暗号化に使用するKMSキーを選択",
   "Adding and removing members in one change is unavailable.": "メンバーの追加と削除を同時に行うことはできません。",
+  "Change at most 100 members at once.": "一度に変更できるメンバーは 100 人までです。",
+  "Add and remove members together.": "メンバーの追加と削除を同時に行ってください。",
   "Select user group members": "ユーザーグループメンバーを選択",
   "Select user group policies": "ユーザーグループポリシーを選択",
   "Selected Pool": "選択したプール",

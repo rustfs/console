@@ -1120,6 +1120,8 @@
   "Select events": "Sélectionner des événements",
   "Select the KMS key to use for encryption": "Sélectionnez la clé KMS à utiliser pour le chiffrement",
   "Adding and removing members in one change is unavailable.": "Vous ne pouvez pas ajouter et retirer des membres en une seule modification.",
+  "Change at most 100 members at once.": "Vous pouvez modifier jusqu’à 100 membres à la fois.",
+  "Add and remove members together.": "Ajoutez et retirez des membres en même temps.",
   "Select user group members": "Sélectionner les membres du groupe d'utilisateurs",
   "Select user group policies": "Sélectionner les politiques du groupe d'utilisateurs",
   "Selected Pool": "Pool sélectionné",

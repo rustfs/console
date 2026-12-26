@@ -1120,6 +1120,8 @@
   "Select events": "Pilih event",
   "Select the KMS key to use for encryption": "Pilih KMS key yang akan digunakan untuk enkripsi",
   "Adding and removing members in one change is unavailable.": "Tidak dapat menambahkan dan menghapus anggota dalam satu perubahan.",
+  "Change at most 100 members at once.": "Ubah maksimal 100 anggota sekaligus.",
+  "Add and remove members together.": "Tambahkan dan hapus anggota secara bersamaan.",
   "Select user group members": "Pilih anggota grup pengguna",
   "Select user group policies": "Pilih kebijakan grup pengguna",
   "Selected Pool": "Pool terpilih",

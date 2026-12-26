@@ -5,6 +5,7 @@ import type {
   ListGroupsResponse,
   ListPoliciesResponse,
   GetGroupResponse,
+  GetOperationResponse,
   GetUserResponse,
   GetPolicyResponse,
 } from "./admin-v5-contract"
@@ -224,6 +225,46 @@ export function groupDetails(name: string, value: GetGroupResponse) {
   const policies = ids(value.policies, "policies/")
   if (value.memberCount !== String(members.length)) throw new Error("Incomplete group membership")
   return { name, status: status(value.status), members, policies }
+}
+
+export function groupMemberOperation(name: string, value: GetOperationResponse) {
+  const metadata = value?.metadata
+  const failures = metadata?.failedRequests
+  if (
+    value?.name !== name ||
+    typeof value.done !== "boolean" ||
+    metadata?.target !== "groups" ||
+    typeof metadata.resultsAvailable !== "boolean" ||
+    typeof metadata.cancelable !== "boolean" ||
+    metadata.totalCount !== 1 ||
+    ![0, 1].includes(metadata.succeededCount ?? -1) ||
+    (failures !== undefined &&
+      (!failures ||
+        typeof failures !== "object" ||
+        Array.isArray(failures) ||
+        Object.keys(failures).some((key) => key !== "0")))
+  )
+    throw new Error("Invalid group operation binding")
+  if (!value.done) {
+    if (!["PENDING", "RUNNING"].includes(metadata.state) || value.response !== undefined || value.error !== undefined)
+      throw new Error("Invalid pending group operation")
+    return { done: false as const }
+  }
+  const failure = failures?.["0"] ?? value.error
+  if (failure && Number.isInteger(failure.code) && typeof failure.message === "string")
+    return { done: true as const, error: new Error(failure.message) }
+  if (
+    metadata.state !== "SUCCEEDED" ||
+    metadata.succeededCount !== 1 ||
+    value.error !== undefined ||
+    (failures && Object.keys(failures).length) ||
+    !value.response ||
+    typeof value.response !== "object" ||
+    Array.isArray(value.response) ||
+    Object.keys(value.response).length
+  )
+    throw new Error("Invalid group operation result")
+  return { done: true as const }
 }
 
 export function policyDetails(name: string, value: GetPolicyResponse) {

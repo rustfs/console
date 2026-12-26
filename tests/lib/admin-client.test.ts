@@ -81,6 +81,190 @@ function fixture(
   return { client, requests, handled, session, options }
 }
 
+const hourlyMethods = "GetHourlyLifecycle,UpdateHourlyLifecycle"
+const hourlyOffer = { ...capabilities, methods: hourlyMethods.split(",") }
+const hourlyPath = origin + "/rustfs/admin/v5/buckets/photos/hourlyLifecycle"
+const oldHourlyPath = origin + "/rustfs/admin/v4/buckets/photos/lifecycle/hourly"
+const hourlyRevision = "06b666de-25ec-43de-88af-ac6ca3ab9f23"
+const hourlyRules = [
+  {
+    id: "keep",
+    enabled: false,
+    expireHours: 21,
+    prefix: "缓存/+&%2F/",
+    tags: [{ key: "task", value: "image" }],
+    objectSizeGreaterThan: "0",
+    objectSizeLessThan: "9007199254740991",
+  },
+  { id: "drop", enabled: true, expireHours: 1 },
+]
+const hourlyResource = { name: "buckets/photos/hourlyLifecycle", etag: '"' + hourlyRevision + '"', rules: hourlyRules }
+
+test("hourly lifecycle sends one rules-only PATCH including the original revision, exact sizes and signed Unicode body", async () => {
+  const saved = { ...hourlyResource, rules: hourlyRules.slice(0, 1) }
+  const { client, requests, options } = fixture(
+    [Response.json(hourlyOffer), Response.json(hourlyResource), Response.json(saved)],
+    "auto",
+    baseUrl,
+    hourlyMethods,
+  )
+  const loaded = await client.getBucketHourlyLifecycle("photos")
+  assert.ok(loaded)
+  assert.equal(loaded.revision, hourlyRevision)
+  assert.equal(loaded.rules[0].status, "Disabled")
+  assert.equal(loaded.rules[1].hours, 1)
+  const result = await client.putBucketHourlyLifecycle("photos", loaded.revision, loaded.rules.slice(0, 1))
+  assert.equal(result.rules.length, 1)
+  assert.deepEqual(requests.slice(0, 2), [probe, hourlyPath])
+  assert.equal(requests.length, 3)
+  const url = new URL(requests[2])
+  assert.equal(url.origin + url.pathname, hourlyPath)
+  assert.deepEqual(Array.from(url.searchParams.keys()), ["updateMask", "requestId"])
+  assert.equal(url.searchParams.get("updateMask"), "rules")
+  assert.match(
+    url.searchParams.get("requestId") ?? "",
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  )
+  assert.equal(options[2]?.method, "PATCH")
+  const body = String(options[2]?.body)
+  assert.deepEqual(JSON.parse(body), saved)
+  assert.equal(
+    new Headers(options[2]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("hourly lifecycle preserves the v4 conditional write on an old or disabled deployment", async () => {
+  const empty = { version: 1, revision: hourlyRevision, rules: [] }
+  for (const mode of ["auto", "legacy"] as const) {
+    const { client, requests, options } = fixture(
+      [...(mode === "legacy" ? [] : [Response.json(capabilities)]), Response.json(empty), Response.json(empty)],
+      mode,
+      baseUrl,
+      hourlyMethods,
+    )
+    const data = await client.getBucketHourlyLifecycle("photos")
+    assert.deepEqual(data, empty)
+    await client.putBucketHourlyLifecycle("photos", hourlyRevision, [])
+    assert.deepEqual(requests, [...(mode === "legacy" ? [] : [probe]), oldHourlyPath, oldHourlyPath])
+    assert.equal(options.at(-1)?.method, "PUT")
+    assert.equal(new Headers(options.at(-1)?.headers).get("If-Match"), hourlyResource.etag)
+  }
+})
+
+test("hourly lifecycle clears the last rule without loading or changing standard lifecycle", async () => {
+  const cleared = { ...hourlyResource, rules: [] }
+  const { client, requests, options } = fixture(
+    [Response.json(hourlyOffer), Response.json(cleared)],
+    "auto",
+    baseUrl,
+    "UpdateHourlyLifecycle",
+  )
+  assert.deepEqual((await client.putBucketHourlyLifecycle("photos", hourlyRevision, [])).rules, [])
+  assert.equal(requests.length, 2)
+  assert.ok(requests[1].startsWith(hourlyPath + "?"))
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), cleared)
+})
+
+test("hourly lifecycle refuses to replace unknown actions, malformed filters and crossed resources", async () => {
+  for (const body of [
+    { ...hourlyResource, name: "buckets/other/hourlyLifecycle" },
+    { ...hourlyResource, etag: hourlyRevision },
+    { ...hourlyResource, rules: [hourlyRules[0], hourlyRules[0]] },
+    ...[
+      { transitionHours: 9 },
+      { tier: "archive" },
+      { expireHours: 0 },
+      { expireHours: 2147483648 },
+      { enabled: 0 },
+      { tags: null },
+      { tags: [{ key: "x", value: "y", other: "?" }] },
+      { objectSizeLessThan: "9007199254740992" },
+      { objectSizeLessThan: "9223372036854775808" },
+      { objectSizeGreaterThan: "20", objectSizeLessThan: "3" },
+      {
+        tags: [
+          { key: "one", value: "a" },
+          { key: "one", value: "b" },
+        ],
+      },
+      { objectSizeLessThan: "01" },
+      { objectSizeGreaterThan: 1 },
+    ].map((extra) => ({ ...hourlyResource, rules: [{ ...hourlyRules[0], ...extra }] })),
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(hourlyOffer), Response.json(body)],
+      "auto",
+      baseUrl,
+      hourlyMethods,
+    )
+    await assert.rejects(client.getBucketHourlyLifecycle("photos"))
+    assert.deepEqual(requests, [probe, hourlyPath])
+  }
+})
+
+test("hourly lifecycle keeps failed reads and uncertain writes on the negotiated management route", async () => {
+  const denied = fixture(
+    [Response.json(hourlyOffer), new Response(null, { status: 403 })],
+    "auto",
+    baseUrl,
+    hourlyMethods,
+  )
+  await assert.rejects(denied.client.getBucketHourlyLifecycle("photos"), { status: 403 })
+  assert.deepEqual(denied.requests, [probe, hourlyPath])
+  assert.deepEqual(denied.handled, [])
+  const lost = Promise.withResolvers<Response>()
+  const { client, requests, options } = fixture(
+    [Response.json(hourlyOffer), lost.promise],
+    "auto",
+    baseUrl,
+    hourlyMethods,
+  )
+  const write = client.putBucketHourlyLifecycle("photos", hourlyRevision, [])
+  await new Promise((resolve) => setImmediate(resolve))
+  lost.reject(new TypeError("connection reset"))
+  await assert.rejects(write, { unconfirmedHourlyWrite: true })
+  assert.equal(requests.length, 2)
+  assert.deepEqual(
+    options.map((option) => option?.method),
+    ["GET", "PATCH"],
+  )
+})
+
+test("hourly lifecycle validates a complete replacement before crossing the network", async () => {
+  const { client, requests } = fixture([Response.json(hourlyOffer)], "auto", baseUrl, hourlyMethods)
+  const current = { id: "rule", status: "Enabled" as const, hours: 3, filter: {} }
+  for (const rules of [
+    [current, current],
+    [{ ...current, filter: { objectSizeLessThan: Number.MAX_SAFE_INTEGER + 1 } }],
+    [{ ...current, filter: { prefix: "x".repeat(256 * 1024) } }],
+    [{ ...current, transitionHours: 2 }],
+    Array.from({ length: 1001 }, (_, index) => ({ ...current, id: String(index) })),
+  ])
+    await assert.rejects(client.putBucketHourlyLifecycle("photos", hourlyRevision, rules))
+  await assert.rejects(client.putBucketHourlyLifecycle("photos", "stale", []))
+  await assert.rejects(client.putBucketHourlyLifecycle("other/photos", hourlyRevision, []))
+  assert.deepEqual(requests, [probe])
+})
+
+test("hourly lifecycle never replays a denied, stale or lost Admin write on v4", async () => {
+  for (const status of [403, 409, 500]) {
+    const { client, requests, options, handled } = fixture(
+      [Response.json(hourlyOffer), new Response(null, { status })],
+      "auto",
+      baseUrl,
+      hourlyMethods,
+    )
+    await assert.rejects(client.putBucketHourlyLifecycle("photos", hourlyRevision, []), { status })
+    assert.deepEqual(
+      options.map((item) => item?.method),
+      ["GET", "PATCH"],
+    )
+    assert.ok(requests[1].startsWith(hourlyPath + "?"))
+    assert.deepEqual(handled, [])
+  }
+})
+
 const provisionMethods = ["ProvisionBucket", "ResumeBucketProvisioning", "GetOperation"]
 const objectMethods = ["CreateObjectDeletion", "CreateObjectTransfer", "GetOperation", "ListOperationResults"]
 const objectOffer = { ...capabilities, methods: [...capabilities.methods, ...objectMethods] }

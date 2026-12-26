@@ -1,6 +1,8 @@
 import forge from "node-forge"
 import type { ApiClient } from "./api-client"
-import type { LifecycleFilterTag } from "./bucket-lifecycle"
+import { MAX_LIFECYCLE_RULES, type LifecycleFilterTag } from "./bucket-lifecycle"
+import type { GetHourlyLifecycleResponse, UpdateHourlyLifecycleRequest } from "./admin-v5-contract"
+import { parseUint64 } from "./admin-values"
 import type { LifecycleRule } from "./lifecycle-display"
 
 export interface HourlyLifecycleRule {
@@ -85,12 +87,84 @@ export function parseHourlyLifecycle(value: unknown): HourlyLifecycleConfigurati
   return { version: 1, revision: value.revision, rules: value.rules }
 }
 
+// The same rules are served as JSON numbers on v4. Reject sizes that cannot round-trip exactly.
+function readSize(value: string | undefined) {
+  if (value === undefined) return
+  const size = Number(parseUint64(value))
+  if (!Number.isSafeInteger(size)) throw new Error("Invalid hourly lifecycle size")
+  return size
+}
+
+export function readHourlyResource(bucket: string, value: GetHourlyLifecycleResponse): HourlyLifecycleConfiguration {
+  if (
+    value.name !== "buckets/" + bucket + "/hourlyLifecycle" ||
+    typeof value.etag !== "string" ||
+    !value.etag.startsWith('"') ||
+    !value.etag.endsWith('"') ||
+    !Array.isArray(value.rules) ||
+    value.rules.length > MAX_LIFECYCLE_RULES
+  )
+    throw new Error("Invalid hourly lifecycle configuration")
+  const rules = value.rules.map(
+    ({ id, enabled, expireHours, prefix, tags, objectSizeGreaterThan, objectSizeLessThan, ...unknown }) => {
+      const lower = readSize(objectSizeGreaterThan)
+      const upper = readSize(objectSizeLessThan)
+      if (
+        Object.keys(unknown).length ||
+        typeof enabled !== "boolean" ||
+        prefix === null ||
+        tags === null ||
+        (lower !== undefined && upper !== undefined && lower >= upper) ||
+        (tags !== undefined &&
+          (!Array.isArray(tags) ||
+            tags.length > 10 ||
+            tags.some((tag) => !tag?.key || Object.keys(tag).length !== 2) ||
+            new Set(tags.map((tag) => tag.key)).size !== tags.length))
+      )
+        throw new Error("Invalid hourly lifecycle rule")
+      return {
+        id,
+        status: enabled ? "Enabled" : "Disabled",
+        hours: expireHours,
+        filter: { prefix, tags, objectSizeGreaterThan: lower, objectSizeLessThan: upper },
+      }
+    },
+  )
+  return parseHourlyLifecycle({ version: 1, revision: value.etag.slice(1, -1), rules })
+}
+
+export function hourlyResourceBody(bucket: string, revision: string, rules: HourlyLifecycleRule[]) {
+  const request: UpdateHourlyLifecycleRequest = {
+    name: "buckets/" + bucket + "/hourlyLifecycle",
+    etag: '"' + revision + '"',
+    rules: rules.map(({ id, status, hours, filter, ...unknown }) => {
+      const { prefix, tags, objectSizeGreaterThan, objectSizeLessThan, ...other } = filter
+      if (Object.keys(unknown).length || Object.keys(other).length || !isHourlyRule({ id, status, hours, filter }))
+        throw new Error("Invalid hourly lifecycle rule")
+      return {
+        id,
+        enabled: status === "Enabled",
+        expireHours: hours,
+        prefix: prefix ?? undefined,
+        tags: tags ?? undefined,
+        objectSizeGreaterThan: objectSizeGreaterThan?.toString(),
+        objectSizeLessThan: objectSizeLessThan?.toString(),
+      }
+    }),
+  }
+  readHourlyResource(bucket, request)
+  const body = JSON.stringify(request)
+  if (new TextEncoder().encode(body).length > 256 * 1024) throw new Error("Hourly lifecycle configuration too large")
+  return body
+}
+
 export function getHourlyLifecycleError(error: unknown) {
   if (!isRecord(error)) return "failed"
   if (error.status === 426 || (error.status === 501 && error.code === "NotImplemented")) return "unsupported"
   if (error.status === 403) return "forbidden"
   if (error.status === 409 && error.code === "HourlyLifecycleUnavailable") return "unavailable"
-  if (error.status === 412) return "conflict"
+  if (error.status === 412 || (error.status === 409 && error.reason === "ETAG_MISMATCH")) return "conflict"
+  if (error.unconfirmedHourlyWrite === true) return "unconfirmed"
   return "failed"
 }
 

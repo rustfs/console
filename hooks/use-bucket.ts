@@ -43,7 +43,6 @@ import {
   deleteBucketPolicy as removePolicy,
   putBucketPolicy as savePolicy,
 } from "@/lib/bucket-write"
-import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
 let listBucketsCache: ListBucketsCommandOutput | null = null
@@ -75,6 +74,8 @@ export function useBucket() {
     listBucketSummaries,
     selectObjectEntries,
     getBucketSettings,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
   } = useAdmin()
 
   const listBuckets = useCallback(
@@ -249,14 +250,6 @@ export function useBucket() {
       return client.send(new DeleteBucketLifecycleCommand({ Bucket: bucket }))
     },
     [client],
-  )
-
-  const getBucketHourlyLifecycle = useCallback((bucket: string) => getHourlyLifecycle(api, bucket), [api])
-
-  const putBucketHourlyLifecycle = useCallback(
-    (bucket: string, revision: string, rules: HourlyLifecycleRule[]) =>
-      putHourlyLifecycle(api, bucket, revision, rules),
-    [api],
   )
 
   const putObjectRetention = useCallback(

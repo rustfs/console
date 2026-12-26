@@ -253,6 +253,8 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         if (hourlyError === "conflict") {
           message.error(t("Configuration changed. Refresh and try again."))
           await loadData()
+        } else if (hourlyError === "unconfirmed") {
+          message.error(t("This operation may have taken effect. Refresh its status without submitting it again."))
         } else if (hourlyError === "forbidden") {
           message.error(t("Permission required"))
         } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {

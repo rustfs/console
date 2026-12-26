@@ -440,6 +440,8 @@ export function LifecycleNewForm({
       } else if (hourlyError === "conflict") {
         errorMessage = t("Configuration changed. Refresh and try again.")
         onSuccess?.()
+      } else if (hourlyError === "unconfirmed") {
+        errorMessage = t("This operation may have taken effect. Refresh its status without submitting it again.")
       } else if (hourlyError === "forbidden") {
         errorMessage = t("Permission required")
       } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {

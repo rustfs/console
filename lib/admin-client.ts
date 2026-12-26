@@ -107,6 +107,13 @@ import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierStatsPage } from "./tier-stats"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
+import {
+  getHourlyLifecycle,
+  putHourlyLifecycle,
+  readHourlyResource,
+  hourlyResourceBody,
+  type HourlyLifecycleRule,
+} from "./hourly-lifecycle"
 import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
@@ -250,6 +257,8 @@ const optInMethods = [
   "ListReplicationTargets",
   "DeleteReplicationTarget",
   "GetBucketLifecycle",
+  "GetHourlyLifecycle",
+  "UpdateHourlyLifecycle",
   "SaveBucketLifecycleRule",
   "RemoveBucketLifecycleRule",
   "ListTiers",
@@ -1033,6 +1042,26 @@ export function createAdminClient(
       }
     }
     return reads.listPools || reads.getRebalance ? reads : undefined
+  }
+
+  async function getBucketHourlyLifecycle(bucket: string) {
+    if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
+    if (!(await supports("GetHourlyLifecycle"))) return getHourlyLifecycle(legacy, bucket)
+    return readHourlyResource(bucket, await sendV5(adminV5.GetHourlyLifecycle, { bucket }))
+  }
+
+  async function putBucketHourlyLifecycle(bucket: string, revision: string, rules: HourlyLifecycleRule[]) {
+    if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
+    if (!(await supports("UpdateHourlyLifecycle"))) return putHourlyLifecycle(legacy, bucket, revision, rules)
+    const body = hourlyResourceBody(bucket, revision, rules)
+    const query = new URLSearchParams({ updateMask: "rules", requestId: randomUUID() })
+    try {
+      return readHourlyResource(bucket, await sendV5(adminV5.UpdateHourlyLifecycle, { bucket, body, query }))
+    } catch (error) {
+      const status = (error as { status?: number })?.status
+      if (signal.aborted || (status && status < 500 && status !== 408)) throw error
+      throw Object.assign(new Error("Hourly lifecycle update unconfirmed"), { status, unconfirmedHourlyWrite: true })
+    }
   }
 
   async function getBucketLifecycle(bucket: string, request?: AbortSignal) {
@@ -2057,6 +2086,8 @@ export function createAdminClient(
     saveBucketNotificationRule,
     removeBucketNotificationRule,
     getBucketLifecycle,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
     saveBucketLifecycleRule,
     removeBucketLifecycleRule,
     listTiersWithStats,

@@ -1,7 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { Window } from "happy-dom"
+import { consoleApiBase, getApiPrefix, resolveAwsEndpoint } from "../../lib/api-prefix"
+import { AwsV4Signer } from "../../lib/aws4fetch"
 import { configManager } from "../../lib/config"
 import { createDefaultConfig } from "../../lib/config-helpers"
+import { buildOidcLoginUrl, buildOidcLogoutUrl } from "../../lib/oidc"
+import { buildTableCatalogPath } from "../../lib/table-catalog-paths"
 
 const PREFIX_ENV = "NEXT_PUBLIC_API_PREFIX"
 const HOST_ENV = "NEXT_PUBLIC_SERVER_HOST"
@@ -51,6 +56,142 @@ test("config: createDefaultConfig adds the prefix to api.baseURL only (browser-f
   })
 })
 
+test("inferred Console hosts keep one proxy path for OIDC, admin signing and SDK requests", () => {
+  const host = "https://console.example.test:9001"
+  for (const path of ["/proxy", "/cluster/proxy"]) {
+    const base = `${host}${path}/rustfs/admin/v3`
+    withEnv({ [HOST_ENV]: undefined, [PREFIX_ENV]: "/proxy", NEXT_PUBLIC_API_BASE_URL: base }, () => {
+      const cfg = configManager.loadRuntimeConfig()
+      assert.ok(cfg)
+      assert.equal(cfg.api.baseURL, base)
+      assert.equal(buildOidcLoginUrl(cfg.serverHost, "corp"), `${base}/oidc/authorize/corp`)
+      assert.equal(buildOidcLogoutUrl(cfg.serverHost, "token"), `${base}/oidc/logout?logout_token=token`)
+      assert.deepEqual(resolveAwsEndpoint(cfg.serverHost, cfg.s3.endpoint), { endpoint: host, prefix: path })
+      const signer = new AwsV4Signer({
+        url: `${base}/mfa/challenge`,
+        service: "s3",
+        region: "us-east-1",
+        accessKeyId: "fixture",
+        secretAccessKey: "fixture",
+      })
+      assert.equal(signer.encodedPath, "/rustfs/admin/v3/mfa/challenge")
+    })
+  }
+})
+
+test("subpath Console hosts keep the host path before the API prefix across clients", () => {
+  const host = "https://console.example.test"
+  const serverHost = `${host}/tenant`
+  withEnv(
+    {
+      [PREFIX_ENV]: "/proxy",
+      [HOST_ENV]: serverHost,
+      NEXT_PUBLIC_API_BASE_URL: undefined,
+      NEXT_PUBLIC_S3_ENDPOINT: undefined,
+    },
+    () => {
+      configManager.clearCache()
+      const cfg = configManager.loadRuntimeConfig()
+      assert.ok(cfg)
+      assert.equal(cfg.serverHost, serverHost)
+      assert.equal(cfg.api.baseURL, `${serverHost}/proxy/rustfs/admin/v3`)
+      assert.equal(consoleApiBase(serverHost), `${serverHost}/proxy`)
+      assert.equal(buildOidcLoginUrl(cfg.serverHost, "corp"), `${serverHost}/proxy/rustfs/admin/v3/oidc/authorize/corp`)
+      assert.equal(
+        buildOidcLogoutUrl(cfg.serverHost, "token"),
+        `${serverHost}/proxy/rustfs/admin/v3/oidc/logout?logout_token=token`,
+      )
+      assert.deepEqual(resolveAwsEndpoint(cfg.serverHost, cfg.s3.endpoint), {
+        endpoint: host,
+        prefix: "/tenant/proxy",
+      })
+      assert.deepEqual(resolveAwsEndpoint(cfg.serverHost, `${serverHost}/proxy`), {
+        endpoint: host,
+        prefix: "/tenant/proxy",
+      })
+      assert.deepEqual(resolveAwsEndpoint(cfg.serverHost, `${host}/data`), {
+        endpoint: `${host}/data`,
+        prefix: "",
+      })
+      assert.equal(buildTableCatalogPath("config"), "/tenant/proxy/iceberg/v1/config")
+      const signer = new AwsV4Signer({
+        url: `${serverHost}/proxy/rustfs/admin/v3/mfa/challenge`,
+        service: "s3",
+        region: "us-east-1",
+        accessKeyId: "fixture",
+        secretAccessKey: "fixture",
+      })
+      assert.equal(signer.encodedPath, "/rustfs/admin/v3/mfa/challenge")
+    },
+  )
+})
+
+test("malformed mount paths are rejected and relative admin URLs do not throw", () => {
+  withEnv(
+    {
+      [PREFIX_ENV]: "/proxy",
+      [HOST_ENV]: undefined,
+      NEXT_PUBLIC_API_BASE_URL: "https://console.example.test//evil.com/proxy/rustfs/admin/v3",
+    },
+    () => {
+      assert.throws(() => getApiPrefix(), /URL-safe segments/)
+      assert.throws(() => consoleApiBase("https://console.example.test//evil.com/proxy"), /URL-safe segments/)
+      assert.throws(() => buildTableCatalogPath("config"), /URL-safe segments/)
+    },
+  )
+  withEnv(
+    {
+      [PREFIX_ENV]: "/proxy",
+      [HOST_ENV]: undefined,
+      NEXT_PUBLIC_API_BASE_URL: "/proxy/rustfs/admin/v3",
+      NEXT_PUBLIC_S3_ENDPOINT: undefined,
+    },
+    () => {
+      assert.equal(getApiPrefix(), "/proxy")
+      assert.equal(consoleApiBase("https://console.example.test"), "https://console.example.test/proxy")
+    },
+  )
+  assert.throws(() => consoleApiBase("ftp://console.example.test"), /HTTP\(S\)/)
+  assert.throws(() => consoleApiBase("/relative"), /HTTP\(S\)/)
+})
+
+test("relative admin base URLs fall back to the browser host without an uncaught URL error", async (t) => {
+  const browser = new Window({ url: "https://console.example.test/" })
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
+  const previousLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  Object.defineProperty(globalThis, "window", { configurable: true, value: browser })
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: browser.localStorage })
+  configManager.clearCache()
+  t.after(async () => {
+    await browser.happyDOM.close()
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow)
+    else Reflect.deleteProperty(globalThis, "window")
+    if (previousLocalStorage) Object.defineProperty(globalThis, "localStorage", previousLocalStorage)
+    else Reflect.deleteProperty(globalThis, "localStorage")
+    configManager.clearCache()
+  })
+  const previous = {
+    [PREFIX_ENV]: process.env[PREFIX_ENV],
+    [HOST_ENV]: process.env[HOST_ENV],
+    NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL,
+    NEXT_PUBLIC_S3_ENDPOINT: process.env.NEXT_PUBLIC_S3_ENDPOINT,
+  }
+  process.env[PREFIX_ENV] = "/proxy"
+  delete process.env[HOST_ENV]
+  process.env.NEXT_PUBLIC_API_BASE_URL = "/proxy/rustfs/admin/v3"
+  delete process.env.NEXT_PUBLIC_S3_ENDPOINT
+  try {
+    const cfg = await configManager.loadConfig()
+    assert.equal(cfg.serverHost, "https://console.example.test")
+    assert.equal(cfg.api.baseURL, "https://console.example.test/proxy/rustfs/admin/v3")
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 test("existing explicit server and S3 build settings preserve the configured STS endpoint", () => {
   withEnv({ [HOST_ENV]: "https://admin.example.com", NEXT_PUBLIC_S3_ENDPOINT: "https://data.example.com" }, () => {
     const cfg = configManager.loadRuntimeConfig()
@@ -68,9 +209,11 @@ test("config: createDefaultConfig with empty prefix yields the original URLs", (
   })
 })
 
-test("config: trailing slash on the prefix is normalized away", () => {
-  withEnv({ [PREFIX_ENV]: "/rustfs/api/" }, () => {
-    const cfg = createDefaultConfig("https://app.example.com")
-    assert.equal(cfg.api.baseURL, "https://app.example.com/rustfs/api/rustfs/admin/v3")
-  })
+test("config: trailing slashes on the prefix are normalized away", () => {
+  for (const prefix of ["/rustfs/api/", "/rustfs/api///"]) {
+    withEnv({ [PREFIX_ENV]: prefix }, () => {
+      const cfg = createDefaultConfig("https://app.example.com")
+      assert.equal(cfg.api.baseURL, "https://app.example.com/rustfs/api/rustfs/admin/v3")
+    })
+  }
 })

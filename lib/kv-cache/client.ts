@@ -8,6 +8,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3"
 import forge from "node-forge"
+import { addApiPrefixToPath, clientApiPrefix } from "../api-prefix-middleware"
 import type { ApiClient } from "../api-client"
 import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
@@ -50,9 +51,7 @@ export async function kvEndpoint(client: S3Client) {
   const { protocol, hostname, port, path } = endpoint
   const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
   const origin = `${protocol}//${host}${port ? `:${port}` : ""}`
-  const prefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-  const base = path.replace(/\/$/, "")
-  return origin + (prefix && !base.startsWith(prefix) ? prefix : "") + base
+  return origin + addApiPrefixToPath(path.replace(/\/$/, ""), clientApiPrefix(client))
 }
 
 function parsePlacement(raw: string): KvPlacement {
@@ -114,6 +113,7 @@ export function createKvClient(client: S3Client, api: ApiClient) {
       url,
       {
         method: "POST",
+        aws: { apiPrefix: clientApiPrefix(client) },
         signal,
         body,
         suppress403Redirect: true,

@@ -28,6 +28,7 @@ import {
   RiTableLine,
   RiBubbleChartLine,
   RiFlashlightLine,
+  RiRadarLine,
 } from "@remixicon/react"
 import type { ComponentType } from "react"
 
@@ -59,6 +60,7 @@ const iconMap: Record<string, ComponentType<{ className?: string }>> = {
   "ri:table-line": RiTableLine,
   "ri:bubble-chart-line": RiBubbleChartLine,
   "ri:flashlight-line": RiFlashlightLine,
+  "ri:radar-line": RiRadarLine,
 }
 
 export function getIconComponent(name?: string): ComponentType<{ className?: string }> | null {

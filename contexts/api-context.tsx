@@ -85,6 +85,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         siteConfig.s3.endpoint,
         { accessKeyId, secretAccessKey, sessionToken, region },
         errorHandler,
+        siteConfig.serverHost,
       )
       setApiClient({ client, vectors, credentials })
       setIsReady(true)

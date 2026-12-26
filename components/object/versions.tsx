@@ -20,6 +20,7 @@ import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { formatDateTime } from "@/lib/functions"
 import { GetObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
+import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
 import { useS3 } from "@/contexts/s3-context"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -120,7 +121,7 @@ export function ObjectVersions({
         VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
         ResponseContentDisposition: responseContentDisposition,
       })
-      return getSignedUrl(client, command, { expiresIn })
+      return prefixPresignedUrl(client, await getSignedUrl(client, command, { expiresIn }), bucketName)
     },
     [bucketName, client],
   )

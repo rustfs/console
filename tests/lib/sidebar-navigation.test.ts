@@ -51,12 +51,12 @@ test("navigation groups follow the six approved product domains", () => {
   )
 })
 
-test("operations includes event destinations and tiered storage", () => {
+test("operations includes scanner controls, event destinations and tiered storage", () => {
   const group = groupNavigation(getVisibleNavigation(navs, all)).find((item) => item.label === "Operations")
 
   assert.deepEqual(
     group?.items.map((item) => item.to),
-    ["/status", "/events-target", "/tiers"],
+    ["/status", "/scanner", "/events-target", "/tiers"],
   )
 })
 

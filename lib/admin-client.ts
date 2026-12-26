@@ -414,8 +414,10 @@ export function createAdminClient(
       throw await adminError(response)
     }
     const expectedStatus = route === adminV5.SaveBucketReplicationRule ? 202 : 200
+    const acceptedObjectJob =
+      response.status === 202 && (route === adminV5.CreateObjectDeletion || route === adminV5.CreateObjectTransfer)
     if (
-      response.status !== expectedStatus ||
+      (response.status !== expectedStatus && !acceptedObjectJob) ||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")
     ) {
       throw new Error("Expected an Admin API JSON response")

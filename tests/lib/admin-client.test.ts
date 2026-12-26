@@ -224,8 +224,9 @@ test("object deletion keeps the operation, exact selection and pagination bound 
   assert.deepEqual(JSON.parse(String(options[1]?.body)), input)
   const name = "operations/object-deletion-" + url.searchParams.get("requestId")
   const metadata = { target: "buckets/photos", state: "PENDING", resultsAvailable: false, cancelable: true }
-  first.resolve(Response.json({ name, done: false, metadata }))
+  first.resolve(Response.json({ name, done: false, metadata }, { status: 202 }))
   const pending = await sending
+  assert.equal(pending.state, "RUNNING")
   assert.ok(pending.read)
   next.resolve(
     Response.json({
@@ -268,6 +269,47 @@ test("object deletion keeps the operation, exact selection and pagination bound 
   await assert.rejects(page.next())
   await assert.rejects(pending.read())
   assert.equal(requests.length, 5)
+})
+
+test("object transfer accepts a 202 receipt and only polls the original copy", async () => {
+  const first = Promise.withResolvers<Response>()
+  const next = Promise.withResolvers<Response>()
+  const { client, requests, options } = fixture(
+    [Response.json(objectOffer), first.promise, next.promise],
+    "auto",
+    baseUrl,
+    objectMethods.join(","),
+  )
+  const submit = await client.getObjectTransfer()
+  assert.ok(submit)
+  const sending = submit({ ...moveRequest, mode: "COPY" })
+  await new Promise((resolve) => setImmediate(resolve))
+  const name = "operations/object-transfer-" + new URL(requests[1]).searchParams.get("requestId")
+  const metadata = { target: "buckets/backup", state: "PENDING", resultsAvailable: false, cancelable: false }
+  first.resolve(Response.json({ name, done: false, metadata }, { status: 202 }))
+  const pending = await sending
+  assert.equal(pending.state, "RUNNING")
+  assert.ok(pending.read)
+  next.resolve(
+    Response.json({
+      name,
+      done: true,
+      metadata: { ...metadata, state: "SUCCEEDED" },
+      response: {
+        "@type": "type.googleapis.com/rustfs.admin.v5.TransferResult",
+        state: "COPIED",
+        source: moveRequest.source,
+        destination: moveRequest.destination,
+        steps: [{ step: "COPY", state: "SUCCEEDED" }],
+      },
+    }),
+  )
+  assert.equal((await pending.read()).state, "SUCCEEDED")
+  assert.equal(requests[2], origin + "/rustfs/admin/v5/" + name)
+  assert.deepEqual(
+    options.map((o) => o?.method),
+    ["GET", "POST", "GET"],
+  )
 })
 
 test("object job HTTP rejection never falls back and unknown replies cannot report success", async () => {

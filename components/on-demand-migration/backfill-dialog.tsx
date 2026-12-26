@@ -41,9 +41,10 @@ interface BackfillDialogProps {
   moduleEnabled: boolean
   job: OnDemandMigrationJobView | null
   configUpdatedAt?: string
+  bucketIncarnationId?: string
   onCancelResult: (job: OnDemandMigrationJobView) => void
   onCancelRequested: (jobId: string) => void
-  onChanged: () => void | Promise<void>
+  onChanged: (runId?: string) => void | Promise<void>
 }
 
 function errorMessage(error: unknown): string {
@@ -57,6 +58,7 @@ export function OnDemandMigrationBackfillDialog({
   moduleEnabled,
   job,
   configUpdatedAt,
+  bucketIncarnationId,
   onCancelResult,
   onCancelRequested,
   onChanged,
@@ -95,6 +97,7 @@ export function OnDemandMigrationBackfillDialog({
       if (
         !current.enabled ||
         !current.module_enabled ||
+        (bucketIncarnationId !== undefined && current.revision?.bucketIncarnationId !== bucketIncarnationId) ||
         current.updated_at !== configUpdatedAt ||
         (current.backfill?.state !== "paused" && !migrationSourceChangeAllowed(current.backfill?.state)) ||
         current.backfill?.job_id !== job?.job_id
@@ -102,13 +105,17 @@ export function OnDemandMigrationBackfillDialog({
         throw new Error(t("Configuration changed. Refresh and try again."))
       }
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      await startBackfill(bucketName, {
-        ...(prefix ? { prefix } : {}),
-        skip_existing: skipExisting,
-        dry_run: dryRun,
-      })
+      const runId = await startBackfill(
+        bucketName,
+        {
+          ...(prefix ? { prefix } : {}),
+          skip_existing: skipExisting,
+          dry_run: dryRun,
+        },
+        current.revision,
+      )
       message.success(dryRun ? t("Backfill dry run started") : t("Backfill started"))
-      await onChanged()
+      await onChanged(runId)
       onOpenChange(false)
     } catch (error) {
       setOperationError(error)
@@ -124,12 +131,16 @@ export function OnDemandMigrationBackfillDialog({
     try {
       if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      const result = await cancelBackfill(bucketName, job.job_id)
+      const result = await cancelBackfill(bucketName, job.job_id, bucketIncarnationId)
       if (result) {
         onCancelResult(result)
       } else {
         const current = await getStatus(bucketName)
-        if (current.backfill?.job_id !== job.job_id || !isOnDemandMigrationBackfillActive(current.backfill.state)) {
+        if (
+          (bucketIncarnationId !== undefined && current.revision?.bucketIncarnationId !== bucketIncarnationId) ||
+          current.backfill?.job_id !== job.job_id ||
+          !isOnDemandMigrationBackfillActive(current.backfill.state)
+        ) {
           throw new Error(t("Configuration changed. Refresh and try again."))
         }
         await cancelBackfillLegacy(bucketName)

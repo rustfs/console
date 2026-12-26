@@ -26,6 +26,7 @@ import { useOnDemandMigration } from "@/hooks/use-on-demand-migration"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import type { MigrationStatus } from "@/lib/admin-migration"
 import { formatDateTime, formatInteger } from "@/lib/functions"
 import {
   getOnDemandMigrationErrorKind,
@@ -40,7 +41,6 @@ import type {
   OnDemandMigrationJobView,
   OnDemandMigrationBackfillState,
   OnDemandMigrationGetResponse,
-  OnDemandMigrationStatus,
 } from "@/types/on-demand-migration"
 
 interface ManagementProps {
@@ -85,11 +85,11 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     isAdmin,
     isLoading: permissionsLoading,
   } = usePermissions()
-  const { getConfig, getStatus, getBackfill, getManagement, deleteConfig } = useOnDemandMigration()
+  const { getConfig, getStatus, getBackfill, getBackfillProgress, getManagement, deleteConfig } = useOnDemandMigration()
   const [configResponse, setConfigResponse] = React.useState<
     OnDemandMigrationGetResponse | OnDemandMigrationConfigView | null
   >(null)
-  const [status, setStatus] = React.useState<OnDemandMigrationStatus | null>(null)
+  const [status, setStatus] = React.useState<MigrationStatus | null>(null)
   const [job, setJob] = React.useState<OnDemandMigrationJobView | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [refreshing, setRefreshing] = React.useState(false)
@@ -151,7 +151,10 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         setAccessDenied(false)
 
         const configPromise = nextStatus.configured ? getConfig(bucketName) : Promise.resolve(null)
-        const backfillPromise = nextStatus.backfill || cancelRequested ? getBackfill(bucketName) : Promise.resolve(null)
+        const runId = nextStatus.backfill?.job_id ?? cancelRequested
+        const backfillPromise = runId
+          ? getBackfill(bucketName, runId, nextStatus.revision?.bucketIncarnationId)
+          : Promise.resolve(null)
         const [configResult, backfillResult] = await Promise.allSettled([configPromise, backfillPromise])
         if (version !== requestVersionRef.current) return
 
@@ -165,7 +168,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         }
 
         if (backfillResult.status === "fulfilled") {
-          const next = backfillResult.value?.job
+          const next = backfillResult.value
           setJob(next ?? null)
           if (next)
             setCancelRequested((requested) =>
@@ -209,11 +212,35 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
   const activeBackfill = isOnDemandMigrationBackfillActive(currentJob?.state)
   const cancelling = cancelRequested !== null
   const sourceLocked = cancelling || !migrationSourceChangeAllowed(currentJob?.state)
+  const revision = status?.revision
+  const incarnation = revision?.bucketIncarnationId
+  const refreshBackfill = React.useCallback(
+    async (runId?: string) => {
+      if (!runId || !incarnation) return loadData({ quiet: true })
+      const version = ++requestVersionRef.current
+      setRefreshing(true)
+      try {
+        const next = await getBackfillProgress(bucketName, runId, incarnation)
+        if (version !== requestVersionRef.current) return
+        if (!next) return await loadData({ quiet: true })
+        setJob((current) => (current?.job_id === runId && migrationSourceChangeAllowed(current.state) ? current : next))
+        if (migrationSourceChangeAllowed(next.state)) setCancelRequested(null)
+        setLoadError("")
+      } catch (error) {
+        if (version !== requestVersionRef.current) return
+        if (getOnDemandMigrationErrorKind(error) === "access_denied") setAccessDenied(true)
+        else setLoadError(getErrorMessage(error))
+      } finally {
+        if (version === requestVersionRef.current) setRefreshing(false)
+      }
+    },
+    [bucketName, getBackfillProgress, incarnation, loadData],
+  )
 
   React.useEffect(() => {
-    if (!sourceLocked || !supported || !canView || accessDenied || refreshing || loading) return
+    if (!sourceLocked || !supported || !canView || accessDenied || refreshing || loading || loadError) return
     const refresh = () => {
-      if (document.visibilityState === "visible") void loadData({ quiet: true })
+      if (document.visibilityState === "visible") void refreshBackfill(currentJob?.job_id)
     }
     const interval = window.setInterval(refresh, 4000)
     document.addEventListener("visibilitychange", refresh)
@@ -221,24 +248,38 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
       window.clearInterval(interval)
       document.removeEventListener("visibilitychange", refresh)
     }
-  }, [sourceLocked, canView, loadData, supported, accessDenied, refreshing, loading])
+  }, [
+    sourceLocked,
+    canView,
+    refreshBackfill,
+    currentJob?.job_id,
+    supported,
+    accessDenied,
+    refreshing,
+    loading,
+    loadError,
+  ])
 
   const handleDisable = React.useCallback(async () => {
     if (!canEdit || mutation || sourceLocked || !configResponse) return
     setMutation("disable")
     try {
       if (!(await checkCapability("bucket.onDemandMigration.view"))) throw new Error(t("Permission required"))
-      const current = await getConfig(bucketName)
-      if (current.updated_at !== configResponse.updated_at) {
-        throw new Error(t("Configuration changed on the server. Refresh and review it before disabling migration."))
-      }
       const latest = await getStatus(bucketName)
-      if (latest.updated_at !== configResponse.updated_at)
+      if (
+        latest.updated_at !== configResponse.updated_at ||
+        (revision && latest.revision && revision.bucketIncarnationId !== latest.revision.bucketIncarnationId)
+      )
         throw new Error(t("Configuration changed. Refresh and try again."))
       if (!migrationSourceChangeAllowed(latest.backfill?.state))
         throw new Error(t("Wait for backfill to finish or cancel it before changing the source."))
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      await deleteConfig(bucketName)
+      await deleteConfig(bucketName, revision, async () => {
+        const current = await getConfig(bucketName)
+        if (current.updated_at !== configResponse.updated_at) {
+          throw new Error(t("Configuration changed on the server. Refresh and review it before disabling migration."))
+        }
+      })
       message.success(t("On-demand migration disabled"))
       await loadData()
     } catch (error) {
@@ -258,6 +299,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     message,
     mutation,
     sourceLocked,
+    revision,
     t,
   ])
 
@@ -754,6 +796,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         onOpenChange={setConfigDialogOpen}
         bucketName={bucketName}
         config={editConfig}
+        revision={revision}
         moduleEnabled={status?.module_enabled === true}
         configUpdatedAt={configResponse?.updated_at}
         backfillActive={sourceLocked}
@@ -766,12 +809,13 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         moduleEnabled={status?.module_enabled === true}
         key={currentJob?.job_id}
         job={job}
+        bucketIncarnationId={incarnation}
         onCancelResult={(cancelled) =>
           setJob((current) => (current?.job_id === cancelled.job_id ? cancelled : current))
         }
         onCancelRequested={setCancelRequested}
         configUpdatedAt={configResponse?.updated_at}
-        onChanged={loadData}
+        onChanged={refreshBackfill}
       />
     </>
   )

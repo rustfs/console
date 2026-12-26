@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { migrationUpdate } from "@/lib/admin-migration"
 import {
   buildOnDemandMigrationConfig,
   createOnDemandMigrationFormValues,
@@ -80,6 +81,12 @@ test("the S3 payload reproduces the server wire shape without REDACTED", () => {
 })
 
 test("native Azure and GCS payloads use only their server-defined credential blocks", () => {
+  const revision = {
+    bucket: "archive",
+    bucketIncarnationId: "instance",
+    statusEtag: '"status"',
+    configEtag: '"config"',
+  }
   const azure = createOnDemandMigrationFormValues()
   azure.provider = "azure"
   azure.bucket = "photos"
@@ -94,6 +101,23 @@ test("native Azure and GCS payloads use only their server-defined credential blo
     sas_token: null,
   })
   assert.equal(azurePayload.source.gcs, undefined)
+  azurePayload.source.tls.ca_cert_pem = "example-ca"
+  const update = migrationUpdate("archive", azurePayload, revision)
+  assert.equal(update.source?.provider, "AZURE")
+  assert.deepEqual(update.credentials, { accountKey: azure.azureSecret })
+  assert.deepEqual(update.source?.options, {
+    account: azure.azureAccount,
+    skipTlsVerify: false,
+    caCertPem: "example-ca",
+  })
+  assert.ok(!JSON.stringify(update.source).includes(azure.azureSecret))
+  azure.azureAuth = "sas_token"
+  azure.azureSecret = "sig=example"
+  assert.deepEqual(migrationUpdate("archive", buildOnDemandMigrationConfig(azure), revision).credentials, {
+    sasToken: azure.azureSecret,
+  })
+  azure.azureSecret = ""
+  assert.throws(() => migrationUpdate("archive", buildOnDemandMigrationConfig(azure), revision), /credentials/)
 
   const gcs = createOnDemandMigrationFormValues()
   gcs.provider = "gcs_native"
@@ -103,6 +127,11 @@ test("native Azure and GCS payloads use only their server-defined credential blo
   assert.equal(gcsPayload.source.credentials, null)
   assert.deepEqual(gcsPayload.source.gcs, { service_account_json: gcs.serviceAccountJson })
   assert.equal(gcsPayload.source.azure, undefined)
+  const gcsUpdate = migrationUpdate("archive", gcsPayload, revision)
+  assert.equal(gcsUpdate.source?.provider, "GCS_NATIVE")
+  assert.deepEqual(gcsUpdate.credentials, { serviceAccountJson: gcs.serviceAccountJson })
+  assert.equal(gcsUpdate.source?.options?.account, undefined)
+  assert.ok(!JSON.stringify(gcsUpdate.source).includes("private_key"))
 })
 
 test("validation follows current RustFS provider and numeric bounds", () => {

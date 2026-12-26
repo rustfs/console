@@ -10,6 +10,7 @@ import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
 import { adminV5, type SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
 import { newStandardAdminRule } from "@/lib/admin-lifecycle"
+import { buildOnDemandMigrationConfig, createOnDemandMigrationFormValues } from "@/lib/on-demand-migration"
 import { replicationRuleInput, replicationSaveAttempt } from "@/lib/admin-replication"
 import { buildLifecycleFilter, buildNoncurrentVersionExpirationRule } from "@/lib/bucket-lifecycle"
 import { createStorageUnitStore } from "@/lib/storage-unit-settings"
@@ -7618,6 +7619,248 @@ test("management migration falls back before the business request when the view 
   const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, method)
   assert.equal(await client.getBucketMigrationStatus("photos", "MANAGEMENT"), undefined)
   assert.deepEqual(requests, [probe])
+})
+
+const migrationActions = ["UpdateBucketMigration", "ResetBucketMigration", "GetBucketBackfill", "StartBucketBackfill"]
+const migrationOffer = { name: "apiCapabilities", apiVersion: "v5", methods: migrationActions }
+const migrationRevision = {
+  bucket: "photos",
+  bucketIncarnationId: "1486894a-99ed-40dd-91a6-965e28de70e2",
+  configEtag: '"config"',
+  statusEtag: '"status"',
+}
+const migrationInput = buildOnDemandMigrationConfig({
+  ...createOnDemandMigrationFormValues(),
+  provider: "rustfs",
+  endpoint: "https://origin.example.test:9000",
+  bucket: "archive",
+  pathStyle: "path",
+  localPrefix: "影像/+&/",
+  sourcePrefix: "copy/%2F/",
+  accessKey: "input",
+  secretKey: "write-only",
+  sessionToken: "token",
+})
+
+test("migration probes omit the ID, then save and reset with the displayed configuration revision", async () => {
+  const accepted = {
+    name: "buckets/photos/migration",
+    bucketIncarnationId: migrationRevision.bucketIncarnationId,
+    configured: true,
+    enabled: true,
+    credentialsConfigured: true,
+    etag: '"saved"',
+  }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(migrationOffer),
+      Response.json({ ...accepted, etag: migrationRevision.configEtag }),
+      Response.json(accepted),
+      Response.json({}),
+    ],
+    "auto",
+    baseUrl,
+    migrationActions.join(","),
+  )
+  await client.updateBucketMigration("photos", migrationInput, true, migrationRevision)
+  await client.updateBucketMigration("photos", migrationInput, false, migrationRevision)
+  await client.resetBucketMigration("photos", migrationRevision)
+  assert.deepEqual(
+    options.slice(1).map((o) => o?.method),
+    ["PATCH", "PATCH", "POST"],
+  )
+  const [preview, saved, reset] = requests.slice(1).map((url) => new URL(url))
+  assert.equal(preview.pathname, "/proxy/rustfs/admin/v5/buckets/photos/migration")
+  assert.equal(preview.searchParams.get("updateMask"), "enabled,source,credentials,filter,policy")
+  assert.equal(preview.searchParams.get("validateOnly"), "true")
+  assert.equal(preview.searchParams.has("requestId"), false)
+  assert.equal(saved.searchParams.has("validateOnly"), false)
+  assert.match(saved.searchParams.get("requestId") ?? "", /^[a-f0-9-]{36}$/)
+  const body = JSON.parse(String(options[1]?.body))
+  assert.deepEqual(body, JSON.parse(String(options[2]?.body)))
+  assert.equal(body.name, "buckets/photos/migration")
+  assert.equal(body.etag, '"config"')
+  assert.equal(body.source.provider, "RUSTFS")
+  assert.equal(body.source.pathStyle, "PATH")
+  assert.equal(body.source.credentials, undefined)
+  assert.deepEqual(body.credentials, { accessKey: "input", secretKey: "write-only", sessionToken: "token" })
+  assert.deepEqual(body.filter, migrationInput.filter)
+  assert.deepEqual(body.policy, migrationInput.policy)
+  assert.equal(reset.pathname, preview.pathname + ":reset")
+  const clear = JSON.parse(String(options[3]?.body))
+  assert.equal(clear.etag, '"config"')
+  assert.notEqual(clear.requestId, saved.searchParams.get("requestId"))
+})
+
+test("migration changes reject mismatched receipts, missing credentials and stale previews", async () => {
+  const accepted = {
+    name: "buckets/photos/migration",
+    bucketIncarnationId: migrationRevision.bucketIncarnationId,
+    configured: true,
+    enabled: true,
+    credentialsConfigured: true,
+    etag: migrationRevision.configEtag,
+  }
+  const mismatches = [
+    { bucketIncarnationId: "replacement" },
+    { name: "buckets/other/migration" },
+    { credentialsConfigured: false },
+    { enabled: false },
+    { etag: '"new"' },
+  ]
+  const { client, requests } = fixture(
+    [
+      Response.json(migrationOffer),
+      ...mismatches.map((value) => Response.json({ ...accepted, ...value })),
+      Response.json(accepted),
+    ],
+    "auto",
+    baseUrl,
+    migrationActions.join(","),
+  )
+  for (let index = 0; index < mismatches.length; index++)
+    await assert.rejects(
+      client.updateBucketMigration("photos", migrationInput, true, migrationRevision),
+      /migration configuration/,
+    )
+  await assert.rejects(client.resetBucketMigration("photos", migrationRevision), /reset response/)
+  assert.equal(requests.length, 1 + mismatches.length + 1)
+})
+
+test("migration actions only fall back before dispatch and never repeat an uncertain write", async () => {
+  const methods = migrationActions.join(",")
+  for (const [f, count] of [
+    [fixture([Response.json({ ...migrationOffer, methods: [] })], "auto", baseUrl, methods), 1],
+    [fixture([], "legacy", baseUrl, methods), 0],
+  ] as const) {
+    assert.equal(await f.client.updateBucketMigration("photos", migrationInput, false, migrationRevision), undefined)
+    assert.equal(await f.client.resetBucketMigration("photos", migrationRevision), undefined)
+    assert.equal(await f.client.getBucketBackfill("photos", "run", migrationRevision.bucketIncarnationId), undefined)
+    assert.equal(
+      await f.client.startBucketBackfill("photos", { dry_run: true, skip_existing: "always" }, migrationRevision),
+      undefined,
+    )
+    assert.equal(f.requests.length, count)
+  }
+  const queue: Array<Response | Promise<Response>> = [Response.json(migrationOffer)]
+  const f = fixture(queue, "auto", baseUrl, methods)
+  await assert.rejects(f.client.updateBucketMigration("copied", migrationInput, false, migrationRevision))
+  await assert.rejects(f.client.resetBucketMigration("photos", { ...migrationRevision, configEtag: undefined }))
+  assert.deepEqual(f.requests, [probe])
+  queue.push(
+    new Response(null, { status: 409 }),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 500 }),
+  )
+  await assert.rejects(f.client.updateBucketMigration("photos", migrationInput, false, migrationRevision), {
+    status: 409,
+  })
+  await assert.rejects(f.client.resetBucketMigration("photos", migrationRevision), { status: 403 })
+  await assert.rejects(
+    f.client.startBucketBackfill("photos", { skip_existing: "always", dry_run: false }, migrationRevision),
+    { status: 500 },
+  )
+  queue.push(Promise.reject(new TypeError("connection lost")))
+  await assert.rejects(
+    f.client.updateBucketMigration("photos", migrationInput, false, migrationRevision),
+    /connection lost/,
+  )
+  assert.deepEqual(
+    f.options.slice(1).map((o) => o?.method),
+    ["PATCH", "POST", "POST", "PATCH"],
+  )
+})
+
+test("migration backfill binds start to the status revision and every progress read to the same bucket and run", async () => {
+  const runId = "75a6a76d-49a5-4876-b382-96ecc6be7996"
+  const path = origin + "/rustfs/admin/v5/buckets/photos/backfill"
+  const current = {
+    name: "buckets/photos/backfill",
+    bucketIncarnationId: migrationRevision.bucketIncarnationId,
+    job: {
+      runId,
+      state: "running",
+      dryRun: true,
+      prefix: "影像/+&%2F/",
+      listed: "5",
+      enqueued: "0",
+      pulled: "0",
+      skippedExisting: "0",
+      failed: "0",
+      bytes: "0",
+      startedAt: "2026-12-23T00:00:00Z",
+      updatedAt: "2026-12-23T00:00:01Z",
+      lastError: null,
+    },
+  }
+  const ack = Promise.withResolvers<Response>()
+  const queue: Array<Response | Promise<Response>> = [
+    Response.json(migrationOffer),
+    ack.promise,
+    Response.json(current),
+    Response.json({ ...current, bucketIncarnationId: "replacement" }),
+    Response.json({ ...current, job: { ...current.job, runId: "other" } }),
+    Response.json({ ...current, job: { ...current.job, state: "invented" } }),
+    Response.json({ ...current, job: { ...current.job, listed: "001" } }),
+    new Response(null, { status: 404 }),
+  ]
+  const { client, requests, options } = fixture(queue, "auto", baseUrl, migrationActions.join(","))
+  const start = client.startBucketBackfill(
+    "photos",
+    { skip_existing: "etag_or_size", prefix: current.job.prefix, dry_run: true },
+    migrationRevision,
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  const input = JSON.parse(String(options[1]?.body))
+  assert.deepEqual(input, {
+    etag: '"status"',
+    prefix: current.job.prefix,
+    dryRun: true,
+    skipExisting: false,
+    requestId: input.requestId,
+  })
+  assert.match(input.requestId, /^[a-f0-9-]{36}$/)
+  const receipt = {
+    name: "operations/start-bucket-backfill-" + input.requestId,
+    done: false,
+    metadata: { state: "RUNNING", runId, target: current.name },
+  }
+  ack.resolve(Response.json(receipt, { status: 202 }))
+  assert.equal(await start, runId)
+  const poll = () => client.getBucketBackfill("photos", runId, migrationRevision.bucketIncarnationId)
+  assert.equal((await poll())?.listed, 5)
+  for (let i = 0; i < 4; i++) await assert.rejects(poll(), /migration/)
+  await assert.rejects(poll(), { status: 404 })
+  assert.deepEqual(requests, [probe, path + ":start", ...Array(6).fill(path)])
+  queue.push(Response.json(receipt, { status: 202 }))
+  await assert.rejects(client.startBucketBackfill("photos", { dry_run: false }, migrationRevision), /operation/)
+  assert.equal(JSON.parse(String(options.at(-1)?.body)).skipExisting, true)
+  for (const [state, jobState, success] of [
+    ["SUCCEEDED", "completed", true],
+    ["PARTIAL", "completed_with_failures", true],
+    ["SUCCEEDED", "failed", false],
+    ["RUNNING", "running", false],
+  ] as const) {
+    const waiter = Promise.withResolvers<Response>()
+    queue.push(waiter.promise)
+    const next = client.startBucketBackfill("photos", { dry_run: true }, migrationRevision)
+    await new Promise((resolve) => setImmediate(resolve))
+    const id = JSON.parse(String(options.at(-1)?.body)).requestId
+    waiter.resolve(
+      Response.json(
+        {
+          ...receipt,
+          name: "operations/start-bucket-backfill-" + id,
+          done: true,
+          metadata: { ...receipt.metadata, state },
+          response: { ...current, job: { ...current.job, state: jobState } },
+        },
+        { status: 202 },
+      ),
+    )
+    if (success) assert.equal(await next, runId)
+    else await assert.rejects(next, /migration backfill result/)
+  }
 })
 
 test("backfill cancellation binds one run and preserves conflicts and permission errors", async () => {

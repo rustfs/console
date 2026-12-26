@@ -2050,6 +2050,7 @@
   "Move": "نقل",
   "You do not have permission to transfer this object to the destination.": "ليست لديك صلاحية نسخ هذا الكائن أو نقله إلى الوجهة.",
   "Object copied": "تم نسخ الكائن",
+  "Some objects were not deleted.": "لم تُحذف بعض الكائنات.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "ربما تم تنفيذ العملية. حدّث حالتها دون إرسالها مرة أخرى.",
   "The object was copied. The source was kept.": "تم نسخ الكائن والاحتفاظ بالمصدر.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "لحذف جميع الإصدارات على هذا الخادم، حدّد الملفات فقط. استخدم التنظيف القسري للمجلدات بشكل منفصل.",

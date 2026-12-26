@@ -2050,6 +2050,7 @@
   "Move": "Move",
   "You do not have permission to transfer this object to the destination.": "You do not have permission to transfer this object to the destination.",
   "Object copied": "Object copied",
+  "Some objects were not deleted.": "Some objects were not deleted.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "This operation may have taken effect. Refresh its status without submitting it again.",
   "The object was copied. The source was kept.": "The object was copied. The source was kept.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.",

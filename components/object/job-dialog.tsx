@@ -78,7 +78,7 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
       case "RUNNING":
         return t("Running")
       case "PARTIAL":
-        return t("Partial")
+        return t("Some objects were not deleted.")
       case "CANCELLED":
         return t("Canceled")
       case "UNCONFIRMED":

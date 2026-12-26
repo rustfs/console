@@ -733,7 +733,7 @@ test("a lost deletion reply is only refreshed and partial result pages never tri
   assert.equal(read.mock.callCount(), 0)
   await ui.click(ui.findButton("Refresh Status"))
   assert.equal(read.mock.callCount(), 1)
-  assert.match(ui.container.textContent ?? "", /Partial/)
+  assert.match(ui.container.textContent ?? "", /Some objects were not deleted\./)
   await ui.click(ui.findButton("Details"))
   await ui.click(ui.findButton("Next"))
   assert.equal(next.mock.callCount(), 1)

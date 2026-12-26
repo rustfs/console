@@ -2050,6 +2050,7 @@
   "Move": "Di chuyển",
   "You do not have permission to transfer this object to the destination.": "Bạn không có quyền sao chép hoặc di chuyển đối tượng này đến đích.",
   "Object copied": "Đã sao chép đối tượng",
+  "Some objects were not deleted.": "Một số đối tượng chưa được xóa.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "Thao tác có thể đã có hiệu lực. Hãy làm mới trạng thái mà không gửi lại.",
   "The object was copied. The source was kept.": "Đã sao chép đối tượng và giữ lại bản gốc.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "Để xóa tất cả phiên bản trên máy chủ này, chỉ chọn tệp. Hãy dùng riêng chức năng buộc dọn dẹp cho thư mục.",

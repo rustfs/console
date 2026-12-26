@@ -2050,6 +2050,7 @@
   "Move": "Pindahkan",
   "You do not have permission to transfer this object to the destination.": "Anda tidak memiliki izin untuk menyalin atau memindahkan objek ini ke tujuan.",
   "Object copied": "Objek disalin",
+  "Some objects were not deleted.": "Beberapa objek belum dihapus.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "Operasi ini mungkin sudah diterapkan. Segarkan status tanpa mengirimkannya lagi.",
   "The object was copied. The source was kept.": "Objek telah disalin. Sumber tetap disimpan.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "Untuk menghapus semua versi di server ini, pilih berkas saja. Gunakan pembersihan paksa folder secara terpisah.",

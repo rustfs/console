@@ -2050,6 +2050,7 @@
   "Move": "Sposta",
   "You do not have permission to transfer this object to the destination.": "Non disponi dell’autorizzazione per copiare o spostare questo oggetto nella destinazione.",
   "Object copied": "Oggetto copiato",
+  "Some objects were not deleted.": "Alcuni oggetti non sono stati eliminati.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "L’operazione potrebbe essere già stata eseguita. Aggiorna lo stato senza inviarla di nuovo.",
   "The object was copied. The source was kept.": "L’oggetto è stato copiato. L’originale è stato conservato.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "Per eliminare tutte le versioni su questo server, seleziona solo file. Usa separatamente la pulizia forzata per le cartelle.",

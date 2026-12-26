@@ -2050,6 +2050,7 @@
   "Move": "Переместить",
   "You do not have permission to transfer this object to the destination.": "У вас нет прав на копирование или перемещение этого объекта в указанное место.",
   "Object copied": "Объект скопирован",
+  "Some objects were not deleted.": "Некоторые объекты не удалены.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "Возможно, операция уже выполнена. Обновите статус, не отправляя запрос повторно.",
   "The object was copied. The source was kept.": "Объект скопирован. Исходный объект сохранён.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "Чтобы удалить все версии на этом сервере, выберите только файлы. Для папок отдельно используйте принудительную очистку.",

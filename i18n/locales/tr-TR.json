@@ -2050,6 +2050,7 @@
   "Move": "Taşı",
   "You do not have permission to transfer this object to the destination.": "Bu nesneyi hedefe kopyalama veya taşıma izniniz yok.",
   "Object copied": "Nesne kopyalandı",
+  "Some objects were not deleted.": "Bazı nesneler silinmedi.",
   "This operation may have taken effect. Refresh its status without submitting it again.": "İşlem uygulanmış olabilir. Yeniden göndermeden durumunu yenileyin.",
   "The object was copied. The source was kept.": "Nesne kopyalandı. Kaynak korundu.",
   "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.": "Bu sunucuda tüm sürümleri silmek için yalnızca dosyaları seçin. Klasörler için zorla temizlemeyi ayrı kullanın.",

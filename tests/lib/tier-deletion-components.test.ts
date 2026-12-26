@@ -28,6 +28,9 @@ const mockExports: Record<string, string[]> = {
   "@/lib/feedback/message": ["useMessage"],
   "@/lib/feedback/dialog": ["useDialog"],
   "@/components/ui/button": ["Button"],
+  "@/components/ui/badge": ["Badge"],
+  "@/components/ui/field": ["Field", "FieldContent", "FieldDescription", "FieldLabel"],
+  "@/components/ui/input": ["Input"],
   "@/components/ui/alert": ["Alert", "AlertDescription", "AlertTitle"],
   "@/components/dialog": [
     "Dialog",
@@ -68,6 +71,9 @@ function moduleUrl(path: string, overrides: Record<string, string> = {}) {
   )}`
 }
 const hookUrl = moduleUrl("hooks/use-tiers.ts")
+const { TiersTransitionJob } = await import(
+  moduleUrl("components/tiers/transition-job.tsx", { "@/hooks/use-tiers": hookUrl })
+)
 const dialogUrl = moduleUrl("components/tiers/deletion-dialog.tsx", { "@/hooks/use-tiers": hookUrl })
 const { TierDeletionDialog } = (await import(dialogUrl)) as { TierDeletionDialog: typeof DialogComponent }
 const { default: TiersPage } = (await import(
@@ -112,6 +118,7 @@ async function mount(
     freshDeniedActions?: string[]
     tierStats?: unknown
     tierStatsStatus?: number
+    transition?: { read?: (id: string) => Promise<unknown> }
     admin?: { listTiersWithStats: () => Promise<unknown>; getTierStats: () => Promise<unknown> }
   } = {},
 ) {
@@ -154,7 +161,9 @@ async function mount(
       })
       let data: unknown = {},
         status = 200
-      if (path.endsWith("/deletion-check")) {
+      if (path.endsWith("/ilm/transition/jobs/lookup")) {
+        data = { job_id: "lookup", status: "completed", bucket: "photos", report: { scanned: 3, transition_failed: 1 } }
+      } else if (path.endsWith("/deletion-check")) {
         data = await check
         status = checkStatus
       } else if (path.endsWith("/cleanup-retry")) {
@@ -204,11 +213,12 @@ async function mount(
     canAction: (action: string) => !options.deniedActions?.includes(action),
     checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
   }
+  const admin = options.transition?.read ? { getTransitionJob: options.transition.read } : options.admin
   const mocks = {
     usePermissions: () => permissions,
     useActionChecks: () => {},
     useApi: () => api,
-    useAdminOptional: () => options.admin ?? null,
+    useAdminOptional: () => admin ?? null,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
@@ -219,6 +229,12 @@ async function mount(
     }),
     Button: ({ children, disabled, onClick, ref }: UiProps) =>
       React.createElement("button", { disabled, onClick, ref }, children),
+    Badge: passthrough,
+    Field: passthrough,
+    FieldContent: passthrough,
+    FieldDescription: passthrough,
+    FieldLabel: passthrough,
+    Input: () => null,
     Alert: ({ children, role }: UiProps) => React.createElement("div", { role }, children),
     AlertDescription: passthrough,
     AlertTitle: passthrough,
@@ -273,6 +289,20 @@ async function mount(
   let unmounted = false
   const render = async (changes: Partial<DialogProps> = {}) => {
     props = { ...props, ...changes }
+    if (options.transition) {
+      await React.act(async () =>
+        root.render(
+          React.createElement(TiersTransitionJob, {
+            open: true,
+            onOpenChange: () => {},
+            tierName: "",
+            lookupOnly: true,
+            initialJobId: "lookup",
+          }),
+        ),
+      )
+      return
+    }
     await React.act(async () =>
       root.render(options.page ? React.createElement(TiersPage) : React.createElement(TierDeletionDialog, props)),
     )
@@ -588,6 +618,45 @@ test("a fresh deletion denial prevents the final DELETE request", async (t) => {
     false,
   )
   assert.equal(ui.counts().deleted, 0)
+})
+
+test("a legacy transition job uses the standalone failed label and retains its report", async (t) => {
+  const ui = await mount(t, { transition: {} })
+  await ui.click("Refresh Status")
+  const counters = Array.from(ui.container.querySelectorAll("dt")).map((item) => [
+    item.textContent,
+    item.nextElementSibling?.textContent,
+  ])
+  assert.ok(counters.some(([name, value]) => name === "Failed Status" && value === "1"))
+  assert.ok(counters.some(([name, value]) => name === "Scanned" && value === "3"))
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+  assert.equal(ui.calls.length, 1)
+})
+
+test("transition job progress keeps missing totals unknown and rejects a changed source without a legacy read", async (t) => {
+  let reads = 0
+  const ui = await mount(t, {
+    transition: {
+      read: async (id) => ({
+        job_id: id,
+        bucket: ++reads === 1 ? "photos" : "other",
+        status: "running",
+        cancel_requested: true,
+        progress: { completed: "9007199254740993" },
+      }),
+    },
+  })
+  await ui.click("Refresh Status")
+  assert.deepEqual(
+    Array.from(ui.container.querySelectorAll("dd")).map((item) => item.textContent),
+    ["9007199254740993", "—"],
+  )
+  assert.equal(ui.isDisabled("Cancel Job"), true)
+  await ui.click("Refresh Status")
+  assert.match(ui.text() ?? "", /Unable to load transition job/)
+  assert.match(ui.text() ?? "", /photos/)
+  assert.doesNotMatch(ui.text() ?? "", /other/)
+  assert.equal(ui.calls.length, 0)
 })
 
 test("tiers page renders accounted stored inventory and 24h transitions from /tier-stats", async (t) => {

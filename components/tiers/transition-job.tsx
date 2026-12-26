@@ -357,7 +357,7 @@ export function TiersTransitionJob({
                       [t("Enqueued"), counts.enqueued],
                       [t("Transitioned"), counts.transitioned],
                       [t("Skipped"), counts.skipped],
-                      [t("Failed"), counts.failed],
+                      [t("Failed Status"), counts.failed],
                       [t("Tier Failures"), counts.tierFailures],
                     ] as const)
                 ).map(([name, value]) => (

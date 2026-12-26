@@ -72,6 +72,11 @@ export function TiersTransitionJob({
     const returned = getJobId(response)
     if ((id && returned && returned !== id) || (!id && !returned)) throw new Error(t("Unable to load transition job"))
     const currentId = returned || id
+    if (response.progress && job && getJobId(job) === currentId) {
+      const source = job.bucket ?? job.report?.bucket
+      if (source && response.bucket !== source) throw new Error(t("Unable to load transition job"))
+      response = { ...response, tier: job.tier ?? job.report?.tier, dry_run: job.dry_run ?? job.report?.dry_run }
+    }
     setJob(response)
     setJobId(currentId)
     onReport?.({ ...response, job_id: currentId })
@@ -341,18 +346,22 @@ export function TiersTransitionJob({
                 <p className="text-sm text-warning">{t("No lifecycle configuration found.")}</p>
               )}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm md:grid-cols-3">
-                {(
-                  [
-                    [t("Scanned"), counts.scanned],
-                    [t("Eligible"), counts.eligible],
-                    [t("Enqueued"), counts.enqueued],
-                    [t("Transitioned"), counts.transitioned],
-                    [t("Skipped"), counts.skipped],
-                    [t("Failed"), counts.failed],
-                    [t("Tier Failures"), counts.tierFailures],
-                  ] as const
+                {(job.progress
+                  ? ([
+                      [t("Completed Status"), job.progress.completed],
+                      [t("Total"), job.progress.total],
+                    ] as const)
+                  : ([
+                      [t("Scanned"), counts.scanned],
+                      [t("Eligible"), counts.eligible],
+                      [t("Enqueued"), counts.enqueued],
+                      [t("Transitioned"), counts.transitioned],
+                      [t("Skipped"), counts.skipped],
+                      [t("Failed"), counts.failed],
+                      [t("Tier Failures"), counts.tierFailures],
+                    ] as const)
                 ).map(([name, value]) => (
-                  <div key={name}>
+                  <div key={name} className="min-w-0 wrap-anywhere">
                     <dt className="text-muted-foreground">{name}</dt>
                     <dd className="font-medium tabular-nums">{value ?? "—"}</dd>
                   </div>

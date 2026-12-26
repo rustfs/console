@@ -106,6 +106,7 @@ import {
 import { targetPage, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierInventory, tierStatsPage } from "./tier-stats"
+import { transitionJob, transitionJobId } from "./tier-transition"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
 import {
   getHourlyLifecycle,
@@ -263,6 +264,7 @@ const optInMethods = [
   "RemoveBucketLifecycleRule",
   "ListTiers",
   "GetTierStats",
+  "GetTransitionJob",
   "GetTierDeletionCheck",
   "CheckVectorKeys",
   "QueryVectorsByKey",
@@ -391,7 +393,7 @@ export function createAdminClient(
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(
-        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|setup)\}/,
+        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -1118,6 +1120,11 @@ export function createAdminClient(
   async function getTierStats() {
     if (!(await supports("GetTierStats"))) return undefined
     return tierInventory(await sendV5(adminV5.GetTierStats))
+  }
+
+  async function getTransitionJob(id: string) {
+    if (!(await supports("GetTransitionJob"))) return undefined
+    return transitionJob(id, await sendV5(adminV5.GetTransitionJob, { id: transitionJobId(id) }))
   }
 
   async function getTierDeletionCheck(tier: string): Promise<GetTierDeletionCheckResponse | undefined> {
@@ -2098,6 +2105,7 @@ export function createAdminClient(
     removeBucketLifecycleRule,
     listTiersWithStats,
     getTierStats,
+    getTransitionJob,
     getTierDeletionCheck,
     getPoolMaintenance,
     selectPoolReads: enabled.includes("ListPools") || enabled.includes("GetRebalance") ? selectPoolReads : undefined,

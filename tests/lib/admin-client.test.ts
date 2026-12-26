@@ -6892,6 +6892,108 @@ test("standalone tier inventory only falls back before selection and rejects amb
   }
 })
 
+const transitionJobId = "01a2d34c-2e0b-4763-8529-dcb53bedbcf3"
+const transitionRoute = `${origin}/rustfs/admin/v5/transitionJobs/${transitionJobId}`
+const transitionOffer = { ...capabilities, methods: ["GetTransitionJob"] }
+const transitionJob = {
+  name: "transitionJobs/" + transitionJobId,
+  bucket: "photos",
+  etag: '"' + "a".repeat(64) + '"',
+  progress: { state: "SUCCEEDED", completed: "9007199254740993", total: "9007199254740993" },
+}
+
+test("transition job reads preserve exact progress, terminal state, cancellation and missing totals", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(transitionOffer),
+      Response.json(transitionJob),
+      Response.json({ ...transitionJob, progress: { state: "CANCELLING", completed: "0" } }),
+      Response.json({
+        ...transitionJob,
+        progress: {
+          state: "UNKNOWN",
+          lastError: { field: "progress", reason: "TRANSITION_LEASE_LOST", message: "private diagnostics" },
+        },
+      }),
+    ],
+    "auto",
+    baseUrl,
+    "GetTransitionJob",
+  )
+  const result = await client.getTransitionJob(transitionJobId)
+  assert.equal(result?.job_id, transitionJobId)
+  assert.equal(result?.status, "completed")
+  assert.equal(result?.bucket, "photos")
+  assert.equal(result?.dry_run, undefined)
+  assert.equal(result?.report, undefined)
+  assert.deepEqual(result?.progress, { completed: "9007199254740993", total: "9007199254740993" })
+  const cancelling = await client.getTransitionJob(transitionJobId)
+  assert.equal(cancelling?.cancel_requested, true)
+  assert.equal(cancelling?.progress?.completed, "0")
+  assert.equal(cancelling?.progress?.total, undefined)
+  const missing = await client.getTransitionJob(transitionJobId)
+  assert.equal(missing?.status, "unknown")
+  assert.equal(missing?.failure_reason, "TRANSITION_LEASE_LOST")
+  assert.doesNotMatch(JSON.stringify(missing), /private diagnostics/)
+  assert.deepEqual(requests, [probe, transitionRoute, transitionRoute, transitionRoute])
+})
+
+test("transition job reads distinguish partial, cancelled and failed work without fabricating totals", async () => {
+  for (const state of ["RUNNING", "PARTIAL", "CANCELLED", "FAILED"]) {
+    const { client, requests } = fixture(
+      [Response.json(transitionOffer), Response.json({ ...transitionJob, progress: { state, completed: "12" } })],
+      "auto",
+      baseUrl,
+      "GetTransitionJob",
+    )
+    const job = await client.getTransitionJob(transitionJobId)
+    assert.equal(job?.status, state.toLowerCase())
+    assert.equal(job?.cancel_requested, false)
+    assert.equal(job?.progress?.completed, "12")
+    assert.equal(job?.progress?.total, undefined)
+    assert.deepEqual(requests, [probe, transitionRoute])
+  }
+})
+
+test("transition job reads isolate unknown IDs and reject wrong jobs, state and inconsistent counts without replay", async () => {
+  const old = fixture([Response.json(capabilities)], "auto", baseUrl, "GetTransitionJob")
+  assert.equal(await old.client.getTransitionJob("legacy-job"), undefined)
+  assert.deepEqual(old.requests, [probe])
+  const off = fixture([], "legacy", baseUrl, "GetTransitionJob")
+  assert.equal(await off.client.getTransitionJob(transitionJobId), undefined)
+  assert.deepEqual(off.requests, [])
+  const invalid = fixture([Response.json(transitionOffer)], "auto", baseUrl, "GetTransitionJob")
+  for (const id of ["", "00000000-0000-0000-0000-000000000000", "../other", transitionJobId + "?bucket=other"]) {
+    await assert.rejects(invalid.client.getTransitionJob(id))
+  }
+  assert.deepEqual(invalid.requests, [probe])
+  for (const change of [
+    { name: "transitionJobs/00000000-0000-0000-0000-000000000001" },
+    { bucket: "buckets/other" },
+    { etag: "" },
+    { progress: { state: "CLOSED" } },
+    { progress: { state: "RUNNING", completed: 10 } },
+    { progress: { state: "RUNNING", completed: "12", total: "10" } },
+    { progress: { state: "FAILED", lastError: { field: "progress", reason: "remote text" } } },
+    { progress: { state: "PARTIAL", total: "18446744073709551616" } },
+    Response.json({}, { status: 404 }),
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 503 }),
+  ]) {
+    const { client, requests } = fixture(
+      [
+        Response.json(transitionOffer),
+        change instanceof Response ? change : Response.json({ ...transitionJob, ...change }),
+      ],
+      "auto",
+      baseUrl,
+      "GetTransitionJob",
+    )
+    await assert.rejects(client.getTransitionJob(transitionJobId))
+    assert.deepEqual(requests, [probe, transitionRoute])
+  }
+})
+
 test("tier deletion checks use the advertised route and keep failures on that route", async () => {
   const offer = { ...tiersStatsOffer, methods: [...tiersStatsOffer.methods, "GetTierDeletionCheck"] }
   const check = {

@@ -74,6 +74,7 @@ export interface ManualTransitionJobResponse {
   status_endpoint?: string
   cancel_endpoint?: string
   report?: ManualTransitionRunReport
+  progress?: { completed?: string; total?: string }
   [key: string]: unknown
 }
 
@@ -153,11 +154,13 @@ export function useTiers() {
 
   const getManualTransitionJob = useCallback(
     async (jobId: string) => {
+      const job = await admin?.getTransitionJob(jobId)
+      if (job !== undefined) return job
       return api.get(`/ilm/transition/jobs/${encodeURIComponent(jobId)}`, {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   const cancelManualTransitionJob = useCallback(

@@ -514,7 +514,7 @@ function TierWorkspace({ canRead, canManageAction }: { canRead: boolean; canMana
             <Button
               key={job.job_id}
               variant="ghost"
-              className="flex w-full flex-wrap justify-start font-mono"
+              className="flex h-auto min-h-8 w-full justify-start py-1 text-left font-mono whitespace-normal wrap-anywhere"
               onClick={() => openJob(job.job_id)}
             >
               {job.job_id} · {job.status || job.state || t("Unknown")}

@@ -1,0 +1,190 @@
+{
+  "evidence_key": "scanner-controls-67",
+  "date": "2026-12-25",
+  "route": "/scanner/",
+  "evidence": "Chromium rendered the running Next.js Console with controlled local Admin API responses at 1440x1100 (light and dark), 1440x1500 for the validation capture, and 390x844 (mobile, including a German long-translation capture). This is a brand-new page, so only after captures are recorded. Captures cover loaded progress, expanded advanced settings, empty storage with no active checkpoint, environment-managed fields, insufficient ETA information, scanner disabled, read-only permissions, stale values after a failed refresh with in-context retry, unavailable endpoints, validation error focus, mobile, dark mode, and a confirmed speed save. These captures prove Console rendering and interaction with controlled responses; backend scanner progress, authorization and hot-reload behavior are verified separately by Rust tests. No live RustFS scanner was running.",
+  "captures": [
+    {
+      "file": "scanner-loaded-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "loaded",
+      "version": "after",
+      "sha256": "fa65d5df5e0d07855d0210907799bcd4fc860c463f9bfaf00a990fc7b46b0bcf"
+    },
+    {
+      "file": "scanner-loaded-advanced-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "loaded-advanced-settings",
+      "version": "after",
+      "sha256": "64ceceeb78e12618b978f83e55e80cd9f3f1e47558f36ec4e14aae6dbe36a775"
+    },
+    {
+      "file": "scanner-empty-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "empty-no-buckets-no-active-checkpoint",
+      "version": "after",
+      "sha256": "c6635d1fec7bf2756bb470784cc8d8ce5edd1295b7a650d9c3e3d2d689e66bca"
+    },
+    {
+      "file": "scanner-env-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "environment-managed-fields",
+      "version": "after",
+      "sha256": "b6bf5d4384b4f0463b4b8f5dabae64a7a86d0e7ba0eb440a97ed8205ba553730"
+    },
+    {
+      "file": "scanner-insufficient-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "eta-insufficient-information",
+      "version": "after",
+      "sha256": "c362d5f8482e5ac812cb7fbf4146bdb1269e4266978b404ce3625d9a3aa0c553"
+    },
+    {
+      "file": "scanner-disabled-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "scanner-disabled",
+      "version": "after",
+      "sha256": "0bf8a0301e76b9e9ffb3dc0096f28e1c8dca985ccd2aa803bbd3b2f3c5636525"
+    },
+    {
+      "file": "scanner-readonly-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "read-only-permission",
+      "version": "after",
+      "sha256": "a1db1a7282898662b934984a8326d2d6292705627309d11e3f334589525adaf4"
+    },
+    {
+      "file": "scanner-stale-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "stale-after-refresh-failure-with-retry",
+      "version": "after",
+      "sha256": "20fb6bb230475b7df605dd3aa81a3ada5862b1fe2d68bb101eddbdb153364013"
+    },
+    {
+      "file": "scanner-unavailable-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "endpoints-unavailable",
+      "version": "after",
+      "sha256": "53e5020547b0a7d9ac0a3b41040e1c40247c86cf860b941fbbfdc2b285ec773c"
+    },
+    {
+      "file": "scanner-loaded-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "loaded",
+      "version": "after",
+      "sha256": "f7382ac290f1ed94e196ad2953c1b4041257cd3bf44f02da39533544e70a4b67"
+    },
+    {
+      "file": "scanner-loaded-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "loaded",
+      "version": "after",
+      "sha256": "0e5d9287ace0a7fdc0dff6ba68feb094b3ff613c00d6b1a99aff7ed030190bb8"
+    },
+    {
+      "file": "scanner-saved-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1100
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "speed-save-confirmed",
+      "version": "after",
+      "sha256": "f6bc50ee5891ed3729ef57fe8e3bb35ec95c5d571fa8641b0f84b1fcfe6a6cf6"
+    },
+    {
+      "file": "scanner-validation-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1500
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "validation-error-focus",
+      "version": "after",
+      "sha256": "41a54bdf0c28f733fd547ae6a6be598831da55f4bf15fbd68e6cb2188b679318"
+    },
+    {
+      "file": "scanner-loaded-mobile-de.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "de-DE",
+      "theme": "light",
+      "state": "loaded-long-translation-mobile",
+      "version": "after",
+      "sha256": "c18991f0b94a818a21b81da7be445ea9e6602cecb4a01ff9cc44e1719ac8dc2f"
+    }
+  ]
+}

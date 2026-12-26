@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "Ricaricamento finale in sospeso",
   "Stop propagation failures": "Errori di propagazione dell’arresto",
   "Terminal reload failures": "Errori di ricaricamento finale",
-  "Not participating": "Non partecipa"
+  "Not participating": "Non partecipa",
+  "Repair status": "Stato della riparazione",
+  "Legacy site repair (v3)": "Riparazione del sito (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Inserisci l’ID operazione fornito da rc o madmin. Qui puoi solo verificare lo stato. Per riprendere la riparazione, usa il client originale.",
+  "Operation ID": "ID operazione",
+  "Enter a valid operation ID.": "Inserisci un ID operazione valido.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Impossibile leggere lo stato della riparazione. Controlla l’ID operazione e le autorizzazioni.",
+  "Partially completed": "Completata in parte"
 }

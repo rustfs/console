@@ -4,6 +4,7 @@ import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
 import {
+  legacyRepairId,
   normalizeResyncResponse,
   resyncActivity,
   siteActions,
@@ -444,6 +445,32 @@ export function useSiteReplication() {
     return normalizeInfo(response)
   }, [api, t])
 
+  const getLegacySiteRepair = useCallback(
+    async (value: string, signal: AbortSignal) => {
+      const operationId = legacyRepairId(value)
+      if (!operationId) throw new Error(t("Enter a valid operation ID."))
+      await requireAction("repair")
+      signal.throwIfAborted()
+      const receipt = asRecord(
+        await api.get("/site-replication/repair/status", {
+          ...requestOptions,
+          signal,
+          params: { "operation-id": operationId },
+        }),
+      )
+      const { mode, status } = receipt
+      if (
+        mode !== "execute" ||
+        receipt.operationId !== operationId ||
+        (status !== "running" && status !== "partial" && status !== "success" && status !== "failed")
+      ) {
+        throw new Error(t("Load Failed"))
+      }
+      return { operationId, status, updatedAt: asString(receipt.updatedAt) } as const
+    },
+    [api, requireAction, t],
+  )
+
   const getSiteBinding = useCallback(
     async (deploymentId: string) => {
       await requireAction("configure")
@@ -634,6 +661,7 @@ export function useSiteReplication() {
   )
 
   return {
+    getLegacySiteRepair,
     getLocalSiteId,
     getSiteBinding,
     registerEndpoints,

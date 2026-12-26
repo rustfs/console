@@ -13,16 +13,23 @@ export const siteActions = {
   configure: "admin:SiteReplicationAdd",
   remove: "admin:SiteReplicationRemove",
   resync: "admin:SiteReplicationResync",
+  repair: "admin:SiteReplicationOperation",
 } as const
 
 export function sitePermissions(allows: (action: string) => boolean) {
   const canReadSites = allows(siteActions.read)
   return {
     canReadSites,
+    canReadRepairs: allows(siteActions.repair),
     canManageSites: allows(siteActions.configure),
     canRemoveSites: canReadSites && allows(siteActions.remove),
     canResyncSites: canReadSites && allows(siteActions.resync),
   }
+}
+
+export function legacyRepairId(value: string) {
+  const id = value.trim().toLowerCase()
+  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : ""
 }
 
 type JsonRecord = Record<string, unknown>

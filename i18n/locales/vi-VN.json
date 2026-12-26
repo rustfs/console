@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "Đang chờ tải lại lần cuối",
   "Stop propagation failures": "Số lần truyền lệnh dừng thất bại",
   "Terminal reload failures": "Số lần tải lại cuối thất bại",
-  "Not participating": "Không tham gia"
+  "Not participating": "Không tham gia",
+  "Repair status": "Trạng thái sửa chữa",
+  "Legacy site repair (v3)": "Sửa chữa cụm theo giao thức cũ (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Nhập ID thao tác từ rc hoặc madmin. Tại đây bạn chỉ có thể kiểm tra trạng thái. Hãy dùng ứng dụng khách ban đầu để tiếp tục sửa chữa.",
+  "Operation ID": "ID thao tác",
+  "Enter a valid operation ID.": "Nhập ID thao tác hợp lệ.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Không thể đọc trạng thái sửa chữa. Kiểm tra ID thao tác và quyền của bạn.",
+  "Partially completed": "Đã hoàn thành một phần"
 }

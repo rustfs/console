@@ -19,6 +19,7 @@ import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { DataTable } from "@/components/data-table/data-table"
+import { SiteRepairLookup } from "@/components/site-replication/repair-lookup"
 import { SiteResyncDialog, SiteResyncState } from "@/components/site-replication/resync-dialog"
 import { SiteStatusDetails } from "@/components/site-replication/status-details"
 import {
@@ -944,12 +945,15 @@ export default function SiteReplicationPage() {
     !info.retryStats
   const remotePeers = localPeer ? peers.filter((peer) => peer.deploymentId !== localDeploymentId) : []
 
+  const repairLookup = rights.canReadRepairs ? <SiteRepairLookup /> : null
+
   if (!canReadSites) {
     return (
       <Page>
         <PageHeader
           actions={
             <>
+              {repairLookup}
               {canManageSites ? (
                 <Button type="button" onClick={() => setNewFormOpen(true)}>
                   <RiAddLine aria-hidden />
@@ -989,15 +993,18 @@ export default function SiteReplicationPage() {
       <Page>
         <PageHeader
           actions={
-            <Button
-              type="button"
-              variant="outline"
-              className="inline-flex items-center gap-2"
-              onClick={() => void loadData()}
-            >
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{t("Refresh")}</span>
-            </Button>
+            <>
+              {repairLookup}
+              <Button
+                type="button"
+                variant="outline"
+                className="inline-flex items-center gap-2"
+                onClick={() => void loadData()}
+              >
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{t("Refresh")}</span>
+              </Button>
+            </>
           }
         >
           <h1>{t("Site Replication")}</h1>
@@ -1031,10 +1038,13 @@ export default function SiteReplicationPage() {
       <Page>
         <PageHeader
           actions={
-            <Button variant="outline" onClick={() => void loadData()}>
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{t("Refresh")}</span>
-            </Button>
+            <>
+              {repairLookup}
+              <Button variant="outline" onClick={() => void loadData()}>
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{t("Refresh")}</span>
+              </Button>
+            </>
           }
         >
           <h1>{t("Site Replication")}</h1>
@@ -1052,6 +1062,7 @@ export default function SiteReplicationPage() {
       <PageHeader
         actions={
           <>
+            {repairLookup}
             {canManageSites && !showSetup ? (
               <Button type="button" className="inline-flex items-center gap-2" onClick={() => setNewFormOpen(true)}>
                 <RiAddLine className="size-4" aria-hidden />

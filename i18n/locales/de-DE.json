@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "Abschließendes Neuladen ausstehend",
   "Stop propagation failures": "Fehler beim Weiterleiten des Stopps",
   "Terminal reload failures": "Fehler beim abschließenden Neuladen",
-  "Not participating": "Nicht beteiligt"
+  "Not participating": "Nicht beteiligt",
+  "Repair status": "Reparaturstatus",
+  "Legacy site repair (v3)": "Standortreparatur (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Geben Sie die Vorgangs-ID aus rc oder madmin ein. Hier können Sie nur den Status prüfen. Setzen Sie die Reparatur im ursprünglichen Client fort.",
+  "Operation ID": "Vorgangs-ID",
+  "Enter a valid operation ID.": "Geben Sie eine gültige Vorgangs-ID ein.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Der Reparaturstatus konnte nicht abgerufen werden. Prüfen Sie die Vorgangs-ID und Ihre Berechtigungen.",
+  "Partially completed": "Teilweise abgeschlossen"
 }

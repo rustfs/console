@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "Ожидается итоговая перезагрузка",
   "Stop propagation failures": "Ошибки передачи команды остановки",
   "Terminal reload failures": "Ошибки итоговой перезагрузки",
-  "Not participating": "Не участвует"
+  "Not participating": "Не участвует",
+  "Repair status": "Состояние восстановления",
+  "Legacy site repair (v3)": "Восстановление сайта по старому протоколу (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Введите идентификатор операции из rc или madmin. Здесь можно только проверить состояние. Чтобы продолжить восстановление, используйте исходный клиент.",
+  "Operation ID": "Идентификатор операции",
+  "Enter a valid operation ID.": "Введите допустимый идентификатор операции.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Не удалось получить состояние восстановления. Проверьте идентификатор операции и свои права доступа.",
+  "Partially completed": "Выполнено частично"
 }

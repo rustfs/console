@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "최종 새로고침 대기 중",
   "Stop propagation failures": "중지 전파 실패 수",
   "Terminal reload failures": "최종 새로고침 실패 수",
-  "Not participating": "참여하지 않음"
+  "Not participating": "참여하지 않음",
+  "Repair status": "복구 상태",
+  "Legacy site repair (v3)": "기존 사이트 복구(v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "rc 또는 madmin에서 받은 작업 ID를 입력하세요. 여기서는 상태만 확인할 수 있습니다. 복구를 재개하려면 원래 클라이언트를 사용하세요.",
+  "Operation ID": "작업 ID",
+  "Enter a valid operation ID.": "유효한 작업 ID를 입력하세요.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "복구 상태를 읽을 수 없습니다. 작업 ID와 권한을 확인하세요.",
+  "Partially completed": "일부 완료"
 }

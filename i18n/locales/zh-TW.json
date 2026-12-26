@@ -3206,5 +3206,12 @@
   "Pending terminal reload": "等待最終重新載入",
   "Stop propagation failures": "停止指令傳遞失敗次數",
   "Terminal reload failures": "最終重新載入失敗次數",
-  "Not participating": "未參與"
+  "Not participating": "未參與",
+  "Repair status": "修復狀態",
+  "Legacy site repair (v3)": "舊版站點修復（v3）",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "請輸入 rc 或 madmin 傳回的操作 ID。此處僅可查看狀態，若要繼續修復，請使用原用戶端。",
+  "Operation ID": "操作 ID",
+  "Enter a valid operation ID.": "請輸入有效的操作 ID。",
+  "Could not read the repair status. Check the operation ID and your permissions.": "無法讀取修復狀態。請檢查操作 ID 和權限。",
+  "Partially completed": "部分完成"
 }

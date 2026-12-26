@@ -160,6 +160,7 @@ import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import forge from "node-forge"
 import { randomUUID } from "./functions"
+import { bucketProvisioner } from "./admin-bucket-setup"
 
 export type { BucketQuota } from "./admin-bucket-settings"
 
@@ -192,6 +193,8 @@ const autoMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const optInMethods = [
+  "ProvisionBucket",
+  "ResumeBucketProvisioning",
   "UpdateBucketQuota",
   "ClearBucketQuota",
   "UpdateBucketSettings",
@@ -366,7 +369,7 @@ export function createAdminClient(
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace(
-        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync)\}/,
+        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|setup)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -1771,6 +1774,26 @@ export function createAdminClient(
     }
   }
 
+  async function getBucketProvisioner() {
+    const methods = ["ProvisionBucket", "ResumeBucketProvisioning", "GetOperation"] as const
+    if (!methods.every((method) => enabled.includes(method))) return
+    const available = async () => {
+      const offer = await capabilities()
+      return methods.every((method) => advertised(offer, method))
+    }
+    if (!(await available())) return
+    return bucketProvisioner(
+      available,
+      async (body, setup) => {
+        return sendV5(setup ? adminV5.ResumeBucketProvisioning : adminV5.ProvisionBucket, { id: setup, body })
+      },
+      async (id) => {
+        if (!(await supports("GetOperation"))) throw new Error("Bucket operation lookup unavailable")
+        return sendV5(adminV5.GetOperation, { id })
+      },
+    )
+  }
+
   async function quotaEditOffer() {
     if (
       !enabled.includes("GetBucketQuota") ||
@@ -1909,6 +1932,7 @@ export function createAdminClient(
     getRunningStatus,
     getSystemInfo,
     getBucketQuota,
+    getBucketProvisioner,
     getBucketQuotaConfig,
     saveBucketQuota,
     supportsBucketQuotaEdits,

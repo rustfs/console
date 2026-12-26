@@ -59,6 +59,8 @@ const operationNames = [
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
+  "ProvisionBucket",
+  "ResumeBucketProvisioning",
   "GetAccount",
   "GetAccountAdminStatus",
   "GetAccountMfa",
@@ -180,6 +182,7 @@ for (const name of operationNames) {
   const mfaChallenge = name === "BeginMfaChallenge"
   const quotaUpdate = name === "UpdateBucketQuota"
   const quotaClear = name === "ClearBucketQuota"
+  const setup = name === "ProvisionBucket" || name === "ResumeBucketProvisioning"
   const settingsUpdate = name === "UpdateBucketSettings"
   const settingsClear = name === "ClearBucketSetting"
   const lifecycleWrite = name === "SaveBucketLifecycleRule" || name === "RemoveBucketLifecycleRule"
@@ -195,6 +198,7 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    setup ||
     objectPost ||
     vectorPost ||
     kvPost ||
@@ -256,6 +260,7 @@ for (const name of operationNames) {
     ].includes(name)
   const resource = {
     GetOperation: "operation",
+    ResumeBucketProvisioning: "setup",
     ListOperationResults: "operation",
     CancelOperation: "operation",
     GetUpload: "upload",
@@ -387,6 +392,20 @@ for (const name of operationNames) {
     const schema = name.endsWith("Members") ? "GroupMembersRequest" : "GroupStatusRequest"
     assert.equal(request.$ref, "#/components/schemas/" + schema)
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Group")
+    assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
+  } else if (setup) {
+    const resume = name === "ResumeBucketProvisioning"
+    assert.equal(path, resume ? "/bucketSetups/{setup}:resume" : "/buckets:provision")
+    assert.equal(operation.parameters?.length ?? 0, resume ? 1 : 0)
+    if (resume) assert.equal(operation.parameters[0].schema.format, "uuid")
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+    const body = spec.components.schemas[name + "Request"]
+    assert.ok(body.required.includes("requestId"))
+    assert.equal(body.properties.requestId.format, "uuid")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
     types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (name === "BatchModifyGroupMembers") {
@@ -761,7 +780,7 @@ for (const name of operationNames) {
   routes[name] = { method: verb.toUpperCase(), path: base + path }
   const schema = operation.responses[replicationSave ? "202" : "200"].content["application/json"].schema
   const responseType =
-    replicationSave || name === "BatchModifyGroupMembers"
+    setup || replicationSave || name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"
       : settingsUpdate || settingsClear
         ? "GetBucketSettingsResponse"

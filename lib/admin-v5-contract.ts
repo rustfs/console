@@ -16,6 +16,8 @@ export const adminV5 = {
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
+  ProvisionBucket: { method: "POST", path: "/rustfs/admin/v5/buckets:provision" },
+  ResumeBucketProvisioning: { method: "POST", path: "/rustfs/admin/v5/bucketSetups/{setup}:resume" },
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
   GetAccountAdminStatus: { method: "GET", path: "/rustfs/admin/v5/account/adminStatus" },
   GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
@@ -135,9 +137,17 @@ export type GetOperationResponse = {
     failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
   }
   response?:
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.BucketSetup"
+        name: string
+        bucket: string
+        state: "SUCCEEDED" | "PARTIAL"
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+        etag: string
+      }
     | ({
         state: "SUCCEEDED" | "PARTIAL"
-        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
         ruleId: string
       } & { targetArn: string })
     | {
@@ -185,9 +195,17 @@ export type ListOperationsResponse = {
       failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
     }
     response?:
+      | {
+          "@type": "type.googleapis.com/rustfs.admin.v5.BucketSetup"
+          name: string
+          bucket: string
+          state: "SUCCEEDED" | "PARTIAL"
+          steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+          etag: string
+        }
       | ({
           state: "SUCCEEDED" | "PARTIAL"
-          steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+          steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
           ruleId: string
         } & { targetArn: string })
       | {
@@ -296,9 +314,17 @@ export type CreateIamExportResponse = {
     failedRequests?: Record<string, { code: number; message: string; details: Array<Record<string, unknown>> }>
   }
   response?:
+    | {
+        "@type": "type.googleapis.com/rustfs.admin.v5.BucketSetup"
+        name: string
+        bucket: string
+        state: "SUCCEEDED" | "PARTIAL"
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
+        etag: string
+      }
     | ({
         state: "SUCCEEDED" | "PARTIAL"
-        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+        steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
         ruleId: string
       } & { targetArn: string })
     | {
@@ -373,6 +399,21 @@ export type ClearBucketQuotaResponse = {
   usageState: "MEASURED" | "UNKNOWN"
   usedBytes?: string
 } & { reloadState: "COMPLETE" | "INCOMPLETE" | "UNKNOWN" }
+
+export type ProvisionBucketRequest = {
+  bucket: string
+  versioning: boolean
+  objectLock: boolean
+  retention?: { mode: "GOVERNANCE" | "COMPLIANCE"; days?: number; years?: number }
+  quota?: { limitBytes: string; reservationProtocol?: 1 | 2 }
+  requestId: string
+}
+
+export type ProvisionBucketResponse = GetOperationResponse
+
+export type ResumeBucketProvisioningRequest = { etag: string; requestId: string }
+
+export type ResumeBucketProvisioningResponse = GetOperationResponse
 
 export type GetAccountResponse = {
   name: "account"
@@ -1422,7 +1463,7 @@ export type RemoveBucketReplicationRuleRequest = { ruleId: string; etag: string 
 
 export type RemoveBucketReplicationRuleResponse = {
   state: "SUCCEEDED" | "PARTIAL"
-  steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; reason?: string }>
+  steps: Array<{ step: string; state: "SUCCEEDED" | "FAILED"; retryable?: boolean; reason?: string }>
   ruleId: string
 }
 

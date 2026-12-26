@@ -2,7 +2,6 @@
 
 import { useCallback } from "react"
 import {
-  CreateBucketCommand,
   DeleteBucketCommand,
   DeleteBucketCorsCommand,
   GetBucketEncryptionCommand,
@@ -38,7 +37,7 @@ import { useS3 } from "@/contexts/s3-context"
 import { useAdmin, useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
-import { deleteBucketPolicy as removePolicy, putBucketPolicy as savePolicy } from "@/lib/bucket-policy-write"
+import { createBucketOnce, deleteBucketPolicy as removePolicy, putBucketPolicy as savePolicy } from "@/lib/bucket-write"
 import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
 
 const BUCKETS_CACHE_DURATION = 10000
@@ -64,7 +63,8 @@ const ensureBucketsClient = (client: S3Client) => {
 export function useBucket() {
   const client = useS3()
   const api = useApi()
-  const { getBucketQuota, listBucketSummaries, selectObjectEntries, getBucketSettings } = useAdmin()
+  const { getBucketQuota, getBucketProvisioner, listBucketSummaries, selectObjectEntries, getBucketSettings } =
+    useAdmin()
 
   const listBuckets = useCallback(
     async (options?: { force?: boolean }) => {
@@ -106,12 +106,7 @@ export function useBucket() {
         throw new Error(nameError)
       }
 
-      const result = await client.send(
-        new CreateBucketCommand({
-          ...params,
-          Bucket: params.Bucket.trim(),
-        }),
-      )
+      const result = await createBucketOnce(client, { ...params, Bucket: params.Bucket.trim() })
       invalidateBucketsCache()
       return result
     },
@@ -423,6 +418,7 @@ export function useBucket() {
     selectObjectEntries,
     getBucketSettings,
     createBucket,
+    getBucketProvisioner,
     headBucket,
     deleteBucket,
     getBucketTagging,

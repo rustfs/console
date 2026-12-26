@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { GetBucketPolicyCommand, S3Client } from "@aws-sdk/client-s3"
-import { deleteBucketPolicy, putBucketPolicy } from "../../lib/bucket-policy-write"
+import { createBucketOnce, deleteBucketPolicy, putBucketPolicy } from "../../lib/bucket-write"
 import { addS3ErrorMiddleware } from "../../lib/s3-error-middleware"
 
 test("a failed policy save or delete sends one signed request and leaves read retries intact", async (t) => {
@@ -43,4 +43,29 @@ test("a failed policy save or delete sends one signed request and leaves read re
   await assert.rejects(deleteBucketPolicy(client, "test-bucket"), { name: "InternalError" })
   await assert.rejects(client.send(new GetBucketPolicyCommand({ Bucket: "test-bucket" })), { name: "InternalError" })
   assert.deepEqual(methods, ["PUT", "DELETE", "GET", "GET", "GET"])
+})
+
+test("a lost create receipt never resubmits the bucket or drops the object lock header", async (t) => {
+  const requests: string[] = []
+  const client = new S3Client({
+    region: "us-east-1",
+    endpoint: "https://data.example.test",
+    forcePathStyle: true,
+    credentials: { accessKeyId: "test-access", secretAccessKey: "test-secret" },
+    maxAttempts: 3,
+    requestHandler: {
+      async handle(request: { method: string; path: string; headers: Record<string, string> }) {
+        requests.push(request.method + " " + request.path)
+        assert.ok(request.headers.authorization)
+        assert.equal(request.headers["x-amz-bucket-object-lock-enabled"], "true")
+        throw Object.assign(new Error("lost response"), { name: "TimeoutError" })
+      },
+    },
+  })
+  t.after(() => client.destroy())
+  addS3ErrorMiddleware(client, () => {})
+  await assert.rejects(createBucketOnce(client, { Bucket: "test-bucket", ObjectLockEnabledForBucket: true }), {
+    name: "TimeoutError",
+  })
+  assert.deepEqual(requests, ["PUT /test-bucket/"])
 })

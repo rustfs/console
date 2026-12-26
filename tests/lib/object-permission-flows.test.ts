@@ -118,6 +118,7 @@ async function mount(
     deleteObject: async (...args: unknown[]) => mutations.push(args),
     restoreObjectVersion: async (...args: unknown[]) => mutations.push(args),
     createBucket: async (...args: unknown[]) => mutations.push(args),
+    getBucketProvisioner: async () => undefined,
     headBucket: t.mock.fn(async () => ({})),
     selectObjectEntries: async () => {
       if (options.directoryMode === "failed") throw new Error("Discovery failed")

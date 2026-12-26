@@ -81,6 +81,202 @@ function fixture(
   return { client, requests, handled, session, options }
 }
 
+const provisionMethods = ["ProvisionBucket", "ResumeBucketProvisioning", "GetOperation"]
+const provisionOffer = { ...capabilities, methods: [...capabilities.methods, ...provisionMethods] }
+const setupInput = {
+  bucket: "photos",
+  objectLock: true,
+  versioning: true,
+  retention: { mode: "GOVERNANCE" as const, days: 30 },
+  quota: { limitBytes: "9007199254740993" },
+}
+const setupId = "90b99526-2414-4eb8-b41e-23dab444a309"
+function setupOperation(id: string, state: "PENDING" | "PARTIAL" | "SUCCEEDED" = "SUCCEEDED", resume = false) {
+  return {
+    name: "operations/" + (resume ? "resume-bucket-provisioning-" : "provision-bucket-") + id,
+    done: state !== "PENDING",
+    metadata: { target: "buckets/photos", state, resultsAvailable: false, cancelable: false },
+    response:
+      state === "PENDING"
+        ? undefined
+        : {
+            "@type": "type.googleapis.com/rustfs.admin.v5.BucketSetup",
+            name: "bucketSetups/" + setupId,
+            bucket: "photos",
+            state,
+            steps: ["CREATE_WITH_LOCK", "VERSIONING", "RETENTION", "QUOTA"].map((step) =>
+              step === "QUOTA" && state === "PARTIAL"
+                ? { step, state: "FAILED", reason: "QUOTA_UNAVAILABLE", retryable: true }
+                : { step, state: "SUCCEEDED" },
+            ),
+            etag: '"setup-2"',
+          },
+  }
+}
+
+test("bucket provisioning requires an explicit full offer and never falls back on failed discovery", async () => {
+  for (const omitted of provisionMethods) {
+    const { client, requests } = fixture(
+      [Response.json({ ...provisionOffer, methods: provisionOffer.methods.filter((m) => m !== omitted) })],
+      "auto",
+      baseUrl,
+      provisionMethods.join(","),
+    )
+    assert.equal(await client.getBucketProvisioner(), undefined)
+    assert.deepEqual(requests, [probe])
+  }
+  const legacy = fixture([], "legacy", baseUrl, provisionMethods.join(","))
+  assert.equal(await legacy.client.getBucketProvisioner(), undefined)
+  assert.deepEqual(legacy.requests, [])
+  const failed = fixture([new Response(null, { status: 403 })], "auto", baseUrl, provisionMethods.join(","))
+  await assert.rejects(failed.client.getBucketProvisioner(), { status: 403 })
+  assert.deepEqual(failed.requests, [probe])
+})
+
+test("provisioning confirms each lost receipt with identical bytes, polls only its own operation and resumes the original setup", async () => {
+  const queue: (Response | Promise<Response>)[] = [Response.json(provisionOffer), new Response(null, { status: 503 })]
+  const { client, requests, options } = fixture(queue, "auto", baseUrl, provisionMethods.join(","))
+  const provision = await client.getBucketProvisioner()
+  assert.ok(provision)
+  const input = structuredClone(setupInput)
+  const first = await provision(input)
+  assert.equal(first.state, "UNCONFIRMED")
+  const sent = JSON.parse(String(options[1]?.body))
+  assert.deepEqual(sent, { ...setupInput, requestId: sent.requestId })
+  assert.match(sent.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  input.quota.limitBytes = "42"
+  input.bucket = "other"
+  assert.deepEqual(requests, [probe, origin + "/rustfs/admin/v5/buckets:provision"])
+  queue.push(Response.json(setupOperation(sent.requestId, "PENDING")))
+  const pending = await first.next()
+  assert.equal(pending.state, "PENDING")
+  assert.equal(options[2]?.body, options[1]?.body)
+  assert.equal(requests[2], requests[1])
+  queue.push(new Response(null, { status: 500 }), Response.json(setupOperation(sent.requestId, "PARTIAL")))
+  await assert.rejects(pending.next(), { status: 500 })
+  const partial = await pending.next()
+  assert.equal(partial.state, "PARTIAL")
+  assert.deepEqual(partial.failed, ["QUOTA"])
+  assert.ok(partial.next)
+  assert.equal(requests[3], origin + "/rustfs/admin/v5/operations/provision-bucket-" + sent.requestId)
+  assert.equal(requests[4], requests[3])
+  queue.push(new Response(null, { status: 502 }))
+  const resume = await partial.next()
+  assert.equal(resume.state, "UNCONFIRMED")
+  const request = JSON.parse(String(options[5]?.body))
+  assert.deepEqual(request, { requestId: request.requestId, etag: '"setup-2"' })
+  assert.notEqual(request.requestId, sent.requestId)
+  queue.push(Response.json(setupOperation(request.requestId, "SUCCEEDED", true)))
+  assert.deepEqual(await resume.next(), { state: "SUCCEEDED" })
+  assert.equal(requests[5], origin + "/rustfs/admin/v5/bucketSetups/" + setupId + ":resume")
+  assert.equal(requests[6], requests[5])
+  assert.equal(options[6]?.body, options[5]?.body)
+  assert.deepEqual(
+    options.map((o) => o?.method),
+    ["GET", "POST", "POST", "GET", "GET", "POST", "POST"],
+  )
+})
+
+test("provisioning refuses an invalid combination before writing and never revives a previous session", async () => {
+  const queue = [Response.json(provisionOffer), new Response(null, { status: 503 })]
+  const { client, requests, session } = fixture(queue, "auto", baseUrl, provisionMethods.join(","))
+  const provision = await client.getBucketProvisioner()
+  assert.ok(provision)
+  for (const input of [
+    { ...setupInput, versioning: false },
+    { ...setupInput, objectLock: false },
+    { ...setupInput, retention: { ...setupInput.retention, years: 1 } },
+    { ...setupInput, quota: { limitBytes: "18446744073709551616" } },
+  ])
+    await assert.rejects(provision(input))
+  assert.deepEqual(requests, [probe])
+  const retry = await provision(setupInput)
+  assert.equal(retry.state, "UNCONFIRMED")
+  session.abort()
+  await assert.rejects(retry.next(), { name: "AbortError" })
+  assert.equal(requests.length, 2)
+})
+
+test("a partial or mismatched bucket operation is never a success or a new provisioning request", async () => {
+  const replies = [Response.json(provisionOffer), new Response(null, { status: 503 })]
+  const { client, requests, options } = fixture(replies, "auto", baseUrl, provisionMethods.join(","))
+  const provision = await client.getBucketProvisioner()
+  assert.ok(provision)
+  const retry = await provision(setupInput)
+  assert.equal(retry.state, "UNCONFIRMED")
+  const { requestId } = JSON.parse(String(options[1]?.body))
+  const valid = setupOperation(requestId)
+  const expected = valid.response!
+  for (const receipt of [
+    { ...valid, name: "operations/provision-bucket-" + setupId },
+    { ...valid, metadata: { ...valid.metadata, target: "buckets/other" } },
+    { ...valid, response: { ...expected, bucket: "other" } },
+    { ...valid, response: { ...expected, "@type": "type.googleapis.com/rustfs.admin.v5.SavedReplicationRule" } },
+    { ...valid, response: { ...expected, name: "bucketSetups/../../elsewhere" } },
+    { ...valid, response: { ...expected, etag: "invalid" } },
+    { ...valid, response: { ...expected, steps: expected.steps.slice(0, -1) } },
+    { ...valid, response: { ...expected, steps: [...expected.steps.slice(1), expected.steps[1]] } },
+    { ...valid, response: { ...expected, steps: setupOperation(requestId, "PARTIAL").response!.steps } },
+    { ...valid, done: false },
+    { ...valid, error: { code: 7, message: "forbidden" } },
+  ]) {
+    replies.push(Response.json(receipt))
+    await assert.rejects(retry.next())
+  }
+  const partial = setupOperation(requestId, "PARTIAL")
+  partial.response!.steps[3].retryable = false
+  replies.push(Response.json(partial))
+  assert.deepEqual(await retry.next(), { state: "PARTIAL", failed: ["QUOTA"], next: undefined })
+  assert.ok(requests.slice(1).every((url) => url === origin + "/rustfs/admin/v5/buckets:provision"))
+  assert.ok(options.slice(1).every((request) => request?.body === options[1]?.body))
+})
+
+test("same-name recreation and terminal permission failures never run completed steps again", async () => {
+  const replies = [Response.json(provisionOffer), new Response(null, { status: 503 })]
+  const { client, requests, options } = fixture(replies, "auto", baseUrl, provisionMethods.join(","))
+  const provision = await client.getBucketProvisioner()
+  assert.ok(provision)
+  const receipt = await provision(setupInput)
+  assert.equal(receipt.state, "UNCONFIRMED")
+  const { requestId } = JSON.parse(String(options[1]?.body))
+  replies.push(Response.json(setupOperation(requestId, "PARTIAL")), new Response(null, { status: 503 }))
+  const partial = await receipt.next()
+  assert.equal(partial.state, "PARTIAL")
+  assert.ok(partial.next)
+  const retry = await partial.next()
+  assert.equal(retry.state, "UNCONFIRMED")
+  const resumeId = JSON.parse(String(options[3]?.body)).requestId
+  const replaced = setupOperation(resumeId, "SUCCEEDED", true)
+  replaced.response!.name = "bucketSetups/cc48d16e-a338-40a8-9ad7-b76fd0728247"
+  const regressed = setupOperation(resumeId, "PARTIAL", true)
+  regressed.response!.steps[2].state = "FAILED"
+  replies.push(
+    Response.json(replaced),
+    Response.json(regressed),
+    new Response(null, { status: 409 }),
+    Response.json(setupOperation(resumeId, "PENDING", true)),
+  )
+  await assert.rejects(retry.next(), /identity/)
+  await assert.rejects(retry.next(), /progress/)
+  await assert.rejects(retry.next(), { status: 409 })
+  const current = await retry.next()
+  assert.equal(current.state, "PENDING")
+  replies.push(
+    Response.json({
+      ...replaced,
+      metadata: { ...replaced.metadata, state: "FAILED" },
+      response: undefined,
+      error: { code: 7, message: "forbidden", details: [] },
+    }),
+  )
+  assert.deepEqual(await current.next(), { state: "FAILED", status: 403 })
+  assert.ok(
+    requests.slice(3, -1).every((url) => url === origin + "/rustfs/admin/v5/bucketSetups/" + setupId + ":resume"),
+  )
+  assert.ok(options.slice(3, -1).every((request) => request?.body === options[3]?.body))
+  assert.equal(options.at(-1)?.method, "GET")
+})
+
 test("quota editing reads CONFIG and sends one conditional request per save", async () => {
   const config = { ...measured, usageState: "UNKNOWN", usedBytes: undefined }
   const { client, requests, options } = fixture(
@@ -281,6 +477,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketQuota: "/buckets/{bucket}/quota",
     UpdateBucketQuota: "/buckets/{bucket}/quota",
     ClearBucketQuota: "/buckets/{bucket}/quota:clear",
+    ProvisionBucket: "/buckets:provision",
+    ResumeBucketProvisioning: "/bucketSetups/{setup}:resume",
     GetAccount: "/account",
     GetAccountAdminStatus: "/account/adminStatus",
     GetAccountMfa: "/account/mfa",
@@ -428,6 +626,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "EnableGroup",
           "DisableGroup",
           "ClearBucketQuota",
+          "ProvisionBucket",
+          "ResumeBucketProvisioning",
           "ClearBucketSetting",
           "BeginMfaChallenge",
           "CheckAccountPermissions",

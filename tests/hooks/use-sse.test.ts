@@ -26,11 +26,11 @@ const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) 
         : import.meta.resolve(specifier)
   return match.replace(`"${specifier}"`, `"${url}"`)
 })
-const { useSSE } = (await import(
+const { KmsKeyCreationUnconfirmed, useSSE } = (await import(
   `data:text/javascript,${encodeURIComponent(testSource)}`
 )) as typeof import("../../hooks/use-sse")
 
-async function mountSse(t: TestContext) {
+async function mountSse(t: TestContext, postError?: Error) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previousDescriptors = Object.keys(globals).map(
@@ -48,6 +48,7 @@ async function mountSse(t: TestContext) {
     },
     post: async (path: string, body?: unknown) => {
       calls.push({ method: "post", path, body })
+      if (postError) throw postError
       return { success: true }
     },
     delete: async (path: string, options?: { body?: unknown }) => {
@@ -95,6 +96,23 @@ test("service and detailed reads negotiate independently while control stays on 
     { method: "admin", path: "GetKmsStatus" },
     { method: "post", path: "/kms/stop", body: {} },
   ])
+})
+
+test("a missing create receipt is uncertain and never triggers a second write", async (t) => {
+  const lost = new TypeError("Failed to fetch")
+  const { sse, calls } = await mountSse(t, lost)
+  await assert.rejects(sse.createKey({}), (error) => error instanceof KmsKeyCreationUnconfirmed && error.cause === lost)
+  assert.deepEqual(
+    calls.map(({ method, path }) => [method, path]),
+    [["post", "/kms/keys"]],
+  )
+})
+
+test("an explicit KMS creation denial keeps the original status and detail", async (t) => {
+  const denied = Object.assign(new Error("Access Denied"), { status: 403 })
+  const { sse, calls } = await mountSse(t, denied)
+  await assert.rejects(sse.createKey({}), (error) => error === denied)
+  assert.equal(calls.length, 1)
 })
 
 test("rotateKey posts the key id to the rotate endpoint", async (t) => {

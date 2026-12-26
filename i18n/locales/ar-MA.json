@@ -479,6 +479,7 @@
   "Failed to clear cache": "فشل مسح التخزين المؤقت",
   "Failed to configure bucket encryption": "فشل إعداد تشفير الحاوية",
   "Failed to create KMS key": "فشل إنشاء مفتاح KMS",
+  "The KMS key may have been created. Check the key list before trying again.": "ربما تم إنشاء مفتاح KMS. تحقّق من قائمة المفاتيح قبل إعادة المحاولة.",
   "Failed to create audit target": "فشل إنشاء هدف التدقيق",
   "Failed to create event target": "فشل إنشاء هدف الحدث",
   "Failed to create rule": "فشل إنشاء القاعدة",

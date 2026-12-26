@@ -18,6 +18,8 @@ import type {
   KmsStartRequest,
 } from "@/types/kms"
 
+export class KmsKeyCreationUnconfirmed extends Error {}
+
 export function useSSE() {
   const api = useApi()
   const admin = useAdmin()
@@ -88,7 +90,12 @@ export function useSSE() {
         description: data.description,
         tags: data.tags,
       }
-      return (await api.post("/kms/keys", requestData, { suppress403Redirect: true })) as KmsCreateKeyResponse
+      try {
+        return (await api.post("/kms/keys", requestData, { suppress403Redirect: true })) as KmsCreateKeyResponse
+      } catch (error) {
+        if (typeof (error as { status?: number })?.status === "number") throw error
+        throw new KmsKeyCreationUnconfirmed("Unconfirmed KMS key creation", { cause: error })
+      }
     },
     [api],
   )

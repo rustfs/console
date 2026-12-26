@@ -479,6 +479,7 @@
   "Failed to clear cache": "Не удалось очистить кэш",
   "Failed to configure bucket encryption": "Не удалось настроить шифрование бакета",
   "Failed to create KMS key": "Не удалось создать ключ KMS",
+  "The KMS key may have been created. Check the key list before trying again.": "Возможно, ключ KMS уже создан. Проверьте список ключей перед повторной попыткой.",
   "Failed to create audit target": "Не удалось создать цель аудита",
   "Failed to create event target": "Не удалось создать назначение события",
   "Failed to create rule": "Не удалось создать правило",

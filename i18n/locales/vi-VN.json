@@ -479,6 +479,7 @@
   "Failed to clear cache": "Xóa bộ nhớ đệm thất bại",
   "Failed to configure bucket encryption": "Cấu hình mã hóa thùng chứa thất bại",
   "Failed to create KMS key": "Không thể tạo khóa KMS",
+  "The KMS key may have been created. Check the key list before trying again.": "Khóa KMS có thể đã được tạo. Hãy kiểm tra danh sách khóa trước khi thử lại.",
   "Failed to create audit target": "Không thể tạo đích kiểm toán",
   "Failed to create event target": "Tạo đích đến sự kiện thất bại",
   "Failed to create rule": "Tạo quy tắc thất bại",

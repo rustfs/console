@@ -477,6 +477,7 @@
   "Failed to clear cache": "清除快取失敗",
   "Failed to configure bucket encryption": "設定儲存貯體加密失敗",
   "Failed to create KMS key": "建立 KMS 金鑰失敗",
+  "The KMS key may have been created. Check the key list before trying again.": "KMS 金鑰可能已建立，請先查看金鑰清單再重試。",
   "Failed to create audit target": "建立稽核目標失敗",
   "Failed to create event target": "建立事件目標失敗",
   "Failed to create rule": "建立規則失敗",

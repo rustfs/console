@@ -477,6 +477,7 @@
   "Failed to clear cache": "Failed to clear cache",
   "Failed to configure bucket encryption": "Failed to configure bucket encryption",
   "Failed to create KMS key": "Failed to create KMS key",
+  "The KMS key may have been created. Check the key list before trying again.": "The KMS key may have been created. Check the key list before trying again.",
   "Failed to create audit target": "Failed to create audit target",
   "Failed to create event target": "Failed to create event target",
   "Failed to create rule": "Failed to create rule",

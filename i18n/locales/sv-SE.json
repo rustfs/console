@@ -477,6 +477,7 @@
   "Failed to clear cache": "Det gick inte att rensa cachen",
   "Failed to configure bucket encryption": "Det gick inte att konfigurera bucketkryptering",
   "Failed to create KMS key": "Det gick inte att skapa KMS-nyckel",
+  "The KMS key may have been created. Check the key list before trying again.": "KMS-nyckeln kan ha skapats. Kontrollera nyckellistan innan du försöker igen.",
   "Failed to create audit target": "Det gick inte att skapa granskningsmål",
   "Failed to create event target": "Det gick inte att skapa händelsemål",
   "Failed to create rule": "Det gick inte att skapa regel",

@@ -479,6 +479,7 @@
   "Failed to clear cache": "Gagal membersihkan cache",
   "Failed to configure bucket encryption": "Gagal mengonfigurasi enkripsi bucket",
   "Failed to create KMS key": "Gagal membuat kunci KMS",
+  "The KMS key may have been created. Check the key list before trying again.": "Kunci KMS mungkin sudah dibuat. Periksa daftar kunci sebelum mencoba lagi.",
   "Failed to create audit target": "Gagal membuat target audit",
   "Failed to create event target": "Gagal membuat target event",
   "Failed to create rule": "Gagal membuat aturan",

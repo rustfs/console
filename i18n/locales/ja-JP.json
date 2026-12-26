@@ -479,6 +479,7 @@
   "Failed to clear cache": "キャッシュのクリアに失敗しました",
   "Failed to configure bucket encryption": "バケット暗号化の設定に失敗しました",
   "Failed to create KMS key": "KMS キーの作成に失敗しました",
+  "The KMS key may have been created. Check the key list before trying again.": "KMS キーはすでに作成されている可能性があります。再試行する前にキーの一覧を確認してください。",
   "Failed to create audit target": "監査ターゲットの作成に失敗しました",
   "Failed to create event target": "イベント先の作成に失敗しました",
   "Failed to create rule": "ルールの作成に失敗しました",

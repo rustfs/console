@@ -479,6 +479,7 @@
   "Failed to clear cache": "Önbellek temizlenemedi",
   "Failed to configure bucket encryption": "Paket şifrelemesi yapılandırılamadı",
   "Failed to create KMS key": "KMS anahtarı oluşturulamadı",
+  "The KMS key may have been created. Check the key list before trying again.": "KMS anahtarı oluşturulmuş olabilir. Yeniden denemeden önce anahtar listesini kontrol edin.",
   "Failed to create audit target": "Denetim hedefi oluşturulamadı",
   "Failed to create event target": "Etkinlik hedefi oluşturulamadı",
   "Failed to create rule": "Kural oluşturulamadı",

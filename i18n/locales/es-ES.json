@@ -479,6 +479,7 @@
   "Failed to clear cache": "Error al limpiar la caché",
   "Failed to configure bucket encryption": "Error al configurar el cifrado del bucket",
   "Failed to create KMS key": "No se pudo crear la clave KMS",
+  "The KMS key may have been created. Check the key list before trying again.": "Es posible que se haya creado la clave de KMS. Revisa la lista de claves antes de volver a intentarlo.",
   "Failed to create audit target": "No se pudo crear el destino de auditoría",
   "Failed to create event target": "Error al crear destino de evento",
   "Failed to create rule": "Error al crear regla",

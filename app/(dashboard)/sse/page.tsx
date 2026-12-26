@@ -41,7 +41,7 @@ import { PageHeader } from "@/components/page-header"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useSSE } from "@/hooks/use-sse"
+import { KmsKeyCreationUnconfirmed, useSSE } from "@/hooks/use-sse"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isImmediateKeyDeletionConfirmed, isKeyPendingDeletion } from "@/lib/sse/key-deletion"
@@ -1005,7 +1005,11 @@ export default function SSEPage() {
         if (!keysSynced) message.warning(t("Failed to fetch KMS keys"))
       }
     } catch (error) {
-      message.error((error as Error).message || t("Failed to create KMS key"))
+      if (error instanceof KmsKeyCreationUnconfirmed) {
+        message.warning(t("The KMS key may have been created. Check the key list before trying again."))
+      } else {
+        message.error((error as Error).message || t("Failed to create KMS key"))
+      }
       setCreateKeyOpen(false)
       setCreateKeyName("")
       setCreateKeyDescription("")

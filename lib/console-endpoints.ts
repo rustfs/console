@@ -29,7 +29,7 @@ function readEndpoint(name: "rustfs-s3-endpoint" | "rustfs-sts-endpoint") {
       throw new Error()
     const endpoint = normalizeS3Endpoint(value)
     const { hostname, port } = new URL(endpoint)
-    if (hostname.includes("*") || hostname === "0.0.0.0" || hostname === "[::]" || port === "0") throw new Error()
+    if (/\*|%2a/i.test(hostname) || hostname === "0.0.0.0" || hostname === "[::]" || port === "0") throw new Error()
     return endpoint
   } catch {
     throw new InvalidConsoleEndpointError(name, false)

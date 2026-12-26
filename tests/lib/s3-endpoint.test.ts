@@ -234,3 +234,16 @@ test("invalid or repeated active endpoint hints fail before signing and can be c
   assert.equal((await configManager.loadConfig()).s3.endpoint, dataHost)
   assert.equal(fetch.mock.callCount(), 1)
 })
+
+test("rejects the escaped wildcard hostname returned by Chromium", async (t) => {
+  setupBrowser(t)
+  endpointMeta("sts", "https://*.example.test")
+  const hostname = Object.getOwnPropertyDescriptor(URL.prototype, "hostname")!.get!
+  t.mock.getter(URL.prototype, "hostname", function (this: URL) {
+    return hostname.call(this).replaceAll("*", "%2A")
+  })
+  await assert.rejects(configManager.loadConfig(), {
+    name: "InvalidConsoleEndpointError",
+    endpoint: "rustfs-sts-endpoint",
+  })
+})

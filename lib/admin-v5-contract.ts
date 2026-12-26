@@ -39,6 +39,11 @@ export const adminV5 = {
   StopNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:stop" },
   ResetScannerCycle: { method: "POST", path: "/rustfs/admin/v5/scanner:resetCycle" },
   ResetScannerUsage: { method: "POST", path: "/rustfs/admin/v5/scanner:resetUsage" },
+  CreateDecommission: { method: "POST", path: "/rustfs/admin/v5/decommissions" },
+  CancelDecommission: { method: "POST", path: "/rustfs/admin/v5/decommissions/{decommission}:cancel" },
+  ClearDecommission: { method: "POST", path: "/rustfs/admin/v5/decommissions/{decommission}:clear" },
+  StartRebalance: { method: "POST", path: "/rustfs/admin/v5/cluster:startRebalance" },
+  CreateDiagnosticReport: { method: "POST", path: "/rustfs/admin/v5/diagnosticReports" },
   CreateHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs" },
   CancelHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs/{job}:cancel" },
   DiscardDeleteResidue: { method: "POST", path: "/rustfs/admin/v5/deleteResidues/{residue}:discard" },
@@ -222,9 +227,16 @@ export type GetOperationResponse = {
   name: string
   done: boolean
   metadata: {
+    pools?: Array<{
+      pool: string
+      state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedBytes?: string
+      lastError?: { field: string; reason: string; message?: string }
+    }>
+    pendingTerminalReload?: boolean
     validateOnly?: boolean
     target: string
-    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string
     createTime?: string
     updateTime?: string
@@ -481,9 +493,16 @@ export type ListOperationsResponse = {
     name: string
     done: boolean
     metadata: {
+      pools?: Array<{
+        pool: string
+        state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+        movedBytes?: string
+        lastError?: { field: string; reason: string; message?: string }
+      }>
+      pendingTerminalReload?: boolean
       validateOnly?: boolean
       target: string
-      state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+      state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
       runId?: string
       createTime?: string
       updateTime?: string
@@ -806,9 +825,16 @@ export type CreateIamExportResponse = {
   name: string
   done: boolean
   metadata: {
+    pools?: Array<{
+      pool: string
+      state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedBytes?: string
+      lastError?: { field: string; reason: string; message?: string }
+    }>
+    pendingTerminalReload?: boolean
     validateOnly?: boolean
     target: string
-    state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+    state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string
     createTime?: string
     updateTime?: string
@@ -1441,6 +1467,48 @@ export type ResetScannerCycleResponse = GetOperationResponse
 export type ResetScannerUsageRequest = { etag: string; reason: string; requestId?: string; validateOnly: boolean }
 
 export type ResetScannerUsageResponse = GetOperationResponse
+
+export type CreateDecommissionRequest = { pools: Array<string>; etag: string }
+
+export type CreateDecommissionResponse = {
+  name: string
+  pools: Array<string>
+  progress: {
+    state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
+export type CancelDecommissionRequest = { etag: string; requestId?: string }
+
+export type CancelDecommissionResponse = {
+  name: string
+  pools: Array<string>
+  progress: {
+    state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
+export type ClearDecommissionRequest = { etag: string; requestId?: string }
+
+export type ClearDecommissionResponse = Record<string, never>
+
+export type StartRebalanceRequest = { requestId?: string }
+
+export type StartRebalanceResponse = GetOperationResponse
+
+export type CreateDiagnosticReportRequest = { sections: Array<"STORAGE" | "MEMORY">; duration?: string }
+
+export type CreateDiagnosticReportResponse = GetOperationResponse
 
 export type CreateHealJobRequest = {
   bucket?: string

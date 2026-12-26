@@ -140,11 +140,7 @@ export function withSiteStatus(overview: SiteOverview, status: GetSiteReplicatio
   return { ...overview, health, retryStats, moreDrift: !!nextPageToken }
 }
 
-export function readSiteOverview(
-  response: GetSiteReplicationResponse,
-  health: boolean,
-  acceptIdentity: boolean,
-): SiteOverview {
+export function readSiteOverview(response: GetSiteReplicationResponse, health: boolean): SiteOverview {
   if (
     response.name !== "siteReplication" ||
     !validEtag(response.etag) ||
@@ -164,7 +160,6 @@ export function readSiteOverview(
   }
   if (!health) return overview
   if (
-    acceptIdentity &&
     response.identityStatus &&
     !response.identityStatus.stale &&
     sectionState(response.identityStatus) === "AVAILABLE"

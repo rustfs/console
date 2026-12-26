@@ -336,6 +336,10 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
   const permissions = {
     canAction: (action: string) =>
       mode !== "denied" && (mode !== "restricted" || action === "admin:SiteReplicationInfo"),
+    checkAction: async (action: string) => {
+      reads.push(action)
+      return true
+    },
     hasPendingChecks: () => false,
     retryPermissions: () => {},
   }
@@ -346,7 +350,8 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
     },
   }
   const siteReplicationApi = {
-    getSiteOverview: async (view: string, identity: boolean) => {
+    getSiteOverview: async (view: string) => {
+      const identity = mode !== "restricted"
       reads.push(view)
       if (mode === "legacy") return undefined
       if (mode === "failure") throw new Error("Health query failed")
@@ -467,7 +472,7 @@ async function exerciseSitePage(t: TestContext, mode: "legacy" | "native" | "res
     assert.match(container.textContent, /requires admin:SiteReplicationInfo/)
     return
   }
-  assert.deepEqual(reads, mode === "legacy" ? ["HEALTH", "server", "info", "status"] : ["HEALTH"])
+  assert.deepEqual(reads, mode === "legacy" ? ["HEALTH", "admin:ServerInfo", "info", "server", "status"] : ["HEALTH"])
   if (mode === "failure") {
     assert.match(container.textContent, /Health query failed/)
     return

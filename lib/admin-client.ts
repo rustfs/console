@@ -1743,7 +1743,11 @@ export function createAdminClient(
     return result
   }
 
-  async function getSiteOverview(view: "BASIC" | "HEALTH" = "HEALTH", acceptIdentity = true) {
+  const loadSiteHealth = shareRead(() =>
+    sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: "HEALTH" }) }),
+  )
+
+  async function getSiteOverview(view: "BASIC" | "HEALTH" = "HEALTH") {
     if (!enabled.includes("GetSiteReplication")) return undefined
     const offer = await capabilities()
     const health = advertised(offer, "GetSiteReplication", "HEALTH")
@@ -1751,9 +1755,10 @@ export function createAdminClient(
     if (!health && !basic) return undefined
     const combined = health && (view === "HEALTH" || !basic)
     const topology = readSiteOverview(
-      await sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: combined ? "HEALTH" : "BASIC" }) }),
+      combined
+        ? await loadSiteHealth()
+        : await sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: "BASIC" }) }),
       combined && view === "HEALTH",
-      acceptIdentity,
     )
     if (
       view === "HEALTH" &&

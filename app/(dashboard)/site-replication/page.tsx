@@ -255,7 +255,7 @@ export default function SiteReplicationPage() {
     `${formatInteger(volume.count)} (${formatBytes(volume.bytes)})`
   const dialog = useDialog()
   const message = useMessage()
-  const { canAction, hasPendingChecks, retryPermissions } = usePermissions()
+  const { canAction, checkAction, hasPendingChecks, retryPermissions } = usePermissions()
   useActionChecks(Object.values(siteActions).map((action) => ({ action })))
   const {
     getSiteOverview,
@@ -295,7 +295,6 @@ export default function SiteReplicationPage() {
   const loadingRef = useRef(false)
 
   const { canReadSites, canManageSites, canRemoveSites, canResyncSites } = sitePermissions(canAction)
-  const canReadServer = canReadSites && canAction("admin:ServerInfo")
 
   const loadData = useCallback(
     async ({ quiet = false }: { quiet?: boolean } = {}) => {
@@ -304,7 +303,9 @@ export default function SiteReplicationPage() {
       loadingRef.current = true
       if (!quiet) setLoading(true)
       try {
-        const overview = await getSiteOverview("HEALTH", canReadServer)
+        // HEALTH checks ServerInfo on the server. A later legacy permission
+        // decision must not start another inventory scan.
+        const overview = await getSiteOverview("HEALTH")
         if (request !== requestIdRef.current) return
         if (overview) {
           setProjection(overview)
@@ -318,11 +319,15 @@ export default function SiteReplicationPage() {
           return
         }
         // Resolving the local peer does not require server inventory access.
-        const identity = canReadServer
-          ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false })
-              .then(extractServerDeploymentId)
-              .catch(() => "")
-          : Promise.resolve("")
+        const identity = checkAction("admin:ServerInfo")
+          .then((allowed) =>
+            allowed
+              ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false }).then(
+                  extractServerDeploymentId,
+                )
+              : "",
+          )
+          .catch(() => "")
         const nextInfo = await getSiteReplicationInfo()
         if (request !== requestIdRef.current) return
         setFeatureUnavailable(false)
@@ -356,7 +361,7 @@ export default function SiteReplicationPage() {
         }
       }
     },
-    [canReadSites, canReadServer, getSiteOverview, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
+    [canReadSites, checkAction, getSiteOverview, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
   )
 
   useEffect(() => {

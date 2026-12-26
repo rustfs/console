@@ -2675,6 +2675,25 @@ test("site HEALTH reads topology, management reachability and backlog once witho
   assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
 })
 
+test("site HEALTH shares only concurrent scans and samples again on refresh", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const f = fixture(
+    [Response.json(siteOffer), pending.promise, Response.json(siteOverview)],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const initial = f.client.getSiteOverview("HEALTH")
+  const simultaneous = f.client.getSiteOverview("HEALTH")
+  pending.resolve(Response.json(siteOverview))
+  const [first, second] = await Promise.all([initial, simultaneous])
+  assert.equal(first?.localDeploymentId, "west")
+  assert.equal(second?.localDeploymentId, "west")
+  assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH"])
+  assert.equal((await f.client.getSiteOverview())?.name, "west")
+  assert.equal(f.requests.length, 3)
+})
+
 test("site HEALTH hides unavailable identity and health sections without supplementary reads", async () => {
   for (const state of ["PERMISSION_DENIED", "UNAVAILABLE", "UNSUPPORTED", "UNKNOWN"]) {
     const f = fixture(
@@ -2701,7 +2720,7 @@ test("site HEALTH ignores stale sections and does not infer denied identity from
     [
       Response.json(siteOffer),
       Response.json({ ...siteOverview, identityStatus: stale, healthStatus: stale }),
-      Response.json(siteOverview),
+      Response.json({ ...siteOverview, identityStatus: { state: "PERMISSION_DENIED" } }),
     ],
     "auto",
     baseUrl,
@@ -2710,7 +2729,7 @@ test("site HEALTH ignores stale sections and does not infer denied identity from
   const data = await f.client.getSiteOverview()
   assert.equal(data?.health, undefined)
   assert.equal(data?.name, "")
-  const limited = await f.client.getSiteOverview("HEALTH", false)
+  const limited = await f.client.getSiteOverview("HEALTH")
   assert.equal(limited?.localDeploymentId, "")
   assert.equal(limited?.health?.level, "critical")
   assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH", sitePath + "?view=HEALTH"])

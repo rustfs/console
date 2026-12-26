@@ -16,6 +16,9 @@ export const adminV5 = {
   GetBucketQuota: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   UpdateBucketQuota: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/quota" },
   ClearBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:clear" },
+  CheckBucketQuota: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/quota:check" },
+  MigrateQuotaProtocol: { method: "POST", path: "/rustfs/admin/v5/buckets:migrateQuotaProtocol" },
+  RecoverOrphanedBucket: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}:recover" },
   ProvisionBucket: { method: "POST", path: "/rustfs/admin/v5/buckets:provision" },
   ResumeBucketProvisioning: { method: "POST", path: "/rustfs/admin/v5/bucketSetups/{setup}:resume" },
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
@@ -44,6 +47,7 @@ export const adminV5 = {
   GetSiteReplicationMetadata: { method: "GET", path: "/rustfs/admin/v5/siteReplication/metadata" },
   GetSiteRepairStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/repairStatus" },
   GetSiteRemovalCapabilities: { method: "GET", path: "/rustfs/admin/v5/siteReplication/removalCapabilities" },
+  TestSiteNetwork: { method: "POST", path: "/rustfs/admin/v5/siteReplication:testNetwork" },
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsConfig: { method: "GET", path: "/rustfs/admin/v5/kms/config" },
@@ -97,6 +101,10 @@ export const adminV5 = {
   GetIntegrityReadiness: { method: "GET", path: "/rustfs/admin/v5/integrityReadiness" },
   GetBucketIntegrityInventory: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/integrityInventory" },
   GetIntegrityJob: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}" },
+  CreateIntegrityJob: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs" },
+  PauseIntegrityJob: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:pause" },
+  ResumeIntegrityJob: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:resume" },
+  CancelIntegrityJob: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/integrityJobs/{job}:cancel" },
   GetBucketDurability: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/durability" },
   UpdateBucketDurability: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/durability" },
   ResetBucketDurability: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/durability:reset" },
@@ -107,6 +115,18 @@ export const adminV5 = {
   RemoveBucketLifecycleRule: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/lifecycle:removeRule" },
   ListTiers: { method: "GET", path: "/rustfs/admin/v5/tiers" },
   GetTierDeletionCheck: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/deletionCheck" },
+  GetTierStats: { method: "GET", path: "/rustfs/admin/v5/tierStats" },
+  VerifyTier: { method: "POST", path: "/rustfs/admin/v5/tiers/{tier}:verify" },
+  GetLatestTierMutation: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/latestMutation" },
+  GetTierMutation: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/mutations/{mutation}" },
+  GetTransitionJob: { method: "GET", path: "/rustfs/admin/v5/transitionJobs/{job}" },
+  GetTransitionTransaction: { method: "GET", path: "/rustfs/admin/v5/transitionTransactions/{transaction}" },
+  GetTransitionState: { method: "GET", path: "/rustfs/admin/v5/transitionState" },
+  ListRecoveryRecords: { method: "GET", path: "/rustfs/admin/v5/recoveryRecords" },
+  GetRecoveryRecord: { method: "GET", path: "/rustfs/admin/v5/recoveryRecords/{record}" },
+  GetReplicationMetrics: { method: "GET", path: "/rustfs/admin/v5/replicationMetrics" },
+  ListReplicationFailures: { method: "GET", path: "/rustfs/admin/v5/replicationFailures" },
+  GetLegacyReplicaMetadata: { method: "GET", path: "/rustfs/admin/v5/legacyReplicaMetadata" },
   GetKvOverview: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/kvOverview" },
   VerifyKvEntryRead: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/kvEntries:verifyRead" },
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
@@ -215,6 +235,7 @@ export type GetOperationResponse = {
         artifact?: string
         planId?: string
       }
+    | { samples: Array<{ site: string; latency: string }> }
     | {
         name: "rebalance"
         operation?: string
@@ -313,6 +334,7 @@ export type ListOperationsResponse = {
           artifact?: string
           planId?: string
         }
+      | { samples: Array<{ site: string; latency: string }> }
       | {
           name: "rebalance"
           operation?: string
@@ -472,6 +494,7 @@ export type CreateIamExportResponse = {
         artifact?: string
         planId?: string
       }
+    | { samples: Array<{ site: string; latency: string }> }
     | {
         name: "rebalance"
         operation?: string
@@ -544,6 +567,27 @@ export type ClearBucketQuotaResponse = {
   usageState: "MEASURED" | "UNKNOWN"
   usedBytes?: string
 } & { reloadState: "COMPLETE" | "INCOMPLETE" | "UNKNOWN" }
+
+export type CheckBucketQuotaRequest = { operationSize: string }
+
+export type CheckBucketQuotaResponse = {
+  allowed: boolean
+  availableBytes?: string
+  reason?: "USAGE_UNKNOWN" | "QUOTA_EXCEEDED"
+}
+
+export type MigrateQuotaProtocolRequest = {
+  buckets: Array<string>
+  targetProtocol: 2
+  validateOnly: boolean
+  requestId?: string
+}
+
+export type MigrateQuotaProtocolResponse = GetOperationResponse
+
+export type RecoverOrphanedBucketRequest = { expectedIncarnationId: string; requestId?: string }
+
+export type RecoverOrphanedBucketResponse = { bucket: string; retiredIncarnationId: string }
 
 export type ProvisionBucketRequest = {
   bucket: string
@@ -989,6 +1033,10 @@ export type GetSiteRemovalCapabilitiesResponse = {
   supported: boolean
   blockers?: Array<{ field: string; reason: string; message?: string }>
 }
+
+export type TestSiteNetworkRequest = { sites: Array<string>; duration: string; requestId?: string }
+
+export type TestSiteNetworkResponse = GetOperationResponse
 
 export type GetKmsResponse = {
   name: "kms"
@@ -2102,6 +2150,62 @@ export type GetIntegrityJobResponse = {
   etag: string
 }
 
+export type CreateIntegrityJobRequest = { mode: "AUDIT"; prefix?: string; versionId?: "null" | string }
+
+export type CreateIntegrityJobResponse = {
+  name: string
+  mode: "AUDIT" | "MIGRATE"
+  progress: {
+    state: "PAUSED" | "RUNNING" | "PAUSE_REQUESTED" | "CANCEL_REQUESTED" | "CANCELLED" | "COMPLETED" | "FAILED"
+    completed: string
+    total: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+}
+
+export type PauseIntegrityJobRequest = { etag: string; requestId?: string }
+
+export type PauseIntegrityJobResponse = {
+  name: string
+  mode: "AUDIT" | "MIGRATE"
+  progress: {
+    state: "PAUSED" | "RUNNING" | "PAUSE_REQUESTED" | "CANCEL_REQUESTED" | "CANCELLED" | "COMPLETED" | "FAILED"
+    completed: string
+    total: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+}
+
+export type ResumeIntegrityJobRequest = { etag: string; requestId?: string }
+
+export type ResumeIntegrityJobResponse = {
+  name: string
+  mode: "AUDIT" | "MIGRATE"
+  progress: {
+    state: "PAUSED" | "RUNNING" | "PAUSE_REQUESTED" | "CANCEL_REQUESTED" | "CANCELLED" | "COMPLETED" | "FAILED"
+    completed: string
+    total: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+}
+
+export type CancelIntegrityJobRequest = { etag: string; requestId?: string }
+
+export type CancelIntegrityJobResponse = {
+  name: string
+  mode: "AUDIT" | "MIGRATE"
+  progress: {
+    state: "PAUSED" | "RUNNING" | "PAUSE_REQUESTED" | "CANCEL_REQUESTED" | "CANCELLED" | "COMPLETED" | "FAILED"
+    completed: string
+    total: string
+    lastError?: { field: string; reason: string; message?: string }
+  }
+  etag: string
+}
+
 export type GetBucketDurabilityResponse = {
   name: string
   mode: "strict" | "file-sync" | "relaxed" | "none" | "legacy-off"
@@ -2388,6 +2492,131 @@ export type GetTierDeletionCheckResponse = {
       | "PROOF_INCOMPLETE"
   }>
   remote: { state: "not_checked" }
+}
+
+export type GetTierStatsResponse = {
+  name: "tierStats"
+  entries: Array<{ prefix: string; sizeBytes?: string; objects?: string }>
+  sampleTime?: string
+}
+
+export type VerifyTierResponse = { valid: boolean; issues: Array<{ field: string; reason: string; message?: string }> }
+
+export type GetLatestTierMutationResponse = {
+  name: string
+  progress: {
+    state:
+      | "SCANNING"
+      | "CANCELLING"
+      | "TIMING_OUT"
+      | "COMMITTING"
+      | "ABORTING"
+      | "CANCEL_CLEANUP_PENDING"
+      | "TIMEOUT_CLEANUP_PENDING"
+      | "CANCELLED"
+      | "TIMED_OUT"
+      | "COMMITTED"
+      | "ABORTED"
+  }
+  etag: string
+}
+
+export type GetTierMutationResponse = {
+  name: string
+  progress: {
+    state:
+      | "SCANNING"
+      | "CANCELLING"
+      | "TIMING_OUT"
+      | "COMMITTING"
+      | "ABORTING"
+      | "CANCEL_CLEANUP_PENDING"
+      | "TIMEOUT_CLEANUP_PENDING"
+      | "CANCELLED"
+      | "TIMED_OUT"
+      | "COMMITTED"
+      | "ABORTED"
+  }
+  etag: string
+}
+
+export type GetTransitionJobResponse = {
+  name: string
+  bucket: string
+  progress: {
+    state: "RUNNING" | "CANCELLING" | "CANCELLED" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "UNKNOWN"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
+export type GetTransitionTransactionResponse = {
+  name: string
+  state:
+    | "UPLOAD_STARTED"
+    | "UPLOAD_OUTCOME_UNKNOWN"
+    | "ABORTED_NO_REMOTE"
+    | "UPLOADED"
+    | "LOCAL_COMMIT_STARTED"
+    | "COMMITTED"
+    | "CLEANUP_PENDING"
+  observationReceipt: string
+  etag: string
+}
+
+export type GetTransitionStateResponse = {
+  name: "transitionState"
+  state:
+    | "FLEET_NOT_READY"
+    | "SELECTION_REQUIRED"
+    | "READY_TO_MIGRATE"
+    | "MIGRATED"
+    | "RETAINED_AMBIGUOUS"
+    | "CORRUPT"
+    | "BACKEND_UNAVAILABLE"
+  etag: string
+  planId?: string
+}
+
+export type ListRecoveryRecordsResponse = {
+  recoveryRecords: Array<{
+    name: string
+    state: "RETRYING" | "RETAINED_AMBIGUOUS" | "CORRUPT" | "OPERATOR_REQUIRED" | "ABANDONED" | "TERMINAL"
+    revision: string
+    observationReceipt?: string
+    sourceGenerationSha256?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetRecoveryRecordResponse = {
+  name: string
+  state: "RETRYING" | "RETAINED_AMBIGUOUS" | "CORRUPT" | "OPERATOR_REQUIRED" | "ABANDONED" | "TERMINAL"
+  revision: string
+  observationReceipt?: string
+  sourceGenerationSha256?: string
+}
+
+export type GetReplicationMetricsResponse = {
+  name: "replicationMetrics"
+  sampleTime: string
+  pendingBytes?: string
+  failedCount?: string
+}
+
+export type ListReplicationFailuresResponse = {
+  replicationFailures: Array<{ name: string; bucket: string; target: string; reason: string; eventTime?: string }>
+  nextPageToken?: string
+}
+
+export type GetLegacyReplicaMetadataResponse = {
+  name: "legacyReplicaMetadata"
+  planId: string
+  etag: string
+  count: string
 }
 
 export type GetKvOverviewResponse = {

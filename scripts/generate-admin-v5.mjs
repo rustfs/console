@@ -59,6 +59,9 @@ const operationNames = [
   "GetBucketQuota",
   "UpdateBucketQuota",
   "ClearBucketQuota",
+  "CheckBucketQuota",
+  "MigrateQuotaProtocol",
+  "RecoverOrphanedBucket",
   "ProvisionBucket",
   "ResumeBucketProvisioning",
   "GetAccount",
@@ -83,6 +86,7 @@ const operationNames = [
   "GetSiteReplicationMetadata",
   "GetSiteRepairStatus",
   "GetSiteRemovalCapabilities",
+  "TestSiteNetwork",
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
@@ -136,6 +140,10 @@ const operationNames = [
   "GetIntegrityReadiness",
   "GetBucketIntegrityInventory",
   "GetIntegrityJob",
+  "CreateIntegrityJob",
+  "PauseIntegrityJob",
+  "ResumeIntegrityJob",
+  "CancelIntegrityJob",
   "GetBucketDurability",
   "UpdateBucketDurability",
   "ResetBucketDurability",
@@ -146,6 +154,18 @@ const operationNames = [
   "RemoveBucketLifecycleRule",
   "ListTiers",
   "GetTierDeletionCheck",
+  "GetTierStats",
+  "VerifyTier",
+  "GetLatestTierMutation",
+  "GetTierMutation",
+  "GetTransitionJob",
+  "GetTransitionTransaction",
+  "GetTransitionState",
+  "ListRecoveryRecords",
+  "GetRecoveryRecord",
+  "GetReplicationMetrics",
+  "ListReplicationFailures",
+  "GetLegacyReplicaMetadata",
   "GetKvOverview",
   "VerifyKvEntryRead",
   "GetBucketQuotaStats",
@@ -220,6 +240,12 @@ for (const name of operationNames) {
   const mfaChallenge = name === "BeginMfaChallenge"
   const quotaUpdate = name === "UpdateBucketQuota"
   const quotaClear = name === "ClearBucketQuota"
+  const quotaCheck = name === "CheckBucketQuota"
+  const integrityCreate = name === "CreateIntegrityJob"
+  const integrityControl = ["PauseIntegrityJob", "ResumeIntegrityJob", "CancelIntegrityJob"].includes(name)
+  const verifyTier = name === "VerifyTier"
+  const recoverBucket = name === "RecoverOrphanedBucket"
+  const reportOperation = name === "MigrateQuotaProtocol" || name === "TestSiteNetwork"
   const setup = name === "ProvisionBucket" || name === "ResumeBucketProvisioning"
   const settingsUpdate = name === "UpdateBucketSettings"
   const settingsClear = name === "ClearBucketSetting"
@@ -237,6 +263,12 @@ for (const name of operationNames) {
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
   const usesPost =
+    quotaCheck ||
+    reportOperation ||
+    recoverBucket ||
+    integrityCreate ||
+    integrityControl ||
+    verifyTier ||
     configReset ||
     objectJob ||
     migrationReset ||
@@ -277,6 +309,10 @@ for (const name of operationNames) {
   const operation = entry[verb]
   const bucket =
     !!configPath ||
+    quotaCheck ||
+    recoverBucket ||
+    integrityCreate ||
+    integrityControl ||
     name === "GetBucketIntegrityInventory" ||
     name === "GetBucketUsage" ||
     name === "GetIntegrityJob" ||
@@ -325,6 +361,12 @@ for (const name of operationNames) {
     GetSiteResync: "resync",
     GetUsageRecoveryIntent: "intent",
     GetTierDeletionCheck: "tier",
+    VerifyTier: "tier",
+    GetLatestTierMutation: "tier",
+    GetTierMutation: "tier",
+    GetTransitionJob: "job",
+    GetTransitionTransaction: "transaction",
+    GetRecoveryRecord: "record",
     GetUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
@@ -352,11 +394,13 @@ for (const name of operationNames) {
   } else {
     const segments = targetDelete
       ? ["{bucket}", "{target}"]
-      : name === "GetIntegrityJob"
+      : name === "GetIntegrityJob" || integrityControl
         ? ["{bucket}", "{job}"]
-        : parameter
-          ? ["{" + parameter + "}"]
-          : []
+        : name === "GetTierMutation"
+          ? ["{tier}", "{mutation}"]
+          : parameter
+            ? ["{" + parameter + "}"]
+            : []
     assert.deepEqual(path.match(/\{[^}]+\}/g) ?? [], segments)
   }
   if (resource) {
@@ -378,10 +422,37 @@ for (const name of operationNames) {
       assert.equal(queries[1].schema.format, "uuid")
     }
   }
-  if (name === "GetIntegrityJob") {
-    const job = operation.parameters.find((parameter) => parameter.in === "path" && parameter.name === "job")
-    assert.equal(job.required, true)
-    assert.equal(job.schema.format, "uuid")
+  if (
+    name === "GetIntegrityJob" ||
+    integrityControl ||
+    name === "GetTransitionJob" ||
+    name === "GetTransitionTransaction" ||
+    name === "GetTierMutation"
+  ) {
+    const id = name === "GetTierMutation" ? "mutation" : name === "GetTransitionTransaction" ? "transaction" : "job"
+    const key = operation.parameters.find((parameter) => parameter.in === "path" && parameter.name === id)
+    assert.equal(key.required, true)
+    assert.equal(key.schema.format, "uuid")
+  }
+  const queryFields = {
+    GetTierStats: ["tier"],
+    GetTransitionState: ["bucket", "object", "versionId"],
+    ListRecoveryRecords: ["filter", "pageSize", "pageToken"],
+    GetReplicationMetrics: ["bucket", "target"],
+    ListReplicationFailures: ["bucket", "filter", "pageSize", "pageToken"],
+    GetLegacyReplicaMetadata: ["bucket", "prefix"],
+  }[name]
+  if (queryFields) {
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.in, !!p.required, p.schema.type]),
+      queryFields.map((key) => [
+        key,
+        "query",
+        name === "GetLegacyReplicaMetadata" && key === "bucket",
+        key === "pageSize" ? "integer" : "string",
+      ]),
+    )
   }
   if (name === "GetBucketIntegrityInventory" || name === "GetBucketUsage") {
     const usage = name === "GetBucketUsage"
@@ -523,6 +594,9 @@ for (const name of operationNames) {
       ],
     )
     assert.equal(operation.responses["409"].$ref, "#/components/responses/Error")
+  } else if (verifyTier) {
+    assert.equal(path, "/tiers/{tier}:verify")
+    assert.equal(operation.requestBody, undefined)
   } else if (mfaChallenge) {
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
@@ -611,7 +685,11 @@ for (const name of operationNames) {
   } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
-    const schemaName = name === "UpdateHourlyLifecycle" ? "HourlyLifecycleResource" : name + "Request"
+    const schemaName = integrityControl
+      ? "ControlIntegrityJobRequest"
+      : name === "UpdateHourlyLifecycle"
+        ? "HourlyLifecycleResource"
+        : name + "Request"
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
     if (configUpdate || configReset) {
@@ -622,6 +700,46 @@ for (const name of operationNames) {
       )
       assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
       if (configReset) assert.equal(schema.properties.requestId.format, "uuid")
+    } else if (integrityCreate || integrityControl) {
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/IntegrityJob",
+      )
+      if (integrityCreate) {
+        assert.deepEqual(schema.required, ["mode"])
+        assert.equal(schema.properties.mode.const, "AUDIT")
+        const queries = operation.parameters.filter((p) => p.in === "query")
+        assert.deepEqual(
+          queries.map((p) => [p.name, p.required, p.schema.format]),
+          [["requestId", false, "uuid"]],
+        )
+      } else {
+        assert.deepEqual(schema.required, ["etag"])
+        assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
+        assert.equal(schema.properties.requestId.format, "uuid")
+      }
+    } else if (quotaCheck) {
+      assert.deepEqual(schema.required, ["operationSize"])
+      assert.equal(schema.properties.operationSize.type, "string")
+    } else if (recoverBucket) {
+      assert.deepEqual(schema.required, ["expectedIncarnationId"])
+      assert.equal(schema.properties.expectedIncarnationId.format, "uuid")
+      assert.equal(schema.properties.requestId.format, "uuid")
+    } else if (reportOperation) {
+      const migration = name === "MigrateQuotaProtocol"
+      assert.deepEqual(
+        schema.required,
+        migration ? ["buckets", "targetProtocol", "validateOnly"] : ["sites", "duration"],
+      )
+      assert.equal(schema.properties.requestId.format, "uuid")
+      if (migration) assert.equal(schema.properties.targetProtocol.const, 2)
+      for (const code of migration ? ["200", "202"] : ["200"]) {
+        assert.equal(
+          operation.responses[code].content["application/json"].schema.$ref,
+          "#/components/schemas/Operation",
+        )
+      }
     } else if (objectJob) {
       const deletion = name === "CreateObjectDeletion"
       assert.equal(path, deletion ? "/buckets/{bucket}/objectDeletions" : "/objectTransfers")
@@ -1010,7 +1128,7 @@ for (const name of operationNames) {
   const schema =
     operation.responses[replicationSave || startBackfill ? "202" : "200"].content["application/json"].schema
   const responseType =
-    setup || replicationSave || startBackfill || objectJob || name === "BatchModifyGroupMembers"
+    setup || replicationSave || startBackfill || objectJob || reportOperation || name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"
       : settingsUpdate || settingsClear
         ? "GetBucketSettingsResponse"

@@ -33,6 +33,7 @@ export const MENU_CONTROLLED_DASHBOARD_ROUTES: readonly string[] = [
   "/sse",
   "/audit-target",
   "/status",
+  "/scanner",
   "/events-target",
   "/tiers",
   "/settings",

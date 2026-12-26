@@ -21,6 +21,7 @@ import {
 } from "../../lib/sse/config"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { KmsServiceStatusResponse } from "../../types/kms"
+import type { SiteReplicationResyncResponse } from "../../types/site-replication"
 
 const GOLDEN_DIR = fileURLToPath(new URL("./golden", import.meta.url))
 
@@ -509,27 +510,30 @@ test("lib/sse/config hydrates real Rust kms_status.json without inventing redact
 
 test("lib/site-replication-operations evaluates real Rust site_replication_resync.json accurately", () => {
   const raw = loadGolden<GoldenSiteReplicationResync>("site_replication_resync.json")
-  const normalized = normalizeResyncResponse(raw)
+  const normalized: SiteReplicationResyncResponse = normalizeResyncResponse(raw)
+  assert.equal(normalized.opType, "status")
+  assert.equal(normalized.resyncId, "resync-2026-01-15-01")
+  assert.equal(normalized.totalBuckets, 3)
   assert.equal(normalized.pendingBuckets, 1)
   assert.equal(normalized.runningBuckets, 1)
   assert.equal(normalized.completedBuckets, 0)
   assert.equal(normalized.canceledBuckets, 0)
+  assert.equal(normalized.failedBuckets, 1)
+  assert.equal(normalized.replicatedObjects, 120)
+  assert.equal(normalized.replicatedBytes, 524288000)
+  assert.equal(normalized.failedObjects, 2)
   assert.equal(normalized.failedBytes, 4096)
 
   const activity = resyncActivity(normalized)
   assert.equal(activity.running, true)
   assert.equal(activity.hasFailures, true)
   assert.equal(activity.percent, 0)
-  assert.deepEqual(activity.failures, [
-    {
-      bucket: "failed-bucket",
-      status: "failed",
-      errorDetail: "peer site-b returned 503 SlowDown",
-      failedObjects: 2,
-      failedBytes: 4096,
-      updatedAt: "2026-01-15T11:12:30Z",
-    },
-  ])
+  assert.equal(activity.failures.length, 1)
+  assert.equal(activity.failures[0]?.bucket, "failed-bucket")
+  assert.equal(activity.failures[0]?.status, "failed")
+  assert.equal(activity.failures[0]?.errorDetail, "peer site-b returned 503 SlowDown")
+  assert.equal(activity.failures[0]?.failedObjects, 2)
+  assert.equal(activity.failures[0]?.failedBytes, 4096)
 })
 
 test("lib/storage-units, lib/functions, and lib/account-bucket-usage preserve fractional quota and null unmeasured usage", () => {

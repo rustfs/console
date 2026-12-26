@@ -73,6 +73,7 @@ export const PAGE_ANY_ACTION: Record<string, readonly string[]> = {
   "/audit-target": ["admin:GetBucketTarget", "admin:SetBucketTarget"],
   "/sse": ["kms:ListKeys", "kms:Configure", "kms:ServiceControl", "kms:ClearCache", "kms:Rekey"],
   "/status": ["admin:ServerInfo", "admin:StorageInfo", "admin:DataUsageInfo", "s3:ListBucket"],
+  "/scanner": ["admin:ServerInfo"],
   "/rebalance": ["admin:Rebalance"],
   "/pool-expand": ["admin:ServerInfo", "admin:Decommission"],
   "/pool-decommission": ["admin:ServerInfo", "admin:Decommission"],

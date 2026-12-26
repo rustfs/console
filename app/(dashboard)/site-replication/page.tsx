@@ -45,6 +45,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
+import { SiteChangeUnconfirmed } from "@/lib/admin-site-actions"
 import { useSiteReplication } from "@/hooks/use-site-replication"
 import { useSystem } from "@/hooks/use-system"
 import { formatDateTime, formatDuration, formatInteger } from "@/lib/functions"
@@ -277,7 +278,7 @@ export default function SiteReplicationPage() {
   const [featureUnavailable, setFeatureUnavailable] = useState(false)
   const [statusUnavailable, setStatusUnavailable] = useState(false)
   const [newFormOpen, setNewFormOpen] = useState(false)
-  const [editingPeer, setEditingPeer] = useState<SiteReplicationPeerInfo | null>(null)
+  const [editingPeer, setEditingPeer] = useState<SiteListPeer | null>(null)
   const [pendingResyncDeploymentId, setPendingResyncDeploymentId] = useState("")
   const [job, setJob] = useState<{
     deploymentId: string
@@ -294,7 +295,27 @@ export default function SiteReplicationPage() {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const loadingRef = useRef(false)
 
-  const { canReadSites, canManageSites, canRemoveSites, canResyncSites } = sitePermissions(canAction)
+  const rights = sitePermissions(canAction)
+  const { canReadSites, canResyncSites } = rights
+  const canManageSites = rights.canManageSites && !projection?.needsRefresh
+  const canRemoveSites = rights.canRemoveSites && !projection?.needsRefresh
+  const acceptChange = useCallback(
+    (next: SiteOverview) => {
+      requestIdRef.current += 1
+      loadingRef.current = false
+      setLoading(false)
+      setInfo(null)
+      setStatus(null)
+      setProjection(next)
+      setServerDeploymentId(next.localDeploymentId)
+      setStatusUnavailable(next.enabled && !next.health)
+      setOperationNotice(
+        next.needsRefresh ? t("Refresh and check the site registrations and topology before retrying.") : "",
+      )
+      setUpdatedAt(new Date())
+    },
+    [t],
+  )
 
   const loadData = useCallback(
     async ({ quiet = false }: { quiet?: boolean } = {}) => {
@@ -309,6 +330,7 @@ export default function SiteReplicationPage() {
         if (request !== requestIdRef.current) return
         if (overview) {
           setProjection(overview)
+          if (!quiet) setOperationNotice("")
           setInfo(null)
           setStatus(null)
           setStatusUnavailable(overview.enabled && !overview.health)
@@ -380,7 +402,7 @@ export default function SiteReplicationPage() {
 
   const replicationEnabled = canReadSites && !!(info?.enabled || legacyInfo?.pendingOperation)
   useEffect(() => {
-    if (!replicationEnabled) return
+    if (!replicationEnabled || newFormOpen || editingPeer || pendingRemoveDeploymentId || pendingIlmToggle) return
     const refresh = () => {
       if (document.visibilityState === "visible") void loadData({ quiet: true })
     }
@@ -390,7 +412,7 @@ export default function SiteReplicationPage() {
       window.clearInterval(interval)
       document.removeEventListener("visibilitychange", refresh)
     }
-  }, [loadData, replicationEnabled])
+  }, [loadData, replicationEnabled, newFormOpen, editingPeer, pendingRemoveDeploymentId, pendingIlmToggle])
 
   const peers = useMemo<SiteListPeer[]>(() => (canReadSites ? (info?.sites ?? []) : []), [canReadSites, info])
   const pendingOperation = status?.pendingOperation ?? legacyInfo?.pendingOperation
@@ -432,48 +454,34 @@ export default function SiteReplicationPage() {
       setPendingResyncDeploymentId(peer.deploymentId)
       let initial: SiteReplicationResyncResponse | undefined
       try {
-        // A cancel request targets the current job, so check its identity again.
-        let changed: SiteReplicationResyncResponse | undefined
-        if (operation === "cancel") {
-          if (job?.deploymentId !== peer.deploymentId || !job.result.resyncId) return
-          const current = await resyncSiteReplication("status", peer)
-          if (request !== resyncRequestIdRef.current) return
-          if (
-            current.resyncId !== job.result.resyncId ||
-            !resyncActivity(current).running ||
-            current.state === "canceling"
-          ) {
-            changed = current
-            message.warning(t("Configuration changed. Refresh and try again."))
-          }
-        }
         const previous =
-          operation === "status" && job?.deploymentId === peer.deploymentId && job.result.resyncId
+          operation !== "start" && job?.deploymentId === peer.deploymentId && job.result.resyncId
             ? job.result
             : undefined
-        let result =
-          changed ??
-          (await resyncSiteReplication(
-            operation,
-            peer,
-            pagination,
-            previous
-              ? {
-                  previous,
-                  view: pagination ? "next" : quiet ? "poll" : "refresh",
-                }
-              : undefined,
-          ))
+        if (operation === "cancel" && !previous) return
+        let result = await resyncSiteReplication(
+          operation,
+          peer,
+          pagination,
+          previous ? { previous, view: pagination ? "next" : quiet ? "poll" : "refresh" } : undefined,
+        )
         if (request !== resyncRequestIdRef.current) return
         // A legacy lookup supplies the job ID, but its continuation is unusable on v5.
-        if (!previous && !pagination && result.resyncId && result.hasMoreBuckets) {
+        if (
+          !previous &&
+          !pagination &&
+          !result.nativePage &&
+          result.resyncId &&
+          (result.hasMoreBuckets || resyncActivity(result).running)
+        ) {
           initial = result
           result = await resyncSiteReplication("status", peer, undefined, { previous: result, view: "prepare" })
           if (request !== resyncRequestIdRef.current) return
         }
         setJob({ deploymentId: peer.deploymentId, result })
         if (!quiet) setJobOpen(true)
-        if (!changed && (operation !== "status" || !resyncActivity(result).running)) void loadData({ quiet: true })
+        if (!result.nativePage && (operation !== "status" || !resyncActivity(result).running))
+          void loadData({ quiet: true })
       } catch (resyncError) {
         if (request !== resyncRequestIdRef.current) return
         const error = (resyncError as Error).message || t("Operation Failed")
@@ -531,8 +539,9 @@ export default function SiteReplicationPage() {
 
   // Edits do not replay writes made while the old address was unreachable, so
   // an endpoint change is followed by the resync that recovers them.
-  const handleEditSuccess = (peer: SiteReplicationPeerInfo, nextEndpoint: string) => {
-    void loadData()
+  const handleEditSuccess = (peer: SiteListPeer, nextEndpoint: string, next?: SiteOverview) => {
+    if (next) acceptChange(next)
+    else void loadData()
 
     const advice = siteReplicationResyncAdvice({
       isLocal: peer.deploymentId === localDeploymentId,
@@ -593,7 +602,7 @@ export default function SiteReplicationPage() {
 
   const openPeerEdit = useCallback(
     async (peer: SiteListPeer) => {
-      if (!("etag" in peer)) {
+      if (!("etag" in peer) || projection?.actions?.update) {
         setEditingPeer(peer)
         return
       }
@@ -611,7 +620,7 @@ export default function SiteReplicationPage() {
         message.error((error as Error).message || t("Load Failed"))
       }
     },
-    [ensureCurrentSites, message, t],
+    [ensureCurrentSites, message, projection, t],
   )
 
   const reportRemoval = useCallback(
@@ -629,51 +638,68 @@ export default function SiteReplicationPage() {
   )
 
   const confirmRemoveSite = useCallback(
-    (peer: SiteListPeer) => {
+    async (peer?: SiteListPeer) => {
+      const id = peer?.deploymentId ?? "__all__"
+      let commit: (() => Promise<SiteOverview>) | undefined
+      if (projection?.actions?.previewRemoval) {
+        const selected = projection.sites.filter((site) =>
+          peer ? site.deploymentId === peer.deploymentId : site.deploymentId !== localDeploymentId,
+        )
+        setPendingRemoveDeploymentId(id)
+        try {
+          commit = await projection.actions.previewRemoval(selected)
+        } catch {
+          message.error(t("Refresh and check the site registrations and topology before retrying."))
+          return
+        } finally {
+          setPendingRemoveDeploymentId("")
+        }
+      }
       dialog.error({
         title: t("Warning"),
-        content: `${t("Are you sure you want to remove this site from the replication group?")} ${peer.name} · ${peer.endpoint}`,
+        content: peer
+          ? `${t("Are you sure you want to remove this site from the replication group?")} ${peer.name} · ${peer.endpoint}`
+          : t("Are you sure you want to remove all sites from site replication?"),
         positiveText: t("Confirm"),
         negativeText: t("Cancel"),
         onPositiveClick: async () => {
-          setPendingRemoveDeploymentId(peer.deploymentId)
+          setPendingRemoveDeploymentId(id)
           try {
+            if (commit) {
+              acceptChange(await commit())
+              message.success(t("Delete Success"))
+              return
+            }
             await ensureCurrentSites()
-            const response = await removeSiteReplication({ siteNames: [peer.name] })
-            reportRemoval(response)
+            reportRemoval(await removeSiteReplication({ siteNames: peer ? [peer.name] : [], removeAll: !peer }))
             await loadData()
-          } catch (removeError) {
-            message.error((removeError as Error).message || t("Delete Failed"))
+          } catch (error) {
+            if (commit) {
+              const operation = error instanceof SiteChangeUnconfirmed ? error.operation : ""
+              setOperationNotice(
+                [t("Check the removal status on the peer sites."), operation].filter(Boolean).join(" "),
+              )
+            }
+            message.error(commit ? t("Delete Failed") : (error as Error).message || t("Delete Failed"))
           } finally {
             setPendingRemoveDeploymentId("")
           }
         },
       })
     },
-    [dialog, ensureCurrentSites, reportRemoval, loadData, message, removeSiteReplication, t],
+    [
+      acceptChange,
+      dialog,
+      ensureCurrentSites,
+      loadData,
+      localDeploymentId,
+      message,
+      projection,
+      removeSiteReplication,
+      reportRemoval,
+      t,
+    ],
   )
-
-  const confirmRemoveAllSites = () => {
-    dialog.error({
-      title: t("Warning"),
-      content: t("Are you sure you want to remove all sites from site replication?"),
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: async () => {
-        setPendingRemoveDeploymentId("__all__")
-        try {
-          await ensureCurrentSites()
-          const response = await removeSiteReplication({ siteNames: [], removeAll: true })
-          reportRemoval(response)
-          await loadData()
-        } catch (removeError) {
-          message.error((removeError as Error).message || t("Delete Failed"))
-        } finally {
-          setPendingRemoveDeploymentId("")
-        }
-      },
-    })
-  }
 
   const confirmToggleIlmExpiry = (enabled: boolean) => {
     dialog.error({
@@ -686,6 +712,11 @@ export default function SiteReplicationPage() {
       onPositiveClick: async () => {
         setPendingIlmToggle(true)
         try {
+          if (projection?.actions?.setExpiry) {
+            acceptChange(await projection.actions.setExpiry(enabled))
+            message.success(t("Save Success"))
+            return
+          }
           await ensureCurrentSites()
           const response = await setSiteReplicationIlmExpiry(enabled)
           if (!response.success) {
@@ -695,7 +726,10 @@ export default function SiteReplicationPage() {
           else message.success(t("Save Success"))
           await loadData()
         } catch (toggleError) {
-          message.error((toggleError as Error).message || t("Save Failed"))
+          if (projection?.actions?.setExpiry) {
+            setOperationNotice(t("Refresh and check the site registrations and topology before retrying."))
+            message.error(t("Save Failed"))
+          } else message.error((toggleError as Error).message || t("Save Failed"))
         } finally {
           setPendingIlmToggle(false)
         }
@@ -1022,7 +1056,7 @@ export default function SiteReplicationPage() {
                 type="button"
                 variant="outline"
                 className="inline-flex items-center gap-2"
-                onClick={confirmRemoveAllSites}
+                onClick={() => void confirmRemoveSite()}
                 disabled={pendingRemoveDeploymentId === "__all__"}
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
@@ -1423,6 +1457,8 @@ export default function SiteReplicationPage() {
             void loadData()
           }}
           isConfigured={!!info?.enabled}
+          topology={projection}
+          onNativeSuccess={acceptChange}
         />
       ) : null}
 
@@ -1435,9 +1471,10 @@ export default function SiteReplicationPage() {
             }
           }}
           peer={editingPeer}
+          nativeUpdate={projection?.actions?.update}
           isLocal={!!editingPeer && editingPeer.deploymentId === localDeploymentId}
-          onSuccess={(endpoint) => {
-            if (editingPeer) handleEditSuccess(editingPeer, endpoint)
+          onSuccess={(endpoint, next) => {
+            if (editingPeer) handleEditSuccess(editingPeer, endpoint, next)
           }}
         />
       ) : null}

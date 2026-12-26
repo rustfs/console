@@ -83,10 +83,16 @@ const maintenancePosts = {
   EnterPoolMaintenance: ["pools", "etag", "reason"],
   ExitPoolMaintenance: ["maintenanceId", "etag"],
   PreflightPoolReload: ["config", "etag"],
+  ReloadPools: ["planId", "etag", "requestId"],
+  RestartNode: ["etag", "reason"],
+  StopNode: ["etag", "reason"],
+  ResetScannerCycle: ["etag", "reason"],
+  ResetScannerUsage: ["etag", "reason", "validateOnly"],
   CreateHealJob: [],
   CancelHealJob: ["etag"],
   DiscardDeleteResidue: ["expectedFingerprint"],
 }
+const maintenanceOperations = ["ReloadPools", "ResetScannerCycle", "ResetScannerUsage"]
 const observationLists = ["ListLogEntries", "ListTraceEntries", "ListMetricSamples"]
 const operationNames = [
   "GetApiCapabilities",
@@ -433,6 +439,8 @@ for (const name of operationNames) {
     GetArtifact: "artifact",
     DownloadArtifact: "artifact",
     GetPool: "pool",
+    RestartNode: "node",
+    StopNode: "node",
     GetHealJob: "job",
     CancelHealJob: "job",
     GetDeleteResidue: "residue",
@@ -816,13 +824,16 @@ for (const name of operationNames) {
   } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
-    const schemaName = integrityControl
-      ? "ControlIntegrityJobRequest"
-      : name === "CreateReplicationTarget"
-        ? "ReplicationTargetWrite"
-        : name === "UpdateHourlyLifecycle"
-          ? "HourlyLifecycleResource"
-          : name + "Request"
+    const schemaName =
+      resource === "node"
+        ? "NodeControlRequest"
+        : integrityControl
+          ? "ControlIntegrityJobRequest"
+          : name === "CreateReplicationTarget"
+            ? "ReplicationTargetWrite"
+            : name === "UpdateHourlyLifecycle"
+              ? "HourlyLifecycleResource"
+              : name + "Request"
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
     if (settingsClear || lifecycleWrite || backfillCancel || replicationRemove || name === "ModifyObjectTags") {
@@ -850,7 +861,27 @@ for (const name of operationNames) {
             operation.responses["200"].content["application/json"].schema.$ref,
             "#/components/schemas/Validation",
           )
+        } else if (name === "ReloadPools") {
+          assertRequestId(schema.properties.requestId)
+          const maintenance = spec.components.schemas.PoolMaintenance
+          assert.ok(!maintenance.required.includes("controlProtocol"))
+          assert.deepEqual(maintenance.properties.controlProtocol.enum, ["V3", "V5"])
+          assert.equal(
+            operation.responses["202"].content["application/json"].schema.$ref,
+            "#/components/schemas/Operation",
+          )
+          assert.ok(
+            spec.components.schemas.Operation.properties.response.oneOf.some(
+              (type) => type.$ref === "#/components/schemas/Storage",
+            ),
+          )
         } else assertOptionalBodyId(schema)
+        if (maintenanceOperations.includes(name) || resource === "node") {
+          assert.equal(
+            operation.responses["200"].content["application/json"].schema.$ref,
+            "#/components/schemas/" + (resource === "node" ? "Receipt" : "Operation"),
+          )
+        }
       }
     } else if (configUpdate || configReset) {
       assert.equal(schema.additionalProperties, false)
@@ -1384,6 +1415,7 @@ for (const name of operationNames) {
     tierOperation ||
     exportRecovery ||
     writeResponse === "Operation" ||
+    maintenanceOperations.includes(name) ||
     name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"
       : settingsUpdate || settingsClear

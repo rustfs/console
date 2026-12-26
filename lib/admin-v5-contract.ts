@@ -34,6 +34,11 @@ export const adminV5 = {
   EnterPoolMaintenance: { method: "POST", path: "/rustfs/admin/v5/pools:enterMaintenance" },
   ExitPoolMaintenance: { method: "POST", path: "/rustfs/admin/v5/pools:exitMaintenance" },
   PreflightPoolReload: { method: "POST", path: "/rustfs/admin/v5/pools:preflightReload" },
+  ReloadPools: { method: "POST", path: "/rustfs/admin/v5/pools:reload" },
+  RestartNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:restart" },
+  StopNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:stop" },
+  ResetScannerCycle: { method: "POST", path: "/rustfs/admin/v5/scanner:resetCycle" },
+  ResetScannerUsage: { method: "POST", path: "/rustfs/admin/v5/scanner:resetUsage" },
   CreateHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs" },
   CancelHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs/{job}:cancel" },
   DiscardDeleteResidue: { method: "POST", path: "/rustfs/admin/v5/deleteResidues/{residue}:discard" },
@@ -217,6 +222,7 @@ export type GetOperationResponse = {
   name: string
   done: boolean
   metadata: {
+    validateOnly?: boolean
     target: string
     state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string
@@ -441,6 +447,31 @@ export type GetOperationResponse = {
           topologyCommitted: boolean
         }
       }
+    | {
+        name: "storage"
+        totalBytes?: string
+        usedBytes?: string
+        freeBytes?: string
+        totalCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+        usedFreeCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+        onlineDisks: number
+        offlineDisks: number
+        unknownDisks: number
+        backendType: "ERASURE" | "FS" | "UNKNOWN"
+        standardSCParity?: number
+        rrSCParity?: number
+        totalDrivesPerSet: Array<number>
+        totalSets: Array<number>
+      }
+    | {
+        name: "scanner"
+        state: "DISABLED" | "UNAVAILABLE" | "IDLE" | "RUNNING"
+        cycleId?: string
+        sampleTime?: string
+        etag: string
+      }
+    | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+    | { name: string; state: "VALIDATED" }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -450,6 +481,7 @@ export type ListOperationsResponse = {
     name: string
     done: boolean
     metadata: {
+      validateOnly?: boolean
       target: string
       state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
       runId?: string
@@ -674,6 +706,31 @@ export type ListOperationsResponse = {
             topologyCommitted: boolean
           }
         }
+      | {
+          name: "storage"
+          totalBytes?: string
+          usedBytes?: string
+          freeBytes?: string
+          totalCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+          usedFreeCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+          onlineDisks: number
+          offlineDisks: number
+          unknownDisks: number
+          backendType: "ERASURE" | "FS" | "UNKNOWN"
+          standardSCParity?: number
+          rrSCParity?: number
+          totalDrivesPerSet: Array<number>
+          totalSets: Array<number>
+        }
+      | {
+          name: "scanner"
+          state: "DISABLED" | "UNAVAILABLE" | "IDLE" | "RUNNING"
+          cycleId?: string
+          sampleTime?: string
+          etag: string
+        }
+      | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+      | { name: string; state: "VALIDATED" }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
@@ -749,6 +806,7 @@ export type CreateIamExportResponse = {
   name: string
   done: boolean
   metadata: {
+    validateOnly?: boolean
     target: string
     state: "PENDING" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string
@@ -973,6 +1031,31 @@ export type CreateIamExportResponse = {
           topologyCommitted: boolean
         }
       }
+    | {
+        name: "storage"
+        totalBytes?: string
+        usedBytes?: string
+        freeBytes?: string
+        totalCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+        usedFreeCapacityStatus: "LIVE" | "CACHED" | "PARTIAL" | "UNKNOWN"
+        onlineDisks: number
+        offlineDisks: number
+        unknownDisks: number
+        backendType: "ERASURE" | "FS" | "UNKNOWN"
+        standardSCParity?: number
+        rrSCParity?: number
+        totalDrivesPerSet: Array<number>
+        totalSets: Array<number>
+      }
+    | {
+        name: "scanner"
+        state: "DISABLED" | "UNAVAILABLE" | "IDLE" | "RUNNING"
+        cycleId?: string
+        sampleTime?: string
+        etag: string
+      }
+    | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+    | { name: string; state: "VALIDATED" }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -1181,7 +1264,11 @@ export type ListPoolsResponse = {
     canEdit?: boolean
   }
   maintenance?: {
+    operation?: string
+    planId?: string
+    planEtag?: string
     maintenanceId?: string
+    controlProtocol?: "V3" | "V5"
     name: "poolMaintenance"
     active: boolean
     pools: Array<string>
@@ -1243,7 +1330,11 @@ export type GetPoolResponse = {
 }
 
 export type GetPoolMaintenanceResponse = {
+  operation?: string
+  planId?: string
+  planEtag?: string
   maintenanceId?: string
+  controlProtocol?: "V3" | "V5"
   name: "poolMaintenance"
   active: boolean
   pools: Array<string>
@@ -1280,7 +1371,11 @@ export type EnterPoolMaintenanceRequest = {
 }
 
 export type EnterPoolMaintenanceResponse = {
+  operation?: string
+  planId?: string
+  planEtag?: string
   maintenanceId?: string
+  controlProtocol?: "V3" | "V5"
   name: "poolMaintenance"
   active: boolean
   pools: Array<string>
@@ -1293,7 +1388,11 @@ export type EnterPoolMaintenanceResponse = {
 export type ExitPoolMaintenanceRequest = { maintenanceId: string; etag: string; requestId?: string }
 
 export type ExitPoolMaintenanceResponse = {
+  operation?: string
+  planId?: string
+  planEtag?: string
   maintenanceId?: string
+  controlProtocol?: "V3" | "V5"
   name: "poolMaintenance"
   active: boolean
   pools: Array<string>
@@ -1322,6 +1421,26 @@ export type PreflightPoolReloadResponse = {
   planId?: string
   expireTime?: string
 }
+
+export type ReloadPoolsRequest = { planId: string; etag: string; maintenanceId?: string; requestId: string }
+
+export type ReloadPoolsResponse = GetOperationResponse
+
+export type RestartNodeRequest = { etag: string; reason: string; requestId?: string }
+
+export type RestartNodeResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type StopNodeRequest = { etag: string; reason: string; requestId?: string }
+
+export type StopNodeResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type ResetScannerCycleRequest = { etag: string; reason: string; requestId?: string }
+
+export type ResetScannerCycleResponse = GetOperationResponse
+
+export type ResetScannerUsageRequest = { etag: string; reason: string; requestId?: string; validateOnly: boolean }
+
+export type ResetScannerUsageResponse = GetOperationResponse
 
 export type CreateHealJobRequest = {
   bucket?: string

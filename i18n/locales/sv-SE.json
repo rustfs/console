@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Väntar på slutlig omläsning",
   "Stop propagation failures": "Fel vid spridning av stoppkommando",
   "Terminal reload failures": "Fel vid slutlig omläsning",
-  "Not participating": "Deltar inte"
+  "Not participating": "Deltar inte",
+  "Repair status": "Reparationsstatus",
+  "Legacy site repair (v3)": "Äldre platsreparation (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Ange åtgärds-ID från rc eller madmin. Här kan du bara kontrollera statusen. Använd den ursprungliga klienten för att återuppta reparationen.",
+  "Operation ID": "Åtgärds-ID",
+  "Enter a valid operation ID.": "Ange ett giltigt åtgärds-ID.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Det gick inte att läsa reparationsstatusen. Kontrollera åtgärds-ID och dina behörigheter.",
+  "Partially completed": "Delvis slutförd"
 }

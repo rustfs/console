@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "等待最终重载",
   "Stop propagation failures": "停止指令传递失败次数",
   "Terminal reload failures": "最终重载失败次数",
-  "Not participating": "未参与"
+  "Not participating": "未参与",
+  "Repair status": "修复状态",
+  "Legacy site repair (v3)": "旧版站点修复（v3）",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "输入 rc 或 madmin 返回的操作 ID。此处仅可查看状态，继续修复请使用原客户端。",
+  "Operation ID": "操作 ID",
+  "Enter a valid operation ID.": "请输入有效的操作 ID。",
+  "Could not read the repair status. Check the operation ID and your permissions.": "无法读取修复状态。请检查操作 ID 和权限。",
+  "Partially completed": "部分完成"
 }

@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Son yeniden yükleme bekleniyor",
   "Stop propagation failures": "Durdurma komutu iletim hataları",
   "Terminal reload failures": "Son yeniden yükleme hataları",
-  "Not participating": "Katılmıyor"
+  "Not participating": "Katılmıyor",
+  "Repair status": "Onarım durumu",
+  "Legacy site repair (v3)": "Eski site onarımı (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "rc veya madmin tarafından verilen işlem kimliğini girin. Burada yalnızca durumu kontrol edebilirsiniz. Onarımı sürdürmek için ilk kullandığınız istemciyi kullanın.",
+  "Operation ID": "İşlem kimliği",
+  "Enter a valid operation ID.": "Geçerli bir işlem kimliği girin.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Onarım durumu okunamadı. İşlem kimliğini ve izinlerinizi kontrol edin.",
+  "Partially completed": "Kısmen tamamlandı"
 }

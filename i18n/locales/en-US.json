@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Pending terminal reload",
   "Stop propagation failures": "Stop propagation failures",
   "Terminal reload failures": "Terminal reload failures",
-  "Not participating": "Not participating"
+  "Not participating": "Not participating",
+  "Repair status": "Repair status",
+  "Legacy site repair (v3)": "Legacy site repair (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.",
+  "Operation ID": "Operation ID",
+  "Enter a valid operation ID.": "Enter a valid operation ID.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Could not read the repair status. Check the operation ID and your permissions.",
+  "Partially completed": "Partially completed"
 }

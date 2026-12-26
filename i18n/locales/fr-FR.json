@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Rechargement final en attente",
   "Stop propagation failures": "Échecs de propagation de l’arrêt",
   "Terminal reload failures": "Échecs du rechargement final",
-  "Not participating": "Ne participe pas"
+  "Not participating": "Ne participe pas",
+  "Repair status": "État de la réparation",
+  "Legacy site repair (v3)": "Réparation de site (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Saisissez l’identifiant d’opération fourni par rc ou madmin. Seule la consultation de l’état est possible ici. Utilisez le client d’origine pour reprendre la réparation.",
+  "Operation ID": "Identifiant d’opération",
+  "Enter a valid operation ID.": "Saisissez un identifiant d’opération valide.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Impossible de consulter l’état de la réparation. Vérifiez l’identifiant d’opération et vos autorisations.",
+  "Partially completed": "Partiellement terminée"
 }

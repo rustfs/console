@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Recarga final pendiente",
   "Stop propagation failures": "Errores al propagar la detención",
   "Terminal reload failures": "Errores de recarga final",
-  "Not participating": "No participa"
+  "Not participating": "No participa",
+  "Repair status": "Estado de reparación",
+  "Legacy site repair (v3)": "Reparación de sitio anterior (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Introduce el ID de operación de rc o madmin. Aquí solo puedes consultar el estado. Usa el cliente original para reanudar la reparación.",
+  "Operation ID": "ID de operación",
+  "Enter a valid operation ID.": "Introduce un ID de operación válido.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "No se pudo consultar el estado de la reparación. Comprueba el ID de operación y tus permisos.",
+  "Partially completed": "Completada parcialmente"
 }

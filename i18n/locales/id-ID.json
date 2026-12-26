@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "Menunggu pemuatan ulang akhir",
   "Stop propagation failures": "Kegagalan penyebaran perintah berhenti",
   "Terminal reload failures": "Kegagalan pemuatan ulang akhir",
-  "Not participating": "Tidak berpartisipasi"
+  "Not participating": "Tidak berpartisipasi",
+  "Repair status": "Status perbaikan",
+  "Legacy site repair (v3)": "Perbaikan situs lama (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "Masukkan ID operasi dari rc atau madmin. Di sini Anda hanya dapat memeriksa status. Gunakan klien awal untuk melanjutkan perbaikan.",
+  "Operation ID": "ID operasi",
+  "Enter a valid operation ID.": "Masukkan ID operasi yang valid.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "Status perbaikan tidak dapat dibaca. Periksa ID operasi dan izin Anda.",
+  "Partially completed": "Selesai sebagian"
 }

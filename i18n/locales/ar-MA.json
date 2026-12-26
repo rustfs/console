@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "إعادة التحميل النهائية معلّقة",
   "Stop propagation failures": "حالات فشل تعميم أمر الإيقاف",
   "Terminal reload failures": "حالات فشل إعادة التحميل النهائية",
-  "Not participating": "غير مشارك"
+  "Not participating": "غير مشارك",
+  "Repair status": "حالة الإصلاح",
+  "Legacy site repair (v3)": "إصلاح الموقع القديم (v3)",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "أدخل معرّف العملية الذي أعاده rc أو madmin. يمكنك الاطلاع على الحالة فقط هنا. لاستئناف الإصلاح، استخدم العميل الأصلي.",
+  "Operation ID": "معرّف العملية",
+  "Enter a valid operation ID.": "أدخل معرّف عملية صالحًا.",
+  "Could not read the repair status. Check the operation ID and your permissions.": "تعذّرت قراءة حالة الإصلاح. تحقّق من معرّف العملية والأذونات.",
+  "Partially completed": "مكتمل جزئيًا"
 }

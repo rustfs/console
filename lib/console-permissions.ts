@@ -67,6 +67,7 @@ export const PAGE_ANY_ACTION: Record<string, readonly string[]> = {
     "admin:SiteReplicationAdd",
     "admin:SiteReplicationRemove",
     "admin:SiteReplicationResync",
+    "admin:SiteReplicationOperation",
   ],
   "/tiers": ["admin:ListTier", "admin:SetTier"],
   "/events-target": ["admin:GetBucketTarget", "admin:SetBucketTarget"],

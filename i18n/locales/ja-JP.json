@@ -3207,5 +3207,12 @@
   "Pending terminal reload": "最終再読み込み待ち",
   "Stop propagation failures": "停止指示の伝達失敗数",
   "Terminal reload failures": "最終再読み込みの失敗数",
-  "Not participating": "不参加"
+  "Not participating": "不参加",
+  "Repair status": "修復状況",
+  "Legacy site repair (v3)": "旧方式のサイト修復（v3）",
+  "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.": "rc または madmin が返した操作 ID を入力してください。ここでは状況のみ確認できます。修復を再開するには、元のクライアントを使用してください。",
+  "Operation ID": "操作 ID",
+  "Enter a valid operation ID.": "有効な操作 ID を入力してください。",
+  "Could not read the repair status. Check the operation ID and your permissions.": "修復状況を取得できません。操作 ID と権限を確認してください。",
+  "Partially completed": "一部完了"
 }

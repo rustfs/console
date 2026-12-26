@@ -305,7 +305,7 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
 
 async function exerciseSitePage(
   t: TestContext,
-  mode: "legacy" | "native" | "restricted" | "denied" | "failure" | "bootstrap" | "switch",
+  mode: "legacy" | "native" | "restricted" | "denied" | "failure" | "bootstrap" | "switch" | "repair",
 ) {
   const { root, container } = setupDom(t)
   const reads: string[] = []
@@ -340,7 +340,10 @@ async function exerciseSitePage(
   const oldRead = Promise.withResolvers<void>()
   const permissions = {
     hasFetchedPolicy: mode !== "bootstrap",
-    canAction: (action: string) => allowed && (mode !== "restricted" || action === "admin:SiteReplicationInfo"),
+    canAction: (action: string) =>
+      allowed &&
+      (mode !== "restricted" || action === "admin:SiteReplicationInfo") &&
+      (mode !== "repair" || action === "admin:SiteReplicationOperation"),
     checkAction: async (action: string) => {
       reads.push(action)
       return true
@@ -453,6 +456,9 @@ async function exerciseSitePage(
         return { table: {} }
       }
       const props = (args[0] ?? {}) as Props
+      if (name === "PageHeader")
+        return React.createElement("header", null, props.children, props.actions as React.ReactNode)
+      if (name === "SiteRepairLookup") return "Legacy repair"
       if (name === "Badge") return React.createElement("span", null, props.children)
       if (
         [
@@ -478,6 +484,15 @@ async function exerciseSitePage(
       root.render(React.createElement(SiteReplicationPage))
     })
   await render()
+  if (mode === "repair") {
+    assert.match(container.textContent, /Legacy repair/)
+    assert.match(container.textContent, /requires admin:SiteReplicationInfo/)
+    allowed = false
+    await render()
+    assert.doesNotMatch(container.textContent, /Legacy repair/)
+    assert.deepEqual(reads, [])
+    return
+  }
   if (mode === "bootstrap") {
     // The initial policy snapshot invalidates any earlier allow decisions.
     assert.deepEqual(reads, [])
@@ -533,7 +548,7 @@ async function exerciseSitePage(
   }
   if (mode === "restricted") {
     assert.equal(onStatusClick, undefined)
-    assert.doesNotMatch(container.textContent, /dep-a/)
+    assert.doesNotMatch(container.textContent, /dep-a|Legacy repair/)
     return
   }
   assert.ok(onStatusClick, "expected resync status click handler")
@@ -554,6 +569,7 @@ async function exerciseSitePage(
   assert.deepEqual(errors, [])
 }
 test("P2-5c: SiteReplicationPage invalidates in-flight resync polling on unmount", (t) => exerciseSitePage(t, "legacy"))
+test("the on-demand repair lookup neither loads topology nor survives revocation", (t) => exerciseSitePage(t, "repair"))
 test("site overview waits for the account snapshot, reads once and hides data after revocation", (t) =>
   exerciseSitePage(t, "bootstrap"))
 test("a slow site response cannot overwrite the next identity's overview", (t) => exerciseSitePage(t, "switch"))
@@ -784,6 +800,87 @@ test("P2-6b: lifecycle-display renders AbortIncompleteMultipartUpload and DelMar
     } as Parameters<typeof getLifecycleActions>[0]),
     [],
   )
+})
+
+test("legacy site repair checks the original ID and permission on each isolated v3 lookup", async (t) => {
+  const { root } = setupDom(t)
+  const operationId = "bfd32e9b-a9b2-43b5-a500-9a92200864ea"
+  const updatedAt = "2026-02-03T04:05:06Z"
+  const receipt = { operationId, status: "partial", updatedAt, mode: "execute", sites: { private: "hidden" } }
+  let reply: unknown = receipt
+  let allowed = true
+  const checks: string[] = []
+  const requests: unknown[][] = []
+  const api = {
+    async get(...args: unknown[]) {
+      requests.push(args)
+      if (reply instanceof Error) throw reply
+      return reply
+    },
+  }
+  const permissions = {
+    checkAction: async (action: string) => {
+      checks.push(action)
+      return allowed
+    },
+  }
+  const mocks = {
+    invoke(_specifier: string, name: string) {
+      if (name === "useTranslation") return { t: (key: string) => key }
+      if (name === "useApi") return api
+      if (name === "useAdmin") return {}
+      if (name === "usePermissions") return permissions
+      throw new Error(name)
+    },
+  }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+  let lookup!: (id: string, signal: AbortSignal) => Promise<unknown>
+  function HookProbe() {
+    lookup = useSiteReplication().getLegacySiteRepair
+    return null
+  }
+  await React.act(async () => {
+    root.render(React.createElement(HookProbe))
+  })
+  const { signal } = new AbortController()
+  for (const id of ["", "missing", operationId + "&extra=1"]) await assert.rejects(lookup(id, signal))
+  assert.deepEqual(checks, [])
+  assert.deepEqual(requests, [])
+  assert.deepEqual(await lookup(" " + operationId.toUpperCase() + " ", signal), {
+    operationId,
+    status: "partial",
+    updatedAt,
+  })
+  assert.deepEqual(requests, [
+    [
+      "/site-replication/repair/status",
+      {
+        signal,
+        params: { "operation-id": operationId },
+        dedupe: false,
+        suppress403Redirect: true,
+        suppressBodyLogging: true,
+        redirect: "error",
+      },
+    ],
+  ])
+  allowed = false
+  await assert.rejects(lookup(operationId, signal), /Permission required/)
+  assert.equal(requests.length, 1)
+  allowed = true
+  await assert.rejects(lookup(operationId, AbortSignal.abort()), { name: "AbortError" })
+  assert.equal(requests.length, 1)
+  for (reply of [
+    { ...receipt, operationId: "other" },
+    { ...receipt, mode: "dry-run" },
+    { ...receipt, status: "unknown" },
+    new Error("denied"),
+  ]) {
+    const before: number = requests.length
+    await assert.rejects(lookup(operationId, signal))
+    assert.equal(requests.length, before + 1)
+  }
+  assert.deepEqual(checks, Array(7).fill("admin:SiteReplicationOperation"))
 })
 
 test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyncDialog paginates failed bucket details", async (t) => {

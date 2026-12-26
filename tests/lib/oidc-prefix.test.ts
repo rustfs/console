@@ -27,6 +27,14 @@ test("OIDC login and logout URLs keep the configured API prefix", () => {
   })
 })
 
+test("OIDC keeps a subpath Console host before the API prefix", () => {
+  withApiPrefix("/proxy///", () => {
+    const host = "https://console.example.test/tenant"
+    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/v3/oidc/authorize/corp`)
+    assert.equal(buildOidcLogoutUrl(host, "token"), `${host}/proxy/rustfs/admin/v3/oidc/logout?logout_token=token`)
+  })
+})
+
 test("OIDC preserves an existing deployment path when no API prefix is configured", () => {
   for (const prefix of [undefined, ""]) {
     withApiPrefix(prefix, () => {

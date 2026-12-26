@@ -504,6 +504,22 @@ test("listing keys preserves service errors and never retries a keys-only denial
   assert.equal(call.mock.callCount(), 2)
 })
 
+test("subpath Console endpoints keep the host path before the proxy prefix", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const serverHost = "https://console.example.test/tenant"
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://console.example.test/tenant/proxy/ListVectorBuckets")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    return Response.json({ vectorBuckets: [] })
+  })
+  await createVectorClient(serverHost, creds, undefined, serverHost).call("ListVectorBuckets", {})
+})
+
 test("standalone vector endpoints keep their own base path without the Console prefix", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/console-api"

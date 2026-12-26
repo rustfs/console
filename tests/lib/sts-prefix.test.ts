@@ -24,10 +24,11 @@ async function listen(t: TestContext, requests: string[]) {
   return `http://127.0.0.1:${address.port}`
 }
 
-for (const { name, prefix, separate, path, inferred } of [
+for (const { name, prefix, separate, path, inferred, hostPath = "" } of [
   { name: "console endpoint", prefix: "/proxy", separate: false, path: "/proxy/" },
   { name: "separate S3 port", prefix: "/proxy", separate: true, path: "/" },
   { name: "prefixed admin URL", prefix: "/proxy", separate: false, path: "/proxy/", inferred: true },
+  { name: "subpath console host", prefix: "/proxy", separate: false, path: "/tenant/proxy/", hostPath: "/tenant" },
   { name: "direct deployment", prefix: "", separate: false, path: "/" },
 ]) {
   test(`STS AssumeRole posts to the correct path for a ${name}`, async (t) => {
@@ -42,7 +43,7 @@ for (const { name, prefix, separate, path, inferred } of [
       ...env,
       NO_PROXY: "127.0.0.1",
       no_proxy: "127.0.0.1",
-      NEXT_PUBLIC_SERVER_HOST: inferred ? "" : consoleHost,
+      NEXT_PUBLIC_SERVER_HOST: inferred ? "" : `${consoleHost}${hostPath}`,
       NEXT_PUBLIC_API_BASE_URL: inferred ? `${consoleHost}/proxy/rustfs/admin/v3/` : "",
       NEXT_PUBLIC_S3_ENDPOINT: separate ? stsHost : "",
       NEXT_PUBLIC_API_PREFIX: prefix,

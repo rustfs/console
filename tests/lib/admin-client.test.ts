@@ -151,16 +151,10 @@ test("legacy mode never probes and keeps the old missing-quota behavior", async 
 test("the Rust legacy quota fixture and its v5 equivalent agree on fractional limits and unmeasured usage", async () => {
   const raw = readFileSync(new URL("../contracts/golden/bucket_quota_unmeasured.json", import.meta.url), "utf8")
   const old = fixture([new Response(raw)], "legacy")
+  const v5 = readFileSync(new URL("../contracts/golden/v5/bucket_quota_unmeasured.json", import.meta.url), "utf8")
   const current = fixture([
     Response.json(capabilities),
-    Response.json({
-      name: "buckets/analytics-lake/quota",
-      etag: '"q7"',
-      mode: "HARD",
-      limitBytes: "1610612736",
-      usageState: "UNKNOWN",
-      reservationProtocol: 2,
-    }),
+    new Response(v5, { headers: { "Content-Type": "application/json" } }),
   ])
   const format = createByteFormatter("binary", "en-US")
   for (const { client } of [old, current]) {

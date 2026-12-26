@@ -11,3 +11,4 @@ package-lock.json
 .vscode
 .agents/skills
 tests/contracts/golden/*.json
+tests/contracts/golden/v5/*.json

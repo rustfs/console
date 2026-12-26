@@ -10,7 +10,7 @@ import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import type { AdminClient } from "@/lib/admin-client"
-import { canStartPoolMovement } from "@/lib/admin-pool-expansion"
+import { canManageDecommission, canStartPoolMovement } from "@/lib/admin-pool-expansion"
 import type { PoolPage, PoolReads } from "@/lib/admin-pools"
 import type { ListDecommissionsResponse, ListPoolsResponse } from "@/lib/admin-v5-contract"
 import { FileExpansionPanel } from "./file-expansion"
@@ -186,8 +186,9 @@ function SnapshotContent({
   const safeMovement =
     !page ||
     mode === "rebalance" ||
-    (mode === "expand" ? page.maintenance?.active : retiring) ||
-    canStartPoolMovement(page)
+    (mode === "expand"
+      ? page.maintenance?.active || canStartPoolMovement(page)
+      : retiring || canManageDecommission(page))
   const canManage = allowed && safePools && safeRun && safeMovement && !denied && !detail && !run.error
   const lock = page?.maintenance
   const file = mode === "expand" ? reads.fileExpansion : undefined

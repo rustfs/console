@@ -1829,6 +1829,68 @@ test("a rebalance-only operator refreshes one run without requesting the pool in
   assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET rebalance", "GET rebalance"])
 })
 
+function blockedRetirement(state?: string) {
+  const decommission = state
+    ? { name: "decommissions/" + "e".repeat(64), pools: [poolRow.name], etag: '"cancel"', progress: { state } }
+    : undefined
+  return { ...filePage(idle), pools: [{ ...poolRow, state: "BLOCKED", decommission }] }
+}
+
+for (const state of ["CANCELLED", "FAILED"]) {
+  test("decommission management rechecks permission and reads the native record to clear " + state, async (t) => {
+    const page = blockedRetirement(state)
+    const ui = await mountFile(t, [fileOffer, page], false, fileMethods, {
+      page: "decommission",
+      poolsListResponse: multiPoolList,
+      decommissionStatusResponse: {
+        pools: [{ id: "0", decommissionInfo: { failed: state === "FAILED", canceled: state === "CANCELLED" } }],
+      },
+    })
+    assert.equal(ui.buttonsByLabel("Manage").length, 1)
+    assert.equal(ui.calls.length, 0)
+    await ui.clickButton("Manage")
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+    assert.ok(ui.calls.some((call) => call.path.includes("/decommission/status")))
+    assert.ok(ui.buttonsByLabel("Clear Decommission").some((button) => !button.disabled))
+  })
+}
+
+test("a revoked decommission grant prevents entering the native cleanup workflow", async (t) => {
+  const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")], true, fileMethods, {
+    page: "decommission",
+  })
+  await ui.clickButton("Manage")
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.calls.length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+})
+
+for (const [reason, page] of Object.entries({
+  "a blocked row without a record": blockedRetirement(),
+  "a different blocked pool without a record": {
+    ...filePage(idle),
+    pools: [...blockedRetirement("CANCELLED").pools, { ...poolRow, name: "pools/" + "b".repeat(64), state: "BLOCKED" }],
+  },
+  "a completed record": blockedRetirement("COMPLETE"),
+  "an expired retirement sample": {
+    ...blockedRetirement("CANCELLED"),
+    decommissionStatus: { state: "AVAILABLE", stale: true },
+  },
+  "an unavailable rebalance sample": { ...blockedRetirement("FAILED"), rebalanceStatus: { state: "UNAVAILABLE" } },
+})) {
+  test("decommission keeps management closed for " + reason, async (t) => {
+    const ui = await mountFile(t, [fileOffer, page], false, fileMethods, { page: "decommission" })
+    assert.equal(ui.buttonsByLabel("Manage").length, 0)
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  })
+}
+
+test("a cancelled retirement does not enable a new expansion", async (t) => {
+  const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+})
+
 test("decommission does not offer a new start after a timed-out conflict sample", async (t) => {
   const page = { ...filePage(idle), rebalanceStatus: { state: "UNAVAILABLE" } }
   const ui = await mountFile(t, [fileOffer, page, filePage(idle)], false, fileMethods, { page: "decommission" })

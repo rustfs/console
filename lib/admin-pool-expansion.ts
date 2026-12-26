@@ -44,6 +44,14 @@ function current(page: Page) {
 }
 
 export function canStartPoolMovement(page: Page) {
+  return movementReady(page, false)
+}
+
+export function canManageDecommission(page: Page) {
+  return movementReady(page, true)
+}
+
+function movementReady(page: Page, allowCleanup: boolean) {
   const { decommissionStatus, rebalanceStatus, rebalance } = page
   if (decommissionStatus?.state !== "AVAILABLE" || decommissionStatus.stale || rebalanceStatus?.stale) return false
   // Decommission is independent of Rebalance. The server checks movement under the maintenance lock
@@ -56,12 +64,18 @@ export function canStartPoolMovement(page: Page) {
       ["UNKNOWN", "RUNNING", "STOPPING"].includes(rebalance.state))
   )
     return false
-  return page.pools.every(
-    (pool) =>
-      !["UNKNOWN", "BLOCKED", "DECOMMISSIONING"].includes(pool.state) &&
-      !["QUEUED", "RUNNING"].includes(pool.decommission?.progress.state ?? "") &&
-      !["UNKNOWN", "RUNNING", "STOPPING"].includes(pool.rebalanceProgress?.state ?? ""),
-  )
+  return page.pools.every((pool) => {
+    const state = pool.decommission?.progress.state
+    // A failed or cancelled retirement blocks new movement until its record is cleared.
+    const clearable = allowCleanup && (state === "FAILED" || state === "CANCELLED")
+    return (
+      !["UNKNOWN", "DECOMMISSIONING"].includes(pool.state) &&
+      (pool.state !== "BLOCKED" || clearable) &&
+      state !== "QUEUED" &&
+      state !== "RUNNING" &&
+      !["UNKNOWN", "RUNNING", "STOPPING"].includes(pool.rebalanceProgress?.state ?? "")
+    )
+  })
 }
 
 function validation(page: Page, value: Report, preflight = false) {

@@ -39,7 +39,7 @@ export function CopyButton({
       type="button"
       variant={iconOnly ? "ghost" : "default"}
       size={iconOnly ? "icon-sm" : "default"}
-      className={iconOnly ? "shrink-0" : undefined}
+      className={iconOnly ? "shrink-0 max-sm:min-h-11 max-sm:min-w-11" : undefined}
       title={resolvedLabel}
       onClick={handleCopy}
     >

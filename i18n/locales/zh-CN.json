@@ -3241,5 +3241,6 @@
   "Object URL": "对象 URL",
   "Bucket URL": "存储桶 URL",
   "Bucket Identifiers": "存储桶标识符",
-  "Direct URL access follows the bucket policy.": "直接 URL 访问受存储桶策略控制。"
+  "Direct URL access follows the bucket policy.": "直接 URL 访问受存储桶策略控制。",
+  "Copy {label}": "复制 {label}"
 }

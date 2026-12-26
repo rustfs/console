@@ -3241,5 +3241,6 @@
   "Object URL": "物件 URL",
   "Bucket URL": "儲存貯體 URL",
   "Bucket Identifiers": "儲存貯體識別碼",
-  "Direct URL access follows the bucket policy.": "直接 URL 存取受儲存貯體策略控制。"
+  "Direct URL access follows the bucket policy.": "直接 URL 存取受儲存貯體策略控制。",
+  "Copy {label}": "複製 {label}"
 }

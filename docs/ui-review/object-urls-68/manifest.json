@@ -1,8 +1,8 @@
 {
   "evidence_key": "object-urls-68",
   "date": "2026-12-26",
-  "route": "/browser/?bucket=photos; /buckets/?bucket=archive",
-  "evidence": "Chromium rendered the running Next.js Console against controlled local S3/Admin responses at 1440x1000 (light and dark) and 390x844 (mobile). Before captures use the main baseline tree (2777788d); after captures show copyable S3 URI, ARN, Object URL, and bucket identifiers in the Object Details drawer and Bucket Settings page, including truncation with copy controls on mobile and dark theme rendering. This is frontend rendering evidence with controlled responses, not a live RustFS S3 integration test.",
+  "route": "/browser/?bucket=photos; /browser/?bucket=photos&key=admin%2FREADME.md; /buckets/?bucket=archive",
+  "evidence": "Chromium rendered the running Next.js Console against controlled local S3/Admin responses at 1440x1000 (light and dark) and 390x844 (mobile). Before captures use the main baseline tree (2777788d); after captures cover the Object Details drawer, the direct object view, and Bucket Settings identifiers in English, dark mode, mobile (including 44px copy targets), and Arabic RTL. The identifier rows are definition lists with LTR values and localized copy labels. These captures prove Console rendering and interaction with controlled responses, not live RustFS S3 access.",
   "captures": [
     {
       "file": "object-details-before.png",
@@ -28,7 +28,7 @@
       "theme": "light",
       "state": "object-details-drawer",
       "version": "after",
-      "sha256": "03bd386170af203246999e02a7216249f1eb3f41fc97d58d60466c59901075d6"
+      "sha256": "4e5eb5ad66a967f52e432ed54d3b9821f8e26d491091f8cc0e2b02da242f29f3"
     },
     {
       "file": "bucket-settings-before.png",
@@ -57,6 +57,58 @@
       "sha256": "0ddda9f2399e18ec81d957c3b9041f1196d3412c7ef9001fad00a0a985a687c4"
     },
     {
+      "file": "direct-object-view-before.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct-object-view",
+      "version": "before",
+      "sha256": "570b06091ece8df078fd23fec76b6d751e9dd8cac0cb08704b852bc62719cf62"
+    },
+    {
+      "file": "direct-object-view-after.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct-object-view",
+      "version": "after",
+      "sha256": "d80b3e310bc001c0df680146fbf13f242036455f14f5509a051fad60aa09f9cf"
+    },
+    {
+      "file": "direct-object-view-before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct-object-view-mobile",
+      "version": "before",
+      "sha256": "b92e0493b2be1f11868271d16ecb543b3c851a8023fbfabf0ab841a3d7021b41"
+    },
+    {
+      "file": "direct-object-view-after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct-object-view-mobile",
+      "version": "after",
+      "sha256": "c97fb2a152714b7c0fa604450e7e48fee70c2ef5e75dc8ae56028a2a2ae2b7e8"
+    },
+    {
       "file": "object-details-after-dark.png",
       "viewport": {
         "width": 1440,
@@ -67,7 +119,20 @@
       "theme": "dark",
       "state": "object-details-drawer",
       "version": "after",
-      "sha256": "4c41756dbf0314abddf90b13ee72d73eab8bef5a3f358b55db3c874e525a1f25"
+      "sha256": "8efac17789879481c039042cf8ea31a3849a9d29619dda7efb6ddd5e922db296"
+    },
+    {
+      "file": "direct-object-view-after-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "direct-object-view",
+      "version": "after",
+      "sha256": "1303c6144c56a044c821cb1092e1e0a805dd9cb9e933ac9a3137cc21edb068f4"
     },
     {
       "file": "object-details-after-mobile.png",
@@ -80,7 +145,7 @@
       "theme": "light",
       "state": "object-details-drawer-mobile",
       "version": "after",
-      "sha256": "b00b9312129d1e6d3eb2fe95cc94b42e6c459d80b2435da36af49f0664cd3f58"
+      "sha256": "82ee6728e09eba22ae77a43d3ca60ad31cbb73565115bec0d389d5495b8de0bf"
     },
     {
       "file": "bucket-settings-after-mobile.png",
@@ -93,7 +158,20 @@
       "theme": "light",
       "state": "bucket-settings-overview-mobile",
       "version": "after",
-      "sha256": "08fe8be22bec1a044598b7e0ace4f936f533b8e94a647fcb0e7ac1a74f0d7e35"
+      "sha256": "f9910f4d5dd024c830eff6dd96b6cfc1b6e734af72f0810d429b05486b057d34"
+    },
+    {
+      "file": "object-details-after-rtl.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "ar-MA",
+      "theme": "light",
+      "state": "object-details-drawer-rtl",
+      "version": "after",
+      "sha256": "95e6bc2bfce1b3b1c01417c2dd513d085d4da72b9b7af3ad6c3e402f2c1bdc33"
     }
   ]
 }

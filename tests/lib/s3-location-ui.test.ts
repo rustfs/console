@@ -38,7 +38,14 @@ async function loadModule(path: string, imports: Record<string, string>) {
 }
 
 const translationUrl = moduleUrl(`export const useTranslation = () => ({
-  t: (key) => globalThis.__s3LocationUiTestState.enUS[key] ?? key,
+  t: (key, opts) => {
+    const text = globalThis.__s3LocationUiTestState.enUS[key] ?? key;
+    if (!opts) return text;
+    return Object.entries(opts).reduce(
+      (value, [name, replacement]) => value.replaceAll("{" + name + "}", String(replacement)),
+      text,
+    );
+  },
 });`)
 const buttonUrl = moduleUrl(`import * as React from ${JSON.stringify(reactUrl)};
   export function Button({ children, variant, size, className, ...props }) {
@@ -71,11 +78,18 @@ const locationHook = await loadModule("hooks/use-s3-location.ts", {
   });`),
   "@/lib/s3-location": new URL("../../lib/s3-location.ts", import.meta.url).href,
 })
-const objectIdentifiers = await loadModule("components/object/identifiers.tsx", {
+const identifierList = await loadModule("components/s3-identifier-list.tsx", {
   react: reactUrl,
   "react/jsx-runtime": reactJsxUrl,
   "react-i18next": translationUrl,
   "@/components/copy-button": copyButton.url,
+  "@/lib/utils": moduleUrl(`export const cn = (...values) => values.filter(Boolean).join(" ");`),
+})
+const objectIdentifiers = await loadModule("components/object/identifiers.tsx", {
+  react: reactUrl,
+  "react/jsx-runtime": reactJsxUrl,
+  "react-i18next": translationUrl,
+  "@/components/s3-identifier-list": identifierList.url,
   "@/hooks/use-s3-location": locationHook.url,
 })
 const { ObjectIdentifiers } = objectIdentifiers.module as {
@@ -95,7 +109,7 @@ const bucketIdentifiers = await loadModule("components/buckets/identifiers.tsx",
         children,
       );
     }`),
-  "@/components/copy-button": copyButton.url,
+  "@/components/s3-identifier-list": identifierList.url,
   "@/hooks/use-s3-location": locationHook.url,
 })
 const { BucketIdentifiers } = bucketIdentifiers.module as {
@@ -139,6 +153,12 @@ async function mount(t: TestContext, endpoint: string | null) {
   }
 }
 
+test("S3 context exposes the configured endpoint for identifier views", () => {
+  const source = readFileSync("contexts/s3-context.tsx", "utf8")
+  assert.match(source, /endpoint: siteConfig\.s3\.endpoint/)
+  assert.match(source, /endpoint: currentClient\?\.endpoint \?\? null/)
+})
+
 test("object identifiers show copyable S3 URI, ARN, and encoded object URL", async (t) => {
   const ui = await mount(t, "https://objects.example.test/s3/")
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a b/c+中文 %.txt" }))
@@ -151,6 +171,8 @@ test("object identifiers show copyable S3 URI, ARN, and encoded object URL", asy
   assert.match(text, /Object URL/)
   assert.match(text, /https:\/\/objects\.example\.test\/s3\/team\/a%20b\/c%2B%E4%B8%AD%E6%96%87%20%25\.txt/)
   assert.match(text, /Direct URL access follows the bucket policy\./)
+  assert.equal(ui.container.querySelectorAll("dl dt").length, 3)
+  assert.equal(ui.container.querySelectorAll("dl dd [dir='ltr']").length, 3)
 
   const buttons = ui.buttons()
   assert.deepEqual(
@@ -165,6 +187,21 @@ test("object identifiers show copyable S3 URI, ARN, and encoded object URL", asy
   ])
 })
 
+test("object identifiers hide the object URL for dot-segment keys", async (t) => {
+  const ui = await mount(t, "https://objects.example.test/s3")
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "../public/secret.txt" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /s3:\/\/team\/\.\.\/public\/secret\.txt/)
+  assert.match(text, /arn:aws:s3:::team\/\.\.\/public\/secret\.txt/)
+  assert.doesNotMatch(text, /Object URL/)
+  assert.doesNotMatch(text, /Direct URL access follows the bucket policy\./)
+  assert.deepEqual(
+    ui.buttons().map((button) => button.getAttribute("title")),
+    ["Copy S3 URI", "Copy ARN"],
+  )
+})
+
 test("object identifiers omit the object URL and policy note when the endpoint is unavailable", async (t) => {
   const ui = await mount(t, null)
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "archive", objectKey: "object.txt" }))
@@ -173,6 +210,28 @@ test("object identifiers omit the object URL and policy note when the endpoint i
   assert.match(text, /s3:\/\/archive\/object\.txt/)
   assert.match(text, /arn:aws:s3:::archive\/object\.txt/)
   assert.doesNotMatch(text, /Object URL/)
+  assert.doesNotMatch(text, /Direct URL access follows the bucket policy\./)
+  assert.deepEqual(
+    ui.buttons().map((button) => button.getAttribute("title")),
+    ["Copy S3 URI", "Copy ARN"],
+  )
+})
+
+test("object identifiers render nothing without an object key", async (t) => {
+  const ui = await mount(t, "https://objects.example.test")
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "archive", objectKey: "" }))
+
+  assert.equal(ui.container.innerHTML, "")
+})
+
+test("bucket identifiers hide the URL and policy note when the endpoint is unavailable", async (t) => {
+  const ui = await mount(t, null)
+  await ui.render(React.createElement(BucketIdentifiers, { bucketName: "archive" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /s3:\/\/archive/)
+  assert.match(text, /arn:aws:s3:::archive/)
+  assert.doesNotMatch(text, /Bucket URL/)
   assert.doesNotMatch(text, /Direct URL access follows the bucket policy\./)
   assert.deepEqual(
     ui.buttons().map((button) => button.getAttribute("title")),
@@ -191,6 +250,8 @@ test("bucket identifiers render copyable bucket URL, S3 URI, and ARN", async (t)
   assert.match(text, /s3:\/\/archive/)
   assert.match(text, /arn:aws:s3:::archive/)
   assert.match(text, /Direct URL access follows the bucket policy\./)
+  assert.equal(ui.container.querySelectorAll("dl dt").length, 3)
+  assert.equal(ui.container.querySelectorAll("dl dd [dir='ltr']").length, 3)
 
   const buttons = ui.buttons()
   assert.deepEqual(

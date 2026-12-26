@@ -3241,5 +3241,6 @@
   "Object URL": "Object URL",
   "Bucket URL": "Bucket URL",
   "Bucket Identifiers": "Bucket Identifiers",
-  "Direct URL access follows the bucket policy.": "Direct URL access follows the bucket policy."
+  "Direct URL access follows the bucket policy.": "Direct URL access follows the bucket policy.",
+  "Copy {label}": "Copy {label}"
 }

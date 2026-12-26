@@ -3241,5 +3241,6 @@
   "Object URL": "オブジェクトURL",
   "Bucket URL": "バケットURL",
   "Bucket Identifiers": "バケット識別子",
-  "Direct URL access follows the bucket policy.": "直接 URL へのアクセスはバケットポリシーに従います。"
+  "Direct URL access follows the bucket policy.": "直接 URL へのアクセスはバケットポリシーに従います。",
+  "Copy {label}": "{label} をコピー"
 }

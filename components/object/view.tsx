@@ -76,6 +76,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
 
   const objectSize = typeof object?.ContentLength === "number" ? object.ContentLength : undefined
   const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
+  const identifiers = objectKey ? <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} /> : null
 
   return (
     <div className="space-y-4">
@@ -89,22 +90,31 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
       </div>
 
       {!canRead ? (
-        <p role="status">{t("Object details unavailable")}</p>
+        <div className="space-y-3">
+          {identifiers}
+          <p role="status">{t("Object details unavailable")}</p>
+        </div>
       ) : object === undefined ? (
-        <p role="status">{t("Loading…")}</p>
+        <div className="space-y-3">
+          {identifiers}
+          <p role="status">{t("Loading…")}</p>
+        </div>
       ) : object === null ? (
-        <div className="flex items-center gap-3" role="alert">
-          {t("Object details unavailable")}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setResult(undefined)
-              setAttempt((n) => n + 1)
-            }}
-          >
-            {t("Retry")}
-          </Button>
+        <div className="space-y-3">
+          {identifiers}
+          <div className="flex items-center gap-3" role="alert">
+            {t("Object details unavailable")}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setResult(undefined)
+                setAttempt((n) => n + 1)
+              }}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
         </div>
       ) : (
         <Item variant="outline" className="flex-col items-stretch gap-4">
@@ -118,7 +128,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
                 {String(object?.Key ?? "")}
               </span>
             </div>
-            <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} />
+            {identifiers}
             <div className="flex items-center justify-between">
               <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
               <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>

@@ -3241,5 +3241,6 @@
   "Object URL": "Nesne URL'si",
   "Bucket URL": "Kova URL'si",
   "Bucket Identifiers": "Kova tanımlayıcıları",
-  "Direct URL access follows the bucket policy.": "Doğrudan URL erişimi kova ilkesine tabidir."
+  "Direct URL access follows the bucket policy.": "Doğrudan URL erişimi kova ilkesine tabidir.",
+  "Copy {label}": "{label} kopyala"
 }

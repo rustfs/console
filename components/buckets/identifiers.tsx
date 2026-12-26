@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 import { BucketSettingsSection } from "@/components/buckets/settings-layout"
-import { CopyButton } from "@/components/copy-button"
+import { S3IdentifierList } from "@/components/s3-identifier-list"
 import { useS3Location } from "@/hooks/use-s3-location"
 
 export function BucketIdentifiers({ bucketName }: { bucketName: string }) {
@@ -21,21 +21,9 @@ export function BucketIdentifiers({ bucketName }: { bucketName: string }) {
     <BucketSettingsSection
       id="bucket-identifiers"
       title={t("Bucket Identifiers")}
-      description={t("Direct URL access follows the bucket policy.")}
+      description={location.url ? t("Direct URL access follows the bucket policy.") : undefined}
     >
-      <dl className="grid gap-3 py-5 text-sm">
-        {rows.map((row) => (
-          <div key={row.label} className="flex min-w-0 items-center justify-between gap-3">
-            <dt className="shrink-0 font-medium text-muted-foreground">{row.label}</dt>
-            <dd className="flex min-w-0 flex-1 items-center justify-end gap-2">
-              <span className="min-w-0 truncate font-mono text-xs" title={row.value}>
-                {row.value}
-              </span>
-              <CopyButton value={row.value} iconOnly label={`${t("Copy")} ${row.label}`} />
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <S3IdentifierList rows={rows} className="py-5" />
     </BucketSettingsSection>
   )
 }

@@ -3241,5 +3241,6 @@
   "Object URL": "URL đối tượng",
   "Bucket URL": "URL thùng chứa",
   "Bucket Identifiers": "Mã định danh thùng chứa",
-  "Direct URL access follows the bucket policy.": "Truy cập trực tiếp qua URL tuân theo chính sách thùng chứa."
+  "Direct URL access follows the bucket policy.": "Truy cập trực tiếp qua URL tuân theo chính sách thùng chứa.",
+  "Copy {label}": "Sao chép {label}"
 }

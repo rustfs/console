@@ -3241,5 +3241,6 @@
   "Object URL": "URL объекта",
   "Bucket URL": "URL бакета",
   "Bucket Identifiers": "Идентификаторы бакета",
-  "Direct URL access follows the bucket policy.": "Прямой доступ по URL регулируется политикой бакета."
+  "Direct URL access follows the bucket policy.": "Прямой доступ по URL регулируется политикой бакета.",
+  "Copy {label}": "Копировать {label}"
 }

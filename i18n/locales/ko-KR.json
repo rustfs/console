@@ -3241,5 +3241,6 @@
   "Object URL": "객체 URL",
   "Bucket URL": "버킷 URL",
   "Bucket Identifiers": "버킷 식별자",
-  "Direct URL access follows the bucket policy.": "직접 URL 액세스는 버킷 정책을 따릅니다."
+  "Direct URL access follows the bucket policy.": "직접 URL 액세스는 버킷 정책을 따릅니다.",
+  "Copy {label}": "{label} 복사"
 }

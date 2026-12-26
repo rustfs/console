@@ -20,6 +20,7 @@ import { PageHeader } from "@/components/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { DataTable } from "@/components/data-table/data-table"
 import { SiteResyncDialog, SiteResyncState } from "@/components/site-replication/resync-dialog"
+import { SiteStatusDetails } from "@/components/site-replication/status-details"
 import {
   siteActions,
   sitePermissions,
@@ -1319,6 +1320,13 @@ export default function SiteReplicationPage() {
                     </ul>
                   )}
                 </div>
+              ) : null}
+              {projection?.details ? (
+                <SiteStatusDetails
+                  key={projection.etag + projection.localDeploymentId}
+                  overview={projection}
+                  read={projection.details}
+                />
               ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
                 <SummaryStat

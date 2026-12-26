@@ -3,7 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
 import { siteResyncReader } from "./admin-site-resync"
-import { readSiteOverview, withSiteStatus } from "./admin-site-overview"
+import { readSiteOverview, siteStatusReader, withSiteStatus } from "./admin-site-overview"
 import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
 import { cancelledBackfill } from "./admin-migration"
 import {
@@ -1757,12 +1757,18 @@ export function createAdminClient(
     )
     if (
       view === "HEALTH" &&
-      !combined &&
       topology.enabled &&
       enabled.includes("GetSiteReplicationStatus") &&
       advertised(offer, "GetSiteReplicationStatus")
     ) {
-      return withSiteStatus(topology, await sendV5(adminV5.GetSiteReplicationStatus))
+      const overview = combined ? topology : withSiteStatus(topology, await sendV5(adminV5.GetSiteReplicationStatus))
+      if (overview.health) {
+        return {
+          ...overview,
+          details: siteStatusReader(overview, (query) => sendV5(adminV5.GetSiteReplicationStatus, { query })),
+        }
+      }
+      return overview
     }
     return topology
   }

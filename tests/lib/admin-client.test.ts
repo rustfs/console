@@ -2786,6 +2786,125 @@ test("site status projects stable drift reasons and never reports hidden queues 
   )
 })
 
+const detailedHealth = {
+  ...siteStatus,
+  state: "DRIFT",
+  unreachable: [],
+  peers: siteTopology.sites.map(({ name }) => ({ site: name, state: "REACHABLE" })),
+  drift: [{ field: "buckets/media", reason: "BUCKET_MISMATCH" }],
+}
+
+test("site details fetch only on demand and bind each cursor to its original selector and session", async () => {
+  const status = { ...detailedHealth, peers: [detailedHealth.peers[1]] }
+  const f = fixture(
+    [
+      Response.json(siteOffer),
+      Response.json(siteOverview),
+      Response.json({ ...status, nextPageToken: "next+/=" }),
+      Response.json({ ...status, drift: [{ field: "groups/ops", reason: "GROUP_MISMATCH" }] }),
+      Response.json({ ...detailedHealth, drift: [{ field: "users/a+b & c", reason: "USER_MISMATCH" }] }),
+    ],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const data = await f.client.getSiteOverview()
+  assert.ok(data?.details)
+  assert.equal(f.requests.length, 2)
+  const scope = { site: "east" }
+  const result = await data.details(scope)
+  scope.site = "west"
+  assert.ok(result.next)
+  assert.equal(result.health.drift?.[0].name, "media")
+  const next = await result.next()
+  assert.equal(next.health.drift?.[0].name, "ops")
+  assert.equal(next.next, undefined)
+  const user = await data.details({ user: "a+b & c" })
+  assert.equal(user.health.drift?.[0].name, "a+b & c")
+  assert.deepEqual(f.requests.slice(2), [
+    sitePath + "/status?pageSize=10&site=replicationSites%2Feast",
+    sitePath + "/status?pageSize=10&pageToken=next%2B%2F%3D&site=replicationSites%2Feast",
+    sitePath + "/status?pageSize=10&user=users%2Fa%2Bb%20%26%20c",
+  ])
+  f.session.abort()
+  await assert.rejects(result.next())
+  assert.equal(f.requests.length, 5)
+})
+
+test("site details isolate bucket, policy, user, and group filters and reject crossed results", async () => {
+  const filters = [
+    ["bucket", "buckets"],
+    ["policy", "policies"],
+    ["user", "users"],
+    ["group", "groups"],
+  ] as const
+  for (const [key, collection] of filters) {
+    const status = {
+      ...detailedHealth,
+      drift: [{ field: collection + "/item", reason: key.toUpperCase() + "_MISMATCH" }],
+    }
+    const f = fixture(
+      [Response.json(siteOffer), Response.json(siteOverview), Response.json(status), Response.json(status)],
+      "auto",
+      baseUrl,
+      siteMethods,
+    )
+    const detail = (await f.client.getSiteOverview())?.details
+    assert.ok(detail)
+    assert.equal((await detail({ [key]: "item" })).health.drift?.[0].entity, key)
+    assert.equal(f.requests[2], sitePath + "/status?pageSize=10&" + key + "=" + collection + "%2Fitem")
+    await assert.rejects(detail({ [key]: "other" }))
+    assert.equal(f.requests.length, 4)
+  }
+})
+
+test("site details reject malformed selectors, mixed peers, duplicate pages, and errors without fallback", async () => {
+  const row = { ...detailedHealth, nextPageToken: "same" }
+  const f = fixture(
+    [
+      Response.json(siteOffer),
+      Response.json(siteOverview),
+      Response.json(row),
+      Response.json(row),
+      Response.json(row),
+      Response.json({}, { status: 403 }),
+    ],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const detail = (await f.client.getSiteOverview())?.details
+  assert.ok(detail)
+  for (const filter of [
+    { site: "missing" },
+    { site: "west" },
+    { group: "../ops" },
+    { policy: " untrimmed" },
+    { bucket: "" },
+    { user: "界".repeat(86) },
+  ])
+    await assert.rejects(detail(filter))
+  assert.equal(f.requests.length, 2)
+  await assert.rejects(detail({ site: "east" }))
+  const result = await detail({})
+  assert.ok(result.next)
+  await assert.rejects(result.next())
+  await assert.rejects(detail({}))
+  assert.equal(f.requests.length, 6)
+  assert.ok(f.requests.slice(2).every((url) => url.startsWith(sitePath + "/status?")))
+})
+
+test("site details stay unavailable when health or the separate method is not granted", async () => {
+  for (const [offer, info] of [
+    [{ ...siteOffer, methods: ["GetApiCapabilities", "GetSiteReplication"] }, siteOverview],
+    [siteOffer, { ...siteOverview, healthStatus: { state: "PERMISSION_DENIED" } }],
+  ]) {
+    const f = fixture([Response.json(offer), Response.json(info)], "auto", baseUrl, siteMethods)
+    assert.equal((await f.client.getSiteOverview())?.details, undefined)
+    assert.equal(f.requests.length, 2)
+  }
+})
+
 test("site discovery can select legacy only before a read; errors, inconsistent peers and mixed identities stop", async () => {
   const old = fixture([Response.json(capabilities)], "auto", baseUrl, siteMethods)
   assert.equal(await old.client.getSiteOverview("HEALTH"), undefined)

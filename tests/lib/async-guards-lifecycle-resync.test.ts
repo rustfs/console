@@ -83,6 +83,7 @@ const { BrowserContent } = await import(moduleUrl("app/(dashboard)/browser/conte
 const { LifecycleNewForm } = await import(moduleUrl("components/lifecycle/new-form.tsx"))
 const { useSiteReplication } = await import(moduleUrl("hooks/use-site-replication.ts"))
 const { SiteResyncDialog } = await import(moduleUrl("components/site-replication/resync-dialog.tsx"))
+const { SiteStatusDetails } = await import(moduleUrl("components/site-replication/status-details.tsx"))
 const { default: SiteReplicationPage } = await import(moduleUrl("app/(dashboard)/site-replication/page.tsx"))
 
 function setupDom(t: TestContext) {
@@ -508,6 +509,78 @@ test("site overview without server identity keeps remote operations unavailable"
   exerciseSitePage(t, "restricted"))
 test("site overview skips all reads without SiteReplicationInfo", (t) => exerciseSitePage(t, "denied"))
 test("site overview reports the failed native read without falling back", (t) => exerciseSitePage(t, "failure"))
+
+test("site details page only after expanding and discard an old next page when the filter changes", async (t) => {
+  const { root, container, browser } = setupDom(t)
+  const reads: unknown[] = []
+  const buttons = new Map<string, () => void>()
+  const selects = new Map<string, NonNullable<Props["onValueChange"]>>()
+  let rename: Props["onChange"]
+  Object.defineProperty(globalThis, mocksKey, {
+    configurable: true,
+    value: {
+      invoke(_specifier: string, name: string, props: Props) {
+        if (name === "useTranslation") return { t: (key: string) => key }
+        if (name === "Dialog" && !props.open) return null
+        if (name === "Button" && props.onClick && !props.disabled) buttons.set(String(props.children), props.onClick)
+        if (name === "Input") rename = props.onChange
+        if (name === "Select" && props.onValueChange) {
+          const first = React.Children.toArray(props.children)[0] as React.ReactElement<Props>
+          selects.set(first.props.id!, props.onValueChange)
+        }
+        return React.createElement("div", null, props.children)
+      },
+    },
+  })
+  const response = (name: string) => ({ health: { issues: [], drift: [{ entity: "bucket", name }] } })
+  const pending = Promise.withResolvers<ReturnType<typeof response>>()
+  const read = async (filter: { bucket?: string }) => {
+    reads.push(filter)
+    if (filter.bucket) return response(filter.bucket)
+    return {
+      ...response("first-row"),
+      next: () => {
+        reads.push("next")
+        return pending.promise
+      },
+    }
+  }
+  const overview = {
+    sites: [
+      { name: "A", deploymentId: "a" },
+      { name: "B", deploymentId: "b" },
+    ],
+    localDeploymentId: "a",
+  }
+  await React.act(async () => {
+    root.render(React.createElement(SiteStatusDetails, { overview, read }))
+  })
+  assert.deepEqual(reads, [])
+  await React.act(async () => {
+    buttons.get("View details")!()
+  })
+  assert.deepEqual(reads, [{}])
+  assert.match(container.textContent, /first-row/)
+  await React.act(async () => {
+    buttons.get("Next")!()
+  })
+  await React.act(async () => {
+    selects.get("status-site")!("site/b")
+    selects.get("status-type")!("bucket")
+  })
+  await React.act(async () => {
+    rename!({ target: { value: "new-row" } })
+  })
+  await React.act(async () => {
+    container.querySelector("form")!.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+  await React.act(async () => {
+    pending.resolve(response("old-row"))
+  })
+  assert.deepEqual(reads, [{}, "next", { site: "b", bucket: "new-row" }])
+  assert.match(container.textContent, /new-row/)
+  assert.doesNotMatch(container.textContent, /first-row|old-row/)
+})
 
 test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only expiration rules", async (t) => {
   const { browser, container, root } = setupDom(t)

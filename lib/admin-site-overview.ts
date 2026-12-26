@@ -1,6 +1,7 @@
 import type { SiteReplicationPeerInfo, SiteReplicationRetryStats } from "@/types/site-replication"
 import type { GetSiteReplicationResponse, GetSiteReplicationStatusResponse } from "./admin-v5-contract"
 import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
+import { checkPage, pageQuery } from "./admin-listings"
 import { replicationAdminOrigin } from "./admin-replication"
 import type { SiteReplicationDriftItem, SiteReplicationHealth } from "./site-replication-health"
 
@@ -60,6 +61,21 @@ export type SiteOverview = {
   health?: SiteReplicationHealth
   retryStats?: SiteReplicationRetryStats
   moreDrift?: boolean
+  details?: (filter: SiteStatusFilter) => Promise<SiteStatusPage>
+}
+
+const selectors = {
+  site: "replicationSites",
+  bucket: "buckets",
+  policy: "policies",
+  user: "users",
+  group: "groups",
+} as const
+export type SiteStatusFilter = Partial<Record<keyof typeof selectors, string>>
+export type SiteStatusPage = {
+  health: SiteReplicationHealth
+  retryStats?: SiteReplicationRetryStats
+  next?: () => Promise<SiteStatusPage>
 }
 
 const mismatchTypes = new Map<string, SiteReplicationDriftItem["entity"]>([
@@ -163,4 +179,48 @@ export function readSiteOverview(
     return overview
   if (!response.health) invalid()
   return withSiteStatus(overview, response.health)
+}
+
+// Each expansion starts a new scan. A continuation can only reuse its original
+// selectors and authenticated transport, never the preview cursor.
+export function siteStatusReader(
+  overview: SiteOverview,
+  get: (query: URLSearchParams) => Promise<GetSiteReplicationStatusResponse>,
+): NonNullable<SiteOverview["details"]> {
+  return async (filter) => {
+    const scope = { ...filter }
+    const selectorsForPage = new URLSearchParams()
+    for (const [key, value] of Object.entries(scope)) {
+      if (
+        !Object.hasOwn(selectors, key) ||
+        typeof value !== "string" ||
+        !value ||
+        value !== value.trim() ||
+        value === "." ||
+        value === ".." ||
+        /[/\\\p{Cc}]/u.test(value) ||
+        new TextEncoder().encode(value).length > 255
+      )
+        invalid()
+      selectorsForPage.set(key, selectors[key as keyof typeof selectors] + "/" + value)
+    }
+    const sites = overview.sites.filter((site) => !scope.site || site.deploymentId === scope.site)
+    if (!sites.length || scope.site === overview.localDeploymentId) invalid()
+    const filtered = Object.keys(scope).some((key) => key !== "site")
+    async function page(tokens: string[]): Promise<SiteStatusPage> {
+      const request = { pageSize: 10, pageToken: tokens.at(-1) }
+      const query = pageQuery(request)
+      selectorsForPage.forEach((value, key) => query.set(key, value))
+      const wire = await get(query)
+      const { health, retryStats } = withSiteStatus({ ...overview, sites }, wire)
+      if (!health) invalid()
+      const rows = health.drift ?? []
+      if (filtered && rows.some((row) => row.entity === "ilmExpiryRule" || scope[row.entity] !== row.name)) invalid()
+      const token = wire.nextPageToken
+      checkPage(request, rows.length, token)
+      if (token && tokens.includes(token)) invalid()
+      return { health, retryStats, next: token ? () => page([...tokens, token]) : undefined }
+    }
+    return page([])
+  }
 }

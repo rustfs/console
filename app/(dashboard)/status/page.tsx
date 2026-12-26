@@ -16,6 +16,7 @@ import { PerformanceBackendCard } from "../_components/performance-backend-card"
 import { PerformanceServerList } from "../_components/performance-server-list"
 import { PerformanceSummaryCards, StatusTime } from "../_components/performance-summary-cards"
 import { PerformanceUsageCard } from "../_components/performance-usage-card"
+import { LegacyHealDialog } from "./legacy-heal-dialog"
 
 export default function RunningStatusPage() {
   return (
@@ -69,6 +70,7 @@ function RunningStatus() {
                 {t("Last refreshed")} <StatusTime value={lastUpdatedAt.toISOString()} />
               </span>
             )}
+            <LegacyHealDialog />
             <Button variant="outline" className="min-h-11 sm:min-h-0" onClick={refetch} disabled={refreshing}>
               <RiRefreshLine
                 className={cn("size-4", refreshing && "animate-spin motion-reduce:animate-none")}

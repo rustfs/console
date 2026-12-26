@@ -111,19 +111,23 @@ export class ApiClient {
     const dedupeKey = shouldDedupe ? `${method}:${direct ? "data:" : ""}${url}` : null
 
     const executeRequest = async () => {
-      logger.log("[request] url:", url)
-      logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      // The legacy heal protocol puts its clientToken in the request and response URLs.
+      const privateUrl = params?.clientToken !== undefined
+      if (!privateUrl) {
+        logger.log("[request] url:", url)
+        logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      }
 
       const response = await this.$api.fetch(url, requestOptions as ApiRequestInit)
 
-      logger.log("[request] response:", response)
+      if (!privateUrl) logger.log("[request] response:", response)
 
       if (!response.ok) {
         const error = await createHttpError(response)
         if (response.status === 401 || isSessionError(error.code)) {
-          await this.errorHandler?.handle401(url)
+          await this.errorHandler?.handle401(privateUrl ? undefined : url)
         } else if (response.status === 403 && !requestOptions.suppress403Redirect) {
-          await this.errorHandler?.handle403(url)
+          await this.errorHandler?.handle403(privateUrl ? undefined : url)
         }
         throw error
       }

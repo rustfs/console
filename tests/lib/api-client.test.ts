@@ -219,3 +219,17 @@ for (const suppress403Redirect of [false, true]) {
     assert.deepEqual(handled, suppress403Redirect ? [] : ["permission"])
   })
 }
+
+test("v3 client tokens are not passed to request logging or session callbacks", async (t) => {
+  const { ApiClient } = await loadApiClient()
+  const debug = t.mock.method(logger, "log", () => {})
+  const unauthorized = t.mock.fn(async () => {})
+  const api = new ApiClient(
+    { fetch: async () => Response.json({}, { status: 401 }) },
+    { baseUrl: "https://admin.example.test/front/rustfs/admin/v3", errorHandler: { handle401: unauthorized } },
+  )
+  await assert.rejects(api.post("/heal/", undefined, { params: { clientToken: "test-only-marker" } }), { status: 401 })
+  assert.equal(unauthorized.mock.calls.length, 1)
+  assert.deepEqual(unauthorized.mock.calls[0].arguments, [undefined])
+  assert.equal(debug.mock.calls.length, 0)
+})

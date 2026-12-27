@@ -167,6 +167,40 @@ const serviceAccountWrites = {
     "ServiceAccount",
   ],
 }
+const identityAndRecoveryWrites = {
+  CreateIdentityProvider: [
+    "/identityProviders",
+    ["providerType", "settings"],
+    "IdentityProvider",
+    "IdentityProviderInput",
+  ],
+  UpdateIdentityProvider: ["/identityProviders/{provider}", ["name", "etag"], "IdentityProvider"],
+  ValidateIdentityProvider: [
+    "/identityProviders:validate",
+    ["providerType", "settings"],
+    "Validation",
+    "IdentityProviderInput",
+  ],
+  RevokeIdentityProviderTokens: ["/identityProviders/{provider}:revokeTokens", ["etag", "reason"], "Receipt"],
+  BatchReplacePolicyBindings: ["/policyBindings:batchReplace", ["requests", "requestId"], "Operation"],
+  BatchDeleteUsers: ["/users:batchDelete", ["requests", "requestId"], "Operation"],
+  BatchDeleteServiceAccounts: ["/serviceAccounts:batchDelete", ["requests", "requestId"], "Operation"],
+  CreateKmsBackup: ["/kmsBackups", [], "Operation"],
+  ValidateKmsRestore: ["/kmsRestores:validate", ["upload"], "Validation"],
+  CreateKmsRestore: [
+    "/kmsRestores",
+    ["upload", "planId", "observedGeneration", "confirmBackupId", "confirmConflictPolicy"],
+    "Operation",
+  ],
+  AbortKmsRestore: ["/kmsRestores/{restore}:abort", ["confirmTargetKeyDir", "etag"], "KmsRestore"],
+  CreatePluginDelegation: ["/pluginDelegations", ["restrictions"], "PluginDelegation"],
+  RevokePluginDelegation: ["/pluginDelegations/{delegation}:revoke", ["revision"], "Empty"],
+  IssuePluginAttempt: [
+    "/pluginDelegations/{delegation}:issueAttempt",
+    ["tenant", "runId", "attemptId", "revision", "deployment", "input", "outputBucket", "outputPrefix", "ttl"],
+    "AttemptCredentials",
+  ],
+}
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -263,6 +297,9 @@ const operationNames = [
   "GetTemporaryAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
+  "DeleteIdentityProvider",
+  "GetPluginDelegation",
+  ...Object.keys(identityAndRecoveryWrites),
   "ListGroups",
   "CreateGroup",
   "GetGroup",
@@ -459,6 +496,7 @@ for (const name of operationNames) {
     "DeletePluginInstance",
     "DeleteUser",
     "DeleteServiceAccount",
+    "DeleteIdentityProvider",
     "DeleteAuditTarget",
     "DeleteNotificationTarget",
   ].includes(name)
@@ -485,6 +523,7 @@ for (const name of operationNames) {
     (kmsKeyWrite && name !== "UpdateKmsKey") ||
     name in kmsControls ||
     (name in serviceAccountWrites && name !== "UpdateServiceAccount") ||
+    (name in identityAndRecoveryWrites && name !== "UpdateIdentityProvider") ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
     name === "ClearTiers" ||
@@ -544,6 +583,7 @@ for (const name of operationNames) {
           name === "UpdateKmsConfig" ||
           name === "UpdateKmsKey" ||
           name === "UpdateServiceAccount" ||
+          name === "UpdateIdentityProvider" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
           updateTarget ||
@@ -698,6 +738,13 @@ for (const name of operationNames) {
     DestroyKmsKey: "key",
     GenerateDataKey: "key",
     GetIdentityProvider: "provider",
+    UpdateIdentityProvider: "provider",
+    DeleteIdentityProvider: "provider",
+    RevokeIdentityProviderTokens: "provider",
+    AbortKmsRestore: "restore",
+    GetPluginDelegation: "delegation",
+    RevokePluginDelegation: "delegation",
+    IssuePluginAttempt: "delegation",
   }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
   if (vectorPost) {
@@ -1020,7 +1067,9 @@ for (const name of operationNames) {
       assertRequestId(operation.parameters[2].schema)
       assert.equal(
         operation.parameters[1].schema.pattern,
-        name === "DeleteServiceAccount" ? '^"[a-f0-9]{64}"$' : '^"[0-9a-fA-F]{64}"$',
+        name === "DeleteServiceAccount" || name === "DeleteIdentityProvider"
+          ? '^"[a-f0-9]{64}"$'
+          : '^"[0-9a-fA-F]{64}"$',
       )
       assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Empty")
     }
@@ -1058,6 +1107,58 @@ for (const name of operationNames) {
   } else if (verifyTier) {
     assert.equal(path, "/tiers/{tier}:verify")
     assert.equal(operation.requestBody, undefined)
+  } else if (name === "GetPluginDelegation") {
+    assert.equal(path, "/pluginDelegations/{delegation}")
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      operation.parameters.map((p) => p.name),
+      ["delegation"],
+    )
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/PluginDelegation",
+    )
+  } else if (name in identityAndRecoveryWrites) {
+    const [route, fields, result, input = name + "Request"] = identityAndRecoveryWrites[name]
+    assert.equal(path, route)
+    assert.equal(operation.requestBody.required, fields.length !== 0)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/" + input)
+    const schema = spec.components.schemas[input]
+    assert.equal(schema.additionalProperties, false)
+    assert.deepEqual(schema.required ?? [], fields)
+    const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
+    const expected =
+      {
+        CreateIdentityProvider: [
+          ["providerId", true],
+          ["requestId", false],
+        ],
+        UpdateIdentityProvider: [
+          ["updateMask", true],
+          ["requestId", false],
+        ],
+        CreatePluginDelegation: [["requestId", false]],
+        CreateKmsBackup: [["requestId", false]],
+        CreateKmsRestore: [["requestId", false]],
+      }[name] ?? []
+    assert.deepEqual(
+      queries.map((p) => [p.name, !!p.required]),
+      expected,
+    )
+    if (queries.length) assertRequestId(queries.at(-1).schema)
+    if (name.startsWith("Batch")) {
+      assert.equal(schema.properties.requests.maxItems, 100)
+      assert.equal(schema.properties.requests.minItems, 1)
+    }
+    if (input === "IdentityProviderInput" || name === "UpdateIdentityProvider") {
+      assert.equal(schema.properties.credentials.writeOnly, true)
+      const provider = spec.components.schemas.IdentityProvider.properties
+      assert.equal(provider.credentials, undefined)
+      assert.equal(provider.etag.type, "string")
+    }
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (name === "GetGatewayKeyInventory") {
     assert.equal(path, "/gatewayKeyInventory")
     assert.equal(operation.requestBody, undefined)
@@ -2125,6 +2226,7 @@ for (const name of operationNames) {
     name === "RotateKmsKey" ||
     name === "ReloadKms" ||
     name === "RekeyKms" ||
+    identityAndRecoveryWrites[name]?.[2] === "Operation" ||
     maintenanceOperations.includes(name) ||
     name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"

@@ -168,6 +168,22 @@ export const adminV5 = {
   GetTemporaryAccount: { method: "GET", path: "/rustfs/admin/v5/temporaryAccounts/{temporaryAccount}" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
+  DeleteIdentityProvider: { method: "DELETE", path: "/rustfs/admin/v5/identityProviders/{provider}" },
+  GetPluginDelegation: { method: "GET", path: "/rustfs/admin/v5/pluginDelegations/{delegation}" },
+  CreateIdentityProvider: { method: "POST", path: "/rustfs/admin/v5/identityProviders" },
+  UpdateIdentityProvider: { method: "PATCH", path: "/rustfs/admin/v5/identityProviders/{provider}" },
+  ValidateIdentityProvider: { method: "POST", path: "/rustfs/admin/v5/identityProviders:validate" },
+  RevokeIdentityProviderTokens: { method: "POST", path: "/rustfs/admin/v5/identityProviders/{provider}:revokeTokens" },
+  BatchReplacePolicyBindings: { method: "POST", path: "/rustfs/admin/v5/policyBindings:batchReplace" },
+  BatchDeleteUsers: { method: "POST", path: "/rustfs/admin/v5/users:batchDelete" },
+  BatchDeleteServiceAccounts: { method: "POST", path: "/rustfs/admin/v5/serviceAccounts:batchDelete" },
+  CreateKmsBackup: { method: "POST", path: "/rustfs/admin/v5/kmsBackups" },
+  ValidateKmsRestore: { method: "POST", path: "/rustfs/admin/v5/kmsRestores:validate" },
+  CreateKmsRestore: { method: "POST", path: "/rustfs/admin/v5/kmsRestores" },
+  AbortKmsRestore: { method: "POST", path: "/rustfs/admin/v5/kmsRestores/{restore}:abort" },
+  CreatePluginDelegation: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations" },
+  RevokePluginDelegation: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations/{delegation}:revoke" },
+  IssuePluginAttempt: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations/{delegation}:issueAttempt" },
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
   CreateGroup: { method: "POST", path: "/rustfs/admin/v5/groups" },
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
@@ -432,6 +448,44 @@ export type GetOperationResponse = {
           stopAttemptTime?: string
           terminalReloadAttemptTime?: string
         }
+      }
+    | {
+        name: string
+        snapshotGeneration: string
+        deploymentIdentity: string
+        manifestDigest: string
+        artifactCount: number
+        artifact?: {
+          name: string
+          mediaType: "application/zip" | "application/json"
+          sizeBytes: string
+          sha256: string
+          expireTime: string
+        }
+      }
+    | {
+        name: string
+        progress: {
+          state:
+            | "IDLE"
+            | "WAITING_FOR_REPLACEMENT"
+            | "RUNNING"
+            | "INCOMPLETE"
+            | "UNRECOVERABLE"
+            | "TRANSFERRED"
+            | "CLEANUP_PENDING"
+            | "COMPLETED"
+            | "MIXED"
+            | "UNKNOWN"
+            | "PENDING"
+            | "CANCELED"
+            | "FAILED"
+          completed?: string
+          total?: string
+          lastError?: { field: string; reason: string; message?: string }
+          updateTime?: string
+        }
+        etag: string
       }
     | {
         name: "kms/rekeyStatus"
@@ -769,6 +823,44 @@ export type ListOperationsResponse = {
           }
         }
       | {
+          name: string
+          snapshotGeneration: string
+          deploymentIdentity: string
+          manifestDigest: string
+          artifactCount: number
+          artifact?: {
+            name: string
+            mediaType: "application/zip" | "application/json"
+            sizeBytes: string
+            sha256: string
+            expireTime: string
+          }
+        }
+      | {
+          name: string
+          progress: {
+            state:
+              | "IDLE"
+              | "WAITING_FOR_REPLACEMENT"
+              | "RUNNING"
+              | "INCOMPLETE"
+              | "UNRECOVERABLE"
+              | "TRANSFERRED"
+              | "CLEANUP_PENDING"
+              | "COMPLETED"
+              | "MIXED"
+              | "UNKNOWN"
+              | "PENDING"
+              | "CANCELED"
+              | "FAILED"
+            completed?: string
+            total?: string
+            lastError?: { field: string; reason: string; message?: string }
+            updateTime?: string
+          }
+          etag: string
+        }
+      | {
           name: "kms/rekeyStatus"
           operation: string
           progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
@@ -1019,16 +1111,16 @@ export type CancelOperationRequest = { requestId?: string }
 export type CancelOperationResponse = Record<string, never>
 
 export type CreateUploadRequest = {
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
-  target: "iamImports" | "bucketMetadataImports"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
   sizeBytes: string
   sha256: string
 }
 
 export type CreateUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
-  target: "iamImports" | "bucketMetadataImports"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -1038,8 +1130,8 @@ export type CreateUploadResponse = {
 
 export type GetUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT"
-  target: "iamImports" | "bucketMetadataImports"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -1168,6 +1260,44 @@ export type CreateIamExportResponse = {
           stopAttemptTime?: string
           terminalReloadAttemptTime?: string
         }
+      }
+    | {
+        name: string
+        snapshotGeneration: string
+        deploymentIdentity: string
+        manifestDigest: string
+        artifactCount: number
+        artifact?: {
+          name: string
+          mediaType: "application/zip" | "application/json"
+          sizeBytes: string
+          sha256: string
+          expireTime: string
+        }
+      }
+    | {
+        name: string
+        progress: {
+          state:
+            | "IDLE"
+            | "WAITING_FOR_REPLACEMENT"
+            | "RUNNING"
+            | "INCOMPLETE"
+            | "UNRECOVERABLE"
+            | "TRANSFERRED"
+            | "CLEANUP_PENDING"
+            | "COMPLETED"
+            | "MIXED"
+            | "UNKNOWN"
+            | "PENDING"
+            | "CANCELED"
+            | "FAILED"
+          completed?: string
+          total?: string
+          lastError?: { field: string; reason: string; message?: string }
+          updateTime?: string
+        }
+        etag: string
       }
     | {
         name: "kms/rekeyStatus"
@@ -3271,6 +3401,7 @@ export type GetUserMfaResponse = { name: string; etag?: string; enabled: boolean
 export type ListServiceAccountsResponse = {
   serviceAccounts: Array<{
     name: string
+    etag?: string
     accessKey: string
     parent: string
     enabled: boolean
@@ -3495,6 +3626,7 @@ export type GetTemporaryAccountResponse = { name: string; parent: string; expire
 export type ListIdentityProvidersResponse = {
   identityProviders: Array<{
     name: string
+    etag?: string
     providerType: "OIDC" | "LDAP"
     enabled: boolean
     credentialsConfigured: boolean
@@ -3505,10 +3637,263 @@ export type ListIdentityProvidersResponse = {
 
 export type GetIdentityProviderResponse = {
   name: string
+  etag?: string
   providerType: "OIDC" | "LDAP"
   enabled: boolean
   credentialsConfigured: boolean
   settings: { source?: "ENV" | "PERSISTED"; displayName?: string; hideFromUi?: boolean; redirectUriDynamic?: boolean }
+}
+
+export type DeleteIdentityProviderResponse = Record<string, never>
+
+export type GetPluginDelegationResponse = {
+  name: string
+  revision: string
+  owner: string
+  restrictions: {
+    deployment: string
+    bucket: string
+    inputPrefix: string
+    outputBucket?: string
+    outputPrefix: string
+    expireTime: string
+  }
+}
+
+export type CreateIdentityProviderRequest = {
+  providerType: "OIDC"
+  settings: {
+    configUrl: string
+    issuer?: string
+    clientId: string
+    redirectUri?: string
+    claimName?: string
+    claimPrefix?: string
+    rolePolicy?: string
+    displayName?: string
+    groupsClaim?: string
+    allowedGroupsClaim?: string
+    rolesClaim?: string
+    emailClaim?: string
+    usernameClaim?: string
+    redirectUriDynamic?: boolean
+    hideFromUi?: boolean
+    scopes?: Array<string>
+    otherAudiences?: Array<string>
+    allowedGroups?: Array<string>
+    enabled?: boolean
+  }
+  credentials?: string
+}
+
+export type CreateIdentityProviderResponse = {
+  name: string
+  etag?: string
+  providerType: "OIDC" | "LDAP"
+  enabled: boolean
+  credentialsConfigured: boolean
+  settings: { source?: "ENV" | "PERSISTED"; displayName?: string; hideFromUi?: boolean; redirectUriDynamic?: boolean }
+}
+
+export type UpdateIdentityProviderRequest = {
+  name: string
+  etag: string
+  settings?: {
+    configUrl?: string
+    issuer?: string
+    clientId?: string
+    redirectUri?: string
+    claimName?: string
+    claimPrefix?: string
+    rolePolicy?: string
+    displayName?: string
+    groupsClaim?: string
+    allowedGroupsClaim?: string
+    rolesClaim?: string
+    emailClaim?: string
+    usernameClaim?: string
+    redirectUriDynamic?: boolean
+    hideFromUi?: boolean
+    scopes?: Array<string>
+    otherAudiences?: Array<string>
+    allowedGroups?: Array<string>
+  }
+  credentials?: string
+  enabled?: boolean
+}
+
+export type UpdateIdentityProviderResponse = {
+  name: string
+  etag?: string
+  providerType: "OIDC" | "LDAP"
+  enabled: boolean
+  credentialsConfigured: boolean
+  settings: { source?: "ENV" | "PERSISTED"; displayName?: string; hideFromUi?: boolean; redirectUriDynamic?: boolean }
+}
+
+export type ValidateIdentityProviderRequest = {
+  providerType: "OIDC"
+  settings: {
+    configUrl: string
+    issuer?: string
+    clientId: string
+    redirectUri?: string
+    claimName?: string
+    claimPrefix?: string
+    rolePolicy?: string
+    displayName?: string
+    groupsClaim?: string
+    allowedGroupsClaim?: string
+    rolesClaim?: string
+    emailClaim?: string
+    usernameClaim?: string
+    redirectUriDynamic?: boolean
+    hideFromUi?: boolean
+    scopes?: Array<string>
+    otherAudiences?: Array<string>
+    allowedGroups?: Array<string>
+    enabled?: boolean
+  }
+  credentials?: string
+}
+
+export type ValidateIdentityProviderResponse = {
+  valid: boolean
+  issues: Array<{ field: string; reason: string; message?: string }>
+  changes?: Array<{ field: string; reason: string; message?: string }>
+  warnings?: Array<{ field: string; reason: string; message?: string }>
+  etag?: string
+  candidateVolumes?: Array<string>
+  planId?: string
+  expireTime?: string
+}
+
+export type RevokeIdentityProviderTokensRequest = {
+  principal?: string
+  etag: string
+  reason: string
+  requestId?: string
+}
+
+export type RevokeIdentityProviderTokensResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type BatchReplacePolicyBindingsRequest = {
+  requestId: string
+  requests: Array<{ principal: string; policies: Array<string>; etag: string }>
+}
+
+export type BatchReplacePolicyBindingsResponse = GetOperationResponse
+
+export type BatchDeleteUsersRequest = { requestId: string; requests: Array<{ name: string; etag: string }> }
+
+export type BatchDeleteUsersResponse = GetOperationResponse
+
+export type BatchDeleteServiceAccountsRequest = { requestId: string; requests: Array<{ name: string; etag: string }> }
+
+export type BatchDeleteServiceAccountsResponse = GetOperationResponse
+
+export type CreateKmsBackupRequest = { backupId?: string }
+
+export type CreateKmsBackupResponse = GetOperationResponse
+
+export type ValidateKmsRestoreRequest = { upload: string; observedGeneration?: string }
+
+export type ValidateKmsRestoreResponse = {
+  valid: boolean
+  issues: Array<{ field: string; reason: string; message?: string }>
+  changes?: Array<{ field: string; reason: string; message?: string }>
+  warnings?: Array<{ field: string; reason: string; message?: string }>
+  etag?: string
+  candidateVolumes?: Array<string>
+  planId?: string
+  expireTime?: string
+}
+
+export type CreateKmsRestoreRequest = {
+  upload: string
+  planId: string
+  observedGeneration: string
+  confirmBackupId: string
+  confirmConflictPolicy: "RESTORE_INTO_EMPTY_TARGET"
+}
+
+export type CreateKmsRestoreResponse = GetOperationResponse
+
+export type AbortKmsRestoreRequest = { confirmTargetKeyDir: string; etag: string; requestId?: string }
+
+export type AbortKmsRestoreResponse = {
+  name: string
+  progress: {
+    state:
+      | "IDLE"
+      | "WAITING_FOR_REPLACEMENT"
+      | "RUNNING"
+      | "INCOMPLETE"
+      | "UNRECOVERABLE"
+      | "TRANSFERRED"
+      | "CLEANUP_PENDING"
+      | "COMPLETED"
+      | "MIXED"
+      | "UNKNOWN"
+      | "PENDING"
+      | "CANCELED"
+      | "FAILED"
+    completed?: string
+    total?: string
+    lastError?: { field: string; reason: string; message?: string }
+    updateTime?: string
+  }
+  etag: string
+}
+
+export type CreatePluginDelegationRequest = {
+  restrictions: {
+    deployment: string
+    bucket: string
+    inputPrefix: string
+    outputBucket?: string
+    outputPrefix: string
+    expireTime: string
+  }
+}
+
+export type CreatePluginDelegationResponse = {
+  name: string
+  revision: string
+  owner: string
+  restrictions: {
+    deployment: string
+    bucket: string
+    inputPrefix: string
+    outputBucket?: string
+    outputPrefix: string
+    expireTime: string
+  }
+}
+
+export type RevokePluginDelegationRequest = { revision: string; requestId?: string }
+
+export type RevokePluginDelegationResponse = Record<string, never>
+
+export type IssuePluginAttemptRequest = {
+  tenant: string
+  runId: string
+  attemptId: string
+  revision: string
+  deployment: string
+  input: { bucket: string; object: string; versionId: string }
+  outputBucket: string
+  outputPrefix: string
+  ttl: string
+}
+
+export type IssuePluginAttemptResponse = {
+  delegation: string
+  revision: string
+  accessKeyId: string
+  secretAccessKey: string
+  sessionToken: string
+  expireTime: string
 }
 
 export type ListGroupsResponse = {
@@ -3516,6 +3901,7 @@ export type ListGroupsResponse = {
     name: string
     status: "ENABLED" | "DISABLED"
     etag?: string
+    bindingEtag?: string
     members?: Array<string>
     memberCount?: string
     policies?: Array<string>
@@ -3529,6 +3915,7 @@ export type CreateGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -3538,6 +3925,7 @@ export type GetGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -3551,6 +3939,7 @@ export type AddGroupMembersResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -3562,6 +3951,7 @@ export type RemoveGroupMembersResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -3580,6 +3970,7 @@ export type EnableGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>
@@ -3591,6 +3982,7 @@ export type DisableGroupResponse = {
   name: string
   status: "ENABLED" | "DISABLED"
   etag?: string
+  bindingEtag?: string
   members?: Array<string>
   memberCount?: string
   policies?: Array<string>

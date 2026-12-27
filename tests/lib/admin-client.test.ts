@@ -1305,6 +1305,22 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetTemporaryAccount: "/temporaryAccounts/{temporaryAccount}",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
+    CreateIdentityProvider: "/identityProviders",
+    UpdateIdentityProvider: "/identityProviders/{provider}",
+    DeleteIdentityProvider: "/identityProviders/{provider}",
+    ValidateIdentityProvider: "/identityProviders:validate",
+    RevokeIdentityProviderTokens: "/identityProviders/{provider}:revokeTokens",
+    BatchReplacePolicyBindings: "/policyBindings:batchReplace",
+    BatchDeleteUsers: "/users:batchDelete",
+    BatchDeleteServiceAccounts: "/serviceAccounts:batchDelete",
+    CreateKmsBackup: "/kmsBackups",
+    CreateKmsRestore: "/kmsRestores",
+    ValidateKmsRestore: "/kmsRestores:validate",
+    AbortKmsRestore: "/kmsRestores/{restore}:abort",
+    CreatePluginDelegation: "/pluginDelegations",
+    GetPluginDelegation: "/pluginDelegations/{delegation}",
+    RevokePluginDelegation: "/pluginDelegations/{delegation}:revoke",
+    IssuePluginAttempt: "/pluginDelegations/{delegation}:issueAttempt",
     ListGroups: "/groups",
     CreateGroup: "/groups",
     GetGroup: "/groups/{group}",
@@ -1482,6 +1498,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeletePluginInstance" ||
         name === "DeleteUser" ||
         name === "DeleteServiceAccount" ||
+        name === "DeleteIdentityProvider" ||
         name === "DeleteAuditTarget" ||
         name === "DeleteNotificationTarget" ||
         name === "DeleteTier"
@@ -1502,6 +1519,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateKmsConfig",
           "UpdateKmsKey",
           "UpdateServiceAccount",
+          "UpdateIdentityProvider",
           "UpdatePolicy",
           "UpdatePluginInstance",
           "UpdateAuditTarget",
@@ -1541,6 +1559,19 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "DestroyKmsKey",
           "GenerateDataKey",
           "RekeyKms",
+          "CreateIdentityProvider",
+          "ValidateIdentityProvider",
+          "RevokeIdentityProviderTokens",
+          "BatchReplacePolicyBindings",
+          "BatchDeleteUsers",
+          "BatchDeleteServiceAccounts",
+          "CreateKmsBackup",
+          "CreateKmsRestore",
+          "ValidateKmsRestore",
+          "AbortKmsRestore",
+          "CreatePluginDelegation",
+          "RevokePluginDelegation",
+          "IssuePluginAttempt",
           "CreateServiceAccount",
           "IssueServiceAccount",
           "RotateServiceAccountSecret",

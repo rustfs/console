@@ -19,7 +19,7 @@ export function useOidcConfig() {
   // Runtime activation, restart status and environment-only providers aren't
   // part of the persisted ConfigSection projection.
   const getOidcConfig = useCallback(async () => {
-    return (await api.get("/oidc/config", { suppress403Redirect: true })) as OidcConfigResponse
+    return (await api.get("/oidc/config", { redirect: "error", suppress403Redirect: true })) as OidcConfigResponse
   }, [api])
 
   const saveOidcConfig = useCallback(
@@ -29,6 +29,7 @@ export function useOidcConfig() {
         : await admin.createOidcProvider(providerId, payload)
       if (saved) return { success: true, message: "", restart_required: true }
       return (await api.put(`/oidc/config/${encodeURIComponent(providerId)}`, payload, {
+        redirect: "error",
         suppress403Redirect: true,
         suppressBodyLogging: true,
       })) as SaveOidcConfigResponse
@@ -41,6 +42,7 @@ export function useOidcConfig() {
       if (await admin.deleteOidcProvider(current)) return { success: true, message: "", restart_required: true }
       const providerId = current.provider_id
       return (await api.delete(`/oidc/config/${encodeURIComponent(providerId)}`, {
+        redirect: "error",
         suppress403Redirect: true,
       })) as DeleteOidcConfigResponse
     },
@@ -52,6 +54,7 @@ export function useOidcConfig() {
       const result = await admin.validateOidcProvider(payload)
       if (result) return { ...result, message: "" }
       return (await api.post("/oidc/validate", payload, {
+        redirect: "error",
         suppress403Redirect: true,
         suppressBodyLogging: true,
       })) as ValidateOidcConfigResponse

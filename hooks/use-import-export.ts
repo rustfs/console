@@ -42,6 +42,7 @@ export function useImportExport(canImport: boolean) {
           "/export-iam",
           {
             method: "GET",
+            redirect: "error",
             suppress403Redirect: true,
             headers: { Accept: "application/zip" },
           },
@@ -77,6 +78,7 @@ export function useImportExport(canImport: boolean) {
         setIsLoading(true)
 
         const response = await api.put("/import-iam", file, {
+          redirect: "error",
           suppressBodyLogging: true,
           suppress403Redirect: true,
           headers: { "Content-Type": "application/zip" },

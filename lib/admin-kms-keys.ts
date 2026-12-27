@@ -128,6 +128,8 @@ function checkTagKeys(keys: string[]) {
 }
 
 export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send) {
+  const pendingPages = new Map<string, Promise<unknown>>()
+
   async function listKmsKeys({ limit, marker }: { limit?: number; marker?: KmsKeyMarker } = {}): Promise<
     KmsKeyListResponse | undefined
   > {
@@ -139,7 +141,13 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const query = new URLSearchParams()
     if (limit !== undefined) query.set("pageSize", String(limit))
     if (marker) query.set("pageToken", marker.pageToken)
-    const page = (await send(adminV5.ListKmsKeys, { query })) as ListKmsKeysResponse
+    const pageKey = query.toString()
+    let request = pendingPages.get(pageKey)
+    if (!request) {
+      request = send(adminV5.ListKmsKeys, { query }).finally(() => pendingPages.delete(pageKey))
+      pendingPages.set(pageKey, request)
+    }
+    const page = (await request) as ListKmsKeysResponse
     check(Array.isArray(page?.kmsKeys))
     const keys = page.kmsKeys.map(summary)
     const { unreadableKeyIds = [], nextPageToken } = page

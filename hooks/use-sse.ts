@@ -156,9 +156,13 @@ export function useSSE() {
     async (request: string | KmsCancelDeletionRequest): Promise<KmsMutationResponse> => {
       const keyId = typeof request === "string" ? request : request.key_id
       const url = `/kms/keys/cancel-deletion?keyId=${encodeURIComponent(keyId)}`
-      return (await api.post(url, typeof request === "string" ? {} : request, {
-        suppress403Redirect: true,
-      })) as KmsMutationResponse
+      return (await api.post(
+        url,
+        { key_id: keyId },
+        {
+          suppress403Redirect: true,
+        },
+      )) as KmsMutationResponse
     },
     [api],
   )

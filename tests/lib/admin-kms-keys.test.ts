@@ -72,6 +72,23 @@ test("KMS list preserves opaque paging and unreadable IDs without a detail reque
   )
 })
 
+test("simultaneous KMS page reads share only a matching in-flight request", async () => {
+  const reply = { kmsKeys: [current] }
+  const { api, calls } = client(reads, [reply, reply, { kmsKeys: [] }])
+  const first = api.listKmsKeys({ limit: 20 })
+  const duplicate = api.listKmsKeys({ limit: 20 })
+  const other = api.listKmsKeys({ limit: 5 })
+  const [a, b, c] = await Promise.all([first, duplicate, other])
+  assert.deepEqual(a, b)
+  assert.equal(c?.keys?.length, 1)
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    ["kmsKeys?pageSize=20", "kmsKeys?pageSize=5"],
+  )
+  assert.deepEqual((await api.listKmsKeys({ limit: 20 }))?.keys, [])
+  assert.equal(calls.length, 3)
+})
+
 test("KMS actions bind the revision displayed before confirmation and never repeat a failed write", async () => {
   for (const failure of [
     new Response(null, { status: 403 }),

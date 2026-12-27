@@ -109,9 +109,15 @@ test("legacy KMS keeps legacy markers and encodes the original ID once", async (
   const { sse, calls } = await mountSse(t)
   await sse.getKeyList({ limit: 20, marker: "server+/=" })
   await sse.getKeyDetails("alias/key +%2F")
+  await sse.cancelKeyDeletion("alias/key +%2F")
   assert.deepEqual(calls, [
     { method: "get", path: "/kms/keys?limit=20&marker=server%2B%2F%3D" },
     { method: "get", path: "/kms/keys/alias%2Fkey%20%2B%252F" },
+    {
+      method: "post",
+      path: "/kms/keys/cancel-deletion?keyId=alias%2Fkey%20%2B%252F",
+      body: { key_id: "alias/key +%2F" },
+    },
   ])
 })
 

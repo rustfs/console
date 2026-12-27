@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "Dakika 0 ile 59 arasında olmalıdır",
   "Mode": "Mod",
   "Module switch is managed by environment variables": "Modül anahtarı ortam değişkenleri tarafından yönetiliyor",
+  "You can no longer view the module switches. Refresh to check your access.": "Artık modül anahtarlarını görüntüleyemiyorsunuz. İzinlerinizi kontrol etmek için sayfayı yenileyin.",
+  "It is unknown whether all nodes applied the saved settings.": "Tüm düğümlerin kaydedilen ayarları uygulayıp uygulamadığı bilinmiyor.",
   "Module switches saved": "Modül anahtarları kaydedildi",
   "Monday": "Pazartesi",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Genel depolama kullanımını ve son tarayıcı etkinliğini bir bakışta izleyin.",

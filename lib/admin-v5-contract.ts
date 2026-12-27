@@ -110,7 +110,9 @@ export const adminV5 = {
   GetTlsCertificate: { method: "GET", path: "/rustfs/admin/v5/tlsCertificate" },
   GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
+  UpdateStorageUnits: { method: "PATCH", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
+  UpdateModuleSwitches: { method: "PATCH", path: "/rustfs/admin/v5/moduleSwitches" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
   GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
@@ -125,6 +127,7 @@ export const adminV5 = {
   ListGroups: { method: "GET", path: "/rustfs/admin/v5/groups" },
   CreateGroup: { method: "POST", path: "/rustfs/admin/v5/groups" },
   GetGroup: { method: "GET", path: "/rustfs/admin/v5/groups/{group}" },
+  DeleteGroup: { method: "DELETE", path: "/rustfs/admin/v5/groups/{group}" },
   AddGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:addMembers" },
   RemoveGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:removeMembers" },
   BatchModifyGroupMembers: { method: "POST", path: "/rustfs/admin/v5/groups:batchModifyMembers" },
@@ -2234,6 +2237,15 @@ export type GetStorageUnitsResponse = {
   etag: string
 }
 
+export type UpdateStorageUnitsRequest = { name: "storageUnits"; mode: "BINARY" | "DECIMAL"; etag: string }
+
+export type UpdateStorageUnitsResponse = {
+  name: "storageUnits"
+  mode: "BINARY" | "DECIMAL"
+  canUpdate: boolean
+  etag: string
+}
+
 export type GetModuleSwitchesResponse = {
   name: "moduleSwitches"
   switches: Array<{
@@ -2245,6 +2257,27 @@ export type GetModuleSwitchesResponse = {
     reason?: "ENVIRONMENT_OVERRIDE" | "INVALID_ENVIRONMENT" | "RUNTIME_MISMATCH" | "PERMISSION_DENIED"
   }>
   etag: string
+  reloadState?: "COMPLETE" | "INCOMPLETE" | "UNKNOWN"
+}
+
+export type UpdateModuleSwitchesRequest = {
+  name: "moduleSwitches"
+  etag: string
+  switches: Array<{ module: "NOTIFY" | "AUDIT"; enabled: boolean }>
+}
+
+export type UpdateModuleSwitchesResponse = {
+  name: "moduleSwitches"
+  switches: Array<{
+    module: "NOTIFY" | "AUDIT"
+    enabled: boolean
+    persistedEnabled?: boolean
+    source: "ENV" | "CONSOLE" | "DEFAULT" | "UNKNOWN"
+    canUpdate: boolean
+    reason?: "ENVIRONMENT_OVERRIDE" | "INVALID_ENVIRONMENT" | "RUNTIME_MISMATCH" | "PERMISSION_DENIED"
+  }>
+  etag: string
+  reloadState?: "COMPLETE" | "INCOMPLETE" | "UNKNOWN"
 }
 
 export type ListUsersResponse = {
@@ -2479,6 +2512,8 @@ export type GetGroupResponse = {
   memberCount?: string
   policies?: Array<string>
 }
+
+export type DeleteGroupResponse = Record<string, never>
 
 export type AddGroupMembersRequest = { etag: string; members: Array<string> }
 

@@ -743,6 +743,8 @@
   "Minutes must be between 0 and 59": "分鐘必須在 0 到 59 之間",
   "Mode": "複製模式",
   "Module switch is managed by environment variables": "模組開關由環境變數管理",
+  "You can no longer view the module switches. Refresh to check your access.": "你已無權檢視模組開關。請重新整理並確認權限。",
+  "It is unknown whether all nodes applied the saved settings.": "目前無法確認所有節點是否已套用儲存的設定。",
   "Module switches saved": "模組開關已儲存",
   "Monday": "星期一",
   "Monitor overall storage usage and recent scanner activity at a glance.": "一目了然地監控整體儲存使用情況和最近的掃描器活動。",

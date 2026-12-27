@@ -1249,7 +1249,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetTlsCertificate: "/tlsCertificate",
     GetKmsRekeyStatus: "/kms/rekeyStatus",
     GetStorageUnits: "/storageUnits",
+    UpdateStorageUnits: "/storageUnits",
     GetModuleSwitches: "/moduleSwitches",
+    UpdateModuleSwitches: "/moduleSwitches",
     ListUsers: "/users",
     GetUser: "/users/{user}",
     GetUserMfa: "/users/{user}/mfa",
@@ -1265,6 +1267,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListGroups: "/groups",
     CreateGroup: "/groups",
     GetGroup: "/groups/{group}",
+    DeleteGroup: "/groups/{group}",
     AddGroupMembers: "/groups/{group}:addMembers",
     RemoveGroupMembers: "/groups/{group}:removeMembers",
     BatchModifyGroupMembers: "/groups:batchModifyMembers",
@@ -1408,6 +1411,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeleteReplicationTarget" ||
         name === "DeleteUpload" ||
         name === "DeleteBucket" ||
+        name === "DeleteGroup" ||
         name === "DeleteTier"
       ) {
         assert.equal(method, "DELETE")
@@ -1424,6 +1428,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateHourlyLifecycle",
           "UpdateTier",
           "UpdateKmsConfig",
+          "UpdateStorageUnits",
+          "UpdateModuleSwitches",
           "UpdateReplicationSite",
           "UpdateReplicationTarget",
           "UpdateSiteReplication",
@@ -2586,6 +2592,150 @@ test("v5 switches share only pending reads, retain effective and persisted value
   assert.deepEqual(requests, [probe, modulesUrl, modulesUrl])
 })
 
+const switchWriteMethods = "GetModuleSwitches,UpdateModuleSwitches"
+const switchWriteOffer = { ...capabilities, methods: switchWriteMethods.split(","), features: ["MODULE_CONVERGENCE"] }
+const writableSwitches = { ...moduleSwitches, etag: '"' + "1".repeat(64) + '"' }
+const changedModules = { notify_enabled: true, audit_enabled: true }
+const confirmedSwitches = {
+  ...writableSwitches,
+  etag: '"' + "2".repeat(64) + '"',
+  switches: [notify, { ...audit, enabled: true, persistedEnabled: true }],
+  reloadState: "COMPLETE",
+}
+
+function checkPreferencePatch(url: string, init: RequestInit | undefined, path: string, mask: string, data: object) {
+  assert.equal(init?.method, "PATCH")
+  const query = new URL(url).searchParams
+  assert.equal(url.split("?")[0], path)
+  assert.deepEqual([...query.keys()].sort(), ["requestId", "updateMask"])
+  assert.equal(query.get("updateMask"), mask)
+  assert.match(query.get("requestId")!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.deepEqual(JSON.parse(String(init?.body)), data)
+}
+
+test("module changes use the read generation and send only the changed, editable module once", async () => {
+  for (const reloadState of ["COMPLETE", "INCOMPLETE", "UNKNOWN"]) {
+    const result =
+      reloadState === "COMPLETE"
+        ? confirmedSwitches
+        : {
+            ...confirmedSwitches,
+            reloadState,
+            switches: [
+              { ...audit, source: "UNKNOWN", persistedEnabled: true, canUpdate: false, reason: "RUNTIME_MISMATCH" },
+              notify,
+            ],
+          }
+    const { client, requests, options } = fixture(
+      [Response.json(switchWriteOffer), Response.json(writableSwitches), Response.json(result)],
+      "auto",
+      baseUrl,
+      switchWriteMethods,
+    )
+    const current = await client.getModuleSwitches()
+    assert.equal(current.v5?.canSave, true)
+    await assert.rejects(client.saveModuleSwitches({ ...current }, changedModules))
+    await assert.rejects(client.saveModuleSwitches(current, { ...changedModules, notify_enabled: false }))
+    await assert.rejects(client.saveModuleSwitches(current, changes))
+    const saving = client.saveModuleSwitches(current, changedModules)
+    await assert.rejects(client.saveModuleSwitches(current, changedModules))
+    const saved = await saving
+    assert.ok("v5" in saved)
+    assert.equal(saved.v5?.reloadState, reloadState)
+    assert.equal(saved.v5?.etag, result.etag)
+    assert.equal(saved.audit_enabled, reloadState === "COMPLETE")
+    assert.equal(saved.persisted_audit_enabled, true)
+    await assert.rejects(client.saveModuleSwitches(current, changedModules))
+    assert.equal(requests.length, 3)
+    checkPreferencePatch(requests[2], options[2], modulesUrl, "switches", {
+      name: "moduleSwitches",
+      etag: writableSwitches.etag,
+      switches: [{ module: "AUDIT", enabled: true }],
+    })
+  }
+})
+
+test("a write-only module reply is committed, never interpreted as two disabled switches", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(switchWriteOffer),
+      Response.json(writableSwitches),
+      Response.json({ ...confirmedSwitches, switches: [] }),
+    ],
+    "auto",
+    baseUrl,
+    switchWriteMethods,
+  )
+  const current = await client.getModuleSwitches()
+  assert.deepEqual(await client.saveModuleSwitches(current, changedModules), {
+    readDenied: true,
+    reloadState: "COMPLETE",
+  })
+  await assert.rejects(client.saveModuleSwitches(current, changedModules))
+  assert.equal(requests.length, 3)
+})
+
+test("module writes require both methods, convergence, an editable snapshot and the same session", async (t) => {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  const absent = { ...switchWriteOffer, features: [] }
+  for (const [methods, offer] of [
+    ["GetModuleSwitches", switchWriteOffer],
+    [switchWriteMethods, absent],
+    [switchWriteMethods, modulesCapabilities],
+  ] as const) {
+    const { client, requests } = fixture(
+      [Response.json(offer), Response.json(writableSwitches)],
+      "auto",
+      baseUrl,
+      methods,
+    )
+    const current = await client.getModuleSwitches()
+    assert.ok(!current.v5?.canSave)
+    await assert.rejects(client.saveModuleSwitches(current, changedModules))
+    assert.deepEqual(requests, [probe, modulesUrl])
+  }
+  const { client, requests } = fixture(
+    [Response.json(switchWriteOffer), Response.json(writableSwitches), Response.json(absent)],
+    "auto",
+    baseUrl,
+    switchWriteMethods,
+  )
+  const current = await client.getModuleSwitches()
+  now += 60_000
+  await assert.rejects(client.saveModuleSwitches(current, changedModules))
+  assert.deepEqual(requests, [probe, modulesUrl, probe])
+})
+
+test("failed and inconsistent module receipts do not trigger another PATCH or a v3 PUT", async () => {
+  for (const failure of [
+    ...[403, 409, 503].map((status) => new Response(null, { status })),
+    new DOMException("timeout", "TimeoutError"),
+    ...[
+      { reloadState: undefined },
+      { reloadState: "OK" },
+      { name: "wrong" },
+      { etag: "invalid" },
+      { switches: [notify, audit] },
+      { switches: [notify, notify] },
+      { switches: [notify] },
+      { switches: [notify, { ...audit, enabled: true, persistedEnabled: false }] },
+    ].map((change) => Response.json({ ...confirmedSwitches, ...change })),
+  ]) {
+    const responses: Array<Response | Promise<Response>> = [
+      Response.json(switchWriteOffer),
+      Response.json(writableSwitches),
+    ]
+    const { client, requests, options } = fixture(responses, "auto", baseUrl, switchWriteMethods)
+    const current = await client.getModuleSwitches()
+    responses.push(failure instanceof Response ? failure : Promise.reject(failure))
+    await assert.rejects(client.saveModuleSwitches(current, changedModules))
+    await assert.rejects(client.saveModuleSwitches(current, changedModules))
+    assert.equal(requests.length, 3)
+    assert.equal(options.at(-1)?.method, "PATCH")
+  }
+})
+
 test("module switch rollout requires explicit inclusion and discovery, otherwise the original read and PUT stay paired", async () => {
   for (const [mode, methods, discovered] of [
     ["legacy", "GetModuleSwitches", modulesCapabilities],
@@ -2607,6 +2757,7 @@ test("module switch rollout requires explicit inclusion and discovery, otherwise
     await assert.rejects(client.saveModuleSwitches(legacyModules, changes))
     const current = await client.getModuleSwitches()
     const next = await client.saveModuleSwitches(current, { ...legacyModules, ...changes })
+    assert.ok("notify_enabled" in next)
     assert.equal(next.notify_enabled, true)
     await assert.rejects(client.saveModuleSwitches(current, changes))
     assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), legacyModulesUrl, legacyModulesUrl])
@@ -3071,6 +3222,90 @@ test("storage preferences share discovery with quota but select their own method
   await assert.rejects(store.save("binary"))
   assert.deepEqual(await client.getBucketQuota("photos"), legacy)
   assert.deepEqual(requests, [probe, unitsUrl, legacyQuota])
+})
+
+const unitWriteMethods = "GetStorageUnits,UpdateStorageUnits"
+const unitWriteOffer = { ...capabilities, methods: unitWriteMethods.split(",") }
+const editableUnits = { ...units, canUpdate: true, etag: '"storageUnits-unconfigured"' }
+const savedUnits = { ...editableUnits, mode: "BINARY", etag: '"storageUnits-06b666de-25ec-43de-88af-ac6ca3ab9f23"' }
+
+test("storage PATCH binds the advertised mode and updates the revision for the next save", async () => {
+  const { client, requests, options } = fixture(
+    [
+      Response.json(unitWriteOffer),
+      Response.json(editableUnits),
+      Response.json(savedUnits),
+      Response.json({
+        ...editableUnits,
+        canUpdate: false,
+        etag: '"storageUnits-06b666de-25ec-43de-88af-ac6ca3ab9f24"',
+      }),
+    ],
+    "auto",
+    baseUrl,
+    unitWriteMethods,
+  )
+  const store = createStorageUnitStore(client)
+  await store.refresh()
+  await store.save("decimal")
+  await store.save("binary")
+  assert.equal(store.getSnapshot().mode, "binary")
+  await store.save("decimal")
+  assert.equal(store.getSnapshot().mode, "decimal")
+  await assert.rejects(store.save("binary"))
+  assert.equal(requests.length, 4)
+  checkPreferencePatch(requests[2], options[2], unitsUrl, "mode", {
+    name: "storageUnits",
+    mode: "BINARY",
+    etag: editableUnits.etag,
+  })
+  checkPreferencePatch(requests[3], options[3], unitsUrl, "mode", {
+    name: "storageUnits",
+    mode: "DECIMAL",
+    etag: savedUnits.etag,
+  })
+  assert.notEqual(
+    new URL(requests[2]).searchParams.get("requestId"),
+    new URL(requests[3]).searchParams.get("requestId"),
+  )
+})
+
+test("native storage conflicts, timeouts and mismatched receipts leave the last mode intact without replay", async () => {
+  for (const failure of [
+    ...[403, 409, 503].map((status) => new Response(null, { status })),
+    new DOMException("timeout", "TimeoutError"),
+    ...[{ name: "wrong" }, { mode: "DECIMAL" }, { etag: "weak" }, { canUpdate: "true" }].map((change) =>
+      Response.json({ ...savedUnits, ...change }),
+    ),
+  ]) {
+    const responses: Array<Response | Promise<Response>> = [Response.json(unitWriteOffer), Response.json(editableUnits)]
+    const { client, requests, options } = fixture(responses, "auto", baseUrl, unitWriteMethods)
+    const store = createStorageUnitStore(client)
+    await store.refresh()
+    responses.push(failure instanceof Response ? failure : Promise.reject(failure))
+    await assert.rejects(store.save("binary"))
+    await assert.rejects(store.save("binary"))
+    assert.equal(store.getSnapshot().mode, "decimal")
+    assert.equal(store.getSnapshot().status, "unavailable")
+    assert.equal(requests.length, 3)
+    assert.equal(options.at(-1)?.method, "PATCH")
+  }
+})
+
+test("losing the native storage update method cannot turn a pending edit into a PUT", async (t) => {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  const { client, requests } = fixture(
+    [Response.json(unitWriteOffer), Response.json(editableUnits), Response.json(unitCapabilities)],
+    "auto",
+    baseUrl,
+    unitWriteMethods,
+  )
+  const store = createStorageUnitStore(client)
+  await store.refresh()
+  now += 60_000
+  await assert.rejects(store.save("binary"))
+  assert.deepEqual(requests, [probe, unitsUrl, probe])
 })
 
 test("authorized storage changes use the existing v3 PUT once even after a v5 read", async () => {

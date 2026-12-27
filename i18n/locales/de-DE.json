@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "Minuten müssen zwischen 0 und 59 liegen",
   "Mode": "Modus",
   "Module switch is managed by environment variables": "Der Modulschalter wird durch Umgebungsvariablen verwaltet",
+  "You can no longer view the module switches. Refresh to check your access.": "Sie können die Modulschalter nicht mehr anzeigen. Aktualisieren Sie die Seite, um Ihre Berechtigungen zu prüfen.",
+  "It is unknown whether all nodes applied the saved settings.": "Es ist unklar, ob alle Knoten die gespeicherten Einstellungen übernommen haben.",
   "Module switches saved": "Modulschalter gespeichert",
   "Monday": "Montag",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Gesamte Speichernutzung und aktuelle Scanner-Aktivität auf einen Blick überwachen.",

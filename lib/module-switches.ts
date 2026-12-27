@@ -1,10 +1,16 @@
-import type { GetModuleSwitchesResponse } from "./admin-v5-contract"
+import type {
+  GetModuleSwitchesResponse,
+  UpdateModuleSwitchesRequest,
+  UpdateModuleSwitchesResponse,
+} from "./admin-v5-contract"
 import { validEtag } from "./admin-values"
 
 type ModuleState = GetModuleSwitchesResponse["switches"][number]
 type ModuleAccess = Pick<ModuleState, "canUpdate" | "reason">
 export type ModuleSwitchName = "notify" | "audit"
 export type ModuleSwitchSource = Lowercase<ModuleState["source"]>
+
+export type ModuleReloadState = NonNullable<UpdateModuleSwitchesResponse["reloadState"]>
 
 export interface ModuleSwitchSnapshot {
   notify_enabled: boolean
@@ -13,7 +19,7 @@ export interface ModuleSwitchSnapshot {
   persisted_audit_enabled?: boolean
   notify_source: ModuleSwitchSource
   audit_source: ModuleSwitchSource
-  v5?: { etag: string; notify: ModuleAccess; audit: ModuleAccess }
+  v5?: { etag: string; notify: ModuleAccess; audit: ModuleAccess; canSave?: true; reloadState?: ModuleReloadState }
 }
 
 export interface ModuleSwitchPayload {
@@ -48,7 +54,9 @@ function moduleSource(state: ModuleState): ModuleSwitchSource {
   throw new Error("Invalid module switch source")
 }
 
-export function readModuleSwitches(value: GetModuleSwitchesResponse): ModuleSwitchSnapshot {
+const switchRevision = /^"[0-9a-f]{64}"$/
+
+export function readModuleSwitches(value: GetModuleSwitchesResponse, writable = false): ModuleSwitchSnapshot {
   if (
     value?.name !== "moduleSwitches" ||
     !validEtag(value.etag) ||
@@ -69,10 +77,50 @@ export function readModuleSwitches(value: GetModuleSwitchesResponse): ModuleSwit
     audit_source: moduleSource(audit),
     v5: {
       etag: value.etag,
+      ...(writable && switchRevision.test(value.etag) && { canSave: true }),
       notify: { canUpdate: notify.canUpdate, reason: notify.reason },
       audit: { canUpdate: audit.canUpdate, reason: audit.reason },
     },
   }
+}
+
+export function moduleSwitchUpdate(
+  snapshot: ModuleSwitchSnapshot,
+  changes: ModuleSwitchPayload,
+): UpdateModuleSwitchesRequest {
+  const switches: UpdateModuleSwitchesRequest["switches"] = []
+  const revision = snapshot.v5
+  if (!revision?.canSave) throw new Error("Module switches are read-only")
+  for (const name of ["NOTIFY", "AUDIT"] as const) {
+    const key = name === "NOTIFY" ? "notify" : "audit"
+    const enabled = changes[`${key}_enabled`]
+    if (enabled === snapshot[`${key}_enabled`]) continue
+    if (!revision[key].canUpdate) throw new Error("Module switch is read-only")
+    switches.push({ module: name, enabled })
+  }
+  if (!switches.length) throw new Error("No module switch changes")
+  return { name: "moduleSwitches", etag: revision.etag, switches }
+}
+
+export function readUpdatedModuleSwitches(value: UpdateModuleSwitchesResponse, request: UpdateModuleSwitchesRequest) {
+  if (value?.name !== "moduleSwitches" || !switchRevision.test(value.etag) || !Array.isArray(value.switches))
+    throw new Error("Invalid module switch update")
+  const { reloadState, ...state } = value
+  if (reloadState !== "COMPLETE" && reloadState !== "INCOMPLETE" && reloadState !== "UNKNOWN")
+    throw new Error("Invalid module reload state")
+  // A caller who lost ServerInfo may confirm the commit but cannot see the effective state.
+  if (state.switches.length === 0) return { readDenied: true, reloadState } as const
+  const snapshot = readModuleSwitches(state, true)
+  for (const { module: name, enabled } of request.switches) {
+    const key = name === "NOTIFY" ? "notify" : "audit"
+    if (
+      snapshot[`persisted_${key}_enabled`] !== enabled ||
+      (reloadState === "COMPLETE" && snapshot[`${key}_enabled`] !== enabled)
+    )
+      throw new Error("Unconfirmed module switch change")
+  }
+  if (snapshot.v5) snapshot.v5.reloadState = reloadState
+  return snapshot
 }
 
 export function readLegacyModuleSwitches(value: unknown): ModuleSwitchSnapshot {

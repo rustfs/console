@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "分は0〜59の間である必要があります",
   "Mode": "モード",
   "Module switch is managed by environment variables": "モジュールスイッチは環境変数で管理されています",
+  "You can no longer view the module switches. Refresh to check your access.": "モジュールのスイッチを表示する権限がなくなりました。再読み込みして権限を確認してください。",
+  "It is unknown whether all nodes applied the saved settings.": "保存した設定がすべてのノードに適用されたかどうかは不明です。",
   "Module switches saved": "モジュールスイッチを保存しました",
   "Monday": "月曜日",
   "Monitor overall storage usage and recent scanner activity at a glance.": "ストレージ使用量全体と最近のスキャナーアクティビティを一目で監視します。",

@@ -743,6 +743,8 @@
   "Minutes must be between 0 and 59": "Minutes must be between 0 and 59",
   "Mode": "Mode",
   "Module switch is managed by environment variables": "Module switch is managed by environment variables",
+  "You can no longer view the module switches. Refresh to check your access.": "You can no longer view the module switches. Refresh to check your access.",
+  "It is unknown whether all nodes applied the saved settings.": "It is unknown whether all nodes applied the saved settings.",
   "Module switches saved": "Module switches saved",
   "Monday": "Monday",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Monitor overall storage usage and recent scanner activity at a glance.",

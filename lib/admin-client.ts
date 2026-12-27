@@ -53,6 +53,7 @@ import {
   type UpdateKmsConfigRequest,
   type UpdateKmsConfigResponse,
   type GetStorageUnitsResponse,
+  type UpdateStorageUnitsRequest,
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
   type GetBucketMigrationStatusResponse,
@@ -87,6 +88,8 @@ import {
 } from "./admin-replication"
 import {
   readModuleSwitches,
+  moduleSwitchUpdate,
+  readUpdatedModuleSwitches,
   readLegacyModuleSwitches,
   type ModuleSwitchSnapshot,
   type ModuleSwitchPayload,
@@ -267,6 +270,8 @@ const optInMethods = [
   "GetAccountAdminStatus",
   "CheckAccountPermissions",
   "GetModuleSwitches",
+  "UpdateModuleSwitches",
+  "UpdateStorageUnits",
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
@@ -2080,33 +2085,55 @@ export function createAdminClient(
     return normalizeVersionCheckSnapshot(response)
   })
 
-  // Only a successful legacy read in this session can authorize the legacy save path.
-  let legacySwitches: ModuleSwitchSnapshot | undefined
+  // Keep the protocol and revision bound to the latest read in this session.
+  let currentSwitches: ModuleSwitchSnapshot | undefined
+  let switchRead = 0
   const getModuleSwitches = shareRead(async () => {
-    legacySwitches = undefined
-    if (await supports("GetModuleSwitches")) return readModuleSwitches(await sendV5(adminV5.GetModuleSwitches))
-    const value = await legacy.get("/module-switches", legacyOptions)
-    signal.throwIfAborted()
-    legacySwitches = readLegacyModuleSwitches(value)
-    return legacySwitches
+    currentSwitches = undefined
+    switchRead++
+    if (await supports("GetModuleSwitches")) {
+      const writable = await supports("UpdateModuleSwitches", undefined, "MODULE_CONVERGENCE")
+      currentSwitches = readModuleSwitches(await sendV5(adminV5.GetModuleSwitches), writable)
+    } else {
+      const value = await legacy.get("/module-switches", legacyOptions)
+      signal.throwIfAborted()
+      currentSwitches = readLegacyModuleSwitches(value)
+    }
+    return currentSwitches
   })
 
   async function saveModuleSwitches(snapshot: ModuleSwitchSnapshot, changes: ModuleSwitchPayload) {
     signal.throwIfAborted()
     const { notify_enabled, audit_enabled } = changes
     if (
-      !legacySwitches ||
-      snapshot !== legacySwitches ||
+      !currentSwitches ||
+      snapshot !== currentSwitches ||
       typeof notify_enabled !== "boolean" ||
       typeof audit_enabled !== "boolean" ||
       (snapshot.notify_source === "env" && notify_enabled !== snapshot.notify_enabled) ||
       (snapshot.audit_source === "env" && audit_enabled !== snapshot.audit_enabled)
     )
       throw new Error("Module switches are read-only or require a refresh")
+    if (snapshot.v5) {
+      const request = moduleSwitchUpdate(snapshot, changes)
+      const read = switchRead
+      currentSwitches = undefined
+      if (
+        !(await supports("GetModuleSwitches")) ||
+        !(await supports("UpdateModuleSwitches", undefined, "MODULE_CONVERGENCE")) ||
+        read !== switchRead
+      )
+        throw new Error("Module switches require a refresh")
+      const query = new URLSearchParams({ updateMask: "switches", requestId: randomUUID() })
+      const value = await sendV5(adminV5.UpdateModuleSwitches, { query, body: JSON.stringify(request) })
+      const result = readUpdatedModuleSwitches(value, request)
+      if (read === switchRead && !("readDenied" in result)) currentSwitches = result
+      return result
+    }
     const value = await legacy.put("/module-switches", { notify_enabled, audit_enabled }, legacyOptions)
     signal.throwIfAborted()
     const result = readLegacyModuleSwitches(value)
-    if (legacySwitches === snapshot) legacySwitches = result
+    if (currentSwitches === snapshot) currentSwitches = result
     return result
   }
 
@@ -2229,27 +2256,57 @@ export function createAdminClient(
     })
   }
 
+  const storageUnitRevision =
+    /^"storageUnits-(?:unconfigured|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"$/
+  function storageUnits(value: GetStorageUnitsResponse, writable: boolean) {
+    if (
+      value?.name !== "storageUnits" ||
+      (value.mode !== "BINARY" && value.mode !== "DECIMAL") ||
+      typeof value.canUpdate !== "boolean" ||
+      !validEtag(value.etag) ||
+      (writable && value.canUpdate && !storageUnitRevision.test(value.etag))
+    )
+      throw new Error("Invalid storage unit configuration response")
+    return {
+      mode: value.mode === "BINARY" ? "binary" : "decimal",
+      can_update: value.canUpdate,
+      ...(writable && value.canUpdate && { etag: value.etag }),
+    }
+  }
+
   async function getStorageUnits() {
     if (!(await supports("GetStorageUnits"))) {
       const value = await legacy.get("/storage-units", { ...legacyOptions, dedupe: false })
       signal.throwIfAborted()
       return value
     }
-    const value: GetStorageUnitsResponse = await sendV5(adminV5.GetStorageUnits)
-    if (
-      value?.name !== "storageUnits" ||
-      (value.mode !== "BINARY" && value.mode !== "DECIMAL") ||
-      typeof value.canUpdate !== "boolean" ||
-      !validEtag(value.etag)
-    ) {
-      throw new Error("Invalid storage unit configuration response")
-    }
-    return { mode: value.mode === "BINARY" ? "binary" : "decimal", can_update: value.canUpdate }
+    const writable = await supports("UpdateStorageUnits")
+    return storageUnits(await sendV5(adminV5.GetStorageUnits), writable)
   }
 
-  // This pilot only migrates reads. Keep writes on the explicitly selected legacy method.
-  async function updateStorageUnits(mode: StorageUnitSystem) {
+  async function updateStorageUnits(mode: StorageUnitSystem, etag?: string) {
     signal.throwIfAborted()
+    if (mode !== "binary" && mode !== "decimal") throw new Error("Invalid storage unit mode")
+    if (etag !== undefined) {
+      if (
+        !storageUnitRevision.test(etag) ||
+        !(await supports("GetStorageUnits")) ||
+        !(await supports("UpdateStorageUnits"))
+      )
+        throw new Error("Storage units require a refresh")
+      const query = new URLSearchParams({ updateMask: "mode", requestId: randomUUID() })
+      const body = JSON.stringify({
+        name: "storageUnits",
+        mode: mode === "binary" ? "BINARY" : "DECIMAL",
+        etag,
+      } satisfies UpdateStorageUnitsRequest)
+      const result = storageUnits(await sendV5(adminV5.UpdateStorageUnits, { query, body }), true)
+      if (result.mode !== mode) throw new Error("Unconfirmed storage unit change")
+      return result
+    }
+    // A read-only v5 pilot still uses the original PUT when the write method was not negotiated.
+    if ((await supports("UpdateStorageUnits")) && (await supports("GetStorageUnits")))
+      throw new Error("Storage units require a refresh")
     const value = await legacy.put("/storage-units", { mode }, legacyOptions)
     signal.throwIfAborted()
     return value

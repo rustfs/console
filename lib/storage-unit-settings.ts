@@ -5,6 +5,7 @@ export const STORAGE_UNITS_REFRESH_MS = 60_000
 
 export interface StorageUnitSnapshot {
   mode: StorageUnitSystem
+  etag?: string
   canUpdate: boolean
   status: "loading" | "ready" | "unavailable"
   saving: boolean
@@ -28,7 +29,13 @@ function parseSnapshot(value: unknown): StorageUnitSnapshot {
   ) {
     throw new Error("Invalid storage unit configuration response")
   }
-  return { mode: value.mode, canUpdate: value.can_update, status: "ready", saving: false }
+  return {
+    mode: value.mode,
+    canUpdate: value.can_update,
+    status: "ready",
+    saving: false,
+    ...("etag" in value && typeof value.etag === "string" && { etag: value.etag }),
+  }
 }
 
 export function createStorageUnitStore(api: Pick<AdminClient, "getStorageUnits" | "updateStorageUnits"> | null) {
@@ -75,7 +82,7 @@ export function createStorageUnitStore(api: Pick<AdminClient, "getStorageUnits" 
     pending = undefined
     publish({ ...previous, saving: true })
     try {
-      publish(parseSnapshot(await api.updateStorageUnits(mode)))
+      publish(parseSnapshot(await api.updateStorageUnits(mode, previous.etag)))
     } catch (error) {
       // Keep the last confirmed format, but require a fresh read before another edit.
       publish({ ...previous, status: "unavailable", canUpdate: false })

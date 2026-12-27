@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "Số phút phải từ 0 đến 59",
   "Mode": "Chế độ",
   "Module switch is managed by environment variables": "Công tắc module được quản lý bởi biến môi trường",
+  "You can no longer view the module switches. Refresh to check your access.": "Bạn không còn quyền xem công tắc mô-đun. Hãy làm mới trang để kiểm tra quyền truy cập.",
+  "It is unknown whether all nodes applied the saved settings.": "Chưa rõ tất cả các nút đã áp dụng cài đặt đã lưu hay chưa.",
   "Module switches saved": "Đã lưu công tắc module",
   "Monday": "Thứ Hai",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Theo dõi tổng quát dung lượng lưu trữ và hoạt động quét gần đây.",

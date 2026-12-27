@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "يجب أن تكون الدقائق بين 0 و 59",
   "Mode": "الوضع",
   "Module switch is managed by environment variables": "يُدار مفتاح الوحدة بواسطة متغيرات البيئة",
+  "You can no longer view the module switches. Refresh to check your access.": "لم يعد بإمكانك عرض مفاتيح الوحدات. حدّث الصفحة للتحقق من صلاحياتك.",
+  "It is unknown whether all nodes applied the saved settings.": "لم يتضح بعد ما إذا كانت جميع العُقد قد طبّقت الإعدادات المحفوظة.",
   "Module switches saved": "تم حفظ مفاتيح الوحدات",
   "Monday": "الاثنين",
   "Monitor overall storage usage and recent scanner activity at a glance.": "مراقبة استخدام التخزين الإجمالي ونشاط الماسح الضوئي الأخير دفعة واحدة.",

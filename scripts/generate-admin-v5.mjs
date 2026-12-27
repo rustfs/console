@@ -25,7 +25,7 @@ function typeOf(schema) {
     return `Record<${schema.required.map((name) => JSON.stringify(name)).join(" | ")}, unknown>`
   }
   assert.equal(schema.type, "object", `Unsupported contract schema: ${JSON.stringify(schema)}`)
-  if (!schema.properties) {
+  if (!schema.properties || Object.keys(schema.properties).length === 0) {
     if (schema.additionalProperties === false) return "Record<string, never>"
     return `Record<string, ${schema.additionalProperties && schema.additionalProperties !== true ? typeOf(schema.additionalProperties) : "unknown"}>`
   }
@@ -189,7 +189,9 @@ const operationNames = [
   "GetTlsCertificate",
   "GetKmsRekeyStatus",
   "GetStorageUnits",
+  "UpdateStorageUnits",
   "GetModuleSwitches",
+  "UpdateModuleSwitches",
   "ListUsers",
   "GetUser",
   "GetUserMfa",
@@ -204,6 +206,7 @@ const operationNames = [
   "ListGroups",
   "CreateGroup",
   "GetGroup",
+  "DeleteGroup",
   "AddGroupMembers",
   "RemoveGroupMembers",
   "BatchModifyGroupMembers",
@@ -365,10 +368,12 @@ for (const name of operationNames) {
   const replicationSave = name === "SaveBucketReplicationRule"
   const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
+  const groupDelete = name === "DeleteGroup"
   const bucketDelete = name === "DeleteBucket"
   const targetDelete = name === "DeleteReplicationTarget"
   const writeResponse = replicationWrites[name]
   const writePatch = writeResponse && name.startsWith("Update")
+  const preferenceUpdate = name === "UpdateModuleSwitches" || name === "UpdateStorageUnits"
   const createUpload = name === "CreateUpload"
   const deleteUpload = name === "DeleteUpload"
   const writeUpload = name === "WriteUpload"
@@ -418,13 +423,14 @@ for (const name of operationNames) {
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
-    : bucketDelete || targetDelete || deleteUpload || tierDelete
+    : bucketDelete || targetDelete || deleteUpload || tierDelete || groupDelete
       ? "delete"
       : quotaUpdate ||
           settingsUpdate ||
           migrationUpdate ||
           configUpdate ||
           name === "UpdateKmsConfig" ||
+          preferenceUpdate ||
           name === "UpdateTier" ||
           writePatch
         ? "patch"
@@ -532,6 +538,7 @@ for (const name of operationNames) {
     GetAccessKey: "key",
     GetTemporaryAccount: "temporaryAccount",
     GetGroup: "group",
+    DeleteGroup: "group",
     AddGroupMembers: "group",
     RemoveGroupMembers: "group",
     EnableGroup: "group",
@@ -779,16 +786,21 @@ for (const name of operationNames) {
       assert.equal(operation.responses[code].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     }
   }
-  if (tierDelete) {
+  if (tierDelete || groupDelete) {
     assert.equal(operation.requestBody, undefined)
     assert.deepEqual(
       operation.parameters.map((p) => [p.name, p.in, p.required]),
       [
-        ["tier", "path", true],
+        [groupDelete ? "group" : "tier", "path", true],
         ["etag", "query", true],
         ["requestId", "query", false],
       ],
     )
+    if (groupDelete) {
+      assertRequestId(operation.parameters[2].schema)
+      assert.equal(operation.parameters[1].schema.pattern, '^"[0-9a-fA-F]{64}"$')
+      assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Empty")
+    }
   } else if (bucketDelete) {
     assert.equal(path, "/buckets/{bucket}")
     assert.equal(operation.requestBody, undefined)
@@ -1040,6 +1052,38 @@ for (const name of operationNames) {
           assert.deepEqual(schema.required, ["etag"])
           assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
         }
+      }
+    } else if (preferenceUpdate) {
+      const units = name === "UpdateStorageUnits"
+      const field = units ? "mode" : "switches"
+      assert.equal(path, units ? "/storageUnits" : "/moduleSwitches")
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in, p.required]),
+        [
+          ["updateMask", "query", true],
+          ["requestId", "query", false],
+        ],
+      )
+      assert.deepEqual(operation.parameters[0].schema.enum, [field])
+      assertRequestId(operation.parameters[1].schema)
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual([...schema.required].sort(), ["etag", field, "name"].sort())
+      assert.equal(schema.properties.name.const, path.slice(1))
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/" + name.slice(6),
+      )
+      if (units) assert.deepEqual(schema.properties.mode.enum, ["BINARY", "DECIMAL"])
+      else {
+        assert.equal(schema.properties.switches.minItems, 1)
+        assert.equal(schema.properties.switches.maxItems, 2)
+        assert.deepEqual(spec.components.schemas.SwitchInput.required, ["module", "enabled"])
+        assert.deepEqual(spec.components.schemas.SwitchInput.properties.module.enum, ["NOTIFY", "AUDIT"])
+        assert.deepEqual(spec.components.schemas.ModuleSwitches.properties.reloadState.enum, [
+          "COMPLETE",
+          "INCOMPLETE",
+          "UNKNOWN",
+        ])
       }
     } else if (name === "CreateKmsKey" || name === "UpdateKmsConfig") {
       const create = name === "CreateKmsKey"

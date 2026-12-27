@@ -743,6 +743,8 @@
   "Minutes must be between 0 and 59": "Minuter måste vara mellan 0 och 59",
   "Mode": "Läge",
   "Module switch is managed by environment variables": "Modulreglaget hanteras via miljövariabler",
+  "You can no longer view the module switches. Refresh to check your access.": "Du kan inte längre se modulreglagen. Uppdatera sidan för att kontrollera dina behörigheter.",
+  "It is unknown whether all nodes applied the saved settings.": "Det är oklart om alla noder har tillämpat de sparade inställningarna.",
   "Module switches saved": "Modulreglage sparade",
   "Monday": "Måndag",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Överblicka den totala lagringsanvändningen och den senaste skanneraktiviteten på ett ställe.",

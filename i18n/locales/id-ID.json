@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "Menit harus antara 0 dan 59",
   "Mode": "Mode",
   "Module switch is managed by environment variables": "Switch modul dikelola oleh variabel lingkungan",
+  "You can no longer view the module switches. Refresh to check your access.": "Anda tidak lagi dapat melihat sakelar modul. Muat ulang untuk memeriksa akses Anda.",
+  "It is unknown whether all nodes applied the saved settings.": "Belum diketahui apakah semua simpul telah menerapkan pengaturan yang disimpan.",
   "Module switches saved": "Switch modul disimpan",
   "Monday": "Senin",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Pantau penggunaan penyimpanan keseluruhan dan aktivitas pemindai terbaru secara sekilas.",

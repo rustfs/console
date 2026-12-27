@@ -744,6 +744,8 @@
   "Minutes must be between 0 and 59": "Минуты должны быть от 0 до 59",
   "Mode": "Режим",
   "Module switch is managed by environment variables": "Переключатель модуля управляется переменными окружения",
+  "You can no longer view the module switches. Refresh to check your access.": "У вас больше нет доступа к переключателям модулей. Обновите страницу, чтобы проверить права.",
+  "It is unknown whether all nodes applied the saved settings.": "Неизвестно, все ли узлы применили сохранённые настройки.",
   "Module switches saved": "Переключатели модулей сохранены",
   "Monday": "Понедельник",
   "Monitor overall storage usage and recent scanner activity at a glance.": "Отслеживайте общее использование хранилища и недавнюю активность сканера с первого взгляда.",

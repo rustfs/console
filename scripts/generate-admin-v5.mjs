@@ -138,6 +138,16 @@ const selfServiceWrites = {
   DisableAccountMfa: ["/account/mfa:disable", "AccountMfaProofRequest", "Empty"],
   RegenerateMfaRecoveryCodes: ["/account/mfa:regenerateRecoveryCodes", "AccountMfaCodeRequest", "RecoveryCodes"],
 }
+const kmsKeyWrites = {
+  UpdateKmsKey: "",
+  AddKmsKeyTags: ":addTags",
+  RemoveKmsKeyTags: ":removeTags",
+  EnableKmsKey: ":enable",
+  DisableKmsKey: ":disable",
+  ScheduleKmsKeyDeletion: ":scheduleDeletion",
+  CancelKmsKeyDeletion: ":cancelDeletion",
+  RotateKmsKey: ":rotate",
+}
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -199,6 +209,7 @@ const operationNames = [
   "ListKmsKeys",
   "GetKmsKey",
   "CreateKmsKey",
+  ...Object.keys(kmsKeyWrites),
   "UpdateKmsConfig",
   "GetKmsBackupStatus",
   "GetTlsCertificate",
@@ -216,6 +227,7 @@ const operationNames = [
   "GetUser",
   "CreateUser",
   "ResetUserSecret",
+  "ResetUserMfa",
   "EnableUser",
   "DisableUser",
   "DeleteUser",
@@ -395,6 +407,7 @@ for (const name of operationNames) {
   const accessKeySearch = name === "SearchAccessKeys"
   const mfaChallenge = name === "BeginMfaChallenge"
   const selfServiceWrite = selfServiceWrites[name]
+  const kmsKeyWrite = name in kmsKeyWrites
   const quotaUpdate = name === "UpdateBucketQuota"
   const quotaClear = name === "ClearBucketQuota"
   const quotaCheck = name === "CheckBucketQuota"
@@ -445,6 +458,7 @@ for (const name of operationNames) {
     maintenanceName in maintenancePosts ||
     (writeResponse && !writePatch) ||
     name === "CreateKmsKey" ||
+    (kmsKeyWrite && name !== "UpdateKmsKey") ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
     name === "ClearTiers" ||
@@ -472,6 +486,7 @@ for (const name of operationNames) {
     statusWrite ||
     name === "CreateUser" ||
     name === "ResetUserSecret" ||
+    name === "ResetUserMfa" ||
     name === "ResetConfigSection" ||
     createTarget ||
     selfServiceWrite ||
@@ -501,6 +516,7 @@ for (const name of operationNames) {
           configUpdate ||
           name === "UpdateConfigSection" ||
           name === "UpdateKmsConfig" ||
+          name === "UpdateKmsKey" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
           updateTarget ||
@@ -611,6 +627,7 @@ for (const name of operationNames) {
     AbandonRemoteCleanup: "record",
     GetUser: "user",
     ResetUserSecret: "user",
+    ResetUserMfa: "user",
     GetConfigSection: "section",
     UpdateConfigSection: "section",
     ResetConfigSection: "section",
@@ -640,6 +657,14 @@ for (const name of operationNames) {
     DeleteNotificationTarget: "target",
     StopProfile: "profile",
     GetKmsKey: "key",
+    UpdateKmsKey: "key",
+    AddKmsKeyTags: "key",
+    RemoveKmsKeyTags: "key",
+    EnableKmsKey: "key",
+    DisableKmsKey: "key",
+    ScheduleKmsKeyDeletion: "key",
+    CancelKmsKeyDeletion: "key",
+    RotateKmsKey: "key",
     GetIdentityProvider: "provider",
   }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
@@ -1112,6 +1137,10 @@ for (const name of operationNames) {
     const sharedRequest = {
       EnableUser: "UserStatusRequest",
       DisableUser: "UserStatusRequest",
+      EnableKmsKey: "ChangeKmsKeyStateRequest",
+      DisableKmsKey: "ChangeKmsKeyStateRequest",
+      CancelKmsKeyDeletion: "ChangeKmsKeyStateRequest",
+      RotateKmsKey: "ChangeKmsKeyStateRequest",
       CreateAuditTarget: "CreateTargetRequest",
       CreateNotificationTarget: "CreateTargetRequest",
       UpdateAuditTarget: "UpdateTargetRequest",
@@ -1294,6 +1323,15 @@ for (const name of operationNames) {
         assert.equal(schema.properties.keys.uniqueItems, true)
         assertOptionalBodyId(schema)
       }
+    } else if (name === "ResetUserMfa") {
+      assert.equal(path, "/users/{user}:resetMfa")
+      assert.equal(operation.parameters.length, 1)
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, ["etag", "reason"])
+      assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      assert.equal(schema.properties.reason.minLength, 1)
+      assert.equal(schema.properties.reason.maxLength, 512)
+      assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Empty")
     } else if (name === "CreateUser" || name === "ResetUserSecret") {
       const create = name === "CreateUser"
       assert.equal(path, create ? "/users" : "/users/{user}:resetSecret")
@@ -1410,6 +1448,45 @@ for (const name of operationNames) {
           "INCOMPLETE",
           "UNKNOWN",
         ])
+      }
+    } else if (kmsKeyWrite) {
+      assert.equal(path, "/kmsKeys/{key}" + kmsKeyWrites[name])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.etag.pattern, '^"[0-9a-f]{64}"$')
+      const rotate = name === "RotateKmsKey"
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        rotate ? "#/components/schemas/Operation" : "#/components/schemas/KmsKey",
+      )
+      if (name === "UpdateKmsKey") {
+        assert.deepEqual(schema.required, ["name", "etag", "description"])
+        assert.deepEqual(
+          operation.parameters.slice(1).map((p) => [p.name, p.in, p.required]),
+          [
+            ["updateMask", "query", true],
+            ["requestId", "query", false],
+          ],
+        )
+        assert.equal(operation.parameters[1].schema.const, "description")
+        assertRequestId(operation.parameters[2].schema)
+      } else {
+        assert.equal(operation.parameters.length, 1)
+        assertOptionalBodyId(schema)
+        if (name === "ScheduleKmsKeyDeletion") {
+          assert.deepEqual(schema.required, ["etag", "pendingWindowInDays"])
+          assert.deepEqual(schema.properties.pendingWindowInDays, { type: "integer", minimum: 7, maximum: 30 })
+        } else if (name === "AddKmsKeyTags" || name === "RemoveKmsKeyTags") {
+          const field = name === "AddKmsKeyTags" ? "tags" : "tagKeys"
+          assert.deepEqual(schema.required, ["etag", field])
+          assert.equal(schema.properties[field].minItems, 1)
+          assert.equal(schema.properties[field].maxItems, 50)
+        } else {
+          assert.deepEqual(schema.required, ["etag"])
+        }
+        if (rotate) {
+          const responses = spec.components.schemas.Operation.properties.response.oneOf
+          assert.ok(responses.some((part) => part.$ref === "#/components/schemas/KmsKey"))
+        }
       }
     } else if (name === "CreateKmsKey" || name === "UpdateKmsConfig") {
       const create = name === "CreateKmsKey"
@@ -1960,6 +2037,7 @@ for (const name of operationNames) {
     tierOperation ||
     exportRecovery ||
     writeResponse === "Operation" ||
+    name === "RotateKmsKey" ||
     maintenanceOperations.includes(name) ||
     name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"

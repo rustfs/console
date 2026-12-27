@@ -114,6 +114,14 @@ export const adminV5 = {
   ListKmsKeys: { method: "GET", path: "/rustfs/admin/v5/kmsKeys" },
   GetKmsKey: { method: "GET", path: "/rustfs/admin/v5/kmsKeys/{key}" },
   CreateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys" },
+  UpdateKmsKey: { method: "PATCH", path: "/rustfs/admin/v5/kmsKeys/{key}" },
+  AddKmsKeyTags: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:addTags" },
+  RemoveKmsKeyTags: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:removeTags" },
+  EnableKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:enable" },
+  DisableKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:disable" },
+  ScheduleKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:scheduleDeletion" },
+  CancelKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:cancelDeletion" },
+  RotateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:rotate" },
   UpdateKmsConfig: { method: "PATCH", path: "/rustfs/admin/v5/kms/config" },
   GetKmsBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/backupStatus" },
   GetTlsCertificate: { method: "GET", path: "/rustfs/admin/v5/tlsCertificate" },
@@ -131,6 +139,7 @@ export const adminV5 = {
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
   CreateUser: { method: "POST", path: "/rustfs/admin/v5/users" },
   ResetUserSecret: { method: "POST", path: "/rustfs/admin/v5/users/{user}:resetSecret" },
+  ResetUserMfa: { method: "POST", path: "/rustfs/admin/v5/users/{user}:resetMfa" },
   EnableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:enable" },
   DisableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:disable" },
   DeleteUser: { method: "DELETE", path: "/rustfs/admin/v5/users/{user}" },
@@ -567,6 +576,28 @@ export type GetOperationResponse = {
     | { name: string; state: "VALIDATED" }
     | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
+    | {
+        name: string
+        state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+        keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+        description?: string
+        tags?: Array<{ key: string; value: string }>
+        deleteTime?: string
+        impact?: {
+          completeness: "exact" | "observed-only" | "unavailable"
+          coverage: { scanned: Array<string>; notScanned: Array<string> }
+          references: Array<{
+            kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+            id: string
+          }>
+        }
+        etag?: string
+        defaultAssignment?: {
+          state: "APPLIED" | "FAILED"
+          configEtag?: string
+          error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+        }
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -835,6 +866,28 @@ export type ListOperationsResponse = {
       | { name: string; state: "VALIDATED" }
       | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
       | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
+      | {
+          name: string
+          state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+          keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+          description?: string
+          tags?: Array<{ key: string; value: string }>
+          deleteTime?: string
+          impact?: {
+            completeness: "exact" | "observed-only" | "unavailable"
+            coverage: { scanned: Array<string>; notScanned: Array<string> }
+            references: Array<{
+              kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+              id: string
+            }>
+          }
+          etag?: string
+          defaultAssignment?: {
+            state: "APPLIED" | "FAILED"
+            configEtag?: string
+            error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+          }
+        }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
@@ -1169,6 +1222,28 @@ export type CreateIamExportResponse = {
     | { name: string; state: "VALIDATED" }
     | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
+    | {
+        name: string
+        state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+        keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+        description?: string
+        tags?: Array<{ key: string; value: string }>
+        deleteTime?: string
+        impact?: {
+          completeness: "exact" | "observed-only" | "unavailable"
+          coverage: { scanned: Array<string>; notScanned: Array<string> }
+          references: Array<{
+            kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+            id: string
+          }>
+        }
+        etag?: string
+        defaultAssignment?: {
+          state: "APPLIED" | "FAILED"
+          configEtag?: string
+          error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+        }
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -2283,6 +2358,7 @@ export type ListKmsKeysResponse = {
         id: string
       }>
     }
+    etag?: string
     defaultAssignment?: {
       state: "APPLIED" | "FAILED"
       configEtag?: string
@@ -2308,6 +2384,7 @@ export type GetKmsKeyResponse = {
       id: string
     }>
   }
+  etag?: string
   defaultAssignment?: {
     state: "APPLIED" | "FAILED"
     configEtag?: string
@@ -2337,12 +2414,192 @@ export type CreateKmsKeyResponse = {
       id: string
     }>
   }
+  etag?: string
   defaultAssignment?: {
     state: "APPLIED" | "FAILED"
     configEtag?: string
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }
 }
+
+export type UpdateKmsKeyRequest = { name: string; etag: string; description: string }
+
+export type UpdateKmsKeyResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type AddKmsKeyTagsRequest = { etag: string; tags: Array<{ key: string; value: string }>; requestId?: string }
+
+export type AddKmsKeyTagsResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type RemoveKmsKeyTagsRequest = { etag: string; tagKeys: Array<string>; requestId?: string }
+
+export type RemoveKmsKeyTagsResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type EnableKmsKeyRequest = { etag: string; requestId?: string }
+
+export type EnableKmsKeyResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type DisableKmsKeyRequest = { etag: string; requestId?: string }
+
+export type DisableKmsKeyResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type ScheduleKmsKeyDeletionRequest = { etag: string; pendingWindowInDays: number; requestId?: string }
+
+export type ScheduleKmsKeyDeletionResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type CancelKmsKeyDeletionRequest = { etag: string; requestId?: string }
+
+export type CancelKmsKeyDeletionResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  etag?: string
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type RotateKmsKeyRequest = { etag: string; requestId?: string }
+
+export type RotateKmsKeyResponse = GetOperationResponse
 
 export type UpdateKmsConfigRequest = { name: "kms/config"; etag: string; defaultKey: string }
 
@@ -2477,7 +2734,7 @@ export type ListUsersResponse = {
       reason?: string
       canEdit?: boolean
     }
-    mfa?: { name: string; enabled: boolean; activatedAt?: string }
+    mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
     keyStatus?: {
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
       sampleTime?: string
@@ -2528,7 +2785,7 @@ export type GetUserResponse = {
     reason?: string
     canEdit?: boolean
   }
-  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
   keyStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
     sampleTime?: string
@@ -2582,7 +2839,7 @@ export type CreateUserResponse = {
     reason?: string
     canEdit?: boolean
   }
-  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
   keyStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
     sampleTime?: string
@@ -2622,6 +2879,10 @@ export type ResetUserSecretRequest = { newSecretKey: string; etag: string }
 
 export type ResetUserSecretResponse = { sessionsRevoked: boolean; propagationState?: string }
 
+export type ResetUserMfaRequest = { etag: string; reason: string }
+
+export type ResetUserMfaResponse = Record<string, never>
+
 export type EnableUserRequest = { etag: string; requestId?: string }
 
 export type EnableUserResponse = {
@@ -2637,7 +2898,7 @@ export type EnableUserResponse = {
     reason?: string
     canEdit?: boolean
   }
-  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
   keyStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
     sampleTime?: string
@@ -2688,7 +2949,7 @@ export type DisableUserResponse = {
     reason?: string
     canEdit?: boolean
   }
-  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
   keyStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
     sampleTime?: string
@@ -2726,7 +2987,7 @@ export type DisableUserResponse = {
 
 export type DeleteUserResponse = Record<string, never>
 
-export type GetUserMfaResponse = { name: string; enabled: boolean; activatedAt?: string }
+export type GetUserMfaResponse = { name: string; etag?: string; enabled: boolean; activatedAt?: string }
 
 export type ListServiceAccountsResponse = {
   serviceAccounts: Array<{

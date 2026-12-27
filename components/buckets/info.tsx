@@ -28,6 +28,7 @@ import { settingsRouteVisible } from "@/lib/bucket-navigation"
 import { usePermissions } from "@/hooks/use-permissions"
 import { capabilityCheckGroups, capabilityDecision, type ConsoleCapability } from "@/lib/permission-capabilities"
 import { useSSE } from "@/hooks/use-sse"
+import { BucketIdentifiers } from "@/components/buckets/identifiers"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
 import { OnDemandMigrationSettingsRow } from "@/components/on-demand-migration/settings-row"
 import { Button } from "@/components/ui/button"
@@ -1341,6 +1342,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       settingsRouteVisible(page.settings, route),
     )
   const settingsNav = [
+    { href: "#bucket-identifiers", label: t("Bucket Identifiers") },
     { href: "#access-sharing", label: t("Access & Sharing") },
     { href: "#data-protection", label: t("Data Protection") },
     { href: "#capacity-metadata", label: t("Capacity & Metadata") },
@@ -1371,6 +1373,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
+        <BucketIdentifiers bucketName={bucketName} />
         {legacy === false && !canEditTags && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
         <BucketSettingsSection
           id="access-sharing"

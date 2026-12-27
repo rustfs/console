@@ -350,7 +350,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   }, [normalizedCatalogPrefix])
 
   const requestUrl = useCallback(
-    (path: string) => tableCatalogUrl(dataEndpoint, path, api.runtimeDataEndpoint),
+    (path: string) => tableCatalogUrl(dataEndpoint, path, api.directDataEndpoint),
     [api, dataEndpoint],
   )
 

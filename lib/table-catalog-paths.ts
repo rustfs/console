@@ -1,3 +1,4 @@
+import { getApiPrefix } from "./api-prefix"
 import { isBucketNameValid } from "./bucket-name"
 import { normalizeS3Endpoint } from "./config-helpers"
 
@@ -39,12 +40,6 @@ export function resolveTableCatalogPrefix(
   )
 }
 
-function apiPrefix() {
-  const value = (process.env.NEXT_PUBLIC_API_PREFIX ?? "").trim().replace(/\/+$/, "")
-  if (!value) return ""
-  return value.startsWith("/") ? value : `/${value}`
-}
-
 /**
  * Build a table-catalog path while preserving the reverse-proxy prefix.
  * The ApiClient signs the resulting absolute URL after resolving it.
@@ -52,13 +47,13 @@ function apiPrefix() {
 export function buildTableCatalogPath(path = "", catalogPrefix = TABLE_CATALOG_PREFIX) {
   const suffix = path.replace(/^\/+/, "")
   const prefix = normalizeTableCatalogPrefix(catalogPrefix)
-  return `${apiPrefix()}${prefix}${suffix ? `/${suffix}` : ""}`
+  return `${getApiPrefix()}${prefix}${suffix ? `/${suffix}` : ""}`
 }
 
 /** The proxy is removed before SigV4 verification. The data endpoint path is part of the signature. */
 export function tableCatalogUrl(endpoint: string, path: string, runtimeEndpoint = false) {
   const data = new URL(normalizeS3Endpoint(endpoint))
-  const proxy = apiPrefix()
+  const proxy = getApiPrefix()
   const mount = data.pathname.replace(/\/+$/, "")
   const base = runtimeEndpoint || (proxy && (mount === proxy || mount.startsWith(proxy + "/"))) ? mount : proxy + mount
   const index = path.indexOf("?")

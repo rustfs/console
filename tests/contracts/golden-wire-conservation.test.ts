@@ -29,6 +29,7 @@ import type {
 import { getBytes } from "../../lib/functions"
 import { getLifecycleActions, type LifecycleRule } from "../../lib/lifecycle-display"
 import { normalizeDecommissionInfo, normalizePoolsOverview, normalizeRebalanceStatus } from "../../lib/pool-operations"
+import type { SiteReplicationResyncResponse } from "../../types/site-replication"
 import { normalizeResyncResponse, resyncActivity } from "../../lib/site-replication-operations"
 import {
   buildFormStateFromStatus,
@@ -556,9 +557,18 @@ test("lib/sse/config hydrates real Rust kms_status.json without inventing redact
 
 test("lib/site-replication-operations evaluates real Rust site_replication_resync.json accurately", () => {
   const raw = loadGolden<GoldenSiteReplicationResync>("site_replication_resync.json")
-  const normalized = normalizeResyncResponse(raw)
+  const normalized: SiteReplicationResyncResponse = normalizeResyncResponse(raw)
+  assert.equal(normalized.opType, "status")
+  assert.equal(normalized.resyncId, "resync-2026-01-15-01")
+  assert.equal(normalized.totalBuckets, 3)
   assert.equal(normalized.pendingBuckets, 1)
   assert.equal(normalized.runningBuckets, 1)
+  assert.equal(normalized.completedBuckets, 0)
+  assert.equal(normalized.canceledBuckets, 0)
+  assert.equal(normalized.failedBuckets, 1)
+  assert.equal(normalized.replicatedObjects, 120)
+  assert.equal(normalized.replicatedBytes, 524288000)
+  assert.equal(normalized.failedObjects, 2)
   assert.equal(normalized.failedBytes, 4096)
 
   const activity = resyncActivity(normalized)

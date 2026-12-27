@@ -89,3 +89,12 @@ test("snapshot signing includes every repeated section while native S3 keeps its
     )
   })
 })
+
+test("AwsV4Signer keeps similarly named paths and independent endpoint paths intact", () => {
+  withEnv("/proxy", () => {
+    const other = new AwsV4Signer({ ...baseOpts, url: "https://example.com/proxy-old/key" })
+    assert.equal(other.encodedPath, "/proxy-old/key")
+    const direct = new AwsV4Signer({ ...baseOpts, url: "https://data.example.test/proxy/key", apiPrefix: "" })
+    assert.equal(direct.encodedPath, "/proxy/key")
+  })
+})

@@ -642,8 +642,47 @@ test("a runtime vector endpoint keeps its own path instead of appending the mana
     assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
     return Response.json({})
   })
-  await createVectorClient("https://objects.example.test/vectors", creds, undefined, true).call("PutVectors", {
+  await createVectorClient(
+    "https://objects.example.test/vectors",
+    creds,
+    undefined,
+    "https://objects.example.test/vectors",
+    true,
+  ).call("PutVectors", {
     ...scope,
     vectors: [sample],
   })
+})
+
+test("subpath Console endpoints keep the host path before the proxy prefix", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const serverHost = "https://console.example.test/tenant"
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://console.example.test/tenant/proxy/ListVectorBuckets")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    return Response.json({ vectorBuckets: [] })
+  })
+  await createVectorClient(serverHost, creds, undefined, serverHost).call("ListVectorBuckets", {})
+})
+
+test("standalone vector endpoints keep their own base path without the Console prefix", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/console-api"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://data.example.test/s3/ListVectorBuckets")
+    return Response.json({ vectorBuckets: [] })
+  })
+  await createVectorClient("https://data.example.test/s3", creds, undefined, "https://console.example.test").call(
+    "ListVectorBuckets",
+    {},
+  )
 })

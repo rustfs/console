@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
+import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
@@ -88,6 +89,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
       ? object.ContentLength
       : undefined
   const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
+  const identifiers = objectKey ? <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} /> : null
 
   return (
     <div className="space-y-4">
@@ -101,22 +103,31 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
       </div>
 
       {!canRead ? (
-        <p role="status">{t("Object details unavailable")}</p>
+        <div className="space-y-3">
+          {identifiers}
+          <p role="status">{t("Object details unavailable")}</p>
+        </div>
       ) : object === undefined ? (
-        <p role="status">{t("Loading…")}</p>
+        <div className="space-y-3">
+          {identifiers}
+          <p role="status">{t("Loading…")}</p>
+        </div>
       ) : object === null ? (
-        <div className="flex items-center gap-3" role="alert">
-          {result?.denied ? t("Access Denied") : t("Object details unavailable")}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setResult(undefined)
-              setAttempt((n) => n + 1)
-            }}
-          >
-            {t("Retry")}
-          </Button>
+        <div className="space-y-3">
+          {identifiers}
+          <div className="flex items-center gap-3" role="alert">
+            {result?.denied ? t("Access Denied") : t("Object details unavailable")}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setResult(undefined)
+                setAttempt((n) => n + 1)
+              }}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
         </div>
       ) : (
         <Item variant="outline" className="flex-col items-stretch gap-4">
@@ -130,6 +141,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
                 {String(object?.Key ?? "")}
               </span>
             </div>
+            {identifiers}
             <div className="flex items-center justify-between">
               <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
               <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>

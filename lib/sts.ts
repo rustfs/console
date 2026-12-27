@@ -1,5 +1,6 @@
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts"
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@aws-sdk/types"
+import { resolveAwsEndpoint } from "@/lib/api-prefix"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
 import { StsEndpointUnavailableError } from "@/lib/sts-error"
 import type { SiteConfig } from "@/types/config"
@@ -25,13 +26,18 @@ export async function getStsToken(
   customConfig: SiteConfig,
   secondFactor?: StsSecondFactor,
 ) {
+  const route = resolveAwsEndpoint(
+    customConfig.serverHost,
+    customConfig.stsEndpoint ?? customConfig.s3.endpoint,
+    customConfig.runtimeStsEndpoint,
+  )
   const stsClient = new STSClient({
-    endpoint: customConfig.stsEndpoint ?? customConfig.s3.endpoint,
+    endpoint: route.endpoint,
     region: customConfig.s3.region || "us-east-1",
     credentials: credentials,
   })
 
-  if (!customConfig.runtimeStsEndpoint) addApiPrefixMiddleware(stsClient)
+  addApiPrefixMiddleware(stsClient, route)
 
   const command = new AssumeRoleCommand({
     RoleArn: roleArn,

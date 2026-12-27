@@ -42,11 +42,11 @@ function Snippet({ title, text }: { title: string; text: string }) {
 export function Connect({ bucket, diagnose }: { bucket: string; diagnose: () => void }) {
   const { t } = useTranslation()
   const s3 = useS3()
-  const { runtimeDataEndpoint } = useApi()
+  const { directDataEndpoint } = useApi()
   const get = useCallback(async () => {
-    const [endpoint, region] = await Promise.all([kvEndpoint(s3, runtimeDataEndpoint), s3.config.region()])
+    const [endpoint, region] = await Promise.all([kvEndpoint(s3, directDataEndpoint), s3.config.region()])
     return { endpoint, bucket, region }
-  }, [s3, bucket, runtimeDataEndpoint])
+  }, [s3, bucket, directDataEndpoint])
   const { data, error, reload } = useResource(get)
   if (error)
     return (

@@ -3,7 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
-import { adminEndpoint, isAdminV5Path } from "./permission-endpoint"
+import { adminEndpoint, isAdminV5Path } from "./admin-endpoint"
 import { logger } from "./logger"
 
 type ApiRequestInit = RequestInit & { body?: BodyInit | null; aws?: Record<string, unknown> }
@@ -15,7 +15,7 @@ export interface ApiTransport {
 interface ApiClientOptions {
   /** Management requests stay on the endpoint that received the signature. */
   management?: boolean
-  runtimeDataEndpoint?: boolean
+  directDataEndpoint?: boolean
   baseUrl?: string
   headers?: Record<string, string>
   errorHandler?: IApiErrorHandler
@@ -23,6 +23,7 @@ interface ApiClientOptions {
 
 interface RequestOptions {
   dataRequest?: boolean
+  aws?: { apiPrefix: string }
   method?: string
   redirect?: RequestRedirect
   headers?: Record<string, string>
@@ -53,7 +54,7 @@ async function createHttpError(response: Response): Promise<HttpError> {
 }
 
 export class ApiClient {
-  readonly runtimeDataEndpoint: boolean
+  readonly directDataEndpoint: boolean
   private $api: ApiTransport
   private config?: ApiClientOptions
   private errorHandler?: IApiErrorHandler
@@ -61,7 +62,7 @@ export class ApiClient {
 
   constructor(api: ApiTransport, options?: ApiClientOptions) {
     this.$api = api
-    this.runtimeDataEndpoint = !!options?.runtimeDataEndpoint
+    this.directDataEndpoint = !!options?.directDataEndpoint
     this.config = options
     this.errorHandler = options?.errorHandler
   }
@@ -80,11 +81,11 @@ export class ApiClient {
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
     url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
     const { params, suppressBodyLogging, dataRequest, ...providedOptions } = options
-    const direct = dataRequest && this.runtimeDataEndpoint
+    const direct = dataRequest && this.directDataEndpoint
     const requestOptions: RequestOptions = {
       ...providedOptions,
       ...(this.config?.management && !dataRequest && { redirect: "error" as const }),
-      ...(direct && { aws: { skipApiPrefix: true } }),
+      ...(direct && { aws: { apiPrefix: "" } }),
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }
     const method = (requestOptions.method ?? "GET").toUpperCase()

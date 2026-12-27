@@ -371,6 +371,23 @@ export type GetOperationResponse = {
     }>
     pendingTerminalReload?: boolean
     validateOnly?: boolean
+    targetProtocol?: 2
+    buckets?: Array<{
+      bucket: string
+      outcome:
+        | "WOULD_MIGRATE"
+        | "PENDING"
+        | "MIGRATED"
+        | "ALREADY_DURABLE"
+        | "NO_QUOTA"
+        | "NOT_FOUND"
+        | "UNSUPPORTED_BUCKET"
+        | "UNSUPPORTED_PROTOCOL"
+        | "ACCESS_DENIED"
+        | "QUOTA_CHANGED"
+        | "UNAVAILABLE"
+        | "COMMIT_UNCONFIRMED"
+    }>
     target: string
     state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string
@@ -752,6 +769,23 @@ export type ListOperationsResponse = {
       }>
       pendingTerminalReload?: boolean
       validateOnly?: boolean
+      targetProtocol?: 2
+      buckets?: Array<{
+        bucket: string
+        outcome:
+          | "WOULD_MIGRATE"
+          | "PENDING"
+          | "MIGRATED"
+          | "ALREADY_DURABLE"
+          | "NO_QUOTA"
+          | "NOT_FOUND"
+          | "UNSUPPORTED_BUCKET"
+          | "UNSUPPORTED_PROTOCOL"
+          | "ACCESS_DENIED"
+          | "QUOTA_CHANGED"
+          | "UNAVAILABLE"
+          | "COMMIT_UNCONFIRMED"
+      }>
       target: string
       state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
       runId?: string
@@ -1199,6 +1233,23 @@ export type CreateIamExportResponse = {
     }>
     pendingTerminalReload?: boolean
     validateOnly?: boolean
+    targetProtocol?: 2
+    buckets?: Array<{
+      bucket: string
+      outcome:
+        | "WOULD_MIGRATE"
+        | "PENDING"
+        | "MIGRATED"
+        | "ALREADY_DURABLE"
+        | "NO_QUOTA"
+        | "NOT_FOUND"
+        | "UNSUPPORTED_BUCKET"
+        | "UNSUPPORTED_PROTOCOL"
+        | "ACCESS_DENIED"
+        | "QUOTA_CHANGED"
+        | "UNAVAILABLE"
+        | "COMMIT_UNCONFIRMED"
+    }>
     target: string
     state: "PENDING" | "RUNNING" | "STOPPING" | "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
     runId?: string

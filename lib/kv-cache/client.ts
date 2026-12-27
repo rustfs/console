@@ -8,6 +8,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3"
 import forge from "node-forge"
+import { addApiPrefixToPath, clientApiPrefix } from "../api-prefix-middleware"
 import type { ApiClient } from "../api-client"
 import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
@@ -50,9 +51,7 @@ export async function kvEndpoint(client: S3Client, runtimeEndpoint = false) {
   const { protocol, hostname, port, path } = endpoint
   const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
   const origin = `${protocol}//${host}${port ? `:${port}` : ""}`
-  const prefix = (process.env.NEXT_PUBLIC_API_PREFIX || "").replace(/\/$/, "")
-  const base = path.replace(/\/$/, "")
-  return origin + (!runtimeEndpoint && prefix && !base.startsWith(prefix) ? prefix : "") + base
+  return origin + addApiPrefixToPath(path.replace(/\/$/, ""), runtimeEndpoint ? "" : clientApiPrefix(client))
 }
 
 function parsePlacement(raw: string): KvPlacement {
@@ -88,7 +87,7 @@ export function isKvMissing(error: unknown) {
 
 export function createKvClient(client: S3Client, api: ApiClient) {
   async function operation(bucket: string, op: "prefix-query" | "placement-view", json: string, signal?: AbortSignal) {
-    const url = `${await kvEndpoint(client, api.runtimeDataEndpoint)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
+    const url = `${await kvEndpoint(client, api.directDataEndpoint)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
     const body = new TextEncoder().encode(json)
     if (body.byteLength > MAX_QUERY_BYTES) throw new Error("KV query exceeds request limit")
     // Use the active session's S3 SigV4 signer, but address S3 directly rather than the Admin API.
@@ -97,6 +96,7 @@ export function createKvClient(client: S3Client, api: ApiClient) {
       {
         method: "POST",
         dataRequest: true,
+        aws: { apiPrefix: clientApiPrefix(client) },
         signal,
         body,
         suppress403Redirect: true,

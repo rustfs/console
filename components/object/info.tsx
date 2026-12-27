@@ -52,8 +52,10 @@ import {
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
+import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
+import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
 import { useS3 } from "@/contexts/s3-context"
 import { CopyButton } from "@/components/copy-button"
 
@@ -405,7 +407,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
             VersionId: version,
           }),
           { expiresIn: 3600 },
-        ),
+        ).then((url) => prefixPresignedUrl(client, url, bucketName)),
       ])
       const data = createObjectPreviewInfo(key, { ...head, SignedUrl: signed }, version)
       setShowVersions(false)
@@ -720,6 +722,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                       </span>
                       <CopyButton value={String(object?.Key ?? "")} iconOnly />
                     </div>
+                    <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} />
                     <div className="flex items-center justify-between gap-3 min-w-0">
                       <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
                       <span className="max-w-[60%] truncate text-end" title={String(object?.ContentLength ?? "-")}>

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import ts from "typescript"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { resolveAwsEndpoint } from "../../lib/api-prefix"
 import { ApiClient } from "../../lib/api-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
 import { AwsClient, AwsV4Signer } from "../../lib/aws4fetch"
@@ -170,6 +171,41 @@ test("same-host deployments keep the catalog route and existing session error ha
   assert.deepEqual(seen, ["https://same.test/iceberg/v1/config", "https://same.test/iceberg/v1/buckets/warehouse"])
 })
 
+test("catalog requests use the same mounted, separate and runtime endpoints as the SDK", async (t) => {
+  const env = process.env
+  const serverHost = "https://console.test/tenant"
+  process.env = { ...env, NEXT_PUBLIC_API_PREFIX: "/edge", NEXT_PUBLIC_SERVER_HOST: serverHost }
+  t.after(() => {
+    process.env = env
+  })
+  const requests: Request[] = []
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request)
+    return Response.json({})
+  })
+  const credentials = { accessKeyId: "fixture", secretAccessKey: "example", region: "us-east-1", service: "s3" }
+  for (const [endpoint, runtime, expected] of [
+    [serverHost, false, "https://console.test/tenant/edge"],
+    ["https://console.test:9000/data", false, "https://console.test:9000/data"],
+    [serverHost, true, serverHost],
+    ["https://console.test:9000/tenant/edge", true, "https://console.test:9000/tenant/edge"],
+  ] as const) {
+    const route = resolveAwsEndpoint(serverHost, endpoint, runtime)
+    const api = new ApiClient(new AwsClient(credentials), { directDataEndpoint: !route.prefix })
+    await catalog(api, route.endpoint).getCatalogConfig()
+    const request = requests.at(-1)!
+    assert.equal(request.url, expected + "/iceberg/v1/config")
+    const upstream = new AwsV4Signer({
+      ...credentials,
+      url: route.endpoint + "/iceberg/v1/config",
+      method: request.method,
+      datetime: request.headers.get("X-Amz-Date")!,
+      apiPrefix: "",
+    })
+    assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
+  }
+})
+
 test("runtime catalog mounts use their complete signed path even when it overlaps the management prefix", async (t) => {
   const saved = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/management"
@@ -180,7 +216,7 @@ test("runtime catalog mounts use their complete signed path even when it overlap
   const credentials = { accessKeyId: "fixture", secretAccessKey: "example", region: "us-east-1", service: "s3" }
   const api = new ApiClient(new AwsClient(credentials), {
     baseUrl: "https://console.test/management/rustfs/admin/v3",
-    runtimeDataEndpoint: true,
+    directDataEndpoint: true,
   })
   const requests: Request[] = []
   t.mock.method(globalThis, "fetch", async (request: Request) => {

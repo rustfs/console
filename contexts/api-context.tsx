@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import type { InvalidConsoleEndpointError } from "@/lib/console-endpoints"
 import { ApiClient } from "@/lib/api-client"
+import { resolveAwsEndpoint } from "@/lib/api-prefix"
 import { createAdminClient, type AdminClient } from "@/lib/admin-client"
 import { AwsClient } from "@/lib/aws4fetch"
 import { createVectorClient, type VectorClient } from "@/lib/vectors/client"
@@ -94,10 +95,12 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         },
       })
 
+      // The table catalog and KV share the S3 client’s transport and signing rules.
+      const dataRoute = resolveAwsEndpoint(siteConfig.serverHost, siteConfig.s3.endpoint, siteConfig.s3.runtimeEndpoint)
       const client = new ApiClient(adminApiClient, {
         baseUrl: siteConfig.api.baseURL,
         management: true,
-        runtimeDataEndpoint: siteConfig.s3.runtimeEndpoint,
+        directDataEndpoint: !dataRoute.prefix,
         headers: { "Content-Type": "application/json" },
         errorHandler,
       })
@@ -113,9 +116,10 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         siteConfig.s3.endpoint,
         { accessKeyId, secretAccessKey, sessionToken, region },
         errorHandler,
+        siteConfig.serverHost,
         siteConfig.s3.runtimeEndpoint,
       )
-      setApiClient({ client, dataEndpoint: siteConfig.s3.endpoint, admin, vectors, credentials })
+      setApiClient({ client, dataEndpoint: dataRoute.endpoint, admin, vectors, credentials })
       setIsReady(true)
     })
 

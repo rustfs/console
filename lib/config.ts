@@ -1,4 +1,5 @@
 import type { SiteConfig } from "@/types/config"
+import { configuredServerHost } from "./api-prefix"
 import {
   createDefaultConfig,
   getCurrentBrowserConfig,
@@ -18,9 +19,7 @@ const CACHE_DURATION = 60000
 
 function loadRuntimeConfig(): SiteConfig | null {
   try {
-    const serverHost =
-      process.env.NEXT_PUBLIC_SERVER_HOST ||
-      (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v3$/, "")
+    const serverHost = configuredServerHost()
 
     if (serverHost) {
       // Deployments that already supplied both build-time endpoints send STS through S3 by default.

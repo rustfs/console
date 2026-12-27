@@ -4,7 +4,7 @@ import { adminV5, type BeginMfaChallengeResponse } from "@/lib/admin-v5-contract
 import { AwsClient } from "@/lib/aws4fetch"
 import { getXmlErrorCode } from "@/lib/error-handler"
 import type { MfaChallenge } from "@/lib/mfa"
-import { adminEndpoint } from "@/lib/permission-endpoint"
+import { adminEndpoint } from "@/lib/admin-endpoint"
 import type { SiteConfig } from "@/types/config"
 
 const JSON_TYPE = /^application\/json(?:\s*;|$)/i

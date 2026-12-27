@@ -12,6 +12,7 @@ const enUS = JSON.parse(readFileSync(new URL("../../i18n/locales/en-US.json", im
 >
 
 const state = {
+  serverHost: null as string | null,
   endpoint: null as string | null,
   copied: [] as string[],
   messages: [] as string[],
@@ -72,6 +73,7 @@ const locationHook = await loadModule("hooks/use-s3-location.ts", {
   react: reactUrl,
   "@/contexts/s3-context": moduleUrl(`export const useS3Ready = () => ({
     client: null,
+    serverHost: globalThis.__s3LocationUiTestState.serverHost,
     endpoint: globalThis.__s3LocationUiTestState.endpoint,
     isReady: true,
     usesDefaultEndpoint: false,
@@ -118,13 +120,18 @@ const { BucketIdentifiers } = bucketIdentifiers.module as {
 
 type TestButton = { getAttribute(name: string): string | null; click(): void }
 
-async function mount(t: TestContext, endpoint: string | null) {
+async function mount(
+  t: TestContext,
+  endpoint: string | null,
+  serverHost: string | null = "https://console.example.test",
+) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   for (const [key, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
   }
+  state.serverHost = serverHost
   state.endpoint = endpoint
   state.copied = []
   state.messages = []
@@ -153,8 +160,10 @@ async function mount(t: TestContext, endpoint: string | null) {
   }
 }
 
-test("S3 context exposes the configured endpoint for identifier views", () => {
+test("S3 context exposes the configured host and endpoint for identifier views", () => {
   const source = readFileSync("contexts/s3-context.tsx", "utf8")
+  assert.match(source, /serverHost: siteConfig\.serverHost/)
+  assert.match(source, /serverHost: currentClient\?\.serverHost \?\? null/)
   assert.match(source, /endpoint: siteConfig\.s3\.endpoint/)
   assert.match(source, /endpoint: currentClient\?\.endpoint \?\? null/)
 })
@@ -185,6 +194,34 @@ test("object identifiers show copyable S3 URI, ARN, and encoded object URL", asy
     "arn:aws:s3:::team/a b/c+中文 %.txt",
     "https://objects.example.test/s3/team/a%20b/c%2B%E4%B8%AD%E6%96%87%20%25.txt",
   ])
+})
+
+test("object identifiers reuse the Console API prefix only for Console-origin endpoints", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy/"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const ui = await mount(t, "https://console.example.test", "https://console.example.test")
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
+
+  assert.match(ui.container.textContent ?? "", /https:\/\/console\.example\.test\/proxy\/team\/a\.txt/)
+})
+
+test("object identifiers leave external S3 endpoints unprefixed", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const ui = await mount(t, "https://s3.example.test/s3", "https://console.example.test")
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
+
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /https:\/\/s3\.example\.test\/s3\/team\/a\.txt/)
+  assert.doesNotMatch(text, /proxy/)
 })
 
 test("object identifiers hide the object URL for dot-segment keys", async (t) => {

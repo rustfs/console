@@ -945,32 +945,35 @@ export function ObjectList({
 
   const checkedKeys = selectedRowIds
   const preparingZip = React.useRef(false)
+  const zipPrefixes = checkedKeys.some((key) => rowsByKey.get(key)?.type === "prefix")
   const [zipOffer, setZipOffer] = React.useState<{
     source: typeof getObjectZipDownload
+    prefixes: boolean
     create?: ObjectZipCreator
     failed?: boolean
   }>()
   React.useEffect(() => {
     let active = true
-    getObjectZipDownload().then(
+    getObjectZipDownload(zipPrefixes).then(
       (create) => {
-        if (active) setZipOffer({ source: getObjectZipDownload, create })
+        if (active) setZipOffer({ source: getObjectZipDownload, prefixes: zipPrefixes, create })
       },
       () => {
-        if (active) setZipOffer({ source: getObjectZipDownload, failed: true })
+        if (active) setZipOffer({ source: getObjectZipDownload, prefixes: zipPrefixes, failed: true })
       },
     )
     return () => {
       active = false
     }
-  }, [getObjectZipDownload])
-  const zip = zipOffer?.source === getObjectZipDownload ? zipOffer : undefined
+  }, [getObjectZipDownload, zipPrefixes])
+  const zip = zipOffer?.source === getObjectZipDownload && zipOffer.prefixes === zipPrefixes ? zipOffer : undefined
   const legacyZip = zip && !zip.create && !zip.failed
+  const unsupportedVersion = legacyZip && checkedKeys.some((key) => rowsByKey.get(key)?.VersionId !== undefined)
   useCapabilityChecks(
     checkedKeys.flatMap<CapabilityCheck>((key) => {
       const folder = rowsByKey.get(key)?.type === "prefix"
       const checks: CapabilityCheck[] = []
-      if (legacyZip)
+      if (legacyZip && !unsupportedVersion)
         checks.push({
           capability: "objects.download",
           context: { bucket, ...(folder ? { prefix: key } : { objectKey: key }), authType: "REST-HEADER" },
@@ -989,6 +992,7 @@ export function ObjectList({
   const canBulkDownload =
     checkedKeys.length > 0 &&
     zip &&
+    !unsupportedVersion &&
     (legacyZip
       ? checkedKeys.every((key) =>
           rowsByKey.get(key)?.type === "prefix"

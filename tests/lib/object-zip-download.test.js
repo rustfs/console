@@ -121,3 +121,17 @@ test("normalizeObjectZipDownloadUrl rejects active and local URL protocols", () 
     assert.throws(() => normalizeObjectZipDownloadUrl(url, "https://console.example.com"), /Unsupported download/)
   }
 })
+
+test("a legacy ZIP cannot drop a selected version when combined with a folder", () => {
+  for (const VersionId of ["null", "23bc7dad-7dda-42e9-a037-8c25aeef053e"]) {
+    assert.throws(() =>
+      buildObjectZipDownloadPayload({
+        ...selection,
+        rows: [
+          { ...selection.rows[0], VersionId },
+          { Key: "raw/dir/", type: "prefix" },
+        ],
+      }),
+    )
+  }
+})

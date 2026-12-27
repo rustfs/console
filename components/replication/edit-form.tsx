@@ -96,6 +96,7 @@ interface ReplicationEditFormProps {
   target: RemoteReplicationTarget | null
   ruleId?: string
   v5TargetArn?: string
+  canUpdateTarget?: boolean
   saveRule?: SaveReplicationRule
   onSuccess?: () => void
 }
@@ -122,6 +123,7 @@ export function ReplicationEditForm({
   target,
   ruleId,
   v5TargetArn,
+  canUpdateTarget,
   saveRule,
   onSuccess,
 }: ReplicationEditFormProps) {
@@ -241,7 +243,7 @@ export function ReplicationEditForm({
   const targetEditable = Boolean(
     target?.arn &&
     target.arn === targetArn &&
-    (!saveRule || target.etag) &&
+    (!saveRule || (canUpdateTarget && target.etag)) &&
     !targetSaved &&
     requiredTargetFieldsSupported &&
     (discoveryDenied || capabilities?.replication.remoteTargets.status.state === "supported"),

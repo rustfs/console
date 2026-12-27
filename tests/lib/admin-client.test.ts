@@ -1746,7 +1746,7 @@ test("signs the selected management address once with STS and never follows a re
   })
   const requests: Request[] = []
   const payloads = [
-    { ...detailCapabilities, methods: Object.keys(adminV5) },
+    { ...detailCapabilities, methods: Object.keys(adminV5), features: ["OBJECT_DELETED_VIEW"] },
     measured,
     units,
     moduleSwitches,
@@ -3523,6 +3523,7 @@ test("KV cancellation during discovery skips both the overview and the engine fa
 
 const listingCapabilities = {
   ...capabilities,
+  features: ["OBJECT_DELETED_VIEW"],
   methods: ["GetApiCapabilities", "ListBucketSummaries", "ListObjectEntries"],
   supportedViews: [{ method: "ListBucketSummaries", views: ["BASIC", "FULL", "CATALOG"] }],
 }
@@ -3534,7 +3535,11 @@ const directory = {
   search: "  中文 +%  ",
 }
 const directoryBody = { objectEntries: [], commonPrefixes: [], versioning: { state: "NOT_CONFIGURED" } }
-const zipOffer = { ...listingCapabilities, methods: [...listingCapabilities.methods, "CreateObjectZipDownload"] }
+const zipOffer = {
+  ...listingCapabilities,
+  features: ["ZIP_PREFIX_SELECTION"],
+  methods: [...listingCapabilities.methods, "CreateObjectZipDownload"],
+}
 const zipId = "2837e54e-a409-4d8e-b907-caf9380db3d6"
 const zipSelection = {
   bucket: "photos",
@@ -3553,7 +3558,7 @@ const zipTicket = {
 test("ZIP creation binds literal keys, optional versions and prefixes to one management request", async (t) => {
   t.mock.method(crypto, "randomUUID", () => zipId)
   const f = fixture([Response.json(zipOffer), Response.json(zipTicket)], "auto", baseUrl, "CreateObjectZipDownload")
-  const create = await f.client.getObjectZipDownload()
+  const create = await f.client.getObjectZipDownload(true)
   assert.ok(create)
   assert.equal(await create(zipSelection), origin + zipTicket.artifact)
   assert.equal(f.requests.length, 2)
@@ -3622,6 +3627,7 @@ const listing = { view: "FULL" as const, pageSize: 50 }
 const siteMethods = "GetSiteReplication,GetSiteReplicationStatus"
 const siteOffer = {
   ...capabilities,
+  features: ["SITE_DRIFT_PAGING"],
   methods: ["GetApiCapabilities", "GetSiteReplication", "GetSiteReplicationStatus"],
   supportedViews: [{ method: "GetSiteReplication", views: ["BASIC", "HEALTH"] }],
 }
@@ -5309,6 +5315,7 @@ const subscriptionsUrl = directoryBase + "buckets/photos/notifications"
 const subscriptionMethods = "GetBucketNotifications,ListNotificationTargets"
 const subscriptionCapabilities = {
   ...capabilities,
+  features: ["CANDIDATE_PAGING"],
   methods: subscriptionMethods.split(","),
   supportedViews: [{ method: "ListNotificationTargets", views: ["FULL", "ARN"] }],
 }
@@ -7193,6 +7200,7 @@ test("does not replay a versioning conflict or treat the wrong readback as saved
 
 const lifecycleOffer = {
   ...capabilities,
+  features: ["CANDIDATE_PAGING"],
   methods: ["GetBucketLifecycle", "ListTiers"],
   supportedViews: [{ method: "ListTiers", views: ["BASIC"] }],
 }
@@ -8108,7 +8116,12 @@ test("tier deletion checks use the advertised route and keep failures on that ro
 
 test("replication reads one snapshot and continues a target page only on request", async () => {
   const options = "GetBucketReplication,ListReplicationTargets"
-  const offer = { name: "apiCapabilities", apiVersion: "v5", methods: options.split(",") }
+  const offer = {
+    name: "apiCapabilities",
+    apiVersion: "v5",
+    methods: options.split(","),
+    features: ["CANDIDATE_PAGING"],
+  }
   const bucket = "photos"
   const path = `${origin}/rustfs/admin/v5/buckets/${bucket}/replication`
   const { client, requests } = fixture(
@@ -8810,4 +8823,177 @@ test("a confirmed navigation read cannot retry, grant disabled quota edits or ac
     await assert.rejects(client.getBucketSettings("photos", "navigation"))
     assert.deepEqual(requests, [probe, tagSettingsUrl + "?view=NAVIGATION"])
   }
+})
+
+test("the object reader requires the deleted-view feature before choosing a protocol and on the next page", async (t) => {
+  const old = { ...listingCapabilities, features: ["ZIP_PREFIX_SELECTION"] }
+  const legacy = fixture([Response.json(old)])
+  assert.equal(await legacy.client.selectObjectEntries(), undefined)
+  assert.deepEqual(legacy.requests, [probe])
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const current = fixture([Response.json(listingCapabilities), Response.json(old)])
+  const read = await current.client.selectObjectEntries()
+  assert.ok(read)
+  now += 61000
+  await assert.rejects(read({ ...directory, pageToken: "next", deletedView: "ONLY" }), /capability changed/)
+  assert.deepEqual(current.requests, [probe, probe])
+})
+
+test("exact ZIP entries preserve their version without prefix support and a changed selection cannot send prefixes", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const f = fixture(
+    [Response.json({ ...zipOffer, features: [] }), Response.json(zipTicket)],
+    "auto",
+    baseUrl,
+    "CreateObjectZipDownload",
+  )
+  assert.equal(await f.client.getObjectZipDownload(true), undefined)
+  const create = await f.client.getObjectZipDownload(false)
+  assert.ok(create)
+  await assert.rejects(create(zipSelection), /capability changed/)
+  await create({ ...zipSelection, rows: [zipSelection.rows[0]] })
+  assert.deepEqual(JSON.parse(String(f.options[1]?.body)).objects, [
+    { object: zipSelection.rows[0].Key, versionId: "null" },
+  ])
+  assert.equal(f.requests.length, 2)
+})
+
+test("a server without candidate paging still returns its initial rules but no continuation actions", async () => {
+  const methods = ["GetBucketReplication", "ListReplicationTargets"]
+  const disabled = { features: ["SITE_DRIFT_PAGING"] }
+  const f = fixture(
+    [
+      Response.json({ ...subscriptionCapabilities, ...disabled }),
+      Response.json({ ...subscriptions, nextTargetPageToken: "next" }),
+    ],
+    "auto",
+    baseUrl,
+    subscriptionMethods,
+  )
+  const subscriptionsPage = await f.client.getBucketNotifications("photos")
+  assert.equal(subscriptionsPage?.rules.data?.length, 3)
+  assert.equal(subscriptionsPage?.nextTargets, undefined)
+  const g = fixture(
+    [Response.json({ ...lifecycleOffer, ...disabled }), Response.json(lifecycleResponse)],
+    "auto",
+    baseUrl,
+    lifecycleOffer.methods.join(","),
+  )
+  const lifecycle = await g.client.getBucketLifecycle("photos")
+  assert.ok(lifecycle)
+  assert.equal(lifecycle.nextTiers, undefined)
+  const h = fixture(
+    [
+      Response.json({ ...capabilities, ...disabled, methods }),
+      Response.json({
+        name: "buckets/photos/replication",
+        rules: { state: "NOT_CONFIGURED", etag: '"r"' },
+        targets: { state: "AVAILABLE" },
+        capabilities: { state: "PERMISSION_DENIED" },
+        targetChoices: [],
+        nextTargetPageToken: "next",
+      }),
+    ],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const replication = await h.client.getBucketReplicationSnapshot("photos", new AbortController().signal)
+  assert.ok(replication)
+  assert.equal(replication.nextTargets, undefined)
+  for (const item of [f, g, h]) assert.equal(item.requests.length, 2)
+})
+
+test("a candidate cursor is not sent after its parent method or feature is withdrawn", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  for (const update of [{ features: [] }, { methods: ["ListTiers"] }]) {
+    const f = fixture(
+      [
+        Response.json(lifecycleOffer),
+        Response.json(lifecycleResponse),
+        Response.json({ ...lifecycleOffer, ...update }),
+      ],
+      "auto",
+      baseUrl,
+      lifecycleOffer.methods.join(","),
+    )
+    const result = await f.client.getBucketLifecycle("photos")
+    assert.ok(result?.nextTiers)
+    now += 61000
+    await assert.rejects(result.nextTiers(result.nextTierPageToken!), /capability changed/)
+    assert.deepEqual(f.requests, [probe, directoryBase + "buckets/photos/lifecycle", probe])
+  }
+})
+
+test("the existing site health summary remains readable without a drift paging contract", async (t) => {
+  const old = { ...siteOffer, features: [] }
+  const initial = fixture([Response.json(old), Response.json(siteOverview)], "auto", baseUrl, siteMethods)
+  const overview = await initial.client.getSiteOverview()
+  assert.ok(overview?.health)
+  assert.equal(overview.details, undefined)
+  assert.deepEqual(initial.requests, [probe, sitePath + "?view=HEALTH"])
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const f = fixture(
+    [Response.json(siteOffer), Response.json(siteOverview), Response.json(old)],
+    "auto",
+    baseUrl,
+    siteMethods,
+  )
+  const live = await f.client.getSiteOverview()
+  assert.ok(live?.details)
+  now += 61000
+  await assert.rejects(live.details({ site: "east" }), /capability changed/)
+  assert.deepEqual(f.requests, [probe, sitePath + "?view=HEALTH", probe])
+})
+
+test("replication target patches require shared target confirmation support even when the rule writer remains available", async (t) => {
+  const methods = ["GetBucketReplication", "GetOperation", "SaveBucketReplicationRule"]
+  const old = { ...capabilities, methods }
+  const current = { ...old, features: ["SHARED_TARGET_CONFIRMATION"] }
+  const read = {
+    name: "buckets/photos/replication",
+    rules: { state: "NOT_CONFIGURED", etag: '"rules"' },
+    targets: { state: "PERMISSION_DENIED" },
+    capabilities: { state: "PERMISSION_DENIED" },
+  }
+  const patch = {
+    intent: "UPDATE" as const,
+    ruleId: "archive",
+    rule: { status: "Enabled" as const },
+    destination: {
+      target: "buckets/photos/replicationTargets/archive",
+      targetEtag: '"revision"',
+      targetPatch: { options: { adminEndpoint: "" } },
+      confirmSharedChange: true,
+    },
+  }
+  const f = fixture([Response.json(old), Response.json(read)], "auto", baseUrl, methods.join(","))
+  const original = await f.client.getBucketReplicationSnapshot("photos", new AbortController().signal)
+  assert.ok(original?.saveRule)
+  assert.equal(original.canUpdateTarget, false)
+  await assert.rejects(original.saveRule(patch, zipId), /capability changed/)
+  assert.equal(f.requests.length, 2)
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const g = fixture(
+    [Response.json(current), Response.json(read), new Response(null, { status: 409 }), Response.json(old)],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const snapshot = await g.client.getBucketReplicationSnapshot("photos", new AbortController().signal)
+  assert.ok(snapshot?.saveRule && snapshot.canUpdateTarget)
+  await assert.rejects(snapshot.saveRule(patch, zipId), { status: 409 })
+  assert.deepEqual(JSON.parse(String(g.options[2]?.body)).destination, patch.destination)
+  now += 61000
+  await assert.rejects(snapshot.saveRule(patch, zipId), /capability changed/)
+  assert.deepEqual(g.requests, [
+    probe,
+    directoryBase + "buckets/photos/replication",
+    directoryBase + "buckets/photos/replication:saveRule",
+    probe,
+  ])
 })

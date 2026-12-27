@@ -50,6 +50,7 @@ export function buildObjectZipDownloadPayload({
   basePrefix,
   rows,
 }: BuildObjectZipDownloadPayloadInput): ObjectZipDownloadPayload {
+  if (rows.some((row) => row.VersionId !== undefined)) throw new Error("Legacy ZIP cannot select object versions")
   return {
     bucket,
     prefix: basePrefix,

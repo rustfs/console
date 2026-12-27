@@ -766,6 +766,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           rule={editing.rule}
           ruleId={editing.rule.ruleId}
           v5TargetArn={editing.rule.targetArn}
+          canUpdateTarget={snapshot?.canUpdateTarget}
           saveRule={saveRule}
           role={role}
           target={canWriteTargets || (canSaveReplication && canReadTargets && canSetTarget) ? editing.target : null}

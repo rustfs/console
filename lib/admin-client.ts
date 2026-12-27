@@ -565,9 +565,20 @@ export function createAdminClient(
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
   }
 
-  async function supports(method: AdminMethod, view?: string) {
+  async function supports(method: AdminMethod, view?: string, feature?: string) {
     signal.throwIfAborted()
-    return enabled.includes(method) && advertised(await capabilities(), method, view)
+    if (!enabled.includes(method)) return false
+    const offer = await capabilities()
+    return advertised(offer, method, view) && (!feature || offer.features?.includes(feature) === true)
+  }
+
+  function candidatePaging(offer: GetApiCapabilitiesResponse, parent: AdminMethod, list: AdminMethod, view?: string) {
+    return (
+      offer.features?.includes("CANDIDATE_PAGING") === true &&
+      advertised(offer, parent) &&
+      enabled.includes(list) &&
+      advertised(offer, list, view)
+    )
   }
 
   async function loadAccount(view: "BASIC" | "SESSION") {
@@ -1008,7 +1019,8 @@ export function createAdminClient(
   const listObjectEntries: ObjectReader = async (query, request) => {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (!(await supports("ListObjectEntries"))) throw new Error("Object listing capability changed")
+    if (!(await supports("ListObjectEntries", undefined, "OBJECT_DELETED_VIEW")))
+      throw new Error("Object listing capability changed")
     return objectPage(
       query,
       await sendV5(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
@@ -1016,7 +1028,7 @@ export function createAdminClient(
   }
 
   async function selectObjectEntries() {
-    return (await supports("ListObjectEntries")) ? listObjectEntries : undefined
+    return (await supports("ListObjectEntries", undefined, "OBJECT_DELETED_VIEW")) ? listObjectEntries : undefined
   }
 
   async function objectSubmitter(method: "CreateObjectTransfer" | "CreateObjectDeletion") {
@@ -1061,11 +1073,15 @@ export function createAdminClient(
       return async (bucket: string, input: CreateObjectDeletionRequest) => submit(bucket, deletionBody(bucket, input))
   }
 
-  async function getObjectZipDownload(): Promise<ObjectZipCreator | undefined> {
-    if (!(await supports("CreateObjectZipDownload"))) return undefined
+  const supportsZip = (hasPrefixes: boolean) =>
+    supports("CreateObjectZipDownload", undefined, hasPrefixes ? "ZIP_PREFIX_SELECTION" : undefined)
+
+  async function getObjectZipDownload(hasPrefixes = false): Promise<ObjectZipCreator | undefined> {
+    if (!(await supportsZip(hasPrefixes))) return undefined
     return async (selection) => {
-      const body = JSON.stringify(objectZipSelection(selection))
-      if (!(await supports("CreateObjectZipDownload"))) throw new Error("ZIP download capability changed")
+      const payload = objectZipSelection(selection)
+      if (!(await supportsZip(Boolean(payload.prefixes?.length)))) throw new Error("ZIP download capability changed")
+      const body = JSON.stringify(payload)
       const requestId = randomUUID()
       const route = adminV5.CreateObjectZipDownload
       const root = legacy.resolveUrl(route.path).slice(0, -route.path.length)
@@ -1177,10 +1193,11 @@ export function createAdminClient(
     if (!advertised(offer, "GetBucketLifecycle")) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
     const result = bucketLifecycle(bucket, await sendV5(adminV5.GetBucketLifecycle, { bucket, scope }))
-    const canContinue = enabled.includes("ListTiers") && advertised(offer, "ListTiers", "BASIC")
+    const canContinue = (current: GetApiCapabilitiesResponse) =>
+      candidatePaging(current, "GetBucketLifecycle", "ListTiers", "BASIC")
     async function nextTiers(pageToken: string) {
       scope.throwIfAborted()
-      if (!pageToken || !(await supports("ListTiers", "BASIC"))) throw new Error("Tier capability changed")
+      if (!pageToken || !canContinue(await capabilities())) throw new Error("Tier capability changed")
       const query = new URLSearchParams({ view: "BASIC", pageToken })
       return tierChoicePage(await sendV5(adminV5.ListTiers, { scope, query }))
     }
@@ -1188,7 +1205,7 @@ export function createAdminClient(
       ...result,
       canSaveRule: enabled.includes("SaveBucketLifecycleRule") && advertised(offer, "SaveBucketLifecycleRule"),
       canRemoveRule: enabled.includes("RemoveBucketLifecycleRule") && advertised(offer, "RemoveBucketLifecycleRule"),
-      nextTiers: canContinue ? nextTiers : undefined,
+      nextTiers: canContinue(offer) ? nextTiers : undefined,
     }
   }
 
@@ -1410,6 +1427,12 @@ export function createAdminClient(
     if (!enabled.includes("SaveBucketReplicationRule") || !enabled.includes("GetOperation")) return undefined
     const offer = await capabilities()
     if (!advertised(offer, "SaveBucketReplicationRule") || !advertised(offer, "GetOperation")) return undefined
+    const { targetPatch, targetEtag, confirmSharedChange } = input.destination
+    if (
+      (targetPatch !== undefined || targetEtag !== undefined || confirmSharedChange !== undefined) &&
+      !offer.features?.includes("SHARED_TARGET_CONFIRMATION")
+    )
+      throw new Error("Replication target capability changed")
     if (!validBucket(bucket) || !validEtag(input.etag)) throw new Error("Invalid replication rule revision")
     const name = `operations/save-replication-rule-${input.requestId}`
     replicationOperationId(name)
@@ -1429,10 +1452,11 @@ export function createAdminClient(
       return undefined
     if (!validBucket(bucket)) throw new Error("Invalid replication bucket")
     const result = bucketReplicationSnapshot(bucket, await sendV5(adminV5.GetBucketReplication, { bucket, scope }))
+    const canContinue = (current: GetApiCapabilitiesResponse) =>
+      candidatePaging(current, "GetBucketReplication", "ListReplicationTargets")
     async function nextTargets(pageToken: string) {
       scope.throwIfAborted()
-      if (!pageToken || !(await supports("ListReplicationTargets")))
-        throw new Error("Replication target capability changed")
+      if (!pageToken || !canContinue(await capabilities())) throw new Error("Replication target capability changed")
       const query = new URLSearchParams({ pageToken })
       const page = await sendV5(adminV5.ListReplicationTargets, { bucket, query, scope })
       return replicationTargetPage(bucket, page, pageToken)
@@ -1443,7 +1467,6 @@ export function createAdminClient(
       await sendV5(adminV5.DeleteReplicationTarget, { bucket, id: arn, query: new URLSearchParams({ etag }), scope })
     }
     const canDeleteTarget = enabled.includes("DeleteReplicationTarget") && advertised(offer, "DeleteReplicationTarget")
-    const canContinue = enabled.includes("ListReplicationTargets") && advertised(offer, "ListReplicationTargets")
     const canRemove =
       enabled.includes("RemoveBucketReplicationRule") && advertised(offer, "RemoveBucketReplicationRule")
     const canSave = saveEnabled && validEtag(result.ruleEtag)
@@ -1483,7 +1506,8 @@ export function createAdminClient(
     }
     return {
       ...result,
-      nextTargets: canContinue ? nextTargets : undefined,
+      nextTargets: canContinue(offer) ? nextTargets : undefined,
+      canUpdateTarget: canSave && offer.features?.includes("SHARED_TARGET_CONFIRMATION") === true,
       removeRule: canRemove ? removeRule : undefined,
       deleteTarget: canDeleteTarget ? deleteTarget : undefined,
       saveRule: canSave ? saveRule : undefined,
@@ -1499,14 +1523,14 @@ export function createAdminClient(
     if (!validBucket(bucket)) throw new Error("Invalid notification bucket")
     const result = bucketNotifications(bucket, await sendV5(adminV5.GetBucketNotifications, { bucket, scope }))
     // A write response can add a target cursor even if the initial page was the last one.
+    const canContinue = (current: GetApiCapabilitiesResponse) =>
+      candidatePaging(current, "GetBucketNotifications", "ListNotificationTargets", "ARN")
     const more =
       (result.targets.data?.nextPageToken || (result.targets.state === "AVAILABLE" && result.rules.canEdit)) &&
-      enabled.includes("ListNotificationTargets") &&
-      advertised(offer, "ListNotificationTargets", "ARN")
+      canContinue(offer)
     async function nextTargets(pageToken: string) {
       scope.throwIfAborted()
-      if (!pageToken || !(await supports("ListNotificationTargets", "ARN")))
-        throw new Error("Notification target capability changed")
+      if (!pageToken || !canContinue(await capabilities())) throw new Error("Notification target capability changed")
       const query = new URLSearchParams({ view: "ARN", pageToken })
       const page: ListNotificationTargetsResponse = await sendV5(adminV5.ListNotificationTargets, { query, scope })
       return notificationTargets(page.notificationTargets, page.nextPageToken, pageToken)
@@ -2114,10 +2138,17 @@ export function createAdminClient(
       advertised(offer, "GetSiteReplicationStatus")
     ) {
       const overview = combined ? topology : withSiteStatus(topology, await sendV5(adminV5.GetSiteReplicationStatus))
-      if (overview.health) {
+      const canPage = (current: GetApiCapabilitiesResponse) =>
+        current.features?.includes("SITE_DRIFT_PAGING") === true &&
+        advertised(current, "GetSiteReplication") &&
+        advertised(current, "GetSiteReplicationStatus")
+      if (overview.health && canPage(offer)) {
         return {
           ...overview,
-          details: siteStatusReader(overview, (query) => sendV5(adminV5.GetSiteReplicationStatus, { query })),
+          details: siteStatusReader(overview, async (query) => {
+            if (!canPage(await capabilities())) throw new Error("Site status capability changed")
+            return sendV5(adminV5.GetSiteReplicationStatus, { query })
+          }),
         }
       }
       return overview

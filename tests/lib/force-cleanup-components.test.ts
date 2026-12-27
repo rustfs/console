@@ -215,6 +215,7 @@ async function mount(
   options: {
     selectedKeys?: string[]
     zip?: (input: unknown) => Promise<string>
+    legacyPrefixes?: boolean
     deletion?: (bucket: string, input: unknown) => Promise<unknown>
     extraFiles?: string[]
     kv?: boolean
@@ -255,7 +256,9 @@ async function mount(
         ? versionDeletionAllowed
         : capability === "objects.rename"
           ? options.allowRename === true && target.targetObjectKey !== options.deniedTarget
-          : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
+          : capability === "objects.download"
+            ? options.legacyPrefixes === true
+            : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
   const objectApi = {
     listObject: t.mock.fn(async () => ({
       CommonPrefixes: folders.map((Prefix) => ({ Prefix })),
@@ -271,8 +274,11 @@ async function mount(
     },
   }
   const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => undefined }
+  const legacyZip = t.mock.fn<(path: string, body: unknown) => Promise<never>>(async () => {
+    throw new Error("offline")
+  })
   const versioningApi = {
-    getObjectZipDownload: async () => options.zip,
+    getObjectZipDownload: async (prefixes?: boolean) => (prefixes && options.legacyPrefixes ? undefined : options.zip),
     getBucketVersioning: t.mock.fn(async () => {
       if (versioning === "unknown") return new Promise<never>(() => {})
       if (versioning === "denied") throw new Error("AccessDenied")
@@ -290,7 +296,7 @@ async function mount(
   Object.assign(mocks, {
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
-    useApi: () => ({}),
+    useApi: () => ({ post: legacyZip }),
     useAdmin: () => admin,
     useKvDirectory: () => ({ names: new Set(options.kv ? [bucket] : []) }),
     useObject: () => objectApi,
@@ -370,6 +376,7 @@ async function mount(
     successes,
     renames,
     prefetched,
+    legacyZip,
     nativeList: objectApi.listObject,
     nativeVersioning: versioningApi.getBucketVersioning,
     async settle() {
@@ -466,6 +473,46 @@ test("negotiated ZIP submission skips row download checks and never falls back o
   assert.deepEqual(ui.errors, ["Access Denied"])
   assert.equal(ui.nativeList.mock.callCount(), 0)
 })
+
+for (const pinned of [true, false]) {
+  test(
+    "a prefix on a server with exact ZIP support only " +
+      (pinned ? "cannot drop a version" : "uses the original ZIP protocol before dispatch"),
+    async (t) => {
+      const zip = t.mock.fn(async () => "")
+      const ui = await mount(
+        t,
+        {
+          ...props,
+          reader: async () => ({
+            CommonPrefixes: [{ Prefix: "nested/" }],
+            Contents: [
+              { Key: "file.txt", ...(pinned ? { VersionId: "null" } : {}), Size: 1n, LastModified: "", Deleted: false },
+            ],
+            NextContinuationToken: undefined,
+            versioning: "AVAILABLE",
+            versioningEnabled: true,
+          }),
+        },
+        "Enabled",
+        { selectedKeys: ["file.txt", "nested/"], zip, legacyPrefixes: true },
+      )
+      await ui.settle()
+      if (pinned) {
+        assert.equal(Boolean(ui.findButton("Download")), false)
+        assert.equal(ui.legacyZip.mock.callCount(), 0)
+      } else {
+        await ui.click(ui.findButton("Download"))
+        assert.equal(ui.legacyZip.mock.callCount(), 1)
+        assert.deepEqual(ui.legacyZip.mock.calls[0].arguments, [
+          "/object-zip-downloads",
+          { bucket, prefix: "", objects: ["file.txt"], prefixes: ["nested/"], filename: bucket + ".zip" },
+        ])
+      }
+      assert.equal(zip.mock.callCount(), 0)
+    },
+  )
+}
 
 test("issuing a ZIP ticket hands the transfer to the browser without reporting completion", async (t) => {
   const url = "https://management.example.test/proxy/rustfs/admin/v3/object-zip-downloads/zip.zip?token=sample"

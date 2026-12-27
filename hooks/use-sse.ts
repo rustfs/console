@@ -12,6 +12,7 @@ import type {
   KmsKeyDetailResponse,
   KmsKeyLifecycleResponse,
   KmsKeyListResponse,
+  KmsKeyMarker,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
   KmsRekeyStartRequest,
@@ -107,22 +108,26 @@ export function useSSE() {
 
   const getKeyDetails = useCallback(
     async (keyId: string): Promise<KmsKeyDetailResponse> => {
+      const detail = await admin.getKmsKey(keyId)
+      if (detail) return detail
       return (await api.get(`/kms/keys/${encodeURIComponent(keyId)}`, {
         suppress403Redirect: true,
       })) as KmsKeyDetailResponse
     },
-    [api],
+    [api, admin],
   )
 
   const getKeyList = useCallback(
-    async (params?: { limit?: number; marker?: string }): Promise<KmsKeyListResponse> => {
+    async (params?: { limit?: number; marker?: KmsKeyMarker }): Promise<KmsKeyListResponse> => {
+      const page = await admin.listKmsKeys(params)
+      if (page) return page
       const queryParams = new URLSearchParams()
       if (params?.limit) queryParams.append("limit", params.limit.toString())
-      if (params?.marker) queryParams.append("marker", params.marker)
+      if (params?.marker && typeof params.marker === "string") queryParams.append("marker", params.marker)
       const url = queryParams.toString() ? `/kms/keys?${queryParams}` : "/kms/keys"
       return (await api.get(url, { suppress403Redirect: true })) as KmsKeyListResponse
     },
-    [api],
+    [api, admin],
   )
 
   const deleteKey = useCallback(
@@ -209,6 +214,7 @@ export function useSSE() {
     disableKey,
     getKeyDetails,
     getKeyList,
+    prepareKeyAction: admin.prepareKmsKeyAction,
     deleteKey,
     forceDeleteKey,
     cancelKeyDeletion,

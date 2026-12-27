@@ -4,8 +4,10 @@ import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
+import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
   KmsDefaultUnavailable,
+  kmsKeySegment,
   readCreatedKmsKey,
   readKms,
   readKmsConfig,
@@ -288,6 +290,7 @@ const optInMethods = [
   "GetKmsConfig",
   "CreateKmsKey",
   "UpdateKmsConfig",
+  ...kmsKeyMethods,
   "ListUsers",
   "GetUser",
   "CreateUser",
@@ -482,6 +485,7 @@ export function createAdminClient(
       .replace("{pool}", () => poolId(id ?? ""))
       .replace("{vectorBucket}", () => checkName(vector?.vectorBucketName ?? "", "bucket"))
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
+      .replace("/kmsKeys/{key}", () => "/kmsKeys/" + kmsKeySegment(id ?? ""))
       .replace(
         /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|site|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
@@ -2707,6 +2711,7 @@ export function createAdminClient(
     getKms,
     getKmsConfig,
     createKmsKey,
+    ...kmsKeyClient(supports, sendV5),
     getSiteResync,
     createSiteResync: getSiteResync.create,
     cancelSiteResync: getSiteResync.cancel,

@@ -62,6 +62,8 @@ async function mountSse(
   }
   const admin = {
     createKmsKey,
+    listKmsKeys: async () => undefined,
+    getKmsKey: async () => undefined,
     getKms: async () => calls.push({ method: "admin", path: "GetKms" }),
     getKmsStatus: async () => calls.push({ method: "admin", path: "GetKmsStatus" }),
   }
@@ -100,6 +102,16 @@ test("service and detailed reads negotiate independently while control stays on 
     { method: "admin", path: "GetKms" },
     { method: "admin", path: "GetKmsStatus" },
     { method: "post", path: "/kms/stop", body: {} },
+  ])
+})
+
+test("legacy KMS keeps legacy markers and encodes the original ID once", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await sse.getKeyList({ limit: 20, marker: "server+/=" })
+  await sse.getKeyDetails("alias/key +%2F")
+  assert.deepEqual(calls, [
+    { method: "get", path: "/kms/keys?limit=20&marker=server%2B%2F%3D" },
+    { method: "get", path: "/kms/keys/alias%2Fkey%20%2B%252F" },
   ])
 })
 

@@ -105,6 +105,7 @@ async function mount(
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
     kmsKeyList?: Record<string, unknown>
+    prepareKeyAction?: ReturnType<typeof import("../../hooks/use-sse").useSSE>["prepareKeyAction"]
     hasFetchedPolicy?: boolean
   } = {},
 ) {
@@ -196,6 +197,7 @@ async function mount(
       reads.push("keys")
       return options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] }
     },
+    prepareKeyAction: options.prepareKeyAction ?? (async () => undefined),
     enableKey: async (...args: unknown[]) => {
       requests.push({ method: "enableKey", args })
       return { success: true }
@@ -1084,6 +1086,78 @@ test("key access does not require service control and omits unauthorized status 
   await ui.click("Enable")
   await ui.click("Enable Key")
   assert.deepEqual(ui.requests, [{ method: "enableKey", args: ["key-1"] }])
+})
+
+test("a conditional key action submits only the version prepared before confirmation", async (t) => {
+  const events: string[] = []
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async (action, key) => {
+        events.push(action + " " + key.key_id)
+        return async () => {
+          events.push("conditional write")
+          throw new Error("stale revision")
+        }
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.deepEqual(events, ["enable key-1"])
+  await ui.click("Enable Key")
+  assert.deepEqual(events, ["enable key-1", "conditional write"])
+  assert.deepEqual(ui.requests, [])
+  assert.ok(ui.errors.includes("stale revision"))
+})
+
+test("a pending KMS detail keeps confirmation locked and cannot overwrite a newer selection", async (t) => {
+  const older = deferred<undefined>()
+  let reads = 0
+  let commits = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async () => {
+        if (++reads === 1) return older.promise
+        return async () => {
+          commits++
+          return { state: "SUCCEEDED" }
+        }
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.equal(ui.button("Enable Key").disabled, true)
+  await ui.click("Cancel")
+  await ui.click("Enable")
+  await React.act(async () => older.resolve(undefined))
+  await ui.click("Enable Key", true)
+  assert.equal(commits, 1)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a key detail error does not leave a usable legacy confirmation", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async () => {
+        throw new Error("not allowed")
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.deepEqual(ui.requests, [])
+  assert.ok(ui.errors.includes("Failed to load key details"))
+  assert.doesNotMatch(ui.container.textContent ?? "", /Enable Key/)
 })
 
 test("service status failure preserves the list but keeps default-key deletion locked", async (t) => {

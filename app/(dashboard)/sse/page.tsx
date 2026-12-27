@@ -43,6 +43,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { KmsKeyCreationUnconfirmed, useSSE } from "@/hooks/use-sse"
 import { KmsDefaultUnavailable, type KmsKeyRecovery, type KmsKeyResult } from "@/lib/admin-kms"
+import type { KmsKeySubmission } from "@/lib/admin-kms-keys"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isImmediateKeyDeletionConfirmed, isKeyPendingDeletion } from "@/lib/sse/key-deletion"
@@ -61,6 +62,7 @@ import type {
   KmsBackendCapabilities,
   KmsConfigPayload,
   KmsKeyInfo,
+  KmsKeyMarker,
   KmsKeyMetadata,
   KmsServiceStatusResponse,
 } from "@/types/kms"
@@ -89,6 +91,8 @@ const TLS_CONFIG_FIELDS = new Set(["caCertPath", "clientCertPath", "clientKeyPat
 type KeyActionState = {
   type: "scheduleDelete" | "forceDelete" | "cancelDeletion" | "enable" | "disable" | "rotate"
   key: KmsKeyInfo
+  preparing?: boolean
+  submit?: KmsKeySubmission
 } | null
 
 // The IAM action each confirmed key action rechecks before it mutates anything.
@@ -102,6 +106,8 @@ const KEY_ACTION_PERMISSIONS = {
 } as const
 
 const KEY_ACTION_SUCCESS_MESSAGES = {
+  scheduleDelete: "Key deletion scheduled successfully",
+  cancelDeletion: "Key deletion canceled successfully",
   enable: "Key enabled successfully",
   disable: "Key disabled successfully",
   rotate: "Key rotated successfully",
@@ -188,6 +194,7 @@ export default function SSEPage() {
     disableKey,
     getKeyDetails,
     getKeyList,
+    prepareKeyAction,
     deleteKey,
     forceDeleteKey,
     cancelKeyDeletion,
@@ -217,9 +224,9 @@ export default function SSEPage() {
   const [loadingKeys, setLoadingKeys] = React.useState(false)
   const [keysError, setKeysError] = React.useState<string | null>(null)
   const keysRequestRef = React.useRef(0)
-  const [currentMarker, setCurrentMarker] = React.useState("")
-  const [previousMarkers, setPreviousMarkers] = React.useState<string[]>([])
-  const [nextMarker, setNextMarker] = React.useState<string | null>(null)
+  const [currentMarker, setCurrentMarker] = React.useState<KmsKeyMarker>("")
+  const [previousMarkers, setPreviousMarkers] = React.useState<KmsKeyMarker[]>([])
+  const [nextMarker, setNextMarker] = React.useState<KmsKeyMarker | null>(null)
 
   const [createKeyOpen, setCreateKeyOpen] = React.useState(false)
   const [creatingKey, setCreatingKey] = React.useState(false)
@@ -240,11 +247,30 @@ export default function SSEPage() {
   const keyDetailsRequestRef = React.useRef(0)
 
   const [pendingKeyAction, setPendingKeyActionState] = React.useState<KeyActionState>(null)
+  const keyActionRequestRef = React.useRef(0)
   const [confirmKeyId, setConfirmKeyId] = React.useState("")
-  const setPendingKeyAction = React.useCallback((action: KeyActionState) => {
-    setConfirmKeyId("")
-    setPendingKeyActionState(action)
-  }, [])
+  const setPendingKeyAction = React.useCallback(
+    (action: KeyActionState) => {
+      const requestId = ++keyActionRequestRef.current
+      if (action && action.type !== "forceDelete") {
+        setPendingKeyActionState({ ...action, preparing: true })
+        void prepareKeyAction(action.type, action.key, DEFAULT_PENDING_DELETE_DAYS).then(
+          (submit) => {
+            if (requestId === keyActionRequestRef.current) setPendingKeyActionState({ ...action, submit })
+          },
+          () => {
+            if (requestId !== keyActionRequestRef.current) return
+            setPendingKeyActionState(null)
+            message.error(t("Failed to load key details"))
+          },
+        )
+        return
+      }
+      setConfirmKeyId("")
+      setPendingKeyActionState(action)
+    },
+    [message, prepareKeyAction, t],
+  )
   const [processingKeyAction, setProcessingKeyAction] = React.useState(false)
   const [pendingServiceAction, setPendingServiceAction] = React.useState<"start" | "restart" | "stop" | null>(null)
   const [pendingNavigation, setPendingNavigation] = React.useState<PendingNavigation>(null)
@@ -340,7 +366,7 @@ export default function SSEPage() {
   )
 
   const loadKeys = React.useCallback(
-    async (marker = "", notifyOnError = true) => {
+    async (marker: KmsKeyMarker = "", notifyOnError = true) => {
       if (!canListKeys) return false
       const requestId = ++keysRequestRef.current
       setLoadingKeys(true)
@@ -352,6 +378,7 @@ export default function SSEPage() {
         })
         if (requestId !== keysRequestRef.current) return false
         setKeys(response.keys ?? [])
+        if (response.unreadable_key_ids?.length) message.warning(t("Failed to fetch KMS keys"))
         setCurrentMarker(marker)
         setNextMarker(response.truncated ? (response.next_marker ?? null) : null)
         return true
@@ -1085,7 +1112,7 @@ export default function SSEPage() {
   }
 
   const handleConfirmKeyAction = async () => {
-    if (!pendingKeyAction) return
+    if (!pendingKeyAction || pendingKeyAction.preparing) return
     if (!showKeys || loadingKeys || keysError || loadingStatus || !beginMutation("key-action")) return
 
     setProcessingKeyAction(true)
@@ -1116,7 +1143,17 @@ export default function SSEPage() {
         }
       }
 
-      if (action === "scheduleDelete") {
+      if (action !== "forceDelete" && pendingKeyAction.submit) {
+        const result = await pendingKeyAction.submit()
+        if (result.state === "SUCCEEDED") message.success(t(KEY_ACTION_SUCCESS_MESSAGES[action]))
+        else {
+          const state =
+            result.state === "FAILED" ? t("Failed Status") : result.state === "RUNNING" ? t("Running") : t("Unknown")
+          const notice = state + " · " + t("Operation ID") + " " + result.operation
+          if (result.state === "FAILED") message.error(notice)
+          else message.warning(notice)
+        }
+      } else if (action === "scheduleDelete") {
         const response = await deleteKey(keyId, {
           pending_window_in_days: DEFAULT_PENDING_DELETE_DAYS,
         })
@@ -1127,9 +1164,7 @@ export default function SSEPage() {
           return
         }
         message.success(t("Key deletion scheduled successfully"))
-      }
-
-      if (action === "forceDelete") {
+      } else if (action === "forceDelete") {
         if (!isImmediateKeyDeletionConfirmed(keyId, confirmKeyId)) return
         const page = await getKeyList({ limit: KEY_LIST_LIMIT, marker: currentMarker || undefined })
         if (!page.keys?.some((item) => item.key_id === keyId && isKeyPendingDeletion(item.status))) {
@@ -1146,9 +1181,7 @@ export default function SSEPage() {
           return
         }
         message.success(t("Key deleted immediately"))
-      }
-
-      if (action === "cancelDeletion") {
+      } else if (action === "cancelDeletion") {
         const response = await cancelKeyDeletion(keyId)
         if (response.success === false) {
           message.error(response.message || t("Failed to cancel key deletion"))
@@ -1157,9 +1190,7 @@ export default function SSEPage() {
           return
         }
         message.success(t("Key deletion canceled successfully"))
-      }
-
-      if (action === "enable" || action === "disable" || action === "rotate") {
+      } else if (action === "enable" || action === "disable" || action === "rotate") {
         const response =
           action === "enable"
             ? await enableKey(keyId)
@@ -2911,6 +2942,7 @@ export default function SSEPage() {
               onClick={handleConfirmKeyAction}
               disabled={
                 !pendingKeyAction ||
+                pendingKeyAction.preparing ||
                 !canAction(pendingKeyAction ? KEY_ACTION_PERMISSIONS[pendingKeyAction.type] : "kms:DeleteKey", {
                   keyId: pendingKeyAction?.key.key_id,
                 }) ||

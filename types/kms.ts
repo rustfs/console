@@ -233,10 +233,14 @@ export interface KmsKeyInfo {
   created_by?: string | null
 }
 
+// Keep legacy key markers separate from opaque Admin API page tokens.
+export type KmsKeyMarker = string | { pageToken: string }
+
 export interface KmsKeyListResponse extends KmsMutationResponse {
   keys?: KmsKeyInfo[]
   truncated?: boolean
-  next_marker?: string | null
+  next_marker?: KmsKeyMarker | null
+  unreadable_key_ids?: string[]
 }
 
 export interface KmsCreateKeyRequest {
@@ -267,6 +271,7 @@ export interface KmsKeyMetadata {
 
 export interface KmsKeyDetailResponse extends KmsMutationResponse {
   key_metadata?: KmsKeyMetadata | null
+  etag?: string
 }
 
 export interface KmsDeleteKeyOptions {

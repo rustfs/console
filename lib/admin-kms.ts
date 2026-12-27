@@ -242,25 +242,31 @@ export function validKmsRevision(value: unknown): value is string {
   return typeof value === "string" && /^"[0-9a-fA-F]{64}"$/.test(value)
 }
 
+export function kmsKeySegment(keyId: string) {
+  expect(
+    text(keyId) &&
+      keyId !== "." &&
+      keyId !== ".." &&
+      !/\p{Cc}/u.test(keyId) &&
+      new TextEncoder().encode(keyId).byteLength <= 2048,
+  )
+  return encodeURIComponent(keyId).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase())
+}
+
+export function kmsKeyId(name: string) {
+  expect(text(name))
+  const keyId = decodeURIComponent(name.slice("kmsKeys/".length))
+  expect(name === "kmsKeys/" + kmsKeySegment(keyId))
+  return keyId
+}
+
 export function readCreatedKmsKey(value: CreateKmsKeyResponse, requestedDefault: boolean): KmsCreatedKey {
   expect(
     text(value?.name) &&
       ["ENABLED", "DISABLED", "PENDING_DELETION", "PENDING_IMPORT", "UNAVAILABLE"].includes(value.state),
   )
   expect(value.keyUsage === undefined || value.keyUsage === "ENCRYPT_DECRYPT")
-  const keyId = decodeURIComponent(value.name.slice("kmsKeys/".length))
-  const segment = encodeURIComponent(keyId).replace(
-    /[!'()*]/g,
-    (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase(),
-  )
-  expect(
-    value.name === "kmsKeys/" + segment &&
-      text(keyId) &&
-      keyId !== "." &&
-      keyId !== ".." &&
-      !/\p{Cc}/u.test(keyId) &&
-      new TextEncoder().encode(keyId).byteLength <= 2048,
-  )
+  const keyId = kmsKeyId(value.name)
   const assignment = value.defaultAssignment
   if (!requestedDefault) {
     expect(assignment === undefined)

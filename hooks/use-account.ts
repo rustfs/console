@@ -62,6 +62,8 @@ export interface RecoveryCodes {
 
 export type ChangePasswordResult = { sessions_revoked: number } | { sessionsRevoked: boolean }
 
+const proofOptions = { suppress403Redirect: true, suppressBodyLogging: true, redirect: "error" } as const
+
 /**
  * Access to the self-service account and MFA endpoints.
  *
@@ -93,7 +95,7 @@ export function useAccount() {
       return (await api.post(
         "/account/password",
         { current_secret_key: currentSecretKey, new_secret_key: newSecretKey },
-        { suppress403Redirect: true, suppressBodyLogging: true },
+        proofOptions,
       )) as ChangePasswordResult
     },
     [api, admin],
@@ -109,10 +111,7 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.enrollMfa(proof)
       if (result !== undefined) return result
-      return (await api.post("/account/mfa/enroll", proof ?? {}, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })) as MfaEnrollment
+      return (await api.post("/account/mfa/enroll", proof ?? {}, proofOptions)) as MfaEnrollment
     },
     [api, admin],
   )
@@ -122,11 +121,7 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.activateMfa(code)
       if (result !== undefined) return result
-      return (await api.post(
-        "/account/mfa/activate",
-        { code },
-        { suppress403Redirect: true, suppressBodyLogging: true },
-      )) as RecoveryCodes
+      return (await api.post("/account/mfa/activate", { code }, proofOptions)) as RecoveryCodes
     },
     [api, admin],
   )
@@ -138,11 +133,7 @@ export function useAccount() {
       // Both factors: the code proves possession of the authenticator, the
       // secret key proves the person removing the protection is the account
       // owner and not a hijacked session.
-      await api.post(
-        "/account/mfa/disable",
-        { code, current_secret_key: currentSecretKey },
-        { suppress403Redirect: true, suppressBodyLogging: true },
-      )
+      await api.post("/account/mfa/disable", { code, current_secret_key: currentSecretKey }, proofOptions)
     },
     [api, admin],
   )
@@ -152,18 +143,14 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.regenerateRecoveryCodes(code)
       if (result !== undefined) return result
-      return (await api.post(
-        "/account/mfa/recovery-codes",
-        { code },
-        { suppress403Redirect: true, suppressBodyLogging: true },
-      )) as RecoveryCodes
+      return (await api.post("/account/mfa/recovery-codes", { code }, proofOptions)) as RecoveryCodes
     },
     [api, admin],
   )
 
   const getMfaChallenge = useCallback(async (): Promise<MfaChallenge | null> => {
     if (!api) return null
-    return (await api.get("/mfa/challenge", { suppress403Redirect: true, suppressBodyLogging: true })) as MfaChallenge
+    return (await api.get("/mfa/challenge", proofOptions)) as MfaChallenge
   }, [api])
 
   return {

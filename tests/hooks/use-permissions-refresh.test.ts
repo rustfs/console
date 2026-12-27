@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { act, createElement, useEffect, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { renderToStaticMarkup } from "react-dom/server"
 import { Window } from "happy-dom"
 import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
@@ -79,7 +80,7 @@ const overrides = {
 const { PermissionsProvider, usePermissions } = (await import(
   permissionsUrl
 )) as typeof import("../../hooks/use-permissions")
-const { useAccountProfile } = (await import(
+const { useAccount, useAccountProfile } = (await import(
   moduleUrl("hooks/use-account.ts", overrides)
 )) as typeof import("../../hooks/use-account")
 const { DashboardAuthGuard } = (await import(
@@ -1742,4 +1743,44 @@ test("a delayed settings projection cannot authorize another identity or another
     ["photos", "other"],
   )
   assert.equal(second.scoped.length, 0)
+})
+
+test("legacy account writes and challenges reject redirects without resending credentials", async (t) => {
+  const calls: Array<{ path: string; redirect?: RequestRedirect }> = []
+  const api = new ApiClient(
+    {
+      async fetch(input, options) {
+        calls.push({ path: new URL(String(input)).pathname, redirect: options?.redirect })
+        throw new TypeError("redirect refused")
+      },
+    },
+    { baseUrl: "https://console.test/rustfs/admin/v3" },
+  )
+  Reflect.set(globalThis, mocksKey, { useApiOptional: () => api, useAdminOptional: () => undefined })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, mocksKey)
+  })
+  let account!: ReturnType<typeof useAccount>
+  function Probe() {
+    account = useAccount()
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  await assert.rejects(account.changePassword("existing", "replacement"), /redirect refused/)
+  await assert.rejects(account.enrollMfa(), /redirect refused/)
+  await assert.rejects(account.activateMfa("123456"), /redirect refused/)
+  await assert.rejects(account.disableMfa("123456", "existing"), /redirect refused/)
+  await assert.rejects(account.regenerateRecoveryCodes("123456"), /redirect refused/)
+  await assert.rejects(account.getMfaChallenge(), /redirect refused/)
+  assert.deepEqual(
+    calls,
+    [
+      "account/password",
+      "account/mfa/enroll",
+      "account/mfa/activate",
+      "account/mfa/disable",
+      "account/mfa/recovery-codes",
+      "mfa/challenge",
+    ].map((name) => ({ path: `/rustfs/admin/v3/${name}`, redirect: "error" })),
+  )
 })

@@ -59,12 +59,12 @@ export function ObjectTransferDialog({
   const { getObjectTransfer } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
   const message = useMessage()
-  const { mayCapability, checkAction, canAction } = usePermissions()
+  const { mayCapability, checkAction } = usePermissions()
   const [targetBucket, setTargetBucket] = React.useState(bucket)
   const [targetKey, setTargetKey] = React.useState(objectKey)
   const suggestions = useBucketPage({
     view: "BASIC",
-    enabled: canAction("s3:ListAllMyBuckets"),
+    manualEntry: true,
     search: targetBucket === bucket ? "" : targetBucket,
   })
   const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])].filter(
@@ -82,16 +82,16 @@ export function ObjectTransferDialog({
   const action = mode === "copy" ? t("Copy") : t("Move")
   const sourceCapability = mode === "copy" ? "objects.copy" : "objects.move"
   const sourceContext = { bucket, objectKey }
-  const targetContext = { bucket: targetBucket, objectKey: targetKey }
+  // The initial destination is the source itself. It cannot be a valid write target.
+  const targetCheck = validateObjectTransfer(request)
+    ? undefined
+    : { capability: "objects.transferDestination" as const, context: { bucket: targetBucket, objectKey: targetKey } }
   const canTransfer =
     !kvBuckets.has(bucket) &&
     !kvBuckets.has(targetBucket) &&
     mayCapability(sourceCapability, sourceContext) &&
-    mayCapability("objects.transferDestination", targetContext)
-  useCapabilityChecks([
-    { capability: sourceCapability, context: sourceContext },
-    { capability: "objects.transferDestination", context: targetContext },
-  ])
+    (!targetCheck || mayCapability(targetCheck.capability, targetCheck.context))
+  useCapabilityChecks([{ capability: sourceCapability, context: sourceContext }, ...(targetCheck ? [targetCheck] : [])])
 
   React.useEffect(() => {
     if (!submitting) return

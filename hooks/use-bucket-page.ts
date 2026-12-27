@@ -14,13 +14,14 @@ interface Options {
   view: BucketView
   search?: string
   enabled?: boolean
+  manualEntry?: boolean
   forceOnMount?: boolean
   pageSize?: number
 }
 
 interface Result {
   scope: object
-  request: { filter: string; sort: BucketOrder }
+  request: { filter: string; sort: BucketOrder; revision: number }
   rows: BucketRow[]
   admin: boolean
   next?: string
@@ -29,7 +30,14 @@ interface Result {
   error?: "request" | "denied" | "endpoint"
 }
 
-export function useBucketPage({ view, search = "", enabled = true, forceOnMount = false, pageSize = 50 }: Options) {
+export function useBucketPage({
+  view,
+  search = "",
+  enabled = true,
+  manualEntry = false,
+  forceOnMount = false,
+  pageSize = 50,
+}: Options) {
   const { listBuckets, listBucketSummaries, getBucketPolicyStatus } = useBucket()
   const { checkAction, permissionServiceStatus, hasFetchedPolicy, fetchUserPolicy, userPolicy, sessionIdentity } =
     usePermissions()
@@ -51,12 +59,14 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
   // Permission refreshes can replace the snapshot with an equivalent policy.
   const policy = JSON.stringify(userPolicy)
   const scope = useMemo(
-    () => ({ ready, checks, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction }),
-    [ready, checks, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction],
+    () => ({ ready, checks, manualEntry, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction }),
+    [ready, checks, manualEntry, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction],
   )
   const active = result?.scope === scope ? result : undefined
   const local = active?.admin === false && !active.error
-  const filter = local ? active.request.filter : search.trim()
+  // A denied list still permits manual entry. Retry only on refresh or a new permission scope.
+  const denied = manualEntry && active?.error === "denied" && active.request.revision === revision
+  const filter = local || denied ? active.request.filter : search.trim()
   const sort = local ? active.request.sort : orderBy
   const cursorScope = useMemo(() => ({ scope, filter, sort }), [scope, filter, sort])
   const [position, setPosition] = useState<{ cursorScope: object; tokens: string[] }>()
@@ -93,8 +103,7 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
 
       // ListBucketSummaries enforces ListAllMyBuckets itself. Only the legacy list needs a separate check.
       if (
-        scope.view === "FULL" &&
-        scope.checks &&
+        (scope.manualEntry || (scope.view === "FULL" && scope.checks)) &&
         permitted.current !== scope &&
         !(await scope.checkAction("s3:ListAllMyBuckets"))
       ) {

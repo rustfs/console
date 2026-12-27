@@ -9,6 +9,7 @@ import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import { StsEndpointUnavailableError } from "../../lib/sts-error"
+import { validateObjectTransfer } from "../../lib/object-transfer"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import {
   getReplicationDestinationBucket,
@@ -39,6 +40,7 @@ async function load(file: string) {
         specifier === "@/lib/console-endpoints" ||
         specifier === "@/lib/browser-session" ||
         specifier === "@/lib/bucket-quota-display" ||
+        specifier === "@/lib/safe-date" ||
         specifier === "@/lib/sts-error" ||
         specifier === "@/lib/kv-cache/entries" ||
         specifier.startsWith("@/lib/vectors/")
@@ -1106,6 +1108,115 @@ test("an invalid OIDC callback clears the fragment before returning to login", a
 
 const legacyProvisioner = async () => undefined
 const { useBucketPage } = (await load("../../hooks/use-bucket-page.ts")) as typeof import("../../hooks/use-bucket-page")
+
+const { ObjectTransferDialog } = (await load(
+  "../../components/object/transfer-dialog.tsx",
+)) as typeof import("../../components/object/transfer-dialog")
+
+test("transfer bucket suggestions respect listing grants independently of the destination", async (t) => {
+  const list = "s3:ListAllMyBuckets"
+  for (const [mode, kind, expected] of [
+    ["copy", "v5", ["BASIC"]],
+    ["move", "v5", ["BASIC"]],
+    ["move", "v5-denied", ["BASIC"]],
+    ["copy", "legacy", ["BASIC", list, "list"]],
+    ["move", "legacy-denied", ["BASIC", list]],
+    ["move", "unsupported-denied", ["BASIC", list]],
+  ] as const)
+    await t.test(mode + " " + kind, async (t) => {
+      const denied = kind.endsWith("-denied")
+      const calls: string[] = []
+      const destinations = new Set<string>()
+      const permissions = {
+        hasFetchedPolicy: true,
+        permissionServiceStatus: kind === "unsupported-denied" ? "unsupported" : "ready",
+        checkAction: async (action: string) => {
+          calls.push(action)
+          return !denied
+        },
+        mayCapability: (capability: string, context: { objectKey: string }) => {
+          if (capability !== "objects.transferDestination") return true
+          destinations.add(context.objectKey)
+          return context.objectKey !== "private"
+        },
+      }
+      const api = {
+        listBucketSummaries: async ({ view }: { view: string }) => {
+          calls.push(view)
+          if (kind === "v5-denied") throw Object.assign(new Error("denied"), { status: 403 })
+          if (kind === "v5") return { rows: [{ Name: "archive", CreationDate: "2026-01-01" }] }
+        },
+        listBuckets: async () => {
+          calls.push("list")
+          return { Buckets: [{ Name: "archive" }] }
+        },
+      }
+      let field!: Props
+      let bucket!: Props
+      let page!: Props
+      let submit!: Props
+      const dialog = React.createElement(ObjectTransferDialog, {
+        mode,
+        bucket: "reports",
+        objectKey: "original",
+        onClose: () => {},
+        onRefresh: () => {},
+        onJob: () => {},
+        returnFocus: () => null,
+      })
+      const { container } = await mount(t, dialog, {
+        useS3: () => ({}),
+        useAdmin: () => ({}),
+        useKvDirectory: () => ({ names: new Set() }),
+        useMessage: () => ({}),
+        usePermissions: () => permissions,
+        useBucket: () => api,
+        useBucketPage,
+        validateObjectTransfer,
+        useCapabilityChecks: (checks: { capability: string; context: { objectKey: string } }[]) => {
+          for (const check of checks)
+            if (check.capability === "objects.transferDestination") destinations.add(check.context.objectKey)
+        },
+        BucketPages: (props: Props) => {
+          page = props
+          return null
+        },
+        Input: (props: Props) => {
+          if (props.name === "destination-bucket") bucket = props
+          if (props.name === "destination-object-path") field = props
+          return null
+        },
+        Button: (props: Props) => {
+          if (props.type === "submit") submit = props
+          return pass(props)
+        },
+      })
+      assert.deepEqual(calls, expected)
+      assert.equal(container.querySelectorAll("datalist option").length, denied ? 1 : 2)
+      assert.equal(page.error, denied ? "denied" : undefined)
+      assert.equal(destinations.size, 0)
+      const change = (input: Props, value: string) =>
+        React.act(async () => (input.onChange as (e: { target: { value: string } }) => void)({ target: { value } }))
+      if (denied) {
+        await change(bucket, "manual")
+        assert.equal(page.pending, false)
+        assert.equal(submit.disabled, false)
+        assert.deepEqual([...destinations], ["original"])
+        destinations.clear()
+      }
+      await change(field, "private")
+      assert.equal(submit.disabled, true)
+      await change(field, "public")
+      assert.equal(submit.disabled, false)
+      assert.deepEqual([...destinations], ["private", "public"])
+      assert.deepEqual(calls, expected)
+      if (denied) {
+        await change(bucket, "reports")
+        await React.act(async () => (page.refresh as () => void)())
+        assert.deepEqual(calls, [...expected, ...expected])
+      }
+    })
+})
 
 test("versioned setup uses the resolved bucket grants and updates only the current listing without a second request", async (t) => {
   const calls: unknown[] = []

@@ -11,6 +11,7 @@ import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useSSE } from "@/hooks/use-sse"
 import { useBucketKind, useS3ExpressSession } from "@/hooks/use-s3-express"
+import { BucketIdentifiers } from "@/components/buckets/identifiers"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
 import { BucketAccessPointsTab } from "@/components/buckets/access-points-tab"
 import { BucketInventoryMetricsTab } from "@/components/buckets/inventory-metrics-tab"
@@ -803,6 +804,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       : {}
   const settingsNav = isDirectoryBucket
     ? [
+        { href: "#bucket-identifiers", label: t("Bucket Identifiers") },
         { href: "#access-sharing", label: t("Access & Sharing") },
         { href: "#access-points", label: t("Access Points") },
         { href: "#data-protection", label: t("Data Protection") },
@@ -811,6 +813,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         { href: "#automation", label: t("Automation") },
       ]
     : [
+        { href: "#bucket-identifiers", label: t("Bucket Identifiers") },
         { href: "#access-sharing", label: t("Access & Sharing") },
         { href: "#data-protection", label: t("Data Protection") },
         { href: "#capacity-metadata", label: t("Capacity & Metadata") },
@@ -841,6 +844,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
+        <BucketIdentifiers bucketName={bucketName} />
         <BucketSettingsSection
           id="access-sharing"
           title={t("Access & Sharing")}

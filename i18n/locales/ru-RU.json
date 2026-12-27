@@ -3464,5 +3464,11 @@
   "Invalid scanner response.": "Недопустимый ответ сканера.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "Время ожидания сохранения настроек сканера истекло. Обновите страницу, чтобы проверить сохраненные значения.",
   "A scanner configuration update is already in progress.": "Обновление конфигурации сканера уже выполняется.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Сканер отключен параметром RUSTFS_SCANNER_ENABLED в среде развертывания."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Сканер отключен параметром RUSTFS_SCANNER_ENABLED в среде развертывания.",
+  "S3 URI": "S3 URI",
+  "Object URL": "URL объекта",
+  "Bucket URL": "URL бакета",
+  "Bucket Identifiers": "Идентификаторы бакета",
+  "Direct URL access follows the bucket policy.": "Прямой доступ по URL регулируется политикой бакета.",
+  "Copy {label}": "Копировать {label}"
 }

@@ -18,6 +18,7 @@ const mockExports: Record<string, string[]> = {
   "@/hooks/use-permissions": ["usePermissions"],
   "@/hooks/use-sse": ["useSSE"],
   "@/hooks/use-s3-express": ["useBucketKind", "useS3ExpressSession"],
+  "@/components/buckets/identifiers": ["BucketIdentifiers"],
   "@/components/buckets/settings-layout": ["BucketSettingRow", "BucketSettingsSection"],
   "@/components/buckets/access-points-tab": ["BucketAccessPointsTab"],
   "@/components/buckets/inventory-metrics-tab": ["BucketInventoryMetricsTab"],

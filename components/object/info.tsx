@@ -63,6 +63,7 @@ import { ObjectAppendDialog } from "@/components/object/append-dialog"
 import { useBucketKind } from "@/hooks/use-s3-express"
 import { useAuth } from "@/contexts/auth-context"
 import { computeEffectivePresignMaxSeconds, DIRECTORY_SESSION_TTL_SECONDS } from "@/lib/s3-express"
+import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
@@ -702,6 +703,7 @@ export function ObjectInfo({
                       </span>
                       <CopyButton value={String(object?.Key ?? "")} iconOnly />
                     </div>
+                    <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} />
                     <div className="flex items-center justify-between gap-3 min-w-0">
                       <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
                       <span className="max-w-[60%] truncate text-end" title={String(object?.ContentLength ?? "-")}>

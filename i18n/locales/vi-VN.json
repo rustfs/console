@@ -3464,5 +3464,11 @@
   "Invalid scanner response.": "Phản hồi của trình quét không hợp lệ.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "Lưu cài đặt trình quét đã hết thời gian chờ. Làm mới để xác minh các giá trị đã lưu.",
   "A scanner configuration update is already in progress.": "Đang có một bản cập nhật cấu hình trình quét khác.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Trình quét bị vô hiệu hóa bởi RUSTFS_SCANNER_ENABLED trong môi trường triển khai."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Trình quét bị vô hiệu hóa bởi RUSTFS_SCANNER_ENABLED trong môi trường triển khai.",
+  "S3 URI": "S3 URI",
+  "Object URL": "URL đối tượng",
+  "Bucket URL": "URL thùng chứa",
+  "Bucket Identifiers": "Mã định danh thùng chứa",
+  "Direct URL access follows the bucket policy.": "Truy cập trực tiếp qua URL tuân theo chính sách thùng chứa.",
+  "Copy {label}": "Sao chép {label}"
 }

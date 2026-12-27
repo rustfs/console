@@ -16,12 +16,16 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface S3ContextValue {
   client: S3Client | null
+  serverHost: string | null
+  endpoint: string | null
   isReady: boolean
   usesDefaultEndpoint: boolean
 }
 
 const S3Context = createContext<S3ContextValue>({
   client: null,
+  serverHost: null,
+  endpoint: null,
   isReady: false,
   usesDefaultEndpoint: false,
 })
@@ -31,6 +35,8 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
   const [s3Client, setS3Client] = useState<{
     client: S3Client
     credentials: SessionCredentials
+    serverHost: string
+    endpoint: string
     usesDefaultEndpoint: boolean
   } | null>(null)
   const [isReady, setIsReady] = useState(false)
@@ -79,7 +85,13 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         siteConfig.s3.endpoint === siteConfig.serverHost &&
         !process.env.NEXT_PUBLIC_S3_ENDPOINT &&
         !getStoredS3Endpoint(siteConfig.serverHost)
-      setS3Client({ client, credentials, usesDefaultEndpoint })
+      setS3Client({
+        client,
+        credentials,
+        serverHost: siteConfig.serverHost,
+        endpoint: siteConfig.s3.endpoint,
+        usesDefaultEndpoint,
+      })
       setIsReady(true)
     })
 
@@ -94,6 +106,8 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     <S3Context.Provider
       value={{
         client: currentClient?.client ?? null,
+        serverHost: currentClient?.serverHost ?? null,
+        endpoint: currentClient?.endpoint ?? null,
         isReady: isReady && (!isAuthenticated || !!currentClient),
         usesDefaultEndpoint: currentClient?.usesDefaultEndpoint ?? false,
       }}

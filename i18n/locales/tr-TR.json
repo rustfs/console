@@ -3464,5 +3464,11 @@
   "Invalid scanner response.": "Geçersiz tarayıcı yanıtı.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "Tarayıcı ayarlarını kaydetme zaman aşımına uğradı. Kaydedilen değerleri doğrulamak için yenileyin.",
   "A scanner configuration update is already in progress.": "Tarayıcı yapılandırması güncellemesi zaten sürüyor.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Tarayıcı, dağıtım ortamındaki RUSTFS_SCANNER_ENABLED tarafından devre dışı bırakıldı."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "Tarayıcı, dağıtım ortamındaki RUSTFS_SCANNER_ENABLED tarafından devre dışı bırakıldı.",
+  "S3 URI": "S3 URI",
+  "Object URL": "Nesne URL'si",
+  "Bucket URL": "Kova URL'si",
+  "Bucket Identifiers": "Kova tanımlayıcıları",
+  "Direct URL access follows the bucket policy.": "Doğrudan URL erişimi kova ilkesine tabidir.",
+  "Copy {label}": "{label} kopyala"
 }

@@ -50,3 +50,12 @@ test("object info closes the versions dialog before opening a version preview", 
 
   assert.match(source, /setShowVersions\(false\)\s+onPreview\(\{ key, data \}\)/)
 })
+
+test("object details and direct object view render identifiers for the resolved key", () => {
+  const info = fs.readFileSync("components/object/info.tsx", "utf8")
+  const view = fs.readFileSync("components/object/view.tsx", "utf8")
+
+  assert.match(info, /<ObjectIdentifiers bucketName=\{bucketName\} objectKey=\{resolvedObjectKey\} \/>/)
+  assert.match(view, /<ObjectIdentifiers bucketName=\{bucketName\} objectKey=\{objectKey\} \/>/)
+  assert.equal(view.match(/\{identifiers\}/g)?.length, 4)
+})

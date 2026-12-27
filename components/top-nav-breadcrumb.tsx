@@ -13,7 +13,10 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import navs, { footerNavs } from "@/config/navs"
+import { BucketSettingsRouteContext } from "@/hooks/use-bucket-settings-route"
 import { usePermissions } from "@/hooks/use-permissions"
+import { settingsRouteVisible } from "@/lib/bucket-navigation"
+import { buildBucketPath } from "@/lib/bucket-path"
 import { getNavigationBreadcrumbs } from "@/lib/navigation-breadcrumbs"
 
 export function TopNavBreadcrumb() {
@@ -21,12 +24,14 @@ export function TopNavBreadcrumb() {
   const searchParams = useSearchParams()
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
+  const page = React.useContext(BucketSettingsRouteContext)
   const items = getNavigationBreadcrumbs({
     pathname,
     searchParams,
     navs: [...navs, ...footerNavs],
     t,
-    canAccessPath,
+    canAccessPath: (href) =>
+      page && href === buildBucketPath(page.bucket) ? settingsRouteVisible(page.settings, href) : canAccessPath(href),
   })
 
   if (items.length <= 1) {

@@ -17,6 +17,8 @@ const imports: Record<string, string> = {
     export const usePathname = () => globalThis[Symbol.for("top-nav-breadcrumb-test")].pathname;
     export const useSearchParams = () => globalThis[Symbol.for("top-nav-breadcrumb-test")].searchParams;`),
   "react-i18next": moduleUrl("export const useTranslation = () => ({ t: key => key });"),
+  "@/hooks/use-bucket-settings-route": moduleUrl(`import React from "${import.meta.resolve("react")}";
+    export const BucketSettingsRouteContext = React.createContext(undefined);`),
   "@/hooks/use-permissions": moduleUrl(
     'export const usePermissions = () => globalThis[Symbol.for("top-nav-breadcrumb-test")];',
   ),
@@ -39,16 +41,21 @@ for (const [name, path] of [
 }
 const { TopNavBreadcrumb } = await import(imports["@/components/top-nav-breadcrumb"])
 
+const { BucketSettingsRouteContext } = await import(imports["@/hooks/use-bucket-settings-route"])
+
 async function render(
   pathname: string,
   query: string,
   canAccessPath: (path: string) => boolean,
   check: (document: Window["document"]) => void,
+  page?: { bucket: string; settings: { navigation: string[] } },
 ) {
   const browser = new Window()
   Reflect.set(globalThis, mocksKey, { pathname, searchParams: new URLSearchParams(query), canAccessPath })
   try {
-    browser.document.body.innerHTML = renderToStaticMarkup(React.createElement(TopNavBreadcrumb))
+    browser.document.body.innerHTML = renderToStaticMarkup(
+      React.createElement(BucketSettingsRouteContext.Provider, { value: page }, React.createElement(TopNavBreadcrumb)),
+    )
     check(browser.document)
   } finally {
     Reflect.deleteProperty(globalThis, mocksKey)
@@ -124,4 +131,48 @@ test("a single breadcrumb still identifies the current page", async () => {
     )
     assert.equal(document.querySelectorAll("a").length, 0)
   })
+})
+
+test("settings reuse only the current bucket object link hint and still authorize the bucket list", async () => {
+  for (const navigation of [["OBJECTS"], []]) {
+    const checked: string[] = []
+    await render(
+      "/buckets/",
+      "bucket=photos",
+      (path) => {
+        checked.push(path)
+        return path === "/buckets"
+      },
+      (document) => {
+        assert.deepEqual(
+          [...document.querySelectorAll("a")].map((link) => link.getAttribute("href")),
+          navigation.length ? ["/buckets", "/browser?bucket=photos"] : ["/buckets"],
+        )
+      },
+      { bucket: "photos", settings: { navigation } },
+    )
+    assert.deepEqual(checked, ["/browser", "/buckets"])
+  }
+})
+
+test("legacy settings and other buckets retain the object permission check", async () => {
+  for (const page of [undefined, { bucket: "other", settings: { navigation: ["OBJECTS"] } }]) {
+    const checked: string[] = []
+    await render(
+      "/buckets/",
+      "bucket=photos",
+      (path) => {
+        checked.push(path)
+        return path === "/browser"
+      },
+      (document) => {
+        assert.deepEqual(
+          [...document.querySelectorAll("a")].map((link) => link.textContent),
+          ["Buckets"],
+        )
+      },
+      page,
+    )
+    assert.deepEqual(checked, ["/browser", "/browser?bucket=photos"])
+  }
 })

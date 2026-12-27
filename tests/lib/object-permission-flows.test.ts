@@ -156,6 +156,9 @@ async function mount(
     isAdmin: options.isAdmin,
     isOwner: options.isOwner,
     hasResolvedOwner: !options.ownerPending,
+    permissionServiceStatus: "supported",
+    accountUnavailable: false,
+    retryPermissions: t.mock.fn(),
     canCapability: permits,
     canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
     hasPendingChecks: () => false,
@@ -258,6 +261,8 @@ async function mount(
         onPreview,
       }: {
         canUpload: boolean
+        onRefresh: () => void
+        refreshTrigger: number
         onUploadClick: () => Promise<void>
         onPreview: (value: unknown) => Promise<void>
         onOpenInfo: (bucket: string, key: string) => void
@@ -720,6 +725,28 @@ for (const allowed of [true, false]) {
     if (!allowed) assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
     assert.deepEqual(ui.errors, allowed ? [] : ["Access Denied"])
   })
+}
+
+for (const scenario of ["owner", "iam", "legacy", "unavailable", "account", "denied"] as const) {
+  test(
+    "an explicit directory refresh rechecks the reader and retries necessary permissions: " + scenario,
+    async (t) => {
+      const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, {
+        directoryMode: scenario === "legacy" ? undefined : "admin",
+        isAdmin: true,
+        isOwner: scenario !== "iam",
+      })
+      const list = () => ui.objectList.calls.at(-1)!.arguments[0]
+      if (scenario === "unavailable") ui.permissions.permissionServiceStatus = "unavailable"
+      if (scenario === "account") ui.permissions.accountUnavailable = true
+      if (scenario === "denied") await React.act(async () => list().onUploadClick())
+      await ui.render()
+      assert.equal(list().refreshTrigger, 0)
+      await React.act(async () => list().onRefresh())
+      assert.equal(list().refreshTrigger, 1)
+      assert.equal(ui.permissions.retryPermissions.mock.callCount(), scenario === "owner" ? 0 : 1)
+    },
+  )
 }
 
 for (const change of ["bucket", "session"] as const) {

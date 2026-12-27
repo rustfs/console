@@ -1212,6 +1212,10 @@ test("a provisioned bucket never crosses a permission change or reuses a previou
   assert.deepEqual(tokens, [undefined, "next", undefined])
   assert.equal(page.created, undefined)
   permissions.checkAction = async () => false
+  const denied = t.mock.fn(async () => {
+    throw Object.assign(new Error("Not allowed"), { status: 403 })
+  })
+  api.listBucketSummaries = denied
   await React.act(async () => page.refresh())
   await React.act(async () => {
     record("old-scope")
@@ -1220,6 +1224,7 @@ test("a provisioned bucket never crosses a permission change or reuses a previou
   assert.equal(page.error, "denied")
   assert.deepEqual(page.rows, [])
   assert.equal(page.created, undefined)
+  assert.equal(denied.mock.callCount(), 1)
   assert.equal(tokens.length, 3)
 })
 

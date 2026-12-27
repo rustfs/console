@@ -72,17 +72,9 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
     const signal = controller.signal
     const force = forceOnMount || request.revision > 0
     const load = async () => {
-      if (
-        scope.view === "FULL" &&
-        scope.checks &&
-        permitted.current !== scope &&
-        !(await scope.checkAction("s3:ListAllMyBuckets"))
-      ) {
-        if (!signal.aborted) setResult({ scope, request, admin: false, rows: [], error: "denied" })
-        return
-      }
+      // Let the permission provider retire the previous identity before starting discovery.
+      await Promise.resolve()
       if (signal.aborted) return
-      permitted.current = scope
       const page = await scope.listBucketSummaries(
         {
           view: scope.view,
@@ -99,6 +91,18 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
         return
       }
 
+      // ListBucketSummaries enforces ListAllMyBuckets itself. Only the legacy list needs a separate check.
+      if (
+        scope.view === "FULL" &&
+        scope.checks &&
+        permitted.current !== scope &&
+        !(await scope.checkAction("s3:ListAllMyBuckets"))
+      ) {
+        if (!signal.aborted) setResult({ scope, request, admin: false, rows: [], error: "denied" })
+        return
+      }
+      if (signal.aborted) return
+      permitted.current = scope
       const { Buckets } = await scope.listBuckets(force ? { force: true } : undefined)
       if (signal.aborted) return
       const rows = (Buckets ?? [])

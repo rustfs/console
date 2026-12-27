@@ -52,6 +52,7 @@ interface PermissionsContextValue {
   registerActionChecks: (checks: ActionPermissionCheck[]) => () => void
   hasPendingChecks: (path?: string) => boolean
   permissionServiceStatus: PermissionServiceStatus
+  accountUnavailable: boolean
   quotaEditMode: QuotaEditMode
   hasUnavailableChecks: (path: string) => boolean
   retryPermissions: () => void
@@ -605,7 +606,11 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       const route = routeName(path)
       // Resolve the current identity before checking scoped dashboard routes.
       if (!hasResolvedAdmin || (!isAdmin && !hasFetchedPolicy)) return false
-      if (isAdmin && route !== "/vectors") return true
+      if (isAdmin && route !== "/vectors") {
+        // Resolve the unscoped creation hint with the dashboard checks. Admin status alone cannot grant it.
+        if (hasFetchedPolicy && route === "/browser" && !bucketRouteCheck(path)) mayCapability("bucket.create")
+        return true
+      }
 
       const hint = entryCapabilities[route]
       const actions = dashboardActions(path)
@@ -736,6 +741,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       registerActionChecks,
       hasPendingChecks,
       hasUnavailableChecks,
+      accountUnavailable,
       permissionServiceStatus: permissionClient.status,
       quotaEditMode,
       retryPermissions,
@@ -766,6 +772,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       registerActionChecks,
       hasPendingChecks,
       hasUnavailableChecks,
+      accountUnavailable,
       retryPermissions,
       permissionRevision,
       permissionClient.status,

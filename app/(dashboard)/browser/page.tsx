@@ -63,7 +63,7 @@ function BrowserBucketsPage() {
   const [searchTerm, setSearchTerm] = useState("")
   const page = useBucketPage({ view: "FULL", search: searchTerm, forceOnMount: true })
   const { rows: data, error: loadError, pending, policyLoading, admin } = page
-  const canCreateBucket = mayCapability("bucket.create")
+  const canCreateBucket = hasFetchedPolicy && mayCapability("bucket.create")
   const endpointNotFound = usesDefaultEndpoint && loadError === "endpoint"
   const usageLoading = !admin && (accountInfoLoading || !hasFetchedPolicy)
   const bucketUsage = useMemo(() => (admin ? new Map() : getAccountBucketUsage(userInfo)), [admin, userInfo])

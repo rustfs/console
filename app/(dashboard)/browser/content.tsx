@@ -44,6 +44,8 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     mayCapability,
     checkCapability,
     retryPermissions,
+    permissionServiceStatus,
+    accountUnavailable,
     isAdmin,
     isOwner,
     hasResolvedOwner,
@@ -89,12 +91,12 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     }
   }, [selectObjectEntries, retryPlan, isObjectList])
   const reader = plan?.source === selectObjectEntries ? plan.reader : null
-  const deferUploadCheck = typeof reader === "function" && isOwner
+  const ownerDirectory = typeof reader === "function" && isOwner
   const canUploadObjects =
     isObjectList &&
     (reader === undefined || (typeof reader === "function" && (!isAdmin || hasResolvedOwner))) &&
     uploadState !== "checking" &&
-    (!deferUploadCheck || uploadState !== "closed") &&
+    (!ownerDirectory || uploadState !== "closed") &&
     mayCapability("objects.upload", { bucket: bucketName, prefix })
   const canCheckBucket =
     isObjectList && reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
@@ -137,7 +139,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   }
 
   const openUploadPicker = async () => {
-    if (deferUploadCheck) {
+    if (ownerDirectory) {
       // Before a file is selected PutObject returns only a bucket-scoped potential grant.
       const context = { bucket: bucketName, prefix }
       uploadRequest.current = context
@@ -159,7 +161,9 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       setRetryPlan((value) => value + 1)
       return
     }
-    retryPermissions()
+    // Refresh the owner’s authorized V5 listing without invalidating unrelated navigation checks.
+    if (!ownerDirectory || accountUnavailable || permissionServiceStatus !== "supported" || uploadState === "denied")
+      retryPermissions()
     setRefreshTrigger((n) => n + 1)
   }
 
@@ -341,7 +345,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
             path={prefix}
             onOpenInfo={handleOpenInfo}
             onUploadClick={openUploadPicker}
-            canUpload={(deferUploadCheck && uploadState === "closed") || canUploadObjects}
+            canUpload={(ownerDirectory && uploadState === "closed") || canUploadObjects}
             onRefresh={handleRefresh}
             refreshTrigger={refreshTrigger}
             onPreview={handleOpenPreview}

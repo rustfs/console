@@ -132,6 +132,7 @@ function makeApi(
   const requests: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
   const ownerRequests: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
   const permissionRequests: PermissionRequest[] = []
+  const permissionBatches: PermissionRequest[][] = []
   const api: Api = {
     get(path) {
       if (path === "/is-admin") return Promise.resolve({ is_admin: isAdmin })
@@ -152,12 +153,13 @@ function makeApi(
     api.post = async (_path, body) => {
       const { checks } = body as { checks: PermissionRequest[] }
       permissionRequests.push(...checks)
+      permissionBatches.push(checks)
       return {
         results: await Promise.all(checks.map(async (check) => ({ id: check.id, ...(await effective(check)) }))),
       }
     }
   }
-  return { api, requests, ownerRequests, permissionRequests }
+  return { api, requests, ownerRequests, permissionRequests, permissionBatches }
 }
 
 async function mountBrowser(
@@ -173,6 +175,7 @@ async function mountBrowser(
     usesDefaultS3Endpoint?: boolean
     listBucketsError?: Error
     readPage?: AdminClient["listBucketSummaries"]
+    withNotices?: boolean
     admin?: IdentityClient
   } = {},
 ) {
@@ -308,6 +311,7 @@ async function mountBrowser(
   function Probe() {
     permissions = usePermissions()
     firstRoute = useFirstAccessibleDashboardRoute()
+    if (options.withNotices && permissions.hasFetchedPolicy) permissions.canAction("admin:ServerInfo")
     return null
   }
   const container = browser.document.createElement("div")
@@ -360,6 +364,7 @@ async function mountBrowser(
     requests: initial.requests,
     ownerRequests: initial.ownerRequests,
     permissionRequests: initial.permissionRequests,
+    permissionBatches: initial.permissionBatches,
     get mounts() {
       return mounts
     },
@@ -1234,6 +1239,60 @@ test("administrator discovery waits for initial policy invalidation and policy r
   await mounted.resolve(1)
   assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 1)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("warm bucket entry shares the navigation batch and never infers creation rights from admin status", async (t) => {
+  const mounted = await mountBrowser(t, {
+    search: "bucket=selected",
+    isAdmin: true,
+    withNotices: true,
+    effective: () => ({ decision: "allowed" }),
+    readPage: async () => ({ rows: [{ Name: "test-bucket", CreationDate: "" }], nextPageToken: undefined }),
+  })
+  const buttons = () => Array.from(mounted.container.querySelectorAll("button")).map((button) => button.textContent)
+  await mounted.resolve(0)
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 0)
+  await mounted.navigate("/browser")
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 1)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.deepEqual(
+    mounted.permissionBatches.map((batch) => batch.map(({ action }) => action).sort()),
+    [["admin:ServerInfo", "s3:CreateBucket"]],
+  )
+  assert.ok(buttons().includes("Create Bucket"))
+  await mounted.navigate("/status")
+  await mounted.navigate("/browser")
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 2)
+  assert.equal(mounted.permissionBatches.length, 1)
+
+  const next = makeApi(true, ({ action }) => ({ decision: action === "s3:CreateBucket" ? "denied" : "allowed" }), true)
+  await mounted.changeIdentity({ AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" }, next.api)
+  assert.ok(!buttons().includes("Create Bucket"))
+  await act(async () => {
+    next.ownerRequests[0].resolve({ is_admin: false })
+    next.requests[0].resolve(accountInfo())
+  })
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.isAdmin, true)
+  assert.ok(!buttons().includes("Create Bucket"))
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 3)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.deepEqual(
+    next.permissionBatches.map((batch) => batch.map(({ action }) => action).sort()),
+    [["admin:ServerInfo", "s3:CreateBucket"]],
+  )
+})
+
+test("legacy listing keeps its permission check and does not issue a denied native request", async (t) => {
+  const mounted = await mountBrowser(t, {
+    isAdmin: true,
+    effective: ({ action }) => ({ decision: action === "s3:ListAllMyBuckets" ? "denied" : "allowed" }),
+  })
+  await mounted.resolve(0)
+  assert.equal(mounted.permissionRequests.filter(({ action }) => action === "s3:ListAllMyBuckets").length, 1)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 0)
+  assert.equal(mounted.requests.length, 1)
 })
 
 for (const surface of ["Browser", "BucketList"] as const) {

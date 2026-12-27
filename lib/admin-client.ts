@@ -13,6 +13,7 @@ import { policyWriteMethods, policyWrites } from "./admin-policy-writes"
 import { poolMovement, poolMovementMethods } from "./admin-pool-movement"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
+import { kmsRekeyClient, kmsRekeyMethods } from "./admin-kms-rekey"
 import {
   KmsDefaultUnavailable,
   kmsKeySegment,
@@ -301,6 +302,7 @@ const optInMethods = [
   "CreateKmsKey",
   "UpdateKmsConfig",
   ...kmsKeyMethods,
+  ...kmsRekeyMethods,
   "ListUsers",
   "GetUser",
   "CreateUser",
@@ -517,6 +519,13 @@ export function createAdminClient(
     // Allow the server to report incomplete work after its own deadline.
     let timeout = 10_000
     if (route === adminV5.RemoveReplicationSites || route === adminV5.AddReplicationSites) timeout = 60_000
+    // Decommission writes serialize with the worker and persist a fenced pool transition.
+    if (
+      route === adminV5.CreateDecommission ||
+      route === adminV5.CancelDecommission ||
+      route === adminV5.ClearDecommission
+    )
+      timeout = 60_000
     if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
     if (route === adminV5.GetTierDeletionCheck) timeout = 15_000
     // The elected pool writer and its peers have separate, sequential commit deadlines.
@@ -627,7 +636,11 @@ export function createAdminClient(
   function advertised({ methods, supportedViews }: GetApiCapabilitiesResponse, method: AdminMethod, view?: string) {
     const views = supportedViews?.find((item) => item.method === method)
     const defaultView =
-      method === "GetAccount" || method === "GetUser" || method === "ListPools" || method === "GetSiteReplication"
+      method === "GetAccount" ||
+      method === "GetUser" ||
+      method === "ListPools" ||
+      method === "GetSiteReplication" ||
+      method === "GetKmsRekeyStatus"
         ? "BASIC"
         : "FULL"
     return methods.includes(method) && (!view || (views ? views.views.includes(view) : view === defaultView))
@@ -2877,6 +2890,7 @@ export function createAdminClient(
     getKmsConfig,
     createKmsKey,
     ...kmsKeyClient(supports, sendV5),
+    ...kmsRekeyClient(supports, sendV5),
     getSiteResync,
     createSiteResync: getSiteResync.create,
     cancelSiteResync: getSiteResync.cancel,

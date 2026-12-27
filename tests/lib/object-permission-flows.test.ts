@@ -92,6 +92,10 @@ async function mount(
     inspect?: AdminClient["inspectObject"]
     history?: AdminClient["searchObjectVersions"]
     deletion?: AdminClient["getObjectDeletion"]
+    isAdmin?: boolean
+    isOwner?: boolean
+    ownerPending?: boolean
+    beforeCheck?: Promise<void>
     directoryMode?: "admin" | "failed"
     previewData?: Record<string, unknown>
   } = {},
@@ -149,12 +153,16 @@ async function mount(
     },
   }
   const permissions = {
+    isAdmin: options.isAdmin,
+    isOwner: options.isOwner,
+    hasResolvedOwner: !options.ownerPending,
     canCapability: permits,
     canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
     hasPendingChecks: () => false,
     mayCapability: options.potential ?? permits,
     checkCapability: async (capability: string, context: Context = {}) => {
       checks.push({ capability, context })
+      if (options.beforeCheck) await options.beforeCheck
       return submitAllowed && permits(capability, context)
     },
   }
@@ -243,11 +251,14 @@ async function mount(
     BucketNavigation: () => null,
     ObjectPathLinks: () => null,
     ObjectInfo: () => null,
-    ObjectUploadPicker: () => null,
+    ObjectUploadPicker: ({ show }: { show: boolean }) =>
+      show ? React.createElement("div", { "data-picker": true }) : null,
     ObjectList: t.mock.fn(
       ({
         onPreview,
       }: {
+        canUpload: boolean
+        onUploadClick: () => Promise<void>
         onPreview: (value: unknown) => Promise<void>
         onOpenInfo: (bucket: string, key: string) => void
       }) =>
@@ -299,6 +310,7 @@ async function mount(
     container,
     render,
     objectList: mocks.ObjectList.mock,
+    permissions,
     checks,
     mutations,
     downloads,
@@ -687,6 +699,83 @@ test("a scoped bucket-creation grant checks the typed bucket name and rechecks b
   assert.deepEqual(ui.checks.at(-1), { capability: "bucket.create", context: { bucket: "alice-data" } })
   assert.deepEqual(ui.mutations, [])
 })
+
+for (const allowed of [true, false]) {
+  test("an admin directory defers upload permissions and checks before showing the picker: " + allowed, async (t) => {
+    // No concrete object has been chosen yet. Only the scoped potential may allow the picker.
+    const potential = t.mock.fn(() => allowed)
+    const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+      directoryMode: "admin",
+      isAdmin: true,
+      isOwner: true,
+      potential,
+    })
+    const list = ui.objectList.calls.at(-1)!.arguments[0]
+    assert.equal(list.canUpload, true)
+    assert.equal(potential.mock.callCount(), 0)
+    assert.equal(ui.container.querySelector("[data-picker]"), null)
+    await React.act(async () => list.onUploadClick())
+    assert.deepEqual(ui.checks, [{ capability: "objects.upload", context: { bucket: "bucket", prefix: "nested/" } }])
+    assert.equal(!!ui.container.querySelector("[data-picker]"), allowed)
+    if (!allowed) assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    assert.deepEqual(ui.errors, allowed ? [] : ["Access Denied"])
+  })
+}
+
+for (const change of ["bucket", "session"] as const) {
+  test("a delayed upload grant cannot open a picker after changing " + change, async (t) => {
+    let release!: () => void
+    const beforeCheck = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const props = { bucketName: "bucket", keyPath: "nested/" }
+    const ui = await mount(t, BrowserContent, props, () => true, {
+      directoryMode: "admin",
+      isAdmin: true,
+      isOwner: true,
+      beforeCheck,
+    })
+    let pending!: Promise<void>
+    await React.act(async () => {
+      pending = ui.objectList.calls.at(-1)!.arguments[0].onUploadClick()
+    })
+    assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    if (change === "session") ui.permissions.checkCapability = async () => false
+    else props.bucketName = "other"
+    await ui.render()
+    await React.act(async () => {
+      release()
+      await pending
+    })
+    assert.equal(ui.container.querySelector("[data-picker]"), null)
+    assert.deepEqual(ui.errors, [])
+  })
+}
+
+test("an unresolved owner and an administrator without an upload grant have no enabled upload control", async (t) => {
+  const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, {
+    directoryMode: "admin",
+    isAdmin: true,
+    ownerPending: true,
+  })
+  assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+  ui.permissions.hasResolvedOwner = true
+  await ui.render()
+  assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+})
+
+for (const directoryMode of ["admin", undefined] as const) {
+  test(
+    "restricted directories keep the upload grant scoped to the current prefix: " + (directoryMode ?? "legacy"),
+    async (t) => {
+      const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+        directoryMode,
+        isAdmin: directoryMode === undefined,
+      })
+      assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    },
+  )
+}
 
 for (const directoryMode of ["admin", "failed", undefined] as const) {
   test("deep links probe bucket existence only in the legacy flow: " + (directoryMode ?? "legacy"), async (t) => {

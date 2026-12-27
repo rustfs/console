@@ -198,7 +198,7 @@ function BrowserBucketsPage() {
         <Button size="sm" variant="outline" onClick={() => router.push(kvHref(row.original.Name))}>
           {t("KV cache buckets")}
         </Button>
-      ) : admin ? (
+      ) : admin || row.original.deleteBucket === null ? (
         <BucketActions
           bucket={row.original.Name}
           settings={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
@@ -231,11 +231,6 @@ function BrowserBucketsPage() {
     manualPagination: true,
     getRowId: (row) => row.Name,
   })
-
-  const handleFormClosed = (value: boolean) => {
-    setFormVisible(value)
-    if (!value) page.refresh()
-  }
 
   const confirmDelete = (row: BucketRow) => {
     dialog.error({
@@ -304,6 +299,15 @@ function BrowserBucketsPage() {
         />
       )}
 
+      {page.created && (
+        <Link
+          className="break-all text-primary hover:underline"
+          href={`/browser?bucket=${encodeURIComponent(page.created)}`}
+        >
+          {page.created}
+        </Link>
+      )}
+
       <DataTable
         toolbar={
           <SearchInput
@@ -334,7 +338,12 @@ function BrowserBucketsPage() {
       />
 
       <BucketPages {...page} />
-      <BucketNewForm show={formVisible && !endpointNotFound} onShowChange={handleFormClosed} />
+      <BucketNewForm
+        show={formVisible && !endpointNotFound}
+        onShowChange={setFormVisible}
+        onProvisioned={page.recordProvisioned}
+        onLegacyChange={page.refresh}
+      />
     </Page>
   )
 }

@@ -217,12 +217,14 @@ async function mount(
     zip?: (input: unknown) => Promise<string>
     legacyPrefixes?: boolean
     deletion?: (bucket: string, input: unknown) => Promise<unknown>
+    transfer?: (input: unknown) => Promise<unknown>
     extraFiles?: string[]
     kv?: boolean
     deniedKeys?: string[]
     allowRename?: boolean
     deniedTarget?: string
     allowAllVersions?: boolean
+    policy?: { isAdmin: boolean; hasFetchedPolicy: boolean; isLoading: boolean; canAction: (action: string) => boolean }
   } = {},
 ) {
   const browser = new Window()
@@ -239,6 +241,7 @@ async function mount(
   const errors: string[] = []
   const successes: string[] = []
   const renames: unknown[][] = []
+  const preflights: string[] = []
   const prefetched: {
     capability: string
     context?: { bucket?: string; objectKey?: string; prefix?: string; authType?: string }
@@ -273,7 +276,7 @@ async function mount(
       renames.push(args)
     },
   }
-  const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => undefined }
+  const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => options.transfer }
   const legacyZip = t.mock.fn<(path: string, body: unknown) => Promise<never>>(async () => {
     throw new Error("offline")
   })
@@ -303,6 +306,7 @@ async function mount(
     useBucket: () => versioningApi,
     usePermissions: () => ({
       canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
+      ...options.policy,
       hasPendingChecks: () => false,
       canCapability,
       mayCapability: (capability: string, target: { bucket?: string; objectKey?: string }) =>
@@ -312,7 +316,10 @@ async function mount(
       checkCapability: async (
         capability: string,
         target: { bucket?: string; objectKey?: string; targetObjectKey?: string },
-      ) => submissionAllowed && canCapability(capability, target),
+      ) => {
+        preflights.push(capability)
+        return submissionAllowed && canCapability(capability, target)
+      },
     }),
     useCapabilityChecks: (checks: (typeof prefetched)[number]) => {
       prefetched.push(checks)
@@ -375,6 +382,7 @@ async function mount(
     errors,
     successes,
     renames,
+    preflights,
     prefetched,
     legacyZip,
     nativeList: objectApi.listObject,
@@ -647,6 +655,63 @@ test("renaming rechecks the real destination and creates no copy when that key i
   await ui.click(ui.findButton("Rename"))
   assert.deepEqual(ui.renames, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+const directoryPage = {
+  CommonPrefixes: [],
+  NextContinuationToken: undefined,
+  Contents: [{ Key: "file.txt", Size: 6n, Deleted: false, LastModified: "" }],
+  versioning: "PERMISSION_DENIED" as const,
+  versioningEnabled: false,
+}
+
+for (const denied of [false, true]) {
+  test(`Admin rename sends only the transfer and a necessary poll, denied=${denied}`, async (t) => {
+    const reader = t.mock.fn(async () => directoryPage)
+    const read = t.mock.fn(async () => ({ name: "operations/move", state: "SUCCEEDED" }))
+    const transfer = t.mock.fn(async () => {
+      if (denied) throw Object.assign(new Error("forbidden"), { status: 403 })
+      return { name: "operations/move", state: "UNCONFIRMED", read }
+    })
+    const ui = await mount(t, { ...props, reader }, "Suspended", { allowRename: true, transfer })
+    const row = await ui.openMenu("file.txt")
+    await ui.click(ui.findButton("Rename", row))
+    await ui.input(ui.container.querySelector('[name="object-rename-name"]'), "new.txt")
+    await ui.click(ui.findButton("Rename"))
+    if (!denied) await ui.click(ui.findButton("Refresh Status"))
+    await ui.settle()
+    assert.deepEqual(ui.preflights, [])
+    assert.deepEqual(
+      transfer.mock.calls.map((call) => call.arguments),
+      [[{ mode: "MOVE", source: { bucket, object: "file.txt" }, destination: { bucket, object: "new.txt" } }]],
+    )
+    assert.equal(read.mock.callCount(), denied ? 0 : 1)
+    assert.equal(reader.mock.callCount(), 1)
+    assert.equal(ui.nativeList.mock.callCount(), 0)
+    assert.deepEqual(ui.renames, [])
+    assert.deepEqual(ui.errors, denied ? ["Access Denied"] : [])
+    assert.deepEqual(ui.successes, denied ? [] : ["Object renamed"])
+    assert.equal(!!ui.container.querySelector('[data-object-key="file.txt"]'), denied)
+    assert.equal(!!ui.container.querySelector('[data-object-key="new.txt"]'), !denied)
+  })
+}
+
+test("an Admin deletion updates only the confirmed rows until an explicit refresh", async (t) => {
+  const reader = t.mock.fn(async () => directoryPage)
+  const deletion = t.mock.fn(async () => ({ name: "operations/remove", state: "SUCCEEDED" }))
+  const ui = await mount(t, { ...props, reader }, "Suspended", { deletion })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Delete", row))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  await ui.settle()
+  assert.deepEqual(ui.preflights, [])
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.equal(reader.mock.callCount(), 1)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  await ui.click(ui.findButton("Refresh"))
+  assert.equal(reader.mock.callCount(), 2)
+  assert.ok(ui.container.querySelector('[data-object-key="file.txt"]'))
 })
 
 test("object refresh is available in the header and works without opening a menu", async (t) => {
@@ -1033,4 +1098,44 @@ test("an Admin search is scoped to its directory before changing prefixes", asyn
     ["", "exact"],
     ["next/", ""],
   ])
+})
+
+test("an admin directory uses one authoritative read and clears rows when the policy is refreshed", async (t) => {
+  let allowed = true
+  const reader = t.mock.fn(async () => {
+    if (!allowed) throw Object.assign(new Error("denied"), { status: 403 })
+    return directoryPage
+  })
+  const policy = { isAdmin: true, hasFetchedPolicy: false, isLoading: true, canAction: t.mock.fn(() => true) }
+  const ui = await mount(t, { ...props, reader: null }, "Suspended", { policy })
+  await ui.render({ reader })
+  assert.ok(ui.container.querySelector('[data-object-key="file.txt"]'))
+  policy.hasFetchedPolicy = true
+  policy.isLoading = false
+  await ui.render()
+  assert.equal(reader.mock.callCount(), 1)
+  assert.equal(policy.canAction.mock.callCount(), 0)
+  policy.isLoading = true
+  await ui.render()
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  allowed = false
+  policy.isLoading = false
+  await ui.render()
+  assert.equal(reader.mock.callCount(), 2)
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+})
+
+test("an upload-only directory cannot read entries without its own list permission", async (t) => {
+  const reader = t.mock.fn(async () => directoryPage)
+  const policy = {
+    isAdmin: false,
+    hasFetchedPolicy: true,
+    isLoading: false,
+    canAction: t.mock.fn((action: string) => action !== "s3:ListBucket"),
+  }
+  const ui = await mount(t, { ...props, reader }, "Suspended", { policy })
+  assert.equal(policy.canAction.mock.calls[0].arguments[0], "s3:ListBucket")
+  assert.equal(reader.mock.callCount(), 0)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
 })

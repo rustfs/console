@@ -25,6 +25,7 @@ interface Result {
   admin: boolean
   next?: string
   policyLoading?: boolean
+  created?: string
   error?: "request" | "denied" | "endpoint"
 }
 
@@ -161,11 +162,28 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
   )
   const move = (next: string[]) => setPosition({ cursorScope, tokens: next })
   const failed = !!active?.error
+  const restart = failed || !!active?.created
   const refresh = useCallback(() => {
-    if (failed) setPosition(undefined)
+    if (restart) setPosition(undefined)
     setRevision((value) => value + 1)
-  }, [failed])
-  const next = active?.next
+  }, [restart])
+  function recordProvisioned(bucket: string) {
+    setResult((current) => {
+      if (!current || current.request !== request || current.error || view !== "FULL") return current
+      if (current.admin && !bucket.includes(filter.toLowerCase())) return current
+      // Provisioning confirms the name only. No list generation or metadata survives a recreation.
+      const row: BucketRow = { Name: bucket, CreationDate: "", deleteBucket: null }
+      const rows = current.rows.filter((item) => item.Name !== bucket)
+      // Cursors are bound to the old listing. Show a separate link when the position is unknown.
+      if (current.admin && (token || current.next || rows.length >= pageSize || sort.startsWith("createTime")))
+        return { ...current, rows, created: bucket }
+      rows.push(row)
+      rows.sort((a, b) => (a.Name < b.Name ? -1 : a.Name > b.Name ? 1 : 0))
+      if (sort === "name desc") rows.reverse()
+      return { ...current, rows }
+    })
+  }
+  const next = restart ? undefined : active?.next
   return {
     rows: visible,
     allRows: rows ?? emptyRows,
@@ -174,9 +192,11 @@ export function useBucketPage({ view, search = "", enabled = true, forceOnMount 
     policyLoading: !!active?.policyLoading,
     pending,
     refresh,
+    recordProvisioned,
+    created: !pending ? active?.created : undefined,
     sorting: active?.admin ? { state: sorting, onChange: setSorting } : undefined,
     page: (tokens?.length ?? 0) + 1,
-    previous: !failed && tokens?.length ? () => move(tokens.slice(0, -1)) : undefined,
+    previous: !restart && tokens?.length ? () => move(tokens.slice(0, -1)) : undefined,
     next: next && !tokens?.includes(next) ? () => move([...(tokens ?? []), next]) : undefined,
   }
 }

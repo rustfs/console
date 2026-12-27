@@ -7,6 +7,7 @@ import { Window } from "happy-dom"
 import ts from "typescript"
 import { readKms } from "../../lib/admin-kms"
 import { kmsKeyClient } from "../../lib/admin-kms-keys"
+import { kmsRekeyClient, KmsRekeyUnconfirmed } from "../../lib/admin-kms-rekey"
 import { adminV5 } from "../../lib/admin-v5-contract"
 import type { useSSE as UseSSE } from "../../hooks/use-sse"
 
@@ -74,6 +75,13 @@ async function mountSse(
         if (postError) throw postError
         assert.equal(route, adminV5.StopKms)
         return { ...running, state: "CONFIGURED", etag: '"' + "b".repeat(64) + '"' }
+      },
+    ),
+    ...kmsRekeyClient(
+      async (method) => enabled.has(method),
+      async (route) => {
+        calls.push({ method: route.method, path: route.path })
+        throw postError ?? new Error("Unexpected request")
       },
     ),
     createKmsKey,
@@ -154,6 +162,45 @@ test("StopKms conflicts are not retried on the legacy route", async (t) => {
     calls.map(({ path }) => path),
     ["/rustfs/admin/v5/kms:stop"],
   )
+})
+
+const sweep = {
+  job_id: "550e8400-e29b-41d4-a716-446655440000",
+  state: "running" as const,
+  buckets: ["red"],
+  current_bucket: "red",
+  scanned: 2,
+  rewrapped: 1,
+  already_current: 0,
+  not_applicable: 1,
+  failed: 0,
+}
+
+test("unavailable FULL sweeps retain the legacy scope, status and cancellation contract", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await sse.startRekey({ prefix: "logs/" })
+  await sse.getRekeyStatus()
+  await sse.cancelRekey(sweep)
+  assert.deepEqual(calls, [
+    { method: "post", path: "/kms/keys/rekey", body: { prefix: "logs/" } },
+    { method: "get", path: "/kms/keys/rekey/status" },
+    { method: "post", path: "/kms/keys/rekey/cancel", body: {} },
+  ])
+})
+
+test("a lost or unavailable native rekey job never falls through to the unnamed legacy controls", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t, new TypeError("lost response"))
+  const current = { ...sweep, operation: "operations/kms-rekey-" + sweep.job_id }
+  for (const method of ["RekeyKms", "GetKmsRekeyStatus", "GetOperation", "CancelOperation"]) enabled.add(method)
+  await assert.rejects(sse.startRekey({ buckets: ["red"] }), KmsRekeyUnconfirmed)
+  await assert.rejects(sse.cancelRekey(current), KmsRekeyUnconfirmed)
+  enabled.clear()
+  await assert.rejects(sse.getRekeyStatus(current))
+  await assert.rejects(sse.cancelRekey(current))
+  assert.deepEqual(calls, [
+    { method: "POST", path: adminV5.RekeyKms.path },
+    { method: "POST", path: adminV5.CancelOperation.path },
+  ])
 })
 
 test("legacy KMS keeps legacy markers and encodes the original ID once", async (t) => {

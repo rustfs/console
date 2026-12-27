@@ -10604,7 +10604,7 @@ test("rebalance shows propagation from the same generation only", async () => {
   await assert.rejects(reads.rebalanceControls!.read(rebalanceName, signal))
 })
 
-test("decommission binds creation to the displayed inventory and control to each retirement generation", async () => {
+test("decommission binds creation to the displayed inventory and control to each retirement generation", async (t) => {
   const second = { ...poolRow, name: "pools/" + "c".repeat(64) }
   const page = { ...filePage(idle), pools: [poolRow, second] }
   const withRecord = (record: typeof retirement) => ({ ...page, pools: [{ ...poolRow, decommission: record }, second] })
@@ -10617,6 +10617,7 @@ test("decommission binds creation to the displayed inventory and control to each
     withRecord(cancelled),
     {},
   ])
+  const deadlines = t.mock.method(AbortSignal, "timeout")
   const controls = reads.decommissionControls!
   const list = () => reads.listPools!({ pageSize: 50 }, signal)
   const first = await list()
@@ -10631,6 +10632,10 @@ test("decommission binds creation to the displayed inventory and control to each
   const final = await list()
   await assert.rejects(controls.submit("cancel", final, poolName, signal))
   await controls.submit("clear", final, poolName, signal)
+  assert.deepEqual(
+    deadlines.mock.calls.map(({ arguments: [ms] }) => ms),
+    [10_000, 60_000, 10_000, 60_000, 10_000, 60_000],
+  )
   assert.equal(requests.length, 7)
   const start = new URL(requests[2])
   assert.equal(start.pathname, "/proxy/rustfs/admin/v5/decommissions")

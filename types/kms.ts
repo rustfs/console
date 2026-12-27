@@ -300,16 +300,16 @@ export interface KmsRekeyStartRequest {
 
 export type KmsRekeyJobState = "running" | "completed" | "cancelled"
 
-// Wire shape of POST /kms/keys/rekey and GET /kms/keys/rekey/status.
-// Counts are per object version.
+// Legacy responses carry numbers. FULL rekey status preserves each uint64 count without rounding.
 export interface KmsRekeyJobSnapshot {
   job_id: string
+  operation?: string
   state: KmsRekeyJobState
   buckets: string[]
   current_bucket: string | null
-  scanned: number
-  rewrapped: number
-  already_current: number
-  not_applicable: number
-  failed: number
+  scanned: number | bigint
+  rewrapped: number | bigint
+  already_current: number | bigint
+  not_applicable: number | bigint
+  failed: number | bigint
 }

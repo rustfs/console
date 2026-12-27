@@ -80,21 +80,38 @@ export function useSSE() {
 
   const startRekey = useCallback(
     async (data: KmsRekeyStartRequest = {}): Promise<KmsRekeyJobSnapshot> => {
+      const result = await admin.rekeyKms(data)
+      if (result) return result
       return (await api.post("/kms/keys/rekey", data, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
     },
-    [api],
+    [admin, api],
   )
 
-  const getRekeyStatus = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.get("/kms/keys/rekey/status", {
-      dedupe: false,
-      suppress403Redirect: true,
-    })) as KmsRekeyJobSnapshot
-  }, [api])
+  const getRekeyStatus = useCallback(
+    async (current?: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      // Keep polling the protocol and generation used for the displayed sweep.
+      if (!current || current.operation) {
+        const result = await admin.getKmsRekeyStatus(current?.operation)
+        if (result === null) throw Object.assign(new Error("no rekey sweep has run"), { status: 404 })
+        if (result) return result
+      }
+      const result = (await api.get("/kms/keys/rekey/status", {
+        dedupe: false,
+        suppress403Redirect: true,
+      })) as KmsRekeyJobSnapshot
+      if (current && result.job_id !== current.job_id) throw new Error("KMS rekey sweep changed")
+      return result
+    },
+    [admin, api],
+  )
 
-  const cancelRekey = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.post("/kms/keys/rekey/cancel", {}, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
-  }, [api])
+  const cancelRekey = useCallback(
+    async (current: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      if (current.operation) return admin.cancelKmsRekey(current)
+      return (await api.post("/kms/keys/rekey/cancel", {}, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
+    },
+    [admin, api],
+  )
 
   const createKey = useCallback(
     async (data: KmsCreateKeyRequest, setDefault?: { etag?: string }) => {

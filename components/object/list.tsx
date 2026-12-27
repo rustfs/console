@@ -194,7 +194,17 @@ export function ObjectList({
   const { names: kvBuckets } = useKvDirectory()
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning, getObjectZipDownload } = useBucket()
-  const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
+  const {
+    canCapability,
+    mayCapability,
+    checkCapability,
+    canAction,
+    checkAction,
+    hasPendingChecks,
+    isAdmin,
+    hasFetchedPolicy,
+    isLoading,
+  } = usePermissions()
   const addDeleteKeys = useAddDeleteKeys()
   const addDeleteFolder = useAddDeleteFolder()
   const tasks = useTasks()
@@ -212,6 +222,7 @@ export function ObjectList({
   const [loading, setLoading] = React.useState(false)
   const [listError, setListError] = React.useState<ObjectListError | null>(null)
   const [loadMoreError, setLoadMoreError] = React.useState(false)
+  const [snapshotChanged, setSnapshotChanged] = React.useState(false)
   const [data, setData] = React.useState<ObjectRow[]>([])
   const [nextToken, setNextToken] = React.useState<string | undefined>()
   const [showScrollShortcuts, setShowScrollShortcuts] = React.useState(false)
@@ -229,6 +240,8 @@ export function ObjectList({
     job: ObjectJob
     title: string
     success: string
+    removed?: string[]
+    destination?: { bucket: string; object: string }
     remaining?: string[]
   }>()
   React.useEffect(() => {
@@ -285,8 +298,13 @@ export function ObjectList({
   const prefix = path
   const admin = reader !== undefined
   const canReadVersioning = reader === undefined && canAction("s3:GetBucketVersioning", { bucket })
-  const canList = canAction("s3:ListBucket", { bucket, prefix })
-  const checkingList = !canList && hasPendingChecks(buildBucketPath(bucket, prefix))
+  // The V5 reader authorizes the exact prefix. Other routes may allow upload without listing.
+  const directRead = typeof reader === "function" && isAdmin
+  const refreshingPolicy = directRead && hasFetchedPolicy && isLoading
+  const canList = directRead
+    ? !refreshingPolicy
+    : (reader === undefined || typeof reader === "function") && canAction("s3:ListBucket", { bucket, prefix })
+  const checkingList = refreshingPolicy || (!canList && hasPendingChecks(buildBucketPath(bucket, prefix)))
   const storedSize = resolveObjectListPageSize(storedPageSize)
   const resolvedPageSize = admin ? Math.min(storedSize, 500) : storedSize
   const [submittedSearch, setSubmittedSearch] = React.useState<{ scope: string; term: string }>()
@@ -419,7 +437,10 @@ export function ObjectList({
       }
       loadingRef.current = true
       setLoading(true)
-      if (!shouldAppend) setListError(null)
+      if (!shouldAppend) {
+        setSnapshotChanged(false)
+        setListError(null)
+      }
       setLoadMoreError(false)
       try {
         const controller = new AbortController()
@@ -1025,6 +1046,34 @@ export function ObjectList({
   function finishObjectJob(success: boolean) {
     setActiveJob(undefined)
     if (!activeJob || activeJob.scope !== actionScope) return
+    // The receipt confirms keys, not a new directory snapshot or continuation token.
+    requestIdRef.current++
+    inFlight.current?.abort()
+    loadingRef.current = false
+    setLoading(false)
+    setLoadMoreError(false)
+    setNextToken(undefined)
+    setSnapshotChanged(true)
+    if (success) {
+      const removed = new Set(activeJob.removed)
+      const target = activeJob.destination
+      setData((rows) => {
+        const updated = rows.filter((row) => !removed.has(row.Key))
+        if (
+          target?.bucket === bucket &&
+          !searchTerm.trim() &&
+          !onlyDeleted &&
+          target.object.startsWith(prefix) &&
+          !target.object.slice(prefix.length).includes("/")
+        ) {
+          return [
+            ...updated.filter((row) => row.Key !== target.object),
+            { Key: target.object, type: "object", deleted: false, LastModified: "" },
+          ]
+        }
+        return updated
+      })
+    }
     if (success && activeJob.remaining?.length) {
       partialSelection.current = true
       setDeleteDialogKeys(activeJob.remaining)
@@ -1034,7 +1083,6 @@ export function ObjectList({
     }
     if (success) message.success(activeJob.success)
     table.resetRowSelection()
-    resetAndFetchObjects()
   }
 
   const downloadMultiple = async () => {
@@ -1132,13 +1180,6 @@ export function ObjectList({
     setRenameSubmitting(true)
 
     try {
-      if (
-        !(await checkCapability("objects.rename", { bucket, objectKey: renameSourceKey, targetObjectKey: targetKey }))
-      ) {
-        message.error(t("Access Denied"))
-        return
-      }
-      if (actionScopeRef.current !== renameDialogScope) return
       if (kvBuckets.has(bucket)) {
         message.error(t("Access Denied"))
         return
@@ -1155,9 +1196,23 @@ export function ObjectList({
         setRenameDialogOpen(false)
         setRenameSourceKey("")
         setRenameName("")
-        setActiveJob({ scope: actionScope, job, title: t("Rename Object"), success: t("Object renamed") })
+        setActiveJob({
+          scope: actionScope,
+          job,
+          title: t("Rename Object"),
+          success: t("Object renamed"),
+          removed: [renameSourceKey],
+          destination: { bucket, object: targetKey },
+        })
         return
       }
+      if (
+        !(await checkCapability("objects.rename", { bucket, objectKey: renameSourceKey, targetObjectKey: targetKey }))
+      ) {
+        message.error(t("Access Denied"))
+        return
+      }
+      if (actionScopeRef.current !== renameDialogScope) return
       await renameObject(renameSourceKey, targetKey, async (checks) => {
         if (actionScopeRef.current !== renameDialogScope) return false
         const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
@@ -1172,6 +1227,10 @@ export function ObjectList({
       resetAndFetchObjects()
     } catch (err) {
       if (actionScopeRef.current !== renameDialogScope) return
+      if ((err as { status?: number })?.status === 403) {
+        message.error(t("Access Denied"))
+        return
+      }
       if (err instanceof ObjectTransferError && err.copied) {
         table.resetRowSelection()
         setRenameDialogOpen(false)
@@ -1218,6 +1277,26 @@ export function ObjectList({
         message.error(t("Access Denied"))
         return
       }
+      if (removal.submit) {
+        const input: CreateObjectDeletionRequest = deletingFolder
+          ? { scope: "PREFIX", prefix: firstKey, allVersions: deleteAllVersions, confirm: true }
+          : keys.length === 1
+            ? { scope: "EXACT", object: keys[0], allVersions: deleteAllVersions, confirm: true }
+            : { scope: "SELECTION", objects: keys.map((object) => ({ object })), allVersions: false, confirm: true }
+        const job = await removal.submit(bucket, input)
+        if (actionScopeRef.current !== deleteDialogScope) return
+        const selected = new Set(keys)
+        setDeleteDialogOpen(false)
+        setActiveJob({
+          scope: actionScope,
+          job,
+          title: t("Delete"),
+          success: t("Delete Success"),
+          removed: keys,
+          remaining: deleteDialogKeys.filter((key) => !selected.has(key)),
+        })
+        return
+      }
       const checks = await Promise.all(
         keys.map((key) => {
           if (rowsByKey.get(key)?.type === "prefix" && !deleteAllVersions) {
@@ -1236,25 +1315,6 @@ export function ObjectList({
         return
       }
       if (actionScopeRef.current !== deleteDialogScope) return
-      if (removal.submit) {
-        const input: CreateObjectDeletionRequest = deletingFolder
-          ? { scope: "PREFIX", prefix: firstKey, allVersions: deleteAllVersions, confirm: true }
-          : keys.length === 1
-            ? { scope: "EXACT", object: keys[0], allVersions: deleteAllVersions, confirm: true }
-            : { scope: "SELECTION", objects: keys.map((object) => ({ object })), allVersions: false, confirm: true }
-        const job = await removal.submit(bucket, input)
-        if (actionScopeRef.current !== deleteDialogScope) return
-        const selected = new Set(keys)
-        setDeleteDialogOpen(false)
-        setActiveJob({
-          scope: actionScope,
-          job,
-          title: t("Delete"),
-          success: t("Delete Success"),
-          remaining: deleteDialogKeys.filter((key) => !selected.has(key)),
-        })
-        return
-      }
       setDeleteDialogOpen(false)
 
       if (deleteAllVersions) {
@@ -1492,7 +1552,11 @@ export function ObjectList({
               count: data.length,
             })}
           </span>
-          <span>{admin ? t("Loaded objects only") : t("Filtering and sorting apply to loaded objects")}</span>
+          {snapshotChanged ? (
+            <span role="status">{t("Previously reported data may be out of date.")}</span>
+          ) : (
+            <span>{admin ? t("Loaded objects only") : t("Filtering and sorting apply to loaded objects")}</span>
+          )}
         </div>
       ) : null}
 
@@ -1700,12 +1764,14 @@ export function ObjectList({
           returnFocus={returnFocusToAction}
           onClose={() => setTransfer(null)}
           onRefresh={resetAndFetchObjects}
-          onJob={(job) =>
+          onJob={(job, destination) =>
             setActiveJob({
               scope: actionScope,
               job,
               title: transfer.mode === "copy" ? t("Copy Object") : t("Move Object"),
               success: transfer.mode === "copy" ? t("Object copied") : t("Object moved"),
+              removed: transfer.mode === "move" ? [transfer.key] : [],
+              destination,
             })
           }
         />

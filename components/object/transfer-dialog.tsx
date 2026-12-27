@@ -41,7 +41,7 @@ interface ObjectTransferDialogProps {
   objectKey: string
   onClose: () => void
   onRefresh: () => void
-  onJob: (job: ObjectJob) => void
+  onJob: (job: ObjectJob, destination: { bucket: string; object: string }) => void
   returnFocus: () => HTMLElement | null
 }
 
@@ -125,7 +125,7 @@ export function ObjectTransferDialog({
           destination: { bucket: targetBucket, object: targetKey },
           mode: mode === "copy" ? "COPY" : "MOVE",
         })
-        onJob(job)
+        onJob(job, { bucket: targetBucket, object: targetKey })
         onClose()
         return
       }

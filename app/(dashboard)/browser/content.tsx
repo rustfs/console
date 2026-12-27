@@ -38,7 +38,16 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const router = useRouter()
   const searchParams = useSearchParams()
   const message = useMessage()
-  const { canAction, canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
+  const {
+    canAction,
+    canCapability,
+    mayCapability,
+    checkCapability,
+    retryPermissions,
+    isAdmin,
+    isOwner,
+    hasResolvedOwner,
+  } = usePermissions()
   const { headBucket, selectObjectEntries } = useBucket()
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
@@ -46,7 +55,14 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   const [infoOpen, setInfoOpen] = React.useState(false)
   const [infoKey, setInfoKey] = React.useState<string | null>(null)
-  const [uploadPickerOpen, setUploadPickerOpen] = React.useState(false)
+  const [uploadState, setUploadState] = React.useState<"closed" | "checking" | "open" | "denied">("closed")
+  const uploadRequest = React.useRef<{ bucket: string; prefix: string } | null>(null)
+  React.useLayoutEffect(() => {
+    setUploadState("closed")
+    return () => {
+      uploadRequest.current = null
+    }
+  }, [bucketName, prefix, checkCapability])
   const [refreshTrigger, setRefreshTrigger] = React.useState(0)
   const [showPreview, setShowPreview] = React.useState(false)
   const [previewObject, setPreviewObject] = React.useState<Record<string, unknown> | null>(null)
@@ -54,7 +70,6 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const previewRequestIdRef = React.useRef(0)
   const { getObjectInfo, getSignedUrl } = useObject(bucketName)
   const { inspectObject } = useAdmin()
-  const canUploadObjects = isObjectList && mayCapability("objects.upload", { bucket: bucketName, prefix })
 
   const [plan, setPlan] = React.useState<{ source: typeof selectObjectEntries; reader?: ObjectReader | "failed" }>()
   const [retryPlan, setRetryPlan] = React.useState(0)
@@ -74,6 +89,13 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     }
   }, [selectObjectEntries, retryPlan, isObjectList])
   const reader = plan?.source === selectObjectEntries ? plan.reader : null
+  const deferUploadCheck = typeof reader === "function" && isOwner
+  const canUploadObjects =
+    isObjectList &&
+    (reader === undefined || (typeof reader === "function" && (!isAdmin || hasResolvedOwner))) &&
+    uploadState !== "checking" &&
+    (!deferUploadCheck || uploadState !== "closed") &&
+    mayCapability("objects.upload", { bucket: bucketName, prefix })
   const canCheckBucket =
     isObjectList && reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
   React.useEffect(() => {
@@ -112,6 +134,23 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   const handleInfoOpenChange = (open: boolean) => {
     setInfoOpen(open)
+  }
+
+  const openUploadPicker = async () => {
+    if (deferUploadCheck) {
+      // Before a file is selected PutObject returns only a bucket-scoped potential grant.
+      const context = { bucket: bucketName, prefix }
+      uploadRequest.current = context
+      setUploadState("checking")
+      await checkCapability("objects.upload", context)
+      if (uploadRequest.current !== context) return
+      if (!mayCapability("objects.upload", context)) {
+        setUploadState("denied")
+        message.error(t("Access Denied"))
+        return
+      }
+    }
+    setUploadState("open")
   }
 
   const handleRefresh = () => {
@@ -301,8 +340,8 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
             bucket={bucketName}
             path={prefix}
             onOpenInfo={handleOpenInfo}
-            onUploadClick={() => setUploadPickerOpen(true)}
-            canUpload={canUploadObjects}
+            onUploadClick={openUploadPicker}
+            canUpload={(deferUploadCheck && uploadState === "closed") || canUploadObjects}
             onRefresh={handleRefresh}
             refreshTrigger={refreshTrigger}
             onPreview={handleOpenPreview}
@@ -322,8 +361,8 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       />
 
       <ObjectUploadPicker
-        show={uploadPickerOpen}
-        onShowChange={setUploadPickerOpen}
+        show={uploadState === "open"}
+        onShowChange={(open) => setUploadState(open ? "open" : "closed")}
         bucketName={bucketName}
         prefix={prefix}
         canUpload={canUploadObjects}

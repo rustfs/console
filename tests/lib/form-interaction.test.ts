@@ -1105,6 +1105,123 @@ test("an invalid OIDC callback clears the fragment before returning to login", a
 })
 
 const legacyProvisioner = async () => undefined
+const { useBucketPage } = (await load("../../hooks/use-bucket-page.ts")) as typeof import("../../hooks/use-bucket-page")
+
+test("versioned setup uses the resolved bucket grants and updates only the current listing without a second request", async (t) => {
+  const calls: unknown[] = []
+  const api = {
+    listBucketSummaries: async () => {
+      calls.push("list")
+      return { rows: [{ Name: "alpha", CreationDate: "2026-01-01" }] }
+    },
+    createBucket: async () => calls.push("legacy"),
+    getBucketProvisioner: async () => async (body: unknown) => {
+      calls.push(body)
+      return { state: "SUCCEEDED" }
+    },
+  }
+  const permissions = {
+    hasFetchedPolicy: true,
+    checkAction: async () => true,
+    canCapability: (action: string, { bucket }: { bucket?: string }) =>
+      bucket !== (action === "bucket.create" ? "restricted" : "no-version"),
+    mayCapability: () => true,
+    checkCapability: async (action: string) => calls.push(action),
+  }
+  let page!: ReturnType<typeof useBucketPage>
+  let submit!: Props
+  let name!: Props
+  let version!: Props
+  function Probe() {
+    page = useBucketPage({ view: "FULL" })
+    return React.createElement(BucketNewForm, {
+      show: true,
+      onShowChange: () => calls.push("closed"),
+      onProvisioned: page.recordProvisioned,
+      onLegacyChange: page.refresh,
+    })
+  }
+  await mount(t, React.createElement(Probe), {
+    useBucket: () => api,
+    usePermissions: () => permissions,
+    useMessage: () => ({ success: () => calls.push("success"), error: () => calls.push("error") }),
+    getOptionalBucketNameError,
+    cn: () => "",
+    Input: (props: Props) => {
+      if (props.id === "bucket-name") name = props
+      return null
+    },
+    Switch: (props: Props) => {
+      if (props.id === "bucket-new-version") version = props
+      return null
+    },
+    Button: (props: Props) => {
+      if (props.variant === "default") submit = props
+      return pass(props)
+    },
+  })
+  const fill = (value: string) =>
+    React.act(async () => (name.onChange as (e: { target: { value: string } }) => void)({ target: { value } }))
+  const click = () => React.act(async () => (submit.onClick as () => Promise<void>)())
+  await fill("restricted")
+  await click()
+  await fill("versioned")
+  await React.act(async () => (version.onCheckedChange as (v: boolean) => void)(true))
+  await fill("no-version")
+  await click()
+  assert.deepEqual(calls, ["list"])
+  await fill("versioned")
+  await click()
+  assert.deepEqual(calls, ["list", { bucket: "versioned", versioning: true, objectLock: false }, "success", "closed"])
+  assert.deepEqual(page.rows, [
+    { Name: "alpha", CreationDate: "2026-01-01" },
+    { Name: "versioned", CreationDate: "", deleteBucket: null },
+  ])
+  await React.act(async () => page.refresh())
+  assert.deepEqual(
+    page.rows.map((row) => row.Name),
+    ["alpha"],
+  )
+  assert.equal(calls.at(-1), "list")
+})
+
+test("a provisioned bucket never crosses a permission change or reuses a previous snapshot cursor", async (t) => {
+  const tokens: (string | undefined)[] = []
+  const api = {
+    listBucketSummaries: async ({ pageToken }: { pageToken?: string }) => {
+      tokens.push(pageToken)
+      return { rows: [{ Name: pageToken ? "beta" : "alpha" }], nextPageToken: pageToken ? undefined : "next" }
+    },
+  }
+  const permissions = { hasFetchedPolicy: true, checkAction: async () => true }
+  let page!: ReturnType<typeof useBucketPage>
+  function Probe() {
+    page = useBucketPage({ view: "FULL", pageSize: 1 })
+    return null
+  }
+  await mount(t, React.createElement(Probe), { useBucket: () => api, usePermissions: () => permissions })
+  await React.act(async () => page.next!())
+  const record = page.recordProvisioned
+  await React.act(async () => record("gamma"))
+  assert.deepEqual(tokens, [undefined, "next"])
+  assert.equal(page.created, "gamma")
+  assert.equal(page.rows[0].Name, "beta")
+  assert.equal(page.previous, undefined)
+  assert.equal(page.next, undefined)
+  await React.act(async () => page.refresh())
+  assert.deepEqual(tokens, [undefined, "next", undefined])
+  assert.equal(page.created, undefined)
+  permissions.checkAction = async () => false
+  await React.act(async () => page.refresh())
+  await React.act(async () => {
+    record("old-scope")
+    page.recordProvisioned("denied")
+  })
+  assert.equal(page.error, "denied")
+  assert.deepEqual(page.rows, [])
+  assert.equal(page.created, undefined)
+  assert.equal(tokens.length, 3)
+})
 
 test("legacy bucket creation sets object lock and versioning in one request and blocks dismissal", async (t) => {
   const switches = new Map<string, { checked: boolean; disabled: boolean; onCheckedChange: (value: boolean) => void }>()
@@ -1370,8 +1487,13 @@ test("a partially provisioned bucket identifies metadata reload separately from 
   }
   const { container } = await mount(
     t,
-    React.createElement(BucketNewForm, { show: true, onShowChange: () => calls.push("closed") }),
+    React.createElement(BucketNewForm, {
+      show: true,
+      onShowChange: () => calls.push("closed"),
+      onProvisioned: (bucket: string) => calls.push(bucket),
+    }),
     {
+      default: ({ href, children }: Props) => React.createElement("a", { href: String(href) }, children),
       useBucket: () => api,
       usePermissions: () => ({
         canCapability: () => true,
@@ -1398,9 +1520,10 @@ test("a partially provisioned bucket identifies metadata reload separately from 
   await click()
   assert.deepEqual(calls, ["provision"])
   assert.match(container.textContent ?? "", /Bucket metadata reload/)
+  assert.equal(container.querySelector("a")?.getAttribute("href"), "/browser?bucket=research-archive")
   assert.equal(submit!.disabled, false)
   await click()
-  assert.deepEqual(calls, ["provision", "resume", "success", "closed"])
+  assert.deepEqual(calls, ["provision", "resume", "research-archive", "success", "closed"])
 })
 
 test("bucket setup keeps the draft for an explicit confirmation, status refresh and partial resume", async (t) => {

@@ -3128,6 +3128,14 @@ export type GetTlsCertificateResponse = {
 export type GetKmsRekeyStatusResponse = {
   name: "kms/rekeyStatus"
   operation: string
+  details?: {
+    buckets: Array<string>
+    currentBucket?: string
+    rewrapped: string
+    alreadyCurrent: string
+    notApplicable: string
+    failed: string
+  }
   progress: { state: "RUNNING" | "SUCCEEDED" | "PARTIAL" | "CANCELLED"; completed: string }
 }
 

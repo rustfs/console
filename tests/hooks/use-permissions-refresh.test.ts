@@ -434,6 +434,42 @@ test("the bucket query route consults that bucket before mounting callers withou
   )
 })
 
+test("a late initial snapshot preserves the bucket decision but an explicit refresh rechecks access", async (t) => {
+  let allowed = true
+  const mounted = await mountBrowser(t, {
+    search: "bucket=alice-data&key=allowed%2F",
+    effective: ({ action, bucket, prefix }) => ({
+      decision:
+        allowed && action === "s3:ListBucket" && bucket === "alice-data" && prefix === "allowed/"
+          ? "allowed"
+          : "denied",
+    }),
+  })
+  const context = { bucket: "alice-data", prefix: "allowed/" }
+  await act(async () => {
+    await mounted.permissions.loadAction({ action: "s3:ListBucket", context })
+  })
+  assert.equal(mounted.permissions.canAction("s3:ListBucket", context), true)
+  const listingChecks = () =>
+    mounted.permissionRequests.filter(
+      ({ action, bucket, prefix }) => action === "s3:ListBucket" && bucket === "alice-data" && prefix === "allowed/",
+    ).length
+  assert.equal(listingChecks(), 1)
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(listingChecks(), 1)
+  assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
+
+  allowed = false
+  const request = mounted.requests.length
+  await act(async () => {
+    void mounted.permissions.fetchUserPolicy()
+  })
+  await mounted.resolve(request, { policy: "" })
+  assert.equal(listingChecks(), 2)
+  assert.equal(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'), null)
+  assert.ok(mounted.router.replace.mock.calls.some((call) => call.arguments[0] === "/403/"))
+})
+
 test("a known directory remains accessible with only a bucket-policy upload hint", async (t) => {
   const mounted = await mountBrowser(t, {
     search: "bucket=alice-data&key=incoming%2F",

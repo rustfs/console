@@ -60,6 +60,7 @@ interface PermissionsContextValue {
   canAccessPath: (path: string) => boolean
   isAdmin: boolean
   isOwner: boolean
+  hasResolvedOwner: boolean
   /** True when user has consoleAdmin (or is admin). Only these users can change password per RustFS backend. */
   canChangePassword: boolean
 }
@@ -308,67 +309,73 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     }
   }, [admin, api, permissionClient, readSession, setIsAdmin])
 
-  const fetchUserPolicy = useCallback(async () => {
-    // A mutation started by a previous identity can invoke its refresh after an account switch.
-    if (!api || activePermissionClient.current !== permissionClient) return
-    const requestEpoch = requestEpochRef.current
-    const requestId = userPolicyRequestRef.current + 1
-    userPolicyRequestRef.current = requestId
-    // Same-identity refreshes may overlap; only the newest request can publish.
-    const isCurrentRequest = () =>
-      activePermissionClient.current === permissionClient &&
-      requestEpoch === requestEpochRef.current &&
-      requestId === userPolicyRequestRef.current
+  const loadUserPolicy = useCallback(
+    async (refresh: boolean) => {
+      // A mutation started by a previous identity can invoke its refresh after an account switch.
+      if (!api || activePermissionClient.current !== permissionClient) return
+      const requestEpoch = requestEpochRef.current
+      const requestId = userPolicyRequestRef.current + 1
+      userPolicyRequestRef.current = requestId
+      // Same-identity refreshes may overlap; only the newest request can publish.
+      const isCurrentRequest = () =>
+        activePermissionClient.current === permissionClient &&
+        requestEpoch === requestEpochRef.current &&
+        requestId === userPolicyRequestRef.current
 
-    setIsLoading(true)
-    if (admin?.getAccountSession && (await readSession(true, isCurrentRequest))) return
-    if (!isCurrentRequest()) return
-    // /is-admin includes IAM administrators; /account/info reports caller.is_owner.
-    const ownerRequest = api.get("/account/info", { suppress403Redirect: true }).then(
-      (info) => {
-        if (isCurrentRequest()) setIsOwner((info as { is_admin?: unknown })?.is_admin === true)
-      },
-      () => {
-        if (isCurrentRequest()) setIsOwner(null)
-      },
-    )
-    try {
-      const info = (await api.get("/accountinfo?view=snapshot", {
-        suppress403Redirect: true,
-        dedupe: false,
-      })) as Record<string, unknown>
+      setIsLoading(true)
+      if (admin?.getAccountSession && (await readSession(refresh, isCurrentRequest))) return
       if (!isCurrentRequest()) return
-      const policyStr = info?.policy
-      if (policyStr !== undefined && policyStr !== null && typeof policyStr !== "string") {
-        throw new SyntaxError("Account policy must be a JSON string")
+      // /is-admin includes IAM administrators; /account/info reports caller.is_owner.
+      const ownerRequest = api.get("/account/info", { suppress403Redirect: true }).then(
+        (info) => {
+          if (isCurrentRequest()) setIsOwner((info as { is_admin?: unknown })?.is_admin === true)
+        },
+        () => {
+          if (isCurrentRequest()) setIsOwner(null)
+        },
+      )
+      try {
+        const info = (await api.get("/accountinfo?view=snapshot", {
+          suppress403Redirect: true,
+          dedupe: false,
+        })) as Record<string, unknown>
+        if (!isCurrentRequest()) return
+        const policyStr = info?.policy
+        if (policyStr !== undefined && policyStr !== null && typeof policyStr !== "string") {
+          throw new SyntaxError("Account policy must be a JSON string")
+        }
+        const nextPolicy = policyStr ? (JSON.parse(policyStr) as ConsolePolicy) : null
+        setPolicyUnavailable(false)
+        setUserInfo(info)
+        setUserPolicy(nextPolicy)
+        // The first snapshot can finish after this session has already checked the active directory.
+        if (refresh) permissionClient.invalidate()
+      } catch (e) {
+        if (!isCurrentRequest()) return
+        console.error("Failed to fetch user policy", e)
+        const status = e && typeof e === "object" && "status" in e ? e.status : undefined
+        const temporaryFailure =
+          !(e instanceof SyntaxError) &&
+          (status === undefined || (typeof status === "number" && status >= 500 && status < 600))
+        // Transient failures retain this identity's last successful snapshot.
+        setPolicyUnavailable(temporaryFailure)
+        if (!temporaryFailure) {
+          setUserInfo(null)
+          setUserPolicy(null)
+          permissionClient.invalidate()
+        }
+      } finally {
+        if (isCurrentRequest()) {
+          setIsLoading(false)
+          setHasFetchedPolicy(true)
+        }
       }
-      const nextPolicy = policyStr ? (JSON.parse(policyStr) as ConsolePolicy) : null
-      setPolicyUnavailable(false)
-      setUserInfo(info)
-      setUserPolicy(nextPolicy)
-      permissionClient.invalidate()
-    } catch (e) {
-      if (!isCurrentRequest()) return
-      console.error("Failed to fetch user policy", e)
-      const status = e && typeof e === "object" && "status" in e ? e.status : undefined
-      const temporaryFailure =
-        !(e instanceof SyntaxError) &&
-        (status === undefined || (typeof status === "number" && status >= 500 && status < 600))
-      // Transient failures retain this identity's last successful snapshot.
-      setPolicyUnavailable(temporaryFailure)
-      if (!temporaryFailure) {
-        setUserInfo(null)
-        setUserPolicy(null)
-        permissionClient.invalidate()
-      }
-    } finally {
-      if (isCurrentRequest()) {
-        setIsLoading(false)
-        setHasFetchedPolicy(true)
-      }
-    }
-    await ownerRequest
-  }, [admin, api, permissionClient, readSession])
+      await ownerRequest
+    },
+    [admin, api, permissionClient, readSession],
+  )
+
+  const fetchUserPolicy = useCallback(() => loadUserPolicy(true), [loadUserPolicy])
 
   const loadAction = useCallback(
     async (check: ActionPermissionCheck) => {
@@ -596,7 +603,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const canAccessPath = useCallback(
     (path: string) => {
       const route = routeName(path)
-      // The first legacy policy response clears earlier decisions. Register route checks after it settles.
+      // Resolve the current identity before checking scoped dashboard routes.
       if (!hasResolvedAdmin || (!isAdmin && !hasFetchedPolicy)) return false
       if (isAdmin && route !== "/vectors") return true
 
@@ -703,9 +710,9 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     if (api && isAuthenticated && hasResolvedAdmin && !hasFetchedPolicy && !isLoading) {
-      fetchUserPolicy()
+      void loadUserPolicy(false)
     }
-  }, [api, isAuthenticated, hasResolvedAdmin, hasFetchedPolicy, isLoading, fetchUserPolicy])
+  }, [api, isAuthenticated, hasResolvedAdmin, hasFetchedPolicy, isLoading, loadUserPolicy])
 
   const canChangePassword = isAdmin || hasPermission(CONSOLE_SCOPES.CONSOLE_ADMIN)
 
@@ -737,6 +744,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       canAccessPath,
       isAdmin,
       isOwner: isOwner === true,
+      hasResolvedOwner: isOwner !== undefined,
       canChangePassword,
     }),
     [

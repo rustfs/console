@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -28,6 +29,8 @@ import { cn } from "@/lib/utils"
 interface BucketNewFormProps {
   show: boolean
   onShowChange: (show: boolean) => void
+  onProvisioned?: (bucket: string) => void
+  onLegacyChange?: () => void
 }
 
 const retentionModeOptions = [
@@ -40,7 +43,7 @@ const retentionUnitOptions = [
   { labelKey: "Year", value: "year" as const },
 ]
 
-export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
+export function BucketNewForm({ show, onShowChange, onProvisioned, onLegacyChange }: BucketNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { createBucket, getBucketProvisioner } = useBucket()
@@ -107,19 +110,23 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
   // evaluate resource variables such as ${aws:userid}, so discoverability
   // uses the action-potential check and the actual CreateBucket request remains
   // the authorization boundary.
-  const canCreateBucket = hasValidBucketName && mayCapability("bucket.create", bucketContext)
-  const canEditVersioning = canCapability("bucket.versioning.edit", bucketContext)
-  const canEditObjectLock = canCapability("bucket.objectLock.edit", bucketContext)
-  const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
+  const canCreateBucket =
+    hasValidBucketName &&
+    (provision ? canCapability("bucket.create", bucketContext) : mayCapability("bucket.create", bucketContext))
+  const canEditVersioning = show && canCapability("bucket.versioning.edit", bucketContext)
+  const canEditObjectLock = show && canCapability("bucket.objectLock.edit", bucketContext)
+  const canEditQuota = show && canCapability("bucket.quota.edit", bucketContext)
   const canCreateLocked = canEditObjectLock && canEditVersioning
   const unsupported = !provision && (version !== objectLock || quotaEnabled || retention)
+  const deniedOption =
+    (version && !canEditVersioning) || (objectLock && !canEditObjectLock) || (quotaEnabled && !canEditQuota)
   const ready = current && !current.failed
   const disabled =
     creating ||
     !ready ||
     (progress
       ? !resume || !provision || progress.source !== getBucketProvisioner
-      : !canCreateBucket || !validRetention || (quotaEnabled && !quotaBytes) || unsupported)
+      : !canCreateBucket || deniedOption || !validRetention || (quotaEnabled && !quotaBytes) || unsupported)
 
   useCapabilityChecks(
     show && hasValidBucketName
@@ -158,7 +165,8 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
     setCreating(true)
     const bucket = trimmedBucketName
     try {
-      if (!resume) {
+      // ProvisionBucket reauthorizes the bucket and each selected option at the write boundary.
+      if (!provision) {
         if (
           !(await checkCapability("bucket.create", { bucket })) ||
           (version && (!canEditVersioning || !(await checkCapability("bucket.versioning.edit", { bucket })))) ||
@@ -207,6 +215,7 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
           setProgress({ ...result, source: getBucketProvisioner })
           return
         }
+        onProvisioned?.(bucket)
       } else {
         // Legacy setup writes only carry a name and could affect a different bucket after recreation.
         try {
@@ -215,9 +224,11 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
           const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
           if (status && status >= 400 && status < 500 && status !== 408) throw error
           message.warning(t("Bucket creation could not be confirmed. Check the bucket list before trying again."))
+          onLegacyChange?.()
           closeModal()
           return
         }
+        onLegacyChange?.()
       }
 
       message.success(t("Create Success"))
@@ -270,6 +281,12 @@ export function BucketNewForm({ show, onShowChange }: BucketNewFormProps) {
               <AlertTitle>{notice}</AlertTitle>
               {progress?.state === "PARTIAL" && (
                 <AlertDescription>
+                  <Link
+                    className="break-all underline"
+                    href={`/browser?bucket=${encodeURIComponent(trimmedBucketName)}`}
+                  >
+                    {trimmedBucketName}
+                  </Link>
                   {progress.failed
                     .map((step) =>
                       step === "RELOAD"

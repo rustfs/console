@@ -662,6 +662,7 @@
   "Key services and configuration values reported by the cluster.": "集群报告的密钥服务和配置值。",
   "Key storage path prefix in KV store": "KV 存储中的密钥存储路径前缀",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "请先计划删除，等待期内可以取消。只有处于 PendingDeletion 状态的密钥才能立即删除，并且服务端必须允许立即删除。",
+  "Could not load this language. Refresh the page and try again.": "无法加载该语言。请刷新页面后重试。",
   "Language": "语言",
   "Large File Count Warning": "大文件数量警告",
   "Last": "最后一页",

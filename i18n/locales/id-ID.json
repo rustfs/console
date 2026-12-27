@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "Layanan utama dan nilai konfigurasi dilaporkan oleh klaster.",
   "Key storage path prefix in KV store": "Key storage path prefix in KV store",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Jadwalkan penghapusan terlebih dahulu; penghapusan dapat dibatalkan selama masa tunggu. Hanya kunci dalam PendingDeletion yang dapat dihapus segera, dan server harus mengizinkan penghapusan segera.",
+  "Could not load this language. Refresh the page and try again.": "Tidak dapat memuat bahasa ini. Muat ulang halaman dan coba lagi.",
   "Language": "Bahasa",
   "Large File Count Warning": "Peringatan Jumlah File Besar",
   "Last": "Terakhir",

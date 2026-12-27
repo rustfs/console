@@ -662,6 +662,7 @@
   "Key services and configuration values reported by the cluster.": "Nyckeltjänster och konfigurationsvärden som rapporterats av klustret.",
   "Key storage path prefix in KV store": "Prefix för nyckelsökväg i KV-lagringen",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Schemalägg borttagning först; den kan avbrytas under väntetiden. Endast en nyckel med statusen PendingDeletion kan tas bort omedelbart, och servern måste tillåta omedelbar borttagning.",
+  "Could not load this language. Refresh the page and try again.": "Det gick inte att läsa in språket. Uppdatera sidan och försök igen.",
   "Language": "Språk",
   "Large File Count Warning": "Varning om stort antal filer",
   "Last": "Sista",

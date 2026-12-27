@@ -662,6 +662,7 @@
   "Key services and configuration values reported by the cluster.": "Key services and configuration values reported by the cluster.",
   "Key storage path prefix in KV store": "Key storage path prefix in KV store",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.",
+  "Could not load this language. Refresh the page and try again.": "Could not load this language. Refresh the page and try again.",
   "Language": "Language",
   "Large File Count Warning": "Large File Count Warning",
   "Last": "Last",

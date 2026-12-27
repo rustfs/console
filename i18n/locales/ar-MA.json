@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "خدمات المفاتيح وقيم الإعداد التي أبلغ عنها المجموعة.",
   "Key storage path prefix in KV store": "بادئة مسار تخزين المفتاح في مخزن KV",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "قم بجدولة الحذف أولاً؛ يمكن إلغاؤه خلال فترة الانتظار. لا يمكن الحذف الفوري إلا لمفتاح في حالة PendingDeletion، ويجب أن يسمح الخادم بالحذف الفوري.",
+  "Could not load this language. Refresh the page and try again.": "تعذر تحميل هذه اللغة. حدّث الصفحة وحاول مرة أخرى.",
   "Language": "اللغة",
   "Large File Count Warning": "تحذير من كثرة الملفات الكبيرة",
   "Last": "الأخير",

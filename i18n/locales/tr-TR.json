@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "Küme tarafından bildirilen temel hizmetler ve yapılandırma değerleri.",
   "Key storage path prefix in KV store": "KV deposundaki anahtar depolama yolu öneki",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Önce silmeyi zamanlayın; bekleme süresi içinde iptal edilebilir. Yalnızca PendingDeletion durumundaki bir anahtar hemen silinebilir ve sunucunun hemen silmeye izin vermesi gerekir.",
+  "Could not load this language. Refresh the page and try again.": "Bu dil yüklenemedi. Sayfayı yenileyip tekrar deneyin.",
   "Language": "Dil",
   "Large File Count Warning": "Büyük Dosya Sayısı Uyarısı",
   "Last": "Son",

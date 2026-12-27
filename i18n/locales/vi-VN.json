@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "Các dịch vụ chính và giá trị cấu hình được báo cáo bởi cụm máy chủ.",
   "Key storage path prefix in KV store": "Tiền tố đường dẫn lưu trữ khóa trong kho KV",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Hãy lên lịch xóa trước; có thể hủy trong thời gian chờ. Chỉ khóa ở trạng thái PendingDeletion mới có thể bị xóa ngay, và máy chủ phải cho phép xóa ngay.",
+  "Could not load this language. Refresh the page and try again.": "Không thể tải ngôn ngữ này. Hãy làm mới trang và thử lại.",
   "Language": "Ngôn ngữ",
   "Large File Count Warning": "Cảnh báo số lượng tệp lớn",
   "Last": "Cuối cùng",

@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "Servizi chiave e valori di configurazione segnalati dal cluster.",
   "Key storage path prefix in KV store": "Prefisso percorso archiviazione chiave nel negozio KV",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "Pianifica prima l’eliminazione; può essere annullata durante il periodo di attesa. Solo una chiave in PendingDeletion può essere eliminata immediatamente, e il server deve consentire l’eliminazione immediata.",
+  "Could not load this language. Refresh the page and try again.": "Impossibile caricare questa lingua. Aggiorna la pagina e riprova.",
   "Language": "Lingua",
   "Large File Count Warning": "Avviso conteggio file elevato",
   "Last": "Ultimo",

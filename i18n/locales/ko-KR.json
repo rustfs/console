@@ -664,6 +664,7 @@
   "Key services and configuration values reported by the cluster.": "클러스터에서 보고한 키 서비스 및 구성 값.",
   "Key storage path prefix in KV store": "KV 저장소의 키 저장 경로 접두사",
   "Schedule a deletion first; it can be canceled during the waiting period. Only a key in PendingDeletion can be deleted immediately, and the server must allow immediate deletion.": "먼저 삭제를 예약하세요. 대기 기간 동안 취소할 수 있습니다. PendingDeletion 상태의 키만 즉시 삭제할 수 있으며, 서버에서 즉시 삭제를 허용해야 합니다.",
+  "Could not load this language. Refresh the page and try again.": "이 언어를 불러올 수 없습니다. 페이지를 새로 고침한 후 다시 시도하세요.",
   "Language": "언어",
   "Large File Count Warning": "큰 파일 수 경고",
   "Last": "마지막",

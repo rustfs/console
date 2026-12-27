@@ -1242,6 +1242,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     TestSiteNetwork: "/siteReplication:testNetwork",
     GetKms: "/kms",
     GetKmsStatus: "/kms/status",
+    ListKmsKeys: "/kmsKeys",
+    GetKmsKey: "/kmsKeys/{key}",
     GetKmsConfig: "/kms/config",
     CreateKmsKey: "/kmsKeys",
     UpdateKmsConfig: "/kms/config",
@@ -1274,7 +1276,15 @@ test("generated routes use the selected management origin and reverse-proxy pref
     EnableGroup: "/groups/{group}:enable",
     DisableGroup: "/groups/{group}:disable",
     ListPolicies: "/policies",
+    CreatePolicy: "/policies",
+    UpdatePolicy: "/policies/{policy}",
+    DeletePolicy: "/policies/{policy}",
     SearchPolicyBindings: "/policyBindings:search",
+    ListExtensions: "/extensions",
+    ListExtensionInstances: "/extensionInstances",
+    ListPlugins: "/plugins",
+    ListPluginInstances: "/pluginInstances",
+    GetPluginInstance: "/pluginInstances/{instance}",
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
     ListTargetSubscriptions: "/notificationTargets/{target}/subscriptions",
@@ -1412,6 +1422,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeleteUpload" ||
         name === "DeleteBucket" ||
         name === "DeleteGroup" ||
+        name === "DeletePolicy" ||
         name === "DeleteTier"
       ) {
         assert.equal(method, "DELETE")
@@ -1428,6 +1439,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateHourlyLifecycle",
           "UpdateTier",
           "UpdateKmsConfig",
+          "UpdatePolicy",
           "UpdateStorageUnits",
           "UpdateModuleSwitches",
           "UpdateReplicationSite",
@@ -1500,6 +1512,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreateUpload",
           "CreateIamExport",
           "CreateGroup",
+          "CreatePolicy",
           "AddGroupMembers",
           "RemoveGroupMembers",
           "BatchModifyGroupMembers",

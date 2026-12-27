@@ -183,6 +183,8 @@ const operationNames = [
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
+  "ListKmsKeys",
+  "GetKmsKey",
   "CreateKmsKey",
   "UpdateKmsConfig",
   "GetKmsBackupStatus",
@@ -214,7 +216,15 @@ const operationNames = [
   "DisableGroup",
   "ListPolicies",
   "GetPolicy",
+  "CreatePolicy",
+  "UpdatePolicy",
+  "DeletePolicy",
   "SearchPolicyBindings",
+  "ListExtensions",
+  "ListExtensionInstances",
+  "ListPlugins",
+  "ListPluginInstances",
+  "GetPluginInstance",
   "ListAuditTargets",
   "ListNotificationTargets",
   "ListTargetSubscriptions",
@@ -368,7 +378,7 @@ for (const name of operationNames) {
   const replicationSave = name === "SaveBucketReplicationRule"
   const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
-  const groupDelete = name === "DeleteGroup"
+  const directoryDelete = name === "DeleteGroup" || name === "DeletePolicy"
   const bucketDelete = name === "DeleteBucket"
   const targetDelete = name === "DeleteReplicationTarget"
   const writeResponse = replicationWrites[name]
@@ -420,16 +430,18 @@ for (const name of operationNames) {
     groupAction ||
     name === "BatchModifyGroupMembers" ||
     name === "CreateGroup" ||
+    name === "CreatePolicy" ||
     name === "CheckAccountPermissions"
   const verb = writeUpload
     ? "put"
-    : bucketDelete || targetDelete || deleteUpload || tierDelete || groupDelete
+    : bucketDelete || targetDelete || deleteUpload || tierDelete || directoryDelete
       ? "delete"
       : quotaUpdate ||
           settingsUpdate ||
           migrationUpdate ||
           configUpdate ||
           name === "UpdateKmsConfig" ||
+          name === "UpdatePolicy" ||
           preferenceUpdate ||
           name === "UpdateTier" ||
           writePatch
@@ -544,6 +556,10 @@ for (const name of operationNames) {
     EnableGroup: "group",
     DisableGroup: "group",
     GetPolicy: "policy",
+    UpdatePolicy: "policy",
+    DeletePolicy: "policy",
+    GetPluginInstance: "instance",
+    GetKmsKey: "key",
     GetIdentityProvider: "provider",
   }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
@@ -612,6 +628,7 @@ for (const name of operationNames) {
     assert.equal(key.schema.format, "uuid")
   }
   const queryFields = {
+    ListKmsKeys: ["filter", "pageSize", "pageToken"],
     GetTierStats: ["tier"],
     GetTransitionState: ["bucket", "object", "versionId"],
     ListRecoveryRecords: ["filter", "pageSize", "pageToken"],
@@ -733,6 +750,14 @@ for (const name of operationNames) {
     )
     assert.equal(view.schema.default, "BASIC")
   }
+  if (name === "GetKmsKey") {
+    const queries = operation.parameters.filter((p) => p.in === "query")
+    assert.deepEqual(
+      queries.map((p) => [p.name, !!p.required]),
+      [["includeImpact", false]],
+    )
+    assert.deepEqual(queries[0].schema, { type: "boolean", default: false })
+  }
   if (name === "ListIdentityProviders") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     assert.deepEqual(parameters.get("providerType")?.enum, ["OIDC", "LDAP"])
@@ -745,6 +770,10 @@ for (const name of operationNames) {
       "ListUsers",
       "ListGroups",
       "ListPolicies",
+      "ListExtensions",
+      "ListExtensionInstances",
+      "ListPlugins",
+      "ListPluginInstances",
       "ListAuditTargets",
       "ListNotificationTargets",
       "ListTargetSubscriptions",
@@ -786,17 +815,17 @@ for (const name of operationNames) {
       assert.equal(operation.responses[code].content["application/json"].schema.$ref, "#/components/schemas/Operation")
     }
   }
-  if (tierDelete || groupDelete) {
+  if (tierDelete || directoryDelete) {
     assert.equal(operation.requestBody, undefined)
     assert.deepEqual(
       operation.parameters.map((p) => [p.name, p.in, p.required]),
       [
-        [groupDelete ? "group" : "tier", "path", true],
+        [resource, "path", true],
         ["etag", "query", true],
         ["requestId", "query", false],
       ],
     )
-    if (groupDelete) {
+    if (directoryDelete) {
       assertRequestId(operation.parameters[2].schema)
       assert.equal(operation.parameters[1].schema.pattern, '^"[0-9a-fA-F]{64}"$')
       assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Empty")
@@ -1052,6 +1081,25 @@ for (const name of operationNames) {
           assert.deepEqual(schema.required, ["etag"])
           assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
         }
+      }
+    } else if (name === "CreatePolicy" || name === "UpdatePolicy") {
+      const create = name === "CreatePolicy"
+      const queries = operation.parameters.filter((p) => p.in === "query")
+      assert.deepEqual(
+        queries.map((p) => [p.name, p.required]),
+        [
+          [create ? "policyId" : "updateMask", true],
+          ["requestId", false],
+        ],
+      )
+      assertRequestId(queries[1].schema)
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, create ? ["document"] : ["name", "etag", "document"])
+      assert.equal(schema.properties.document.type, "object")
+      assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Policy")
+      if (!create) {
+        assert.deepEqual(queries[0].schema.enum, ["document"])
+        assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
       }
     } else if (preferenceUpdate) {
       const units = name === "UpdateStorageUnits"

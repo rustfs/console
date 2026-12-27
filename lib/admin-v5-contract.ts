@@ -104,6 +104,8 @@ export const adminV5 = {
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsConfig: { method: "GET", path: "/rustfs/admin/v5/kms/config" },
+  ListKmsKeys: { method: "GET", path: "/rustfs/admin/v5/kmsKeys" },
+  GetKmsKey: { method: "GET", path: "/rustfs/admin/v5/kmsKeys/{key}" },
   CreateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys" },
   UpdateKmsConfig: { method: "PATCH", path: "/rustfs/admin/v5/kms/config" },
   GetKmsBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/backupStatus" },
@@ -135,7 +137,15 @@ export const adminV5 = {
   DisableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:disable" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
+  CreatePolicy: { method: "POST", path: "/rustfs/admin/v5/policies" },
+  UpdatePolicy: { method: "PATCH", path: "/rustfs/admin/v5/policies/{policy}" },
+  DeletePolicy: { method: "DELETE", path: "/rustfs/admin/v5/policies/{policy}" },
   SearchPolicyBindings: { method: "POST", path: "/rustfs/admin/v5/policyBindings:search" },
+  ListExtensions: { method: "GET", path: "/rustfs/admin/v5/extensions" },
+  ListExtensionInstances: { method: "GET", path: "/rustfs/admin/v5/extensionInstances" },
+  ListPlugins: { method: "GET", path: "/rustfs/admin/v5/plugins" },
+  ListPluginInstances: { method: "GET", path: "/rustfs/admin/v5/pluginInstances" },
+  GetPluginInstance: { method: "GET", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   ListTargetSubscriptions: { method: "GET", path: "/rustfs/admin/v5/notificationTargets/{target}/subscriptions" },
@@ -2183,6 +2193,54 @@ export type GetKmsConfigResponse = {
   defaultKey?: string
 }
 
+export type ListKmsKeysResponse = {
+  kmsKeys: Array<{
+    name: string
+    state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+    keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+    description?: string
+    tags?: Array<{ key: string; value: string }>
+    deleteTime?: string
+    impact?: {
+      completeness: "exact" | "observed-only" | "unavailable"
+      coverage: { scanned: Array<string>; notScanned: Array<string> }
+      references: Array<{
+        kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+        id: string
+      }>
+    }
+    defaultAssignment?: {
+      state: "APPLIED" | "FAILED"
+      configEtag?: string
+      error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+    }
+  }>
+  unreadableKeyIds?: Array<string>
+  nextPageToken?: string
+}
+
+export type GetKmsKeyResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
 export type CreateKmsKeyRequest = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
@@ -2192,8 +2250,19 @@ export type CreateKmsKeyRequest = {
 
 export type CreateKmsKeyResponse = {
   name: string
-  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "UNAVAILABLE"
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "DELETED" | "UNAVAILABLE"
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  deleteTime?: string
+  impact?: {
+    completeness: "exact" | "observed-only" | "unavailable"
+    coverage: { scanned: Array<string>; notScanned: Array<string> }
+    references: Array<{
+      kind: "bucket-default-encryption" | "service-default-key" | "unreadable-source" | "unreadable-resource"
+      id: string
+    }>
+  }
   defaultAssignment?: {
     state: "APPLIED" | "FAILED"
     configEtag?: string
@@ -2567,11 +2636,21 @@ export type DisableGroupResponse = {
 }
 
 export type ListPoliciesResponse = {
-  policies: Array<{ name: string; builtIn: boolean; document?: Record<string, unknown> }>
+  policies: Array<{ name: string; builtIn: boolean; etag?: string; document?: Record<string, unknown> }>
   nextPageToken?: string
 }
 
-export type GetPolicyResponse = { name: string; builtIn: boolean; document?: Record<string, unknown> }
+export type GetPolicyResponse = { name: string; builtIn: boolean; etag?: string; document?: Record<string, unknown> }
+
+export type CreatePolicyRequest = { document: Record<string, unknown> }
+
+export type CreatePolicyResponse = { name: string; builtIn: boolean; etag?: string; document?: Record<string, unknown> }
+
+export type UpdatePolicyRequest = { name: string; etag: string; document: Record<string, unknown> }
+
+export type UpdatePolicyResponse = { name: string; builtIn: boolean; etag?: string; document?: Record<string, unknown> }
+
+export type DeletePolicyResponse = Record<string, never>
 
 export type SearchPolicyBindingsRequest = {
   provider?: "builtin" | "ldap"
@@ -2584,6 +2663,40 @@ export type SearchPolicyBindingsRequest = {
 export type SearchPolicyBindingsResponse = {
   policyBindings: Array<{ principal: string; policies: Array<string>; etag: string }>
   nextPageToken?: string
+}
+
+export type ListExtensionsResponse = {
+  extensions: Array<{ name: string; version: string; capabilities: Array<string> }>
+  nextPageToken?: string
+}
+
+export type ListExtensionInstancesResponse = {
+  extensionInstances: Array<{ name: string; extension: string; state: "UNKNOWN" | "DISABLED" }>
+  nextPageToken?: string
+}
+
+export type ListPluginsResponse = {
+  plugins: Array<{ name: string; version: string; capabilities: Array<string> }>
+  nextPageToken?: string
+}
+
+export type ListPluginInstancesResponse = {
+  pluginInstances: Array<{
+    name: string
+    plugin: string
+    keyValues: Array<{ key: string; value: string }>
+    state: "UNKNOWN" | "DISABLED"
+    etag: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetPluginInstanceResponse = {
+  name: string
+  plugin: string
+  keyValues: Array<{ key: string; value: string }>
+  state: "UNKNOWN" | "DISABLED"
+  etag: string
 }
 
 export type ListAuditTargetsResponse = {

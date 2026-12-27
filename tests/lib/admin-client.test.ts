@@ -1256,6 +1256,14 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ScheduleKmsKeyDeletion: "/kmsKeys/{key}:scheduleDeletion",
     CancelKmsKeyDeletion: "/kmsKeys/{key}:cancelDeletion",
     RotateKmsKey: "/kmsKeys/{key}:rotate",
+    StartKms: "/kms:start",
+    StopKms: "/kms:stop",
+    ReloadKms: "/kms:reload",
+    ClearKmsCache: "/kms:clearCache",
+    DestroyKmsKey: "/kmsKeys/{key}:destroy",
+    GenerateDataKey: "/kmsKeys/{key}:generateDataKey",
+    RekeyKms: "/kms:rekey",
+    GetGatewayKeyInventory: "/gatewayKeyInventory",
     UpdateKmsConfig: "/kms/config",
     GetKmsBackupStatus: "/kms/backupStatus",
     GetTlsCertificate: "/tlsCertificate",
@@ -1286,6 +1294,11 @@ test("generated routes use the selected management origin and reverse-proxy pref
     BeginMfaChallenge: "/account:beginMfaChallenge",
     ListServiceAccounts: "/serviceAccounts",
     GetServiceAccount: "/serviceAccounts/{serviceAccount}",
+    CreateServiceAccount: "/serviceAccounts",
+    IssueServiceAccount: "/serviceAccounts:issue",
+    UpdateServiceAccount: "/serviceAccounts/{serviceAccount}",
+    DeleteServiceAccount: "/serviceAccounts/{serviceAccount}",
+    RotateServiceAccountSecret: "/serviceAccounts/{serviceAccount}:rotateSecret",
     ListAccessKeys: "/accessKeys",
     GetAccessKey: "/accessKeys/{key}",
     SearchAccessKeys: "/accessKeys:search",
@@ -1468,6 +1481,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeletePolicy" ||
         name === "DeletePluginInstance" ||
         name === "DeleteUser" ||
+        name === "DeleteServiceAccount" ||
         name === "DeleteAuditTarget" ||
         name === "DeleteNotificationTarget" ||
         name === "DeleteTier"
@@ -1487,6 +1501,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateTier",
           "UpdateKmsConfig",
           "UpdateKmsKey",
+          "UpdateServiceAccount",
           "UpdatePolicy",
           "UpdatePluginInstance",
           "UpdateAuditTarget",
@@ -1519,6 +1534,16 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelIntegrityJob",
           "VerifyTier",
           "CreateTier",
+          "StartKms",
+          "StopKms",
+          "ReloadKms",
+          "ClearKmsCache",
+          "DestroyKmsKey",
+          "GenerateDataKey",
+          "RekeyKms",
+          "CreateServiceAccount",
+          "IssueServiceAccount",
+          "RotateServiceAccountSecret",
           "CreateKmsKey",
           "AddKmsKeyTags",
           "RemoveKmsKeyTags",

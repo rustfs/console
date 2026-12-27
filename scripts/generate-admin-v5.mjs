@@ -148,6 +148,25 @@ const kmsKeyWrites = {
   CancelKmsKeyDeletion: ":cancelDeletion",
   RotateKmsKey: ":rotate",
 }
+const kmsControls = {
+  StartKms: ["/kms:start", [], "Kms"],
+  StopKms: ["/kms:stop", ["etag"], "Kms"],
+  ReloadKms: ["/kms:reload", ["etag"], "Operation"],
+  ClearKmsCache: ["/kms:clearCache", [], "Receipt"],
+  DestroyKmsKey: ["/kmsKeys/{key}:destroy", ["etag", "confirmKeyId"], "Empty"],
+  GenerateDataKey: ["/kmsKeys/{key}:generateDataKey", ["keySpec"], "DataKey"],
+  RekeyKms: ["/kms:rekey", ["buckets"], "Operation"],
+}
+const serviceAccountWrites = {
+  CreateServiceAccount: ["/serviceAccounts", ["parent", "secretKey"], "ServiceAccount"],
+  IssueServiceAccount: ["/serviceAccounts:issue", ["parent"], "IssuedAccount"],
+  UpdateServiceAccount: ["/serviceAccounts/{serviceAccount}", ["name", "etag"], "ServiceAccount"],
+  RotateServiceAccountSecret: [
+    "/serviceAccounts/{serviceAccount}:rotateSecret",
+    ["etag", "newSecretKey"],
+    "ServiceAccount",
+  ],
+}
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -210,6 +229,8 @@ const operationNames = [
   "GetKmsKey",
   "CreateKmsKey",
   ...Object.keys(kmsKeyWrites),
+  ...Object.keys(kmsControls),
+  "GetGatewayKeyInventory",
   "UpdateKmsConfig",
   "GetKmsBackupStatus",
   "GetTlsCertificate",
@@ -234,6 +255,8 @@ const operationNames = [
   "GetUserMfa",
   "ListServiceAccounts",
   "GetServiceAccount",
+  ...Object.keys(serviceAccountWrites),
+  "DeleteServiceAccount",
   "ListAccessKeys",
   "GetAccessKey",
   "SearchAccessKeys",
@@ -435,6 +458,7 @@ for (const name of operationNames) {
     "DeletePolicy",
     "DeletePluginInstance",
     "DeleteUser",
+    "DeleteServiceAccount",
     "DeleteAuditTarget",
     "DeleteNotificationTarget",
   ].includes(name)
@@ -459,6 +483,8 @@ for (const name of operationNames) {
     (writeResponse && !writePatch) ||
     name === "CreateKmsKey" ||
     (kmsKeyWrite && name !== "UpdateKmsKey") ||
+    name in kmsControls ||
+    (name in serviceAccountWrites && name !== "UpdateServiceAccount") ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
     name === "ClearTiers" ||
@@ -517,6 +543,7 @@ for (const name of operationNames) {
           name === "UpdateConfigSection" ||
           name === "UpdateKmsConfig" ||
           name === "UpdateKmsKey" ||
+          name === "UpdateServiceAccount" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
           updateTarget ||
@@ -637,6 +664,9 @@ for (const name of operationNames) {
     DeleteUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
+    UpdateServiceAccount: "serviceAccount",
+    DeleteServiceAccount: "serviceAccount",
+    RotateServiceAccountSecret: "serviceAccount",
     GetAccessKey: "key",
     GetTemporaryAccount: "temporaryAccount",
     GetGroup: "group",
@@ -665,6 +695,8 @@ for (const name of operationNames) {
     ScheduleKmsKeyDeletion: "key",
     CancelKmsKeyDeletion: "key",
     RotateKmsKey: "key",
+    DestroyKmsKey: "key",
+    GenerateDataKey: "key",
     GetIdentityProvider: "provider",
   }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
@@ -986,7 +1018,10 @@ for (const name of operationNames) {
     )
     if (emptyDelete) {
       assertRequestId(operation.parameters[2].schema)
-      assert.equal(operation.parameters[1].schema.pattern, '^"[0-9a-fA-F]{64}"$')
+      assert.equal(
+        operation.parameters[1].schema.pattern,
+        name === "DeleteServiceAccount" ? '^"[a-f0-9]{64}"$' : '^"[0-9a-fA-F]{64}"$',
+      )
       assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/Empty")
     }
   } else if (bucketDelete) {
@@ -1023,6 +1058,56 @@ for (const name of operationNames) {
   } else if (verifyTier) {
     assert.equal(path, "/tiers/{tier}:verify")
     assert.equal(operation.requestBody, undefined)
+  } else if (name === "GetGatewayKeyInventory") {
+    assert.equal(path, "/gatewayKeyInventory")
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(operation.parameters ?? [], [])
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/GatewayKeyInventory",
+    )
+  } else if (name in kmsControls || name in serviceAccountWrites) {
+    const [route, required, result] = kmsControls[name] ?? serviceAccountWrites[name]
+    assert.equal(path, route)
+    assert.equal(operation.requestBody.required, required.length !== 0)
+    const request = operation.requestBody.content["application/json"].schema
+    const input = name === "StopKms" || name === "ReloadKms" ? "KmsServiceEtagRequest" : name + "Request"
+    assert.equal(request.$ref, "#/components/schemas/" + input)
+    const schema = spec.components.schemas[input]
+    assert.equal(schema.additionalProperties, false)
+    assert.deepEqual(schema.required ?? [], required)
+    const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
+    const update = name === "UpdateServiceAccount"
+    assert.deepEqual(
+      queries.map((p) => [p.name, p.required]),
+      update
+        ? [
+            ["updateMask", true],
+            ["requestId", false],
+          ]
+        : name === "CreateServiceAccount"
+          ? [["requestId", false]]
+          : [],
+    )
+    if (queries.length) assertRequestId(queries.at(-1).schema)
+    if (update) {
+      assert.equal(
+        queries[0].schema.pattern,
+        "^(policy|expireTime|description|displayName|enabled)(,(policy|expireTime|description|displayName|enabled))*$",
+      )
+      assert.equal(schema.properties.secretKey, undefined)
+    }
+    if (name in kmsControls && !resource) assertRequestId(schema.properties.requestId)
+    else assert.equal(schema.properties.requestId, undefined)
+    if (name === "CreateServiceAccount") assert.equal(schema.properties.secretKey.writeOnly, true)
+    if (name === "RotateServiceAccountSecret") assert.equal(schema.properties.newSecretKey.writeOnly, true)
+    if (name === "IssueServiceAccount") {
+      assert.equal(schema.properties.secretKey, undefined)
+      assert.deepEqual(spec.components.schemas.IssuedAccount.required, ["serviceAccount", "secretKey"])
+      assert.equal(spec.components.schemas.ServiceAccount.properties.secretKey, undefined)
+    }
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (selfServiceWrite) {
     const [route, input, result] = selfServiceWrite
     assert.equal(path, route)
@@ -2038,6 +2123,8 @@ for (const name of operationNames) {
     exportRecovery ||
     writeResponse === "Operation" ||
     name === "RotateKmsKey" ||
+    name === "ReloadKms" ||
+    name === "RekeyKms" ||
     maintenanceOperations.includes(name) ||
     name === "BatchModifyGroupMembers"
       ? "GetOperationResponse"

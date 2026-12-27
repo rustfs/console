@@ -122,6 +122,14 @@ export const adminV5 = {
   ScheduleKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:scheduleDeletion" },
   CancelKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:cancelDeletion" },
   RotateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:rotate" },
+  StartKms: { method: "POST", path: "/rustfs/admin/v5/kms:start" },
+  StopKms: { method: "POST", path: "/rustfs/admin/v5/kms:stop" },
+  ReloadKms: { method: "POST", path: "/rustfs/admin/v5/kms:reload" },
+  ClearKmsCache: { method: "POST", path: "/rustfs/admin/v5/kms:clearCache" },
+  DestroyKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:destroy" },
+  GenerateDataKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:generateDataKey" },
+  RekeyKms: { method: "POST", path: "/rustfs/admin/v5/kms:rekey" },
+  GetGatewayKeyInventory: { method: "GET", path: "/rustfs/admin/v5/gatewayKeyInventory" },
   UpdateKmsConfig: { method: "PATCH", path: "/rustfs/admin/v5/kms/config" },
   GetKmsBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/backupStatus" },
   GetTlsCertificate: { method: "GET", path: "/rustfs/admin/v5/tlsCertificate" },
@@ -146,6 +154,14 @@ export const adminV5 = {
   GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
   ListServiceAccounts: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts" },
   GetServiceAccount: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
+  CreateServiceAccount: { method: "POST", path: "/rustfs/admin/v5/serviceAccounts" },
+  IssueServiceAccount: { method: "POST", path: "/rustfs/admin/v5/serviceAccounts:issue" },
+  UpdateServiceAccount: { method: "PATCH", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
+  RotateServiceAccountSecret: {
+    method: "POST",
+    path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}:rotateSecret",
+  },
+  DeleteServiceAccount: { method: "DELETE", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
   ListAccessKeys: { method: "GET", path: "/rustfs/admin/v5/accessKeys" },
   GetAccessKey: { method: "GET", path: "/rustfs/admin/v5/accessKeys/{key}" },
   SearchAccessKeys: { method: "POST", path: "/rustfs/admin/v5/accessKeys:search" },
@@ -598,6 +614,51 @@ export type GetOperationResponse = {
           error?: { code: number; message: string; details: Array<Record<string, unknown>> }
         }
       }
+    | {
+        name: "kms"
+        state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+        provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+        etag: string
+        healthy?: boolean
+        configuration?: {
+          timeoutSeconds: string
+          retryAttempts: number
+          enableCache: boolean
+          maxCachedKeys: string
+          cacheTtlSeconds: string
+          cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+          backendSummary:
+            | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+            | { backendType: "static"; keyId: string }
+            | {
+                backendType: "vault-kv2"
+                address: string
+                authMethodType: string
+                hasStoredCredentials: boolean
+                namespace?: string
+                mountPath: string
+                skipTlsVerify: boolean
+                hasCustomCa: boolean
+                hasClientIdentity: boolean
+                kvMount: string
+                keyPathPrefix: string
+              }
+            | {
+                backendType: "vault-transit"
+                address: string
+                authMethodType: string
+                hasStoredCredentials: boolean
+                namespace?: string
+                mountPath: string
+                skipTlsVerify: boolean
+                hasCustomCa: boolean
+                hasClientIdentity: boolean
+              }
+            | { backendType: "aws"; region?: string; endpointUrl?: string }
+        }
+        configEtag?: string
+        defaultKey?: string
+      }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -887,6 +948,51 @@ export type ListOperationsResponse = {
             configEtag?: string
             error?: { code: number; message: string; details: Array<Record<string, unknown>> }
           }
+        }
+      | {
+          name: "kms"
+          state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+          provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+          etag: string
+          healthy?: boolean
+          configuration?: {
+            timeoutSeconds: string
+            retryAttempts: number
+            enableCache: boolean
+            maxCachedKeys: string
+            cacheTtlSeconds: string
+            cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+            backendSummary:
+              | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+              | { backendType: "static"; keyId: string }
+              | {
+                  backendType: "vault-kv2"
+                  address: string
+                  authMethodType: string
+                  hasStoredCredentials: boolean
+                  namespace?: string
+                  mountPath: string
+                  skipTlsVerify: boolean
+                  hasCustomCa: boolean
+                  hasClientIdentity: boolean
+                  kvMount: string
+                  keyPathPrefix: string
+                }
+              | {
+                  backendType: "vault-transit"
+                  address: string
+                  authMethodType: string
+                  hasStoredCredentials: boolean
+                  namespace?: string
+                  mountPath: string
+                  skipTlsVerify: boolean
+                  hasCustomCa: boolean
+                  hasClientIdentity: boolean
+                }
+              | { backendType: "aws"; region?: string; endpointUrl?: string }
+          }
+          configEtag?: string
+          defaultKey?: string
         }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
@@ -1243,6 +1349,51 @@ export type CreateIamExportResponse = {
           configEtag?: string
           error?: { code: number; message: string; details: Array<Record<string, unknown>> }
         }
+      }
+    | {
+        name: "kms"
+        state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+        provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+        etag: string
+        healthy?: boolean
+        configuration?: {
+          timeoutSeconds: string
+          retryAttempts: number
+          enableCache: boolean
+          maxCachedKeys: string
+          cacheTtlSeconds: string
+          cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+          backendSummary:
+            | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+            | { backendType: "static"; keyId: string }
+            | {
+                backendType: "vault-kv2"
+                address: string
+                authMethodType: string
+                hasStoredCredentials: boolean
+                namespace?: string
+                mountPath: string
+                skipTlsVerify: boolean
+                hasCustomCa: boolean
+                hasClientIdentity: boolean
+                kvMount: string
+                keyPathPrefix: string
+              }
+            | {
+                backendType: "vault-transit"
+                address: string
+                authMethodType: string
+                hasStoredCredentials: boolean
+                namespace?: string
+                mountPath: string
+                skipTlsVerify: boolean
+                hasCustomCa: boolean
+                hasClientIdentity: boolean
+              }
+            | { backendType: "aws"; region?: string; endpointUrl?: string }
+        }
+        configEtag?: string
+        defaultKey?: string
       }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
@@ -2601,6 +2752,134 @@ export type RotateKmsKeyRequest = { etag: string; requestId?: string }
 
 export type RotateKmsKeyResponse = GetOperationResponse
 
+export type StartKmsRequest = { requestId?: string }
+
+export type StartKmsResponse = {
+  name: "kms"
+  state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  etag: string
+  healthy?: boolean
+  configuration?: {
+    timeoutSeconds: string
+    retryAttempts: number
+    enableCache: boolean
+    maxCachedKeys: string
+    cacheTtlSeconds: string
+    cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+    backendSummary:
+      | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+      | { backendType: "static"; keyId: string }
+      | {
+          backendType: "vault-kv2"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+          kvMount: string
+          keyPathPrefix: string
+        }
+      | {
+          backendType: "vault-transit"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+        }
+      | { backendType: "aws"; region?: string; endpointUrl?: string }
+  }
+  configEtag?: string
+  defaultKey?: string
+}
+
+export type StopKmsRequest = { etag: string; requestId?: string }
+
+export type StopKmsResponse = {
+  name: "kms"
+  state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  etag: string
+  healthy?: boolean
+  configuration?: {
+    timeoutSeconds: string
+    retryAttempts: number
+    enableCache: boolean
+    maxCachedKeys: string
+    cacheTtlSeconds: string
+    cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+    backendSummary:
+      | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+      | { backendType: "static"; keyId: string }
+      | {
+          backendType: "vault-kv2"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+          kvMount: string
+          keyPathPrefix: string
+        }
+      | {
+          backendType: "vault-transit"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+        }
+      | { backendType: "aws"; region?: string; endpointUrl?: string }
+  }
+  configEtag?: string
+  defaultKey?: string
+}
+
+export type ReloadKmsRequest = { etag: string; requestId?: string }
+
+export type ReloadKmsResponse = GetOperationResponse
+
+export type ClearKmsCacheRequest = { key?: string; requestId?: string }
+
+export type ClearKmsCacheResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type DestroyKmsKeyRequest = { etag: string; confirmKeyId: string }
+
+export type DestroyKmsKeyResponse = Record<string, never>
+
+export type GenerateDataKeyRequest = {
+  keySpec: "AES_256" | "AES_128" | "CHACHA20"
+  encryptionContext?: Record<string, string>
+}
+
+export type GenerateDataKeyResponse = { keyId: string; plaintextKey: string; ciphertextBlob: string }
+
+export type RekeyKmsRequest = { buckets: Array<string>; prefix?: string; allBuckets?: boolean; requestId?: string }
+
+export type RekeyKmsResponse = GetOperationResponse
+
+export type GetGatewayKeyInventoryResponse = {
+  name: "gatewayKeyInventory"
+  keys: Array<{ name: string; etag?: string; frozen?: boolean } & { rule: string }>
+  bucketsScanned: string
+  keysScanned: string
+  refusedKeys: string
+  keysTruncated: boolean
+}
+
 export type UpdateKmsConfigRequest = { name: "kms/config"; etag: string; defaultKey: string }
 
 export type UpdateKmsConfigResponse = {
@@ -3029,6 +3308,149 @@ export type GetServiceAccountResponse = {
   }
   policy?: Record<string, unknown>
 }
+
+export type CreateServiceAccountRequest = {
+  parent: string
+  policy?: Record<string, unknown>
+  expireTime?: string
+  displayName?: string
+  description?: string
+  accessKey?: string
+  secretKey: string
+}
+
+export type CreateServiceAccountResponse = {
+  name: string
+  accessKey: string
+  parent: string
+  enabled: boolean
+  impliedPolicy: boolean
+  displayName?: string
+  description?: string
+  expireTime?: string
+  etag: string
+  parentPolicyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  parentPolicy?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policy?: Record<string, unknown>
+}
+
+export type IssueServiceAccountRequest = {
+  parent: string
+  policy?: Record<string, unknown>
+  expireTime?: string
+  displayName?: string
+  description?: string
+}
+
+export type IssueServiceAccountResponse = {
+  serviceAccount: {
+    name: string
+    accessKey: string
+    parent: string
+    enabled: boolean
+    impliedPolicy: boolean
+    displayName?: string
+    description?: string
+    expireTime?: string
+    etag: string
+    parentPolicyStatus?: {
+      state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+      sampleTime?: string
+      etag?: string
+      stale?: boolean
+      reason?: string
+      canEdit?: boolean
+    }
+    parentPolicy?: {
+      direct: Array<string>
+      inherited: Array<{ group: string; policies: Array<string> }>
+      document: Record<string, unknown>
+      revision: string
+    }
+    policy?: Record<string, unknown>
+  }
+  secretKey: string
+}
+
+export type UpdateServiceAccountRequest = {
+  name: string
+  etag: string
+  policy?: Record<string, unknown>
+  expireTime?: string
+  displayName?: string
+  description?: string
+  enabled?: boolean
+}
+
+export type UpdateServiceAccountResponse = {
+  name: string
+  accessKey: string
+  parent: string
+  enabled: boolean
+  impliedPolicy: boolean
+  displayName?: string
+  description?: string
+  expireTime?: string
+  etag: string
+  parentPolicyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  parentPolicy?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policy?: Record<string, unknown>
+}
+
+export type RotateServiceAccountSecretRequest = { etag: string; newSecretKey: string }
+
+export type RotateServiceAccountSecretResponse = {
+  name: string
+  accessKey: string
+  parent: string
+  enabled: boolean
+  impliedPolicy: boolean
+  displayName?: string
+  description?: string
+  expireTime?: string
+  etag: string
+  parentPolicyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  parentPolicy?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policy?: Record<string, unknown>
+}
+
+export type DeleteServiceAccountResponse = Record<string, never>
 
 export type ListAccessKeysResponse = {
   accessKeys: Array<{

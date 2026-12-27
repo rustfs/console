@@ -3016,6 +3016,8 @@
   "Unreachable": "Erişilemiyor",
   "Unused replication targets": "Kullanılmayan çoğaltma hedefleri",
   "Used / raw capacity": "Kullanılan / ham kapasite",
+  "Assign groups and policies after creating this user.": "Bu kullanıcıyı oluşturduktan sonra grupları ve politikaları atayın.",
+  "Password changed. Session revocation could not be confirmed.": "Parola değiştirildi. Oturumların iptal edildiği doğrulanamadı.",
   "User created. Retry only the failed assignments.": "Kullanıcı oluşturuldu. Yalnızca başarısız atamaları yeniden deneyin.",
   "User policies": "Kullanıcı politikaları",
   "Verify your current password and second factor before replacing your authenticator.": "Kimlik doğrulayıcınızı değiştirmeden önce geçerli parolanızı ve ikinci faktörü doğrulayın.",

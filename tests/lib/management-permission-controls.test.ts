@@ -72,6 +72,7 @@ const { TiersChangeKey } = await import(moduleUrl("components/tiers/change-key.t
 const { TableDialog } = await import(moduleUrl("components/table-catalog/table-dialog.tsx"))
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
 const { UserEditForm } = await import(moduleUrl("components/user/edit-form.tsx"))
+const { UserNewForm } = await import(moduleUrl("components/user/new-form.tsx"))
 const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.tsx"))
 const { TableCommitDialog } = await import(moduleUrl("components/table-catalog/table-commit-dialog.tsx"))
 const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dialog.tsx"))
@@ -90,6 +91,10 @@ async function mount(
     groupCreationError?: Error
     groupEditor?: GroupEditor
     conditionalUser?: boolean
+    createUserV5?: boolean
+    userDiscoveryError?: Error
+    revokeSessions?: boolean
+    loseResetOnRefresh?: boolean
     userWriteError?: Error
     translations?: Record<string, string>
     firstGroupReadError?: Error
@@ -115,7 +120,12 @@ async function mount(
   let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
   let translate = (value: string) => options.translations?.[value] ?? value
-  const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
+  const warnings: string[] = []
+  const feedback = {
+    success: () => {},
+    warning: (value: string) => warnings.push(value),
+    error: (value: string) => errors.push(value),
+  }
   const permissions = {
     hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
@@ -207,6 +217,19 @@ async function mount(
       requests.push({ method: "cancelKeyDeletion", args })
       return { success: true }
     },
+    getUserCreator: async () => {
+      if (options.userDiscoveryError) throw options.userDiscoveryError
+      if (!options.createUserV5) return undefined
+      return {
+        create: async (name: string) => {
+          requests.push({ method: "CreateUser", args: [name] })
+          if (options.userWriteError) throw options.userWriteError
+        },
+      }
+    },
+    createUser: async ({ accessKey, status }: { accessKey: string; status: string }) => {
+      requests.push({ method: "add-user", args: [accessKey, status] })
+    },
     getUser: async (name: string) => ({
       accessKey: name,
       memberOf: [],
@@ -220,6 +243,14 @@ async function mount(
         user: { status: "enabled", policies: [], memberOf: [] },
         editor: {
           canToggle: true,
+          resetSecret:
+            options.revokeSessions === undefined || (pinned && options.loseResetOnRefresh)
+              ? undefined
+              : async () => {
+                  requests.push({ method: "resetSecret", args: [name] })
+                  if (options.userWriteError) throw options.userWriteError
+                  return options.revokeSessions
+                },
           async toggleStatus() {
             requests.push({ method: "toggleStatus", args: [name] })
             if (options.userWriteError) throw options.userWriteError
@@ -312,8 +343,10 @@ async function mount(
         selectMembers = value.onChange as (members: string[]) => void
         return null
       }
-      if (name === "UserEditSecretKey")
+      if (name === "UserEditSecretKey") {
+        inputs.set("edit-user-secret-key", ({ target }) => (value.onChange as (key: string) => void)(target.value))
         return React.createElement("input", { "data-permission-field": "secret", disabled: value.disabled })
+      }
       if (name === "Switch")
         return React.createElement("input", {
           id: String(value.id),
@@ -357,6 +390,7 @@ async function mount(
     container,
     checks,
     errors,
+    warnings,
     button,
     finishPolicyLoad: async () => {
       permissions.hasFetchedPolicy = true
@@ -854,6 +888,75 @@ test("revoking DisableUser before confirmation blocks both v5 and legacy calls",
   await ui.click("Disable")
   assert.match(ui.container.textContent ?? "", /Access Denied/)
   assert.deepEqual(ui.requests, [])
+})
+
+test("the native creation form allows no partial initial assignment and no legacy retry on failure", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { createUserV5: true, userWriteError: new Error("private value") })
+  assert.match(ui.container.textContent ?? "", /Assign groups and policies after creating this user/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Access Control/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "CreateUser", args: ["alice"] }])
+  assert.deepEqual(ui.errors, ["Add Failed"])
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.doesNotMatch(ui.container.textContent ?? "", /private value/)
+})
+
+test("user creation discovery failure does not fall back to legacy creation", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { userDiscoveryError: new Error("offline") })
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a server without user creation retains the legacy creation flow", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { allowed: (action) => action === "admin:CreateUser" })
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "add-user", args: ["alice", "enabled"] }])
+})
+
+test("password rotation blocks a status change and warns about unconfirmed session revocation", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+      revokeSessions: false,
+    },
+  )
+  await ui.change("edit-user-secret-key", "private value")
+  assert.equal(ui.container.querySelector<TestInputElement>("#edit-user-status")!.disabled, true)
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
+  assert.deepEqual(ui.warnings, ["Password changed. Session revocation could not be confirmed."])
+})
+
+test("a failed reset hides backend text and requires a refresh, never a legacy upsert", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser"].includes(action),
+      conditionalUser: true,
+      revokeSessions: true,
+      loseResetOnRefresh: true,
+      userWriteError: new Error("private value"),
+    },
+  )
+  await ui.change("edit-user-secret-key", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
+  assert.doesNotMatch(ui.container.textContent ?? "", /private value/)
+  assert.equal(ui.button("Submit").disabled, true)
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["alice:false", "alice:true"])
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
 })
 
 test("conditional user conflicts keep the intended status until an explicit pinned refresh", async (t) => {

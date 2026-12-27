@@ -3016,6 +3016,8 @@
   "Unreachable": "Недоступно",
   "Unused replication targets": "Неиспользуемые цели репликации",
   "Used / raw capacity": "Занято / физическая ёмкость",
+  "Assign groups and policies after creating this user.": "Назначьте группы и политики после создания пользователя.",
+  "Password changed. Session revocation could not be confirmed.": "Пароль изменён. Не удалось подтвердить отзыв сеансов.",
   "User created. Retry only the failed assignments.": "Пользователь создан. Повторите только неудавшиеся назначения.",
   "User policies": "Политики пользователей",
   "Verify your current password and second factor before replacing your authenticator.": "Перед заменой приложения-аутентификатора подтвердите текущий пароль и второй фактор.",

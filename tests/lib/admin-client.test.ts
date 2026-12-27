@@ -1256,7 +1256,14 @@ test("generated routes use the selected management origin and reverse-proxy pref
     UpdateStorageUnits: "/storageUnits",
     GetModuleSwitches: "/moduleSwitches",
     UpdateModuleSwitches: "/moduleSwitches",
+    GetConfigSchema: "/configSchemas/{schema}",
+    ListConfigRevisions: "/configRevisions",
+    GetConfigSection: "/configSections/{section}",
+    UpdateConfigSection: "/configSections/{section}",
+    ResetConfigSection: "/configSections/{section}:reset",
     ListUsers: "/users",
+    CreateUser: "/users",
+    ResetUserSecret: "/users/{user}:resetSecret",
     GetUser: "/users/{user}",
     EnableUser: "/users/{user}:enable",
     DisableUser: "/users/{user}:disable",
@@ -1466,6 +1473,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateNotificationTarget",
           "UpdateStorageUnits",
           "UpdateModuleSwitches",
+          "UpdateConfigSection",
           "UpdateReplicationSite",
           "UpdateReplicationTarget",
           "UpdateSiteReplication",
@@ -1531,6 +1539,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreatePluginInstance",
           "CreateAuditTarget",
           "CreateNotificationTarget",
+          "CreateUser",
+          "ResetUserSecret",
+          "ResetConfigSection",
           "EnableUser",
           "DisableUser",
           "SaveBucketLifecycleRule",
@@ -6055,6 +6066,132 @@ const userOffer = { ...detailCapabilities, methods: userWrites.split(",") }
 const userRevision = '"' + "a".repeat(64) + '"'
 const userResource = directoryBase + "users/" + encodeURIComponent(directoryName)
 const userRow = { ...userSummary, name: userDetail.name, accessKey: directoryName, etag: userRevision }
+
+const credentialMethods = "CreateUser,GetUser,ResetUserSecret,DisableUser"
+const credentialOffer = { ...detailCapabilities, methods: credentialMethods.split(",") }
+
+test("user creation signs only the write-only body and binds the receipt to the requested account", async () => {
+  const { client, requests, options } = fixture(
+    [Response.json(credentialOffer), Response.json(userRow)],
+    "auto",
+    baseUrl,
+    "CreateUser",
+  )
+  const creator = await client.getUserCreator()
+  assert.ok(creator)
+  await creator.create(directoryName, "test secret")
+  await assert.rejects(creator.create(directoryName, "test secret"), /unavailable/)
+  assert.equal(requests.length, 2)
+  const url = new URL(requests[1])
+  assert.equal(url.origin + url.pathname, directoryBase + "users")
+  assert.equal(url.searchParams.get("userId"), directoryName)
+  assert.deepEqual([...url.searchParams.keys()], ["userId", "requestId"])
+  assert.match(
+    url.searchParams.get("requestId")!,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  )
+  const body = String(options[1]?.body)
+  assert.equal(options[1]?.method, "POST")
+  assert.deepEqual(JSON.parse(body), { secretKey: "test secret" })
+  assert.equal(
+    new Headers(options[1]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("invalid UTF-8 lengths and identifiers cannot dispatch credential writes", async () => {
+  const { client, requests } = fixture(
+    [Response.json(credentialOffer), Response.json({ ...userDetail, etag: userRevision })],
+    "auto",
+    baseUrl,
+    credentialMethods,
+  )
+  const creator = await client.getUserCreator()
+  assert.ok(creator)
+  for (const id of ["a/b", "ab", "é".repeat(125) + "a", "test\ud800"])
+    await assert.rejects(creator.create(id, "test secret"), /Invalid/)
+  await assert.rejects(creator.create(directoryName, "ééé"), /Invalid/)
+  const edit = await client.getUserForEdit(directoryName)
+  assert.ok(edit?.editor.resetSecret)
+  await assert.rejects(edit.editor.resetSecret("ééé"), /Invalid/)
+  assert.deepEqual(requests, [probe, userDetailUrl])
+})
+
+test("conditional secret rotation uses the opened revision once and reports unresolved sessions", async () => {
+  for (const sessionsRevoked of [true, false]) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json(credentialOffer),
+        Response.json({ ...userDetail, etag: userRevision }),
+        Response.json({ sessionsRevoked, propagationState: "NOT_CONFIGURED" }),
+      ],
+      "auto",
+      baseUrl,
+      credentialMethods,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot?.editor.resetSecret)
+    assert.equal(await snapshot.editor.resetSecret("test secret"), sessionsRevoked)
+    await assert.rejects(snapshot.editor.resetSecret("test secret"), /unavailable/)
+    await assert.rejects(snapshot.editor.toggleStatus(), /unavailable/)
+    assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":resetSecret"])
+    assert.equal(options[2]?.method, "POST")
+    assert.deepEqual(JSON.parse(String(options[2]?.body)), { newSecretKey: "test secret", etag: userRevision })
+  }
+})
+
+test("lost, denied, conflicting or malformed credential results cannot cause another write", async () => {
+  for (const result of [
+    () => new Response(null, { status: 409 }),
+    () => new Response(null, { status: 403 }),
+    () => Response.json({ ...userRow, accessKey: "other" }),
+    () => Response.json({ ...userRow, etag: undefined }),
+    () => Response.json({ ...userRow, status: "DISABLED" }),
+    () => Response.json({ sessionsRevoked: "yes" }),
+    undefined,
+  ]) {
+    const create = fixture(
+      [Response.json(credentialOffer), ...(result ? [result()] : [])],
+      "auto",
+      baseUrl,
+      credentialMethods,
+    )
+    const creator = await create.client.getUserCreator()
+    assert.ok(creator)
+    await assert.rejects(creator.create(directoryName, "test secret"))
+    await assert.rejects(creator.create(directoryName, "test secret"), /unavailable/)
+    assert.equal(create.requests.length, 2)
+    const reset = fixture(
+      [
+        Response.json(credentialOffer),
+        Response.json({ ...userDetail, etag: userRevision }),
+        ...(result ? [result()] : []),
+      ],
+      "auto",
+      baseUrl,
+      credentialMethods,
+    )
+    const edit = await reset.client.getUserForEdit(directoryName)
+    assert.ok(edit?.editor.resetSecret)
+    await assert.rejects(edit.editor.resetSecret("test secret"))
+    await assert.rejects(edit.editor.resetSecret("test secret"), /unavailable/)
+    assert.deepEqual(reset.requests, [probe, userDetailUrl, userResource + ":resetSecret"])
+  }
+})
+
+test("credential operations select legacy before opening and fail closed on discovery errors", async () => {
+  const legacy = fixture([], "legacy", baseUrl, credentialMethods)
+  assert.equal(await legacy.client.getUserCreator(), undefined)
+  assert.equal(await legacy.client.getUserForEdit(directoryName), undefined)
+  assert.deepEqual(legacy.requests, [])
+  const old = fixture([Response.json(detailCapabilities)], "auto", baseUrl, credentialMethods)
+  assert.equal(await old.client.getUserCreator(), undefined)
+  assert.equal(await old.client.getUserForEdit(directoryName), undefined)
+  assert.deepEqual(old.requests, [probe])
+  const failed = fixture([new Response(null, { status: 503 })], "auto", baseUrl, credentialMethods)
+  await assert.rejects(failed.client.getUserCreator())
+  assert.deepEqual(failed.requests, [probe])
+})
 
 test("user status binds the observed user and revision to exactly one signed directional action", async () => {
   for (const [action, before, after] of [

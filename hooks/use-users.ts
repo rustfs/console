@@ -152,6 +152,7 @@ export function useUsers() {
   return {
     listUsers,
     createUser,
+    getUserCreator: admin?.getUserCreator,
     getUser,
     getUserForEdit: admin?.getUserForEdit,
     getUserMfa,

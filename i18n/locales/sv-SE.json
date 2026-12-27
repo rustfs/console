@@ -3016,6 +3016,8 @@
   "Unreachable": "Kan inte nås",
   "Unused replication targets": "Oanvända replikeringsmål",
   "Used / raw capacity": "Använt utrymme / råkapacitet",
+  "Assign groups and policies after creating this user.": "Tilldela grupper och policyer när användaren har skapats.",
+  "Password changed. Session revocation could not be confirmed.": "Lösenordet har ändrats. Det gick inte att bekräfta att sessionerna återkallats.",
   "User created. Retry only the failed assignments.": "Användaren har skapats. Försök endast med de tilldelningar som misslyckades.",
   "User policies": "Användarpolicyer",
   "Verify your current password and second factor before replacing your authenticator.": "Verifiera ditt nuvarande lösenord och din andra faktor innan du byter autentiseringsapp.",

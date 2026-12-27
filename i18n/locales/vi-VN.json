@@ -3016,6 +3016,8 @@
   "Unreachable": "Không thể truy cập",
   "Unused replication targets": "Đích sao chép không còn sử dụng",
   "Used / raw capacity": "Đã dùng / dung lượng thô",
+  "Assign groups and policies after creating this user.": "Gán nhóm và chính sách sau khi tạo người dùng này.",
+  "Password changed. Session revocation could not be confirmed.": "Đã đổi mật khẩu. Không thể xác nhận việc thu hồi phiên đăng nhập.",
   "User created. Retry only the failed assignments.": "Đã tạo người dùng. Chỉ thử lại những thao tác gán không thành công.",
   "User policies": "Chính sách người dùng",
   "Verify your current password and second factor before replacing your authenticator.": "Xác minh mật khẩu hiện tại và yếu tố thứ hai trước khi thay trình xác thực.",

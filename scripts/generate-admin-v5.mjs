@@ -197,8 +197,15 @@ const operationNames = [
   "UpdateStorageUnits",
   "GetModuleSwitches",
   "UpdateModuleSwitches",
+  "GetConfigSection",
+  "UpdateConfigSection",
+  "ResetConfigSection",
+  "GetConfigSchema",
+  "ListConfigRevisions",
   "ListUsers",
   "GetUser",
+  "CreateUser",
+  "ResetUserSecret",
   "EnableUser",
   "DisableUser",
   "DeleteUser",
@@ -449,6 +456,9 @@ for (const name of operationNames) {
     bindingWrite ||
     name === "CreatePluginInstance" ||
     statusWrite ||
+    name === "CreateUser" ||
+    name === "ResetUserSecret" ||
+    name === "ResetConfigSection" ||
     createTarget ||
     mfaChallenge ||
     quotaClear ||
@@ -474,6 +484,7 @@ for (const name of operationNames) {
           settingsUpdate ||
           migrationUpdate ||
           configUpdate ||
+          name === "UpdateConfigSection" ||
           name === "UpdateKmsConfig" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
@@ -581,6 +592,11 @@ for (const name of operationNames) {
     RetryTransitionRecovery: "record",
     AbandonRemoteCleanup: "record",
     GetUser: "user",
+    ResetUserSecret: "user",
+    GetConfigSection: "section",
+    UpdateConfigSection: "section",
+    ResetConfigSection: "section",
+    GetConfigSchema: "schema",
     EnableUser: "user",
     DisableUser: "user",
     DeleteUser: "user",
@@ -645,6 +661,34 @@ for (const name of operationNames) {
     if (resource === "decommission" || resource === "lock") assert.equal(key.schema.pattern, "^[0-9a-f]{64}$")
     if (resource === "responsibility") assert.equal(key.schema.format, "uuid")
     if (resource === "profile") assertRequestId(key.schema)
+  }
+  if (name === "GetConfigSchema" || name === "ListConfigRevisions" || resource === "section") {
+    const listing = name === "ListConfigRevisions"
+    const update = name === "UpdateConfigSection"
+    const schema = name === "GetConfigSchema"
+    const reset = name === "ResetConfigSection"
+    assert.equal(
+      path,
+      listing
+        ? "/configRevisions"
+        : schema
+          ? "/configSchemas/{schema}"
+          : "/configSections/{section}" + (reset ? ":reset" : ""),
+    )
+    const queries = operation.parameters.filter((p) => p.in === "query")
+    assert.deepEqual(
+      queries.map((p) => p.name),
+      listing ? ["filter", "pageSize", "pageToken"] : update ? ["updateMask", "requestId"] : [],
+    )
+    if (update) {
+      assert.equal(queries[0].required, true)
+      assert.ok(!queries[1].required)
+      assertRequestId(queries[1].schema)
+    }
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/" + (listing ? "ListConfigRevisionsResponse" : schema ? "ConfigSchema" : "ConfigSection"),
+    )
   }
   if (configPath) {
     assert.equal(path, "/buckets/{bucket}/" + configPath + (configReset ? ":reset" : ""))
@@ -1167,6 +1211,37 @@ for (const name of operationNames) {
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/PolicyBinding",
+      )
+    } else if (name === "UpdateConfigSection" || name === "ResetConfigSection") {
+      assert.equal(schema.additionalProperties, false)
+      if (name === "UpdateConfigSection") {
+        assert.deepEqual(schema.required, ["name", "etag"])
+        assert.equal(schema.properties.secrets.writeOnly, true)
+      } else {
+        assert.deepEqual(schema.required, ["etag", "keys"])
+        assert.equal(schema.properties.keys.uniqueItems, true)
+        assertOptionalBodyId(schema)
+      }
+    } else if (name === "CreateUser" || name === "ResetUserSecret") {
+      const create = name === "CreateUser"
+      assert.equal(path, create ? "/users" : "/users/{user}:resetSecret")
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in, p.required]),
+        create
+          ? [
+              ["userId", "query", true],
+              ["requestId", "query", false],
+            ]
+          : [["user", "path", true]],
+      )
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, create ? ["secretKey"] : ["newSecretKey", "etag"])
+      assert.equal(schema.properties[create ? "secretKey" : "newSecretKey"].writeOnly, true)
+      if (create) assertRequestId(operation.parameters[1].schema)
+      else assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/" + (create ? "User" : "PasswordChange"),
       )
     } else if (statusWrite) {
       assert.equal(path, name === "EnableUser" ? "/users/{user}:enable" : "/users/{user}:disable")

@@ -3016,6 +3016,8 @@
   "Unreachable": "无法访问",
   "Unused replication targets": "未使用的复制目标",
   "Used / raw capacity": "已用 / 原始容量",
+  "Assign groups and policies after creating this user.": "创建用户后再分配用户组和策略。",
+  "Password changed. Session revocation could not be confirmed.": "密码已更改，未能确认原有会话是否已撤销。",
   "User created. Retry only the failed assignments.": "已创建用户。重试时仅处理分配失败的策略和用户组。",
   "User policies": "用户策略",
   "Verify your current password and second factor before replacing your authenticator.": "更换验证器前，请先验证当前密码和第二重身份凭证。",

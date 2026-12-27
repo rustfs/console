@@ -110,7 +110,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const [originalStatus, setOriginalStatus] = React.useState("enabled")
   const [submitting, setSubmitting] = React.useState(false)
 
-  const conditionalUser = React.useRef("")
+  const conditionalUser = React.useRef<{ name: string; reset: boolean } | undefined>(undefined)
   const [editor, setEditor] = React.useState<UserStatusEditor>()
   const [statusError, setStatusError] = React.useState("")
   const statusBoolean = user.status === "enabled"
@@ -121,6 +121,11 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     (user.policy.length !== originalPolicies.length || user.policy.some((policy) => !originalPolicies.includes(policy)))
   const removedGroups = canAssignGroups ? originalMemberOf.filter((group) => !user.memberOf.includes(group)) : []
   const addedGroups = canAssignGroups ? user.memberOf.filter((group) => !originalMemberOf.includes(group)) : []
+  const separateSecret = !!editor?.resetSecret && !!secretKey
+  const canRotateSecret =
+    canChangeSecret &&
+    (!editor?.resetSecret ||
+      (user.accessKey !== userInfo?.account_name && !policiesChanged && !removedGroups.length && !addedGroups.length))
   // The released v3 handler uses EnableUser for either direction.
   const statusAction = editor && originalStatus === "enabled" ? "admin:DisableUser" : "admin:EnableUser"
   const canChangeStatus =
@@ -143,7 +148,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   }, [canAssignGroups, canEditAccount, canEditPolicies, canManageAccessKeys])
 
   React.useEffect(() => {
-    if (!open || conditionalUser.current !== row?.accessKey) conditionalUser.current = ""
+    if (!open || conditionalUser.current?.name !== row?.accessKey) conditionalUser.current = undefined
     if (!open || !row?.accessKey) return
 
     let cancelled = false
@@ -177,16 +182,17 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     const loadUser = async () => {
       if (!needsUserDetail) return null
       if (canEditAccount && getUserForEdit) {
-        const pinned = conditionalUser.current === targetAccessKey
+        const pinned = conditionalUser.current
         try {
-          const snapshot = await getUserForEdit(targetAccessKey, pinned)
+          const snapshot = await getUserForEdit(targetAccessKey, !!pinned)
           if (cancelled) return null
+          if (pinned?.reset && !snapshot?.editor.resetSecret) throw new Error(t("Failed to get data"))
           if (snapshot) {
-            conditionalUser.current = targetAccessKey
+            conditionalUser.current = { name: targetAccessKey, reset: !!snapshot.editor.resetSecret }
             return snapshot
           }
         } catch (error) {
-          if (!cancelled) conditionalUser.current = targetAccessKey
+          if (!cancelled) conditionalUser.current = pinned ?? { name: targetAccessKey, reset: false }
           throw error
         }
       }
@@ -280,11 +286,21 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
 
     setSubmitting(true)
     try {
-      if (secretKey && !(await checkAction("admin:CreateUser"))) throw new Error(t("Access Denied"))
+      if (secretKey && (!canRotateSecret || !(await checkAction("admin:CreateUser"))))
+        throw new Error(t("Access Denied"))
       if (statusChanged && (!canChangeStatus || !(await checkAction(statusAction)))) throw new Error(t("Access Denied"))
       if (policiesChanged && !(await checkAction("admin:AttachUserOrGroupPolicy"))) throw new Error(t("Access Denied"))
       if (addedGroups.length && !(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
       if (removedGroups.length && !(await checkAction("admin:RemoveUserFromGroup"))) throw new Error(t("Access Denied"))
+      if (separateSecret && editor?.resetSecret) {
+        const revoked = await editor.resetSecret(secretKey)
+        setSecretKey("")
+        if (revoked) message.success(t("Edit Success"))
+        else message.warning(t("Password changed. Session revocation could not be confirmed."))
+        onOpenChange(false)
+        onSuccess()
+        return
+      }
       if (canChangeSecret && secretKey) {
         await createUser(
           {
@@ -339,7 +355,8 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
       onOpenChange(false)
       onSuccess()
     } catch (error) {
-      if (separateStatus) {
+      if (separateStatus || separateSecret) {
+        if (separateSecret) setSecretKey("")
         setActiveTab("account")
         const rejected = error as { status?: number; reason?: string }
         setStatusError(
@@ -347,7 +364,9 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
             ? t("Configuration changed. Refresh and try again.")
             : rejected.status === 403
               ? t("Access Denied")
-              : (error as Error)?.message || t("Edit Failed"),
+              : separateSecret
+                ? t("Edit Failed")
+                : (error as Error)?.message || t("Edit Failed"),
         )
       } else message.error((error as Error)?.message || t("Edit Failed"))
     } finally {
@@ -433,7 +452,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
                   <UserEditSecretKey
                     value={secretKey}
                     error={errors.secretKey}
-                    disabled={!canChangeSecret || loading || submitting || separateStatus}
+                    disabled={!canRotateSecret || loading || submitting || separateStatus || !!statusError}
                     onChange={setSecretKey}
                   />
                 </TabsContent>
@@ -449,7 +468,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
                   <UserEditGroups
                     value={user.memberOf}
                     options={groupsList}
-                    disabled={loading || submitting || groupUnavailable || separateStatus}
+                    disabled={loading || submitting || groupUnavailable || separateStatus || separateSecret}
                     isDisabled={(name) => (originalMemberOf.includes(name) ? !canRemoveGroup : !canAddGroup)}
                     onChange={(memberOf) => setUser((prev) => ({ ...prev, memberOf }))}
                   />
@@ -466,7 +485,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
                   <UserEditPolicies
                     value={user.policy}
                     options={policiesList}
-                    disabled={loading || submitting || policyUnavailable || separateStatus}
+                    disabled={loading || submitting || policyUnavailable || separateStatus || separateSecret}
                     onChange={(policy) => setUser((prev) => ({ ...prev, policy }))}
                   />
                 </TabsContent>

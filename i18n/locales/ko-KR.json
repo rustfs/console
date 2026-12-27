@@ -3016,6 +3016,8 @@
   "Unreachable": "연결할 수 없음",
   "Unused replication targets": "사용하지 않는 복제 대상",
   "Used / raw capacity": "사용 용량 / 원시 용량",
+  "Assign groups and policies after creating this user.": "이 사용자를 만든 후 그룹과 정책을 할당하세요.",
+  "Password changed. Session revocation could not be confirmed.": "비밀번호가 변경되었습니다. 세션 해제 여부를 확인할 수 없습니다.",
   "User created. Retry only the failed assignments.": "사용자를 생성했습니다. 실패한 할당만 다시 시도하세요.",
   "User policies": "사용자 정책",
   "Verify your current password and second factor before replacing your authenticator.": "인증 앱을 변경하기 전에 현재 비밀번호와 2차 인증 수단을 확인하세요.",

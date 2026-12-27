@@ -21,6 +21,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { useMessage } from "@/lib/feedback/message"
 import { useUsers } from "@/hooks/use-users"
+import type { UserCreator } from "@/lib/admin-client"
 import { usePolicies } from "@/hooks/use-policies"
 import { useGroups } from "@/hooks/use-groups"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -40,10 +41,13 @@ const USERNAME_MAX_LENGTH = 128
 export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { createUser } = useUsers()
+  const { createUser, getUserCreator } = useUsers()
   const { canAction, checkAction } = usePermissions()
-  const canChooseGroups = open && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
-  const canChoosePolicies = open && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const [creator, setCreator] = React.useState<UserCreator | "legacy" | "failed">()
+  const canChooseGroups =
+    open && creator === "legacy" && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
+  const canChoosePolicies =
+    open && creator === "legacy" && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const [pending, setPending] = React.useState<UserAssignments | null>(null)
   const [groupUnavailable, setGroupUnavailable] = React.useState(false)
   const [policyUnavailable, setPolicyUnavailable] = React.useState(false)
@@ -64,6 +68,23 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
   const [loadError, setLoadError] = React.useState("")
   const [loadVersion, setLoadVersion] = React.useState(0)
   const [errors, setErrors] = React.useState({ accessKey: "", secretKey: "" })
+
+  React.useEffect(() => {
+    setCreator(undefined)
+    if (!open) return
+    let cancelled = false
+    Promise.resolve(getUserCreator?.()).then(
+      (value) => {
+        if (!cancelled) setCreator(value ?? "legacy")
+      },
+      () => {
+        if (!cancelled) setCreator("failed")
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, getUserCreator])
 
   React.useEffect(() => {
     if (!open) return
@@ -145,7 +166,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
   }
 
   const submitForm = async () => {
-    if (busy.current) return
+    if (busy.current || !creator || creator === "failed") return
     if (!pending && !validate()) {
       message.error(t("Please fill in the correct format"))
       return
@@ -157,6 +178,14 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
       if (!pending) {
         if (!(await checkAction("admin:CreateUser"))) {
           message.error(t("Access Denied"))
+          return
+        }
+        if (creator !== "legacy") {
+          await creator.create(name, secretKey)
+          setSecretKey("")
+          message.success(t("Add Success"))
+          closeModal()
+          onSuccess()
           return
         }
         await createUser({ accessKey: name, secretKey, status: "enabled" }, { suppress403Redirect: true })
@@ -182,6 +211,10 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
       closeModal()
       onSuccess()
     } catch {
+      if (creator !== "legacy") {
+        setSecretKey("")
+        setCreator("failed")
+      }
       message.error(t("Add Failed"))
     } finally {
       busy.current = false
@@ -193,7 +226,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal>
       <DialogContent
         className="max-h-[min(90dvh,52rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
-        aria-busy={loading || submitting}
+        aria-busy={!creator || loading || submitting}
       >
         <DialogHeader>
           <DialogTitle>{t("Create User")}</DialogTitle>
@@ -268,6 +301,16 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
                     </Field>
                   </div>
                 </DialogSection>
+                {creator === "failed" && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t("Add Failed")}
+                  </p>
+                )}
+                {typeof creator === "object" && (
+                  <p className="text-sm text-muted-foreground">
+                    {t("Assign groups and policies after creating this user.")}
+                  </p>
+                )}
                 {(canChooseGroups || canChoosePolicies) && (
                   <DialogSection title={t("Access Control")}>
                     {loading ? (
@@ -419,7 +462,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
             <Button type="button" variant="outline" onClick={closeModal} disabled={submitting}>
               {pending ? t("Close") : t("Cancel")}
             </Button>
-            <Button type="submit" variant="default" disabled={submitting}>
+            <Button type="submit" variant="default" disabled={submitting || !creator || creator === "failed"}>
               {submitting ? (
                 <span className="flex items-center gap-2">
                   <Spinner className="size-4" />

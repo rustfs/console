@@ -3016,6 +3016,8 @@
   "Unreachable": "يتعذر الاتصال",
   "Unused replication targets": "وجهات النسخ غير المستخدمة",
   "Used / raw capacity": "السعة المستخدمة / السعة الخام",
+  "Assign groups and policies after creating this user.": "عيّن المجموعات والسياسات بعد إنشاء هذا المستخدم.",
+  "Password changed. Session revocation could not be confirmed.": "تم تغيير كلمة المرور. تعذر تأكيد إلغاء الجلسات.",
   "User created. Retry only the failed assignments.": "تم إنشاء المستخدم. أعد محاولة التعيينات التي فشلت فقط.",
   "User policies": "سياسات المستخدمين",
   "Verify your current password and second factor before replacing your authenticator.": "تحقق من كلمة المرور الحالية وعامل المصادقة الثاني قبل استبدال تطبيق المصادقة.",

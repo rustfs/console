@@ -3016,6 +3016,8 @@
   "Unreachable": "Nicht erreichbar",
   "Unused replication targets": "Ungenutzte Replikationsziele",
   "Used / raw capacity": "Belegt / Rohkapazität",
+  "Assign groups and policies after creating this user.": "Weisen Sie Gruppen und Richtlinien nach dem Erstellen dieses Benutzers zu.",
+  "Password changed. Session revocation could not be confirmed.": "Passwort geändert. Der Widerruf der Sitzungen konnte nicht bestätigt werden.",
   "User created. Retry only the failed assignments.": "Benutzer erstellt. Nur fehlgeschlagene Zuweisungen erneut versuchen.",
   "User policies": "Benutzerrichtlinien",
   "Verify your current password and second factor before replacing your authenticator.": "Bestätigen Sie das aktuelle Passwort und den zweiten Faktor, bevor Sie den Authenticator ersetzen.",

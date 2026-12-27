@@ -1,6 +1,7 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
+import { isSecretKeyValid } from "./secret-key"
 import {
   KmsDefaultUnavailable,
   readCreatedKmsKey,
@@ -39,6 +40,10 @@ import {
   type BatchModifyGroupMembersRequest,
   type EnableGroupRequest,
   type EnableUserRequest,
+  type CreateUserRequest,
+  type CreateUserResponse,
+  type ResetUserSecretRequest,
+  type ResetUserSecretResponse,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
@@ -282,6 +287,8 @@ const optInMethods = [
   "UpdateKmsConfig",
   "ListUsers",
   "GetUser",
+  "CreateUser",
+  "ResetUserSecret",
   "EnableUser",
   "DisableUser",
   "DeleteUser",
@@ -855,11 +862,43 @@ export function createAdminClient(
     return page
   }
 
+  async function getUserCreator() {
+    if (!(await supports("CreateUser"))) return undefined
+    let used = false
+    return {
+      async create(name: string, secretKey: string) {
+        const size = new TextEncoder().encode(directoryId(name)).length
+        if (size < 3 || size > 250 || /\p{Cs}/u.test(name) || !isSecretKeyValid(secretKey) || /\p{Cs}/u.test(secretKey))
+          throw new Error("Invalid user credentials")
+        const query = new URLSearchParams({ userId: name, requestId: randomUUID() })
+        const input: CreateUserRequest = { secretKey }
+        if (!(await supports("CreateUser")) || used) throw new Error("User creation is unavailable")
+        used = true
+        const result: CreateUserResponse = await sendV5(adminV5.CreateUser, { query, body: JSON.stringify(input) })
+        if (
+          result?.name !== "users/" + name ||
+          result.accessKey !== name ||
+          result.status !== "ENABLED" ||
+          !userRevision(result.etag)
+        )
+          throw new Error("Invalid user creation receipt")
+      },
+    }
+  }
+
   async function getUserForEdit(name: string, requireV5 = false) {
-    const actions = (["EnableUser", "DisableUser"] as const).filter((action) => enabled.includes(action))
-    const offer = actions.length && enabled.includes("GetUser") ? await capabilities() : undefined
-    if (!offer || !advertised(offer, "GetUser", "DETAIL") || !actions.some((action) => advertised(offer, action))) {
-      if (requireV5) throw new Error("User editing is unavailable")
+    const actions = (["EnableUser", "DisableUser", "ResetUserSecret"] as const).filter((action) =>
+      enabled.includes(action),
+    )
+    const offer = actions.length ? await capabilities() : undefined
+    const canReset = actions.includes("ResetUserSecret") && !!offer && advertised(offer, "ResetUserSecret")
+    if (
+      !offer ||
+      !enabled.includes("GetUser") ||
+      !advertised(offer, "GetUser", "DETAIL") ||
+      !actions.some((action) => advertised(offer, action))
+    ) {
+      if (requireV5 || canReset) throw new Error("User editing is unavailable")
       return undefined
     }
     const query = new URLSearchParams({ view: "DETAIL" })
@@ -878,6 +917,26 @@ export function createAdminClient(
       },
       editor: {
         canToggle,
+        resetSecret: canReset
+          ? async (newSecretKey: string) => {
+              if (!isSecretKeyValid(newSecretKey) || /\p{Cs}/u.test(newSecretKey))
+                throw new Error("Invalid user credentials")
+              if (!(await supports("ResetUserSecret")) || !(await supports("GetUser", "DETAIL")) || used)
+                throw new Error("User editing is unavailable")
+              used = true
+              const input: ResetUserSecretRequest = { newSecretKey, etag }
+              const result: ResetUserSecretResponse = await sendV5(adminV5.ResetUserSecret, {
+                id: name,
+                body: JSON.stringify(input),
+              })
+              if (
+                typeof result?.sessionsRevoked !== "boolean" ||
+                (result.propagationState !== undefined && typeof result.propagationState !== "string")
+              )
+                throw new Error("Invalid password change receipt")
+              return result.sessionsRevoked
+            }
+          : undefined,
         async toggleStatus() {
           if (!canToggle || !(await supports(action)) || used) throw new Error("User editing is unavailable")
           used = true
@@ -2535,6 +2594,7 @@ export function createAdminClient(
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
     listUsers,
+    getUserCreator,
     getUserForEdit,
     hasUserDisable: async () => (await supports("DisableUser")) && (await supports("GetUser", "DETAIL")),
     listServiceAccounts: directoryReader(serviceAccountDirectory),
@@ -2632,5 +2692,6 @@ export function createAdminClient(
 }
 export type AdminClient = ReturnType<typeof createAdminClient>
 export type UserStatusEditor = NonNullable<Awaited<ReturnType<AdminClient["getUserForEdit"]>>>["editor"]
+export type UserCreator = NonNullable<Awaited<ReturnType<AdminClient["getUserCreator"]>>>
 export type GroupEditor = NonNullable<Awaited<ReturnType<AdminClient["getGroupForEdit"]>>>["editor"]
 export type BucketLifecycleRead = NonNullable<Awaited<ReturnType<AdminClient["getBucketLifecycle"]>>>

@@ -117,8 +117,15 @@ export const adminV5 = {
   UpdateStorageUnits: { method: "PATCH", path: "/rustfs/admin/v5/storageUnits" },
   GetModuleSwitches: { method: "GET", path: "/rustfs/admin/v5/moduleSwitches" },
   UpdateModuleSwitches: { method: "PATCH", path: "/rustfs/admin/v5/moduleSwitches" },
+  GetConfigSection: { method: "GET", path: "/rustfs/admin/v5/configSections/{section}" },
+  UpdateConfigSection: { method: "PATCH", path: "/rustfs/admin/v5/configSections/{section}" },
+  ResetConfigSection: { method: "POST", path: "/rustfs/admin/v5/configSections/{section}:reset" },
+  GetConfigSchema: { method: "GET", path: "/rustfs/admin/v5/configSchemas/{schema}" },
+  ListConfigRevisions: { method: "GET", path: "/rustfs/admin/v5/configRevisions" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
+  CreateUser: { method: "POST", path: "/rustfs/admin/v5/users" },
+  ResetUserSecret: { method: "POST", path: "/rustfs/admin/v5/users/{user}:resetSecret" },
   EnableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:enable" },
   DisableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:disable" },
   DeleteUser: { method: "DELETE", path: "/rustfs/admin/v5/users/{user}" },
@@ -2374,6 +2381,46 @@ export type UpdateModuleSwitchesResponse = {
   reloadState?: "COMPLETE" | "INCOMPLETE" | "UNKNOWN"
 }
 
+export type GetConfigSectionResponse = {
+  name: string
+  values: Record<string, string>
+  secretKeys: Array<string>
+  etag: string
+}
+
+export type UpdateConfigSectionRequest = {
+  name: string
+  etag: string
+  values?: Record<string, string>
+  secrets?: Record<string, string>
+}
+
+export type UpdateConfigSectionResponse = {
+  name: string
+  values: Record<string, string>
+  secretKeys: Array<string>
+  etag: string
+}
+
+export type ResetConfigSectionRequest = { etag: string; keys: Array<string>; requestId?: string }
+
+export type ResetConfigSectionResponse = {
+  name: string
+  values: Record<string, string>
+  secretKeys: Array<string>
+  etag: string
+}
+
+export type GetConfigSchemaResponse = {
+  name: string
+  fields: Array<{ key: string; type: string; sensitive: boolean; restartRequired: boolean; choices?: Array<string> }>
+}
+
+export type ListConfigRevisionsResponse = {
+  configRevisions: Array<{ name: string; createTime: string; sections: Array<string> }>
+  nextPageToken?: string
+}
+
 export type ListUsersResponse = {
   users: Array<{
     name: string
@@ -2474,6 +2521,61 @@ export type GetUserResponse = {
   }
   policies?: Array<string>
 }
+
+export type CreateUserRequest = { secretKey: string }
+
+export type CreateUserResponse = {
+  name: string
+  accessKey: string
+  etag?: string
+  status: "ENABLED" | "DISABLED"
+  mfaStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  keyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  serviceAccountCount?: string
+  groupStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  groupNames?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policyPreview?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policies?: Array<string>
+}
+
+export type ResetUserSecretRequest = { newSecretKey: string; etag: string }
+
+export type ResetUserSecretResponse = { sessionsRevoked: boolean; propagationState?: string }
 
 export type EnableUserRequest = { etag: string; requestId?: string }
 

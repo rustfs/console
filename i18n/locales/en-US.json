@@ -3016,6 +3016,8 @@
   "Unreachable": "Unreachable",
   "Unused replication targets": "Unused replication targets",
   "Used / raw capacity": "Used / raw capacity",
+  "Assign groups and policies after creating this user.": "Assign groups and policies after creating this user.",
+  "Password changed. Session revocation could not be confirmed.": "Password changed. Session revocation could not be confirmed.",
   "User created. Retry only the failed assignments.": "User created. Retry only the failed assignments.",
   "User policies": "User policies",
   "Verify your current password and second factor before replacing your authenticator.": "Verify your current password and second factor before replacing your authenticator.",

@@ -92,10 +92,12 @@ export function ChangePasswordDialog({ open, onOpenChange, onChanged }: ChangePa
     setSubmitError("")
     try {
       const result = await changePassword(current, next)
-      const revoked = result?.sessions_revoked ?? 0
-      message.success(
-        revoked > 0 ? t("Password updated. Other sessions have been signed out.") : t("Password updated."),
-      )
+      if (!result) throw new Error(t("API not ready"))
+      if ("sessionsRevoked" in result && !result.sessionsRevoked)
+        message.warning(t("Password changed. Session revocation could not be confirmed."))
+      else if ("sessionsRevoked" in result || result.sessions_revoked > 0)
+        message.success(t("Password updated. Other sessions have been signed out."))
+      else message.success(t("Password updated."))
       onChanged?.()
       handleOpenChange(false)
     } catch (error) {

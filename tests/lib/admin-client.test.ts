@@ -5214,6 +5214,156 @@ const currentAccount = {
 const accountUrl = origin + "/rustfs/admin/v5/account"
 const sessionUrl = accountUrl + "?view=SESSION"
 
+const ownMethods = [
+  "ChangeAccountPassword",
+  "EnrollAccountMfa",
+  "ActivateAccountMfa",
+  "DisableAccountMfa",
+  "RegenerateMfaRecoveryCodes",
+]
+const ownOffer = { ...capabilities, methods: ownMethods }
+const issuedAt = "2026-01-01T00:00:00Z"
+const enrollment = {
+  secretBase32: "EXAMPLE",
+  otpauthUri: "otpauth://totp/test",
+  qrSvg: "<svg/>",
+  digits: 6,
+  algorithm: "SHA1",
+  periodSeconds: 30,
+  expireTime: issuedAt,
+}
+const newCodes = { recoveryCodes: ["ABCD-ABCD-ABCD-ABCD-ABCD"], generateTime: issuedAt }
+
+test("self-service uses one signed no-store request per action and never sends a target", async () => {
+  const { client, requests, options } = fixture(
+    [ownOffer, { sessionsRevoked: false }, enrollment, newCodes, enrollment, newCodes, {}].map((item) =>
+      Response.json(item),
+    ),
+    "auto",
+    baseUrl,
+    ownMethods.join(","),
+  )
+  const access = client.accountChanges
+  const currentSecretKey = "original test key"
+  const newSecretKey = "updated test key"
+  const code = "123456"
+  assert.deepEqual(await access.changePassword(currentSecretKey, newSecretKey), { sessionsRevoked: false })
+  const expectedEnrollment = {
+    secret_base32: enrollment.secretBase32,
+    otpauth_uri: enrollment.otpauthUri,
+    qr_svg: enrollment.qrSvg,
+    qr_utf8: "",
+    algorithm: "SHA1",
+    digits: 6,
+    period_seconds: 30,
+    expires_at: issuedAt,
+  }
+  assert.deepEqual(await access.enrollMfa(), expectedEnrollment)
+  const expectedCodes = { recovery_codes: newCodes.recoveryCodes, generated_at: issuedAt }
+  assert.deepEqual(await access.activateMfa(code), expectedCodes)
+  assert.deepEqual(await access.enrollMfa({ code, current_secret_key: currentSecretKey }), expectedEnrollment)
+  assert.deepEqual(await access.regenerateRecoveryCodes(code), expectedCodes)
+  assert.equal(await access.disableMfa(code, currentSecretKey), true)
+  assert.deepEqual(requests, [
+    probe,
+    ...[
+      ":changePassword",
+      "/mfa:enroll",
+      "/mfa:activate",
+      "/mfa:enroll",
+      "/mfa:regenerateRecoveryCodes",
+      "/mfa:disable",
+    ].map((path) => accountUrl + path),
+  ])
+  const payloads = [
+    { currentSecretKey, newSecretKey },
+    {},
+    { code },
+    { currentSecretKey, code },
+    { code },
+    { currentSecretKey, code },
+  ]
+  for (const [index, request] of options.slice(1).entries()) {
+    const body = String(request?.body)
+    assert.deepEqual(JSON.parse(body), payloads[index])
+    assert.equal(request?.method, "POST")
+    assert.equal(request?.redirect, "error")
+    assert.equal(request?.cache, "no-store")
+    assert.equal(
+      new Headers(request?.headers).get("X-Amz-Content-Sha256"),
+      createHash("sha256").update(body).digest("hex"),
+    )
+  }
+})
+
+test("self-service legacy eligibility is per method and never follows a failed write", async () => {
+  const legacy = fixture([], "legacy", baseUrl, ownMethods.join(","))
+  assert.equal(await legacy.client.accountChanges.enrollMfa(), undefined)
+  assert.equal(await legacy.client.accountChanges.activateMfa("legacy"), undefined)
+  assert.equal(legacy.requests.length, 0)
+  const partial = fixture(
+    [Response.json({ ...ownOffer, methods: ["ChangeAccountPassword"] })],
+    "auto",
+    baseUrl,
+    ownMethods.join(","),
+  )
+  assert.equal(await partial.client.accountChanges.disableMfa("123456", "old test key"), undefined)
+  assert.deepEqual(partial.requests, [probe])
+  for (const response of [
+    new Response(null, { status: 301 }),
+    Response.json({ error: { message: "secret marker", status: "secret marker" } }, { status: 403 }),
+    new Response("secret marker", { headers: { "Content-Type": "application/json" } }),
+    Response.json({ ...newCodes, recoveryCodes: [] }),
+  ]) {
+    const { client, requests, handled } = fixture(
+      [Response.json(ownOffer), response],
+      "auto",
+      baseUrl,
+      ownMethods.join(","),
+    )
+    await assert.rejects(client.accountChanges.activateMfa("123456"), (e: Error) => {
+      assert.doesNotMatch(e.message + JSON.stringify(e), /secret marker|123456/)
+      return true
+    })
+    assert.deepEqual(requests, [probe, accountUrl + "/mfa:activate"])
+    assert.deepEqual(handled, [])
+  }
+})
+
+test("self-service rejects incomplete proofs and invalid receipts and retains expiry handling", async () => {
+  const { client, requests, handled } = fixture(
+    [
+      Response.json(ownOffer),
+      Response.json({}),
+      Response.json({}),
+      Response.json({ extra: "value" }),
+      Response.json({}, { status: 401 }),
+    ],
+    "auto",
+    baseUrl,
+    ownMethods.join(","),
+  )
+  const access = client.accountChanges
+  await assert.rejects(access.enrollMfa({ code: "123456", current_secret_key: "" }))
+  await assert.rejects(access.disableMfa("", "old test key"))
+  await assert.rejects(access.activateMfa(newCodes.recoveryCodes[0]))
+  await assert.rejects(access.changePassword("old test key", "old test key"))
+  await assert.rejects(access.changePassword("old test key", "short"))
+  await assert.rejects(access.changePassword("old test key", "密".repeat(5500)))
+  await assert.rejects(access.enrollMfa())
+  await assert.rejects(access.changePassword("old test key", "new test key"))
+  await assert.rejects(access.disableMfa("123456", "old test key"))
+  await assert.rejects(access.regenerateRecoveryCodes(newCodes.recoveryCodes[0]))
+  assert.deepEqual(requests, [
+    probe,
+    accountUrl + "/mfa:enroll",
+    accountUrl + ":changePassword",
+    accountUrl + "/mfa:disable",
+    accountUrl + "/mfa:regenerateRecoveryCodes",
+  ])
+  assert.deepEqual(handled, [401])
+})
+
 test("admin status requires opt-in and discovery and preserves a false result", async () => {
   const method = "GetAccountAdminStatus"
   const advertised = { ...capabilities, methods: [method] }

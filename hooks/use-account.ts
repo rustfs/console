@@ -60,9 +60,7 @@ export interface RecoveryCodes {
   generated_at: string
 }
 
-export interface ChangePasswordResult {
-  sessions_revoked: number
-}
+export type ChangePasswordResult = { sessions_revoked: number } | { sessionsRevoked: boolean }
 
 /**
  * Access to the self-service account and MFA endpoints.
@@ -90,13 +88,15 @@ export function useAccount() {
   const changePassword = useCallback(
     async (currentSecretKey: string, newSecretKey: string): Promise<ChangePasswordResult | null> => {
       if (!api) return null
+      const result = await admin?.accountChanges.changePassword(currentSecretKey, newSecretKey)
+      if (result !== undefined) return result
       return (await api.post(
         "/account/password",
         { current_secret_key: currentSecretKey, new_secret_key: newSecretKey },
         { suppress403Redirect: true, suppressBodyLogging: true },
       )) as ChangePasswordResult
     },
-    [api],
+    [api, admin],
   )
 
   const getMfaStatus = useCallback(async (): Promise<MfaStatus | null> => {
@@ -107,29 +107,34 @@ export function useAccount() {
   const enrollMfa = useCallback(
     async (proof?: { code: string; current_secret_key: string }): Promise<MfaEnrollment | null> => {
       if (!api) return null
+      const result = await admin?.accountChanges.enrollMfa(proof)
+      if (result !== undefined) return result
       return (await api.post("/account/mfa/enroll", proof ?? {}, {
         suppress403Redirect: true,
         suppressBodyLogging: true,
       })) as MfaEnrollment
     },
-    [api],
+    [api, admin],
   )
 
   const activateMfa = useCallback(
     async (code: string): Promise<RecoveryCodes | null> => {
       if (!api) return null
+      const result = await admin?.accountChanges.activateMfa(code)
+      if (result !== undefined) return result
       return (await api.post(
         "/account/mfa/activate",
         { code },
         { suppress403Redirect: true, suppressBodyLogging: true },
       )) as RecoveryCodes
     },
-    [api],
+    [api, admin],
   )
 
   const disableMfa = useCallback(
     async (code: string, currentSecretKey: string): Promise<void> => {
       if (!api) return
+      if ((await admin?.accountChanges.disableMfa(code, currentSecretKey)) !== undefined) return
       // Both factors: the code proves possession of the authenticator, the
       // secret key proves the person removing the protection is the account
       // owner and not a hijacked session.
@@ -139,19 +144,21 @@ export function useAccount() {
         { suppress403Redirect: true, suppressBodyLogging: true },
       )
     },
-    [api],
+    [api, admin],
   )
 
   const regenerateRecoveryCodes = useCallback(
     async (code: string): Promise<RecoveryCodes | null> => {
       if (!api) return null
+      const result = await admin?.accountChanges.regenerateRecoveryCodes(code)
+      if (result !== undefined) return result
       return (await api.post(
         "/account/mfa/recovery-codes",
         { code },
         { suppress403Redirect: true, suppressBodyLogging: true },
       )) as RecoveryCodes
     },
-    [api],
+    [api, admin],
   )
 
   const getMfaChallenge = useCallback(async (): Promise<MfaChallenge | null> => {

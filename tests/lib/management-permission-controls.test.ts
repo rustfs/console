@@ -28,6 +28,7 @@ function moduleUrl(path: string) {
     compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const rewritten = source
+    .replace('import Image from "next/image";', "const Image = () => null;")
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
       if (
@@ -73,6 +74,7 @@ const { TableDialog } = await import(moduleUrl("components/table-catalog/table-d
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
 const { UserEditForm } = await import(moduleUrl("components/user/edit-form.tsx"))
 const { UserNewForm } = await import(moduleUrl("components/user/new-form.tsx"))
+const { MfaSetupDialog } = await import(moduleUrl("components/account/mfa-setup-dialog.tsx"))
 const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.tsx"))
 const { TableCommitDialog } = await import(moduleUrl("components/table-catalog/table-commit-dialog.tsx"))
 const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dialog.tsx"))
@@ -302,6 +304,13 @@ async function mount(
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "usePermissions") return permissions
+      if (name === "useAccount")
+        return {
+          enrollMfa: async () => {
+            requests.push({ method: "enroll", args: [] })
+            throw new Error("Enrollment unavailable")
+          },
+        }
       if (name === "useActionChecks") return
       if (name === "useMessage") return feedback
       if (name === "useFormatBytes") return createByteFormatter(undefined, "en-US")
@@ -895,6 +904,25 @@ test("revoking DisableUser before confirmation blocks both v5 and legacy calls",
   await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
   await ui.click("Disable")
   assert.match(ui.container.textContent ?? "", /Access Denied/)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("opening MFA setup makes only one enrollment attempt across Strict Mode and translation changes", async (t) => {
+  const ui = await mount(
+    t,
+    (props) => React.createElement(React.StrictMode, null, React.createElement(MfaSetupDialog, props)),
+    { open: true, replacing: false },
+  )
+  assert.match(ui.container.textContent ?? "", /Enrollment unavailable/)
+  await ui.changeLanguage({ "Two-factor authentication": "Second factor" })
+  assert.match(ui.container.textContent ?? "", /Second factor/)
+  assert.deepEqual(ui.requests, [{ method: "enroll", args: [] }])
+})
+
+test("replacing a factor does not start enrollment before proof", async (t) => {
+  const ui = await mount(t, MfaSetupDialog, { open: true, replacing: true })
+  await ui.changeLanguage({})
+  assert.ok(ui.container.querySelector("#mfa-rebind-password"))
   assert.deepEqual(ui.requests, [])
 })
 

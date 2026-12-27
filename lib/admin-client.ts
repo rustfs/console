@@ -3,6 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
+import { accountChanges, accountWriteMethods } from "./admin-account-changes"
 import {
   KmsDefaultUnavailable,
   readCreatedKmsKey,
@@ -277,6 +278,7 @@ const optInMethods = [
   "ClearBucketSetting",
   "GetAccount",
   "GetAccountAdminStatus",
+  ...accountWriteMethods,
   "CheckAccountPermissions",
   "GetModuleSwitches",
   "UpdateModuleSwitches",
@@ -2610,6 +2612,7 @@ export function createAdminClient(
   }
 
   return {
+    accountChanges: accountChanges(supports, sendV5),
     getAccountSession: useAccount ? getAccountSession : undefined,
     getAccountInfo: useAccount ? getAccountInfo : undefined,
     getAccountAdminStatus: enabled.includes("GetAccountAdminStatus") ? getAccountAdminStatus : undefined,

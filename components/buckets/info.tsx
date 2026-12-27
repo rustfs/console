@@ -139,6 +139,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     fetchUserPolicy,
     canAction,
     checkAction,
+    hasFetchedPolicy,
     permissionServiceStatus,
     quotaEditMode,
   } = usePermissions()
@@ -511,7 +512,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
 
   // Consume the route response once. Reapplying it when an unrelated reader
   // changes would roll a successful edit back to the initial revision.
-  const source = page ?? fetchData
+  // The initial policy load invalidates pending permission checks. Start individual reads after that reset.
+  const source = page ?? (!supportsChecks || hasFetchedPolicy ? fetchData : null)
   const initialize = React.useEffectEvent(() => void fetchData())
   React.useEffect(() => {
     setShowPolicyModal(false)
@@ -538,7 +540,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setVersioningError("")
     mutationRef.current = null
     setMutation(null)
-    initialize()
+    if (source) initialize()
     return () => {
       requestVersionRef.current += 1
       requestRef.current?.abort()

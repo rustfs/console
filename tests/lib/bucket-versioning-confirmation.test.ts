@@ -118,6 +118,8 @@ async function mountBucket(
     canEditQuota?: boolean
     canViewMigration?: boolean
     pendingRead?: Promise<unknown>
+    hasFetchedPolicy?: boolean
+    checkAction?: (action: string) => Promise<boolean>
     readSettings?: AdminClient["getBucketSettings"]
     projection?: Extract<Awaited<ReturnType<AdminClient["getBucketSettings"]>>, { view: "all" }>
     writeQuota?: AdminClient["saveBucketQuota"]
@@ -136,6 +138,7 @@ async function mountBucket(
   }
 
   let canEdit = options.canEdit ?? true
+  let hasFetchedPolicy = options.hasFetchedPolicy ?? true
   let bucketName = "test-bucket"
   const writes: { bucket: string; status: string; result: ReturnType<typeof Promise.withResolvers<void>> }[] = []
   const api = {
@@ -153,7 +156,7 @@ async function mountBucket(
       if (options.pendingRead) await options.pendingRead
       return { Status: options.status }
     },
-    getBucketQuota: async () => null,
+    getBucketQuota: t.mock.fn(async () => null),
     putBucketVersioning: (bucket: string, status: string) => {
       const result = Promise.withResolvers<void>()
       writes.push({ bucket, status, result })
@@ -201,8 +204,9 @@ async function mountBucket(
     usePermissions: () => ({
       canAction,
       hasResolvedAdmin: true,
-      hasFetchedPolicy: true,
-      permissionServiceStatus: "unsupported",
+      hasFetchedPolicy,
+      checkAction: options.checkAction,
+      permissionServiceStatus: options.checkAction ? "supported" : "unsupported",
       quotaEditMode: options.canEditQuota ? "v5" : "legacy",
       canCapability,
       checkCapability,
@@ -255,7 +259,8 @@ async function mountBucket(
     ? { bucket: "test-bucket", reader: api.getBucketSettings, settings: options.projection, retry: t.mock.fn() }
     : undefined
   let unmounted = false
-  const render = async (changes: { canEdit?: boolean; bucketName?: string } = {}) => {
+  const render = async (changes: { canEdit?: boolean; bucketName?: string; hasFetchedPolicy?: boolean } = {}) => {
+    hasFetchedPolicy = changes.hasFetchedPolicy ?? hasFetchedPolicy
     canEdit = changes.canEdit ?? canEdit
     bucketName = changes.bucketName ?? bucketName
     await act(async () =>
@@ -319,6 +324,36 @@ async function mountBucket(
     getStatus,
   }
 }
+
+test("individual bucket reads wait for the first policy and only load permitted sections", async (t) => {
+  const checkAction = t.mock.fn(async (action: string) => action === "s3:GetBucketQuota")
+  const view = await mountBucket(t, { hasFetchedPolicy: false, checkAction })
+  assert.equal(checkAction.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.ok(view.container.querySelector('[role="status"]'))
+
+  await view.render({ hasFetchedPolicy: true })
+  await view.render()
+  assert.equal(checkAction.mock.callCount(), 7)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.writes.length, 0)
+})
+
+test("discarded policy checks cannot start a bucket read after a session change", async (t) => {
+  const pending = Promise.withResolvers<boolean>()
+  const checkAction = t.mock.fn(async () => pending.promise)
+  const view = await mountBucket(t, { checkAction })
+  assert.equal(checkAction.mock.callCount(), 7)
+  view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async () => undefined)
+  await view.render({ hasFetchedPolicy: false })
+  await act(async () => pending.resolve(true))
+  assert.equal(checkAction.mock.callCount(), 7)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.writes.length, 0)
+})
 
 test("versioning only opens confirmation, and cancelling leaves an unconfigured bucket untouched", async (t) => {
   const view = await mountBucket(t)
@@ -875,6 +910,8 @@ test("the settings panel consumes the route snapshot only for its original bucke
   }))
   const view = await mountBucket(t, {
     projection,
+    hasFetchedPolicy: false,
+    checkAction: async () => false,
     writeVersioning,
     readSettings: async (bucket) => snapshotWithActions(bucket, []),
   })
@@ -891,7 +928,7 @@ test("the settings panel consumes the route snapshot only for its original bucke
   await view.render()
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
   assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
-  await view.render({ bucketName: "other" })
+  await view.render({ bucketName: "other", hasFetchedPolicy: true })
   assert.equal(view.versionSwitch(), null)
   assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
   view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async (bucket) =>

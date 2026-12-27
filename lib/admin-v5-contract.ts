@@ -55,6 +55,8 @@ export const adminV5 = {
   ClearDecommission: { method: "POST", path: "/rustfs/admin/v5/decommissions/{decommission}:clear" },
   StartRebalance: { method: "POST", path: "/rustfs/admin/v5/cluster:startRebalance" },
   CreateDiagnosticReport: { method: "POST", path: "/rustfs/admin/v5/diagnosticReports" },
+  CreateProfile: { method: "POST", path: "/rustfs/admin/v5/profiles" },
+  StopProfile: { method: "POST", path: "/rustfs/admin/v5/profiles/{profile}:stop" },
   CreateHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs" },
   CancelHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs/{job}:cancel" },
   DiscardDeleteResidue: { method: "POST", path: "/rustfs/admin/v5/deleteResidues/{residue}:discard" },
@@ -141,11 +143,17 @@ export const adminV5 = {
   UpdatePolicy: { method: "PATCH", path: "/rustfs/admin/v5/policies/{policy}" },
   DeletePolicy: { method: "DELETE", path: "/rustfs/admin/v5/policies/{policy}" },
   SearchPolicyBindings: { method: "POST", path: "/rustfs/admin/v5/policyBindings:search" },
+  AttachPolicies: { method: "POST", path: "/rustfs/admin/v5/policyBindings:attach" },
+  DetachPolicies: { method: "POST", path: "/rustfs/admin/v5/policyBindings:detach" },
+  ReplacePolicyBindings: { method: "POST", path: "/rustfs/admin/v5/policyBindings:replace" },
   ListExtensions: { method: "GET", path: "/rustfs/admin/v5/extensions" },
   ListExtensionInstances: { method: "GET", path: "/rustfs/admin/v5/extensionInstances" },
   ListPlugins: { method: "GET", path: "/rustfs/admin/v5/plugins" },
   ListPluginInstances: { method: "GET", path: "/rustfs/admin/v5/pluginInstances" },
   GetPluginInstance: { method: "GET", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
+  CreatePluginInstance: { method: "POST", path: "/rustfs/admin/v5/pluginInstances" },
+  UpdatePluginInstance: { method: "PATCH", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
+  DeletePluginInstance: { method: "DELETE", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
   ListTargetSubscriptions: { method: "GET", path: "/rustfs/admin/v5/notificationTargets/{target}/subscriptions" },
@@ -1630,6 +1638,14 @@ export type CreateDiagnosticReportRequest = { sections: Array<"STORAGE" | "MEMOR
 
 export type CreateDiagnosticReportResponse = GetOperationResponse
 
+export type CreateProfileRequest = { kind: "THREADS"; duration: string }
+
+export type CreateProfileResponse = { name: string; kind: "THREADS"; state: "RUNNING" | "STOPPED"; etag: string }
+
+export type StopProfileRequest = { etag: string; requestId?: string }
+
+export type StopProfileResponse = GetOperationResponse
+
 export type CreateHealJobRequest = {
   bucket?: string
   prefix?: string
@@ -1938,7 +1954,7 @@ export type GetObjectDataCacheResponse = { name: "objectDataCache"; node: string
 
 export type GetProfilingStatusResponse = {
   name: "profilingStatus"
-  state: "NOT_SUPPORTED"
+  state: "NOT_SUPPORTED" | "IDLE" | "RUNNING" | "STOPPED"
   profile?: { name: string; etag?: string; frozen?: boolean }
 }
 
@@ -2665,6 +2681,23 @@ export type SearchPolicyBindingsResponse = {
   nextPageToken?: string
 }
 
+export type AttachPoliciesRequest = { principal: string; policies: Array<string>; etag: string; requestId?: string }
+
+export type AttachPoliciesResponse = { principal: string; policies: Array<string>; etag: string }
+
+export type DetachPoliciesRequest = { principal: string; policies: Array<string>; etag: string; requestId?: string }
+
+export type DetachPoliciesResponse = { principal: string; policies: Array<string>; etag: string }
+
+export type ReplacePolicyBindingsRequest = {
+  principal: string
+  policies: Array<string>
+  etag: string
+  requestId?: string
+}
+
+export type ReplacePolicyBindingsResponse = { principal: string; policies: Array<string>; etag: string }
+
 export type ListExtensionsResponse = {
   extensions: Array<{ name: string; version: string; capabilities: Array<string> }>
   nextPageToken?: string
@@ -2698,6 +2731,37 @@ export type GetPluginInstanceResponse = {
   state: "UNKNOWN" | "DISABLED"
   etag: string
 }
+
+export type CreatePluginInstanceRequest = {
+  plugin: string
+  keyValues: Array<{ key: string; value: string }>
+  secrets?: Array<{ key: string; value: string }>
+}
+
+export type CreatePluginInstanceResponse = {
+  name: string
+  plugin: string
+  keyValues: Array<{ key: string; value: string }>
+  state: "UNKNOWN" | "DISABLED"
+  etag: string
+}
+
+export type UpdatePluginInstanceRequest = {
+  name: string
+  etag: string
+  keyValues?: Array<{ key: string; value: string }>
+  secrets?: Array<{ key: string; value: string }>
+}
+
+export type UpdatePluginInstanceResponse = {
+  name: string
+  plugin: string
+  keyValues: Array<{ key: string; value: string }>
+  state: "UNKNOWN" | "DISABLED"
+  etag: string
+}
+
+export type DeletePluginInstanceResponse = Record<string, never>
 
 export type ListAuditTargetsResponse = {
   auditTargets: Array<{

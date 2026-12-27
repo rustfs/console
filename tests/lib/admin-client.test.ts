@@ -1229,6 +1229,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetReplacementRecovery: "/replacementRecovery",
     GetObjectDataCache: "/objectDataCache",
     GetProfilingStatus: "/profilingStatus",
+    CreateProfile: "/profiles",
+    StopProfile: "/profiles/{profile}:stop",
     GetTlsDiagnostics: "/tlsDiagnostics",
     GetScanner: "/scanner",
     GetExpiryStatus: "/expiryStatus",
@@ -1280,11 +1282,17 @@ test("generated routes use the selected management origin and reverse-proxy pref
     UpdatePolicy: "/policies/{policy}",
     DeletePolicy: "/policies/{policy}",
     SearchPolicyBindings: "/policyBindings:search",
+    AttachPolicies: "/policyBindings:attach",
+    DetachPolicies: "/policyBindings:detach",
+    ReplacePolicyBindings: "/policyBindings:replace",
     ListExtensions: "/extensions",
     ListExtensionInstances: "/extensionInstances",
     ListPlugins: "/plugins",
     ListPluginInstances: "/pluginInstances",
     GetPluginInstance: "/pluginInstances/{instance}",
+    CreatePluginInstance: "/pluginInstances",
+    UpdatePluginInstance: "/pluginInstances/{instance}",
+    DeletePluginInstance: "/pluginInstances/{instance}",
     ListAuditTargets: "/auditTargets",
     ListNotificationTargets: "/notificationTargets",
     ListTargetSubscriptions: "/notificationTargets/{target}/subscriptions",
@@ -1423,6 +1431,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeleteBucket" ||
         name === "DeleteGroup" ||
         name === "DeletePolicy" ||
+        name === "DeletePluginInstance" ||
         name === "DeleteTier"
       ) {
         assert.equal(method, "DELETE")
@@ -1440,6 +1449,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateTier",
           "UpdateKmsConfig",
           "UpdatePolicy",
+          "UpdatePluginInstance",
           "UpdateStorageUnits",
           "UpdateModuleSwitches",
           "UpdateReplicationSite",
@@ -1501,6 +1511,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "SearchObjectVersions",
           "SearchAccessKeys",
           "SearchPolicyBindings",
+          "AttachPolicies",
+          "DetachPolicies",
+          "ReplacePolicyBindings",
+          "CreatePluginInstance",
           "SaveBucketLifecycleRule",
           "RemoveBucketLifecycleRule",
           "SaveBucketNotificationRule",
@@ -1548,6 +1562,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "ClearDecommission",
           "StartRebalance",
           "CreateDiagnosticReport",
+          "CreateProfile",
+          "StopProfile",
           "CreateHealJob",
           "CancelHealJob",
           "DiscardDeleteResidue",

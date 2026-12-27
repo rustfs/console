@@ -5,6 +5,7 @@ import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
 import { serviceAccountClient, serviceAccountWrites } from "./admin-service-accounts"
+import { oidcClient, oidcMethods } from "./admin-oidc"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
@@ -310,6 +311,7 @@ const optInMethods = [
   "GetTemporaryAccount",
   "ListIdentityProviders",
   "GetIdentityProvider",
+  ...oidcMethods,
   "ListGroups",
   "CreateGroup",
   "AddGroupMembers",
@@ -491,7 +493,7 @@ export function createAdminClient(
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace("/kmsKeys/{key}", () => "/kmsKeys/" + kmsKeySegment(id ?? ""))
       .replace(
-        /\{(?:user|group|policy|provider|serviceAccount|key|temporaryAccount|tier|target|operation|resync|site|setup|job)\}/,
+        /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|resync|site|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -2661,6 +2663,7 @@ export function createAdminClient(
     getUserForView,
     listIdentityProviders,
     getIdentityProvider,
+    ...oidcClient(supports, sendV5, getIdentityProvider),
     getGroupForView,
     getGroupForEdit,
     getPolicyForView,

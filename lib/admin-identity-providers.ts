@@ -25,8 +25,9 @@ export function providerId(id: string) {
 
 // A credential flag indicates a configured secret, never a successful sign-in or a writable form.
 export function identityProvider(value: GetIdentityProviderResponse, expectedId?: string) {
-  const { name, providerType, enabled, credentialsConfigured, settings } = value
+  const { name, providerType, enabled, credentialsConfigured, settings, etag } = value
   if (
+    (etag !== undefined && (typeof etag !== "string" || !/^"[a-f0-9]{64}"$/.test(etag))) ||
     typeof name !== "string" ||
     !name.startsWith("identityProviders/") ||
     (providerType !== "OIDC" && providerType !== "LDAP") ||
@@ -42,7 +43,7 @@ export function identityProvider(value: GetIdentityProviderResponse, expectedId?
     throw new Error("Mismatched provider identity")
   if (providerType === "LDAP") {
     if (Object.keys(settings).length) throw new Error("Unexpected LDAP settings")
-    return { name, providerType, enabled, credentialsConfigured, settings: {} } as const
+    return { name, providerType, enabled, credentialsConfigured, settings: {}, ...(etag && { etag }) } as const
   }
   const { source, displayName, hideFromUi, redirectUriDynamic } = settings
   if (
@@ -58,6 +59,7 @@ export function identityProvider(value: GetIdentityProviderResponse, expectedId?
     providerType,
     enabled,
     credentialsConfigured,
+    ...(etag && { etag }),
     settings: { source, displayName, hideFromUi, redirectUriDynamic },
   } as const
 }

@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "Apakah Anda yakin ingin menghapus semua grup pengguna yang dipilih?",
   "Are you sure you want to delete all selected users?": "Apakah Anda yakin ingin menghapus semua pengguna yang dipilih?",
   "Are you sure you want to delete the selected objects?": "Apakah Anda yakin ingin menghapus objek yang dipilih?",
+  "Disable the provider and restart RustFS before deleting it.": "Nonaktifkan penyedia dan mulai ulang RustFS sebelum menghapusnya.",
   "Are you sure you want to delete this OIDC provider?": "Apakah Anda yakin ingin menghapus penyedia OIDC ini?",
   "Are you sure you want to delete this audit target?": "Yakin ingin menghapus target audit ini?",
   "Are you sure you want to delete this bucket?": "Apakah Anda yakin ingin menghapus bucket ini?",

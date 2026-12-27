@@ -83,6 +83,7 @@ async function mount(
   let currentProvider = { ...provider, ...overrides }
   let form: FormProps | undefined
   let reads = 0
+  let detailReads = 0
   let readError = initialReadError
   const saves: { providerId: string; payload: SaveOidcConfigPayload }[] = []
   const validates: ValidateOidcConfigPayload[] = []
@@ -95,6 +96,10 @@ async function mount(
   }
   const tKey = (key: string) => key
   const api = {
+    getOidcProviderForEdit: async (row: OidcConfigProvider) => {
+      detailReads++
+      return row
+    },
     getOidcConfig: async () => {
       reads += 1
       if (readError) throw readError
@@ -187,6 +192,7 @@ async function mount(
     errors,
     successes,
     getReads: () => reads,
+    getDetailReads: () => detailReads,
     hasForm: () => form !== undefined,
     text: () => container.textContent,
     setReadError: (error?: Error) => {
@@ -302,10 +308,31 @@ test("OIDC configuration is not loaded without ServerInfo", async (t) => {
   assert.equal(ui.hasForm(), false)
 })
 
+test("a credentialed OIDC revision requires a new secret to change clients and disabling before deletion", async (t) => {
+  const ui = await mount(t, { etag: '"revision"', conditionalActions: { update: true, remove: true } })
+  assert.equal(ui.getDetailReads(), 1)
+  assert.equal(ui.getForm().disableBeforeDelete, true)
+  await ui.change("client_id", "another-client")
+  await ui.save()
+  assert.equal(ui.saves.length, 0)
+  assert.equal(ui.getForm().errors.client_secret, "Client Secret is required")
+  await ui.change("client_secret", "test-only-placeholder")
+  await ui.save()
+  assert.equal(ui.saves.length, 1)
+  assert.equal(ui.getForm().values.client_secret, "")
+})
+
+test("environment providers never fetch editable stored settings", async (t) => {
+  const ui = await mount(t, { source: "env", editable: false })
+  assert.equal(ui.getDetailReads(), 0)
+  assert.equal(ui.getForm().isReadOnly, true)
+})
+
 for (const action of ["admin:ConfigUpdate", "admin:ManageOpenIDConfig"]) {
   test(`OIDC configuration is read-only without ${action}`, async (t) => {
     const ui = await mount(t, {}, undefined, undefined, action)
     assert.equal(ui.getForm().isReadOnly, true)
+    assert.equal(ui.getDetailReads(), 0)
   })
 
   test(`OIDC save rechecks ${action} and preserves edits when it is revoked`, async (t) => {

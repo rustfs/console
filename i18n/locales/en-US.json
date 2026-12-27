@@ -144,6 +144,7 @@
   "Are you sure you want to delete all selected user groups?": "Are you sure you want to delete all selected user groups?",
   "Are you sure you want to delete all selected users?": "Are you sure you want to delete all selected users?",
   "Are you sure you want to delete the selected objects?": "Are you sure you want to delete the selected objects?",
+  "Disable the provider and restart RustFS before deleting it.": "Disable the provider and restart RustFS before deleting it.",
   "Are you sure you want to delete this OIDC provider?": "Are you sure you want to delete this OIDC provider?",
   "Are you sure you want to delete this audit target?": "Are you sure you want to delete this audit target?",
   "Are you sure you want to delete this bucket?": "Are you sure you want to delete this bucket?",

@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "Tem certeza de que deseja excluir todos os grupos de usuários selecionados?",
   "Are you sure you want to delete all selected users?": "Tem certeza de que deseja excluir todos os usuários selecionados?",
   "Are you sure you want to delete the selected objects?": "Tem certeza de que deseja excluir os objetos selecionados?",
+  "Disable the provider and restart RustFS before deleting it.": "Desative o provedor e reinicie o RustFS antes de excluí-lo.",
   "Are you sure you want to delete this OIDC provider?": "Tem certeza de que deseja excluir este provedor OIDC?",
   "Are you sure you want to delete this audit target?": "Tem certeza de que deseja excluir este destino de auditoria?",
   "Are you sure you want to delete this bucket?": "Tem certeza de que deseja excluir este bucket?",

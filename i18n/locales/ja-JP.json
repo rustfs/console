@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "選択したすべてのユーザーグループを削除してもよろしいですか？",
   "Are you sure you want to delete all selected users?": "選択したすべてのユーザーを削除してもよろしいですか？",
   "Are you sure you want to delete the selected objects?": "選択したオブジェクトを削除してもよろしいですか？",
+  "Disable the provider and restart RustFS before deleting it.": "削除する前にプロバイダーを無効にし、RustFS を再起動してください。",
   "Are you sure you want to delete this OIDC provider?": "この OIDC プロバイダーを削除してもよろしいですか？",
   "Are you sure you want to delete this audit target?": "この監査ターゲットを削除してもよろしいですか？",
   "Are you sure you want to delete this bucket?": "このバケットを削除してもよろしいですか？",

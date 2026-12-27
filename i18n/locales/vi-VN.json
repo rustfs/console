@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "Bạn có chắc chắn muốn xóa tất cả các nhóm người dùng đã chọn?",
   "Are you sure you want to delete all selected users?": "Bạn có chắc chắn muốn xóa tất cả người dùng đã chọn?",
   "Are you sure you want to delete the selected objects?": "Bạn có chắc chắn muốn xóa các đối tượng đã chọn?",
+  "Disable the provider and restart RustFS before deleting it.": "Tắt nhà cung cấp và khởi động lại RustFS trước khi xóa.",
   "Are you sure you want to delete this OIDC provider?": "Bạn có chắc muốn xóa nhà cung cấp OIDC này không?",
   "Are you sure you want to delete this audit target?": "Bạn có chắc muốn xóa đích kiểm toán này không?",
   "Are you sure you want to delete this bucket?": "Bạn có chắc chắn muốn xóa thùng chứa này?",

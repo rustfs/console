@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "هل أنت متأكد من حذف جميع مجموعات المستخدمين المحددة؟",
   "Are you sure you want to delete all selected users?": "هل أنت متأكد من حذف جميع المستخدمين المحددين؟",
   "Are you sure you want to delete the selected objects?": "هل أنت متأكد من حذف الكائنات المحددة؟",
+  "Disable the provider and restart RustFS before deleting it.": "عطّل المزوّد وأعد تشغيل RustFS قبل حذفه.",
   "Are you sure you want to delete this OIDC provider?": "هل أنت متأكد أنك تريد حذف موفر OIDC هذا؟",
   "Are you sure you want to delete this audit target?": "هل أنت متأكد من حذف هدف التدقيق هذا؟",
   "Are you sure you want to delete this bucket?": "هل أنت متأكد من حذف هذه الحاوية؟",

@@ -147,6 +147,7 @@
   "Are you sure you want to delete all selected user groups?": "Seçilen tüm kullanıcı gruplarını silmek istediğinizden emin misiniz?",
   "Are you sure you want to delete all selected users?": "Seçilen tüm kullanıcıları silmek istediğinizden emin misiniz?",
   "Are you sure you want to delete the selected objects?": "Seçilen nesneleri silmek istediğinizden emin misiniz?",
+  "Disable the provider and restart RustFS before deleting it.": "Sağlayıcıyı silmeden önce devre dışı bırakın ve RustFS'yi yeniden başlatın.",
   "Are you sure you want to delete this OIDC provider?": "Bu OIDC sağlayıcısını silmek istediğinizden emin misiniz?",
   "Are you sure you want to delete this audit target?": "Bu denetim hedefini silmek istediğinizden emin misiniz?",
   "Are you sure you want to delete this bucket?": "Bu paketi silmek istediğinizden emin misiniz?",

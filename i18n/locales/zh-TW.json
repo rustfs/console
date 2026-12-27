@@ -144,6 +144,7 @@
   "Are you sure you want to delete all selected user groups?": "您確定要刪除所有選取的使用者群組嗎？",
   "Are you sure you want to delete all selected users?": "您確定要刪除所有選取的使用者嗎？",
   "Are you sure you want to delete the selected objects?": "您確定要刪除選取的物件嗎？",
+  "Disable the provider and restart RustFS before deleting it.": "刪除前，請先停用此提供者並重新啟動 RustFS。",
   "Are you sure you want to delete this OIDC provider?": "確定要刪除這個 OIDC 提供者嗎？",
   "Are you sure you want to delete this audit target?": "確定要刪除此稽核目標嗎？",
   "Are you sure you want to delete this bucket?": "您確定要刪除此儲存貯體嗎？",

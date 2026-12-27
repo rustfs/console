@@ -13,6 +13,8 @@ export interface ApiTransport {
 }
 
 interface ApiClientOptions {
+  /** Management requests stay on the endpoint that received the signature. */
+  management?: boolean
   runtimeDataEndpoint?: boolean
   baseUrl?: string
   headers?: Record<string, string>
@@ -81,6 +83,7 @@ export class ApiClient {
     const direct = dataRequest && this.runtimeDataEndpoint
     const requestOptions: RequestOptions = {
       ...providedOptions,
+      ...(this.config?.management && !dataRequest && { redirect: "error" as const }),
       ...(direct && { aws: { skipApiPrefix: true } }),
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }
@@ -108,7 +111,7 @@ export class ApiClient {
       requestOptions.dedupe !== false &&
       !providedOptions.headers &&
       !requestOptions.signal
-    const dedupeKey = shouldDedupe ? `${method}:${direct ? "data:" : ""}${url}` : null
+    const dedupeKey = shouldDedupe ? `${method}:${dataRequest ? "data:" : ""}${url}` : null
 
     const executeRequest = async () => {
       // The legacy heal protocol puts its clientToken in the request and response URLs.

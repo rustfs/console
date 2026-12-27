@@ -77,6 +77,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         accessKeyId,
         secretAccessKey,
         sessionToken,
+        retries: 0,
         region,
         service: "s3",
       })
@@ -95,6 +96,7 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
 
       const client = new ApiClient(adminApiClient, {
         baseUrl: siteConfig.api.baseURL,
+        management: true,
         runtimeDataEndpoint: siteConfig.s3.runtimeEndpoint,
         headers: { "Content-Type": "application/json" },
         errorHandler,

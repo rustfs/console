@@ -6,6 +6,28 @@ import { managementRoute } from "./management-route"
 
 const loadApiClient = () => import(new URL("../../lib/api-client.ts", import.meta.url).href)
 
+test("management redirects cannot be re-enabled by callers or bleed into data clients", async () => {
+  const { ApiClient } = await loadApiClient()
+  const redirects: (RequestRedirect | undefined)[] = []
+  const transport = {
+    async fetch(_input: string | Request, init?: RequestInit) {
+      redirects.push(init?.redirect)
+      return Response.json({})
+    },
+  }
+  const admin = new ApiClient(transport, {
+    management: true,
+    baseUrl: "https://admin.example.test/front/rustfs/admin/v3",
+  })
+  await admin.put("/update-group-members", {}, { redirect: "follow" })
+  await admin.get("https://admin.example.test/front/rustfs/admin/v4/runtime/capabilities")
+  await admin.post("https://data.example.test/kv", {}, { dataRequest: true, redirect: "manual" })
+  await new ApiClient(transport).post("https://data.example.test/vectors", {})
+  // Even when the two addresses coincide, a data read cannot satisfy a management read.
+  await Promise.all([admin.get("/shared", { dataRequest: true }), admin.get("/shared")])
+  assert.deepEqual(redirects, ["error", "error", "manual", undefined, undefined, "error"])
+})
+
 for (const mode of ["legacy", "auto"] as const) {
   test(`${mode} quota reads stay on the selected management prefix after rejection or timeout`, async () => {
     for (const [index, failure] of [403, 401, "timeout"].entries()) {

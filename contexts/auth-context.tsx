@@ -16,6 +16,7 @@ import type { SiteConfig } from "@/types/config"
 import { getLoginRoute } from "@/lib/routes"
 import { configManager } from "@/lib/config"
 import { useLocalStorage } from "@/hooks/use-local-storage"
+import { clearOidcOnDeploymentChange, sessionStorageFor } from "@/lib/browser-session"
 import {
   clearUnscopedSession,
   getSessionExpiration,
@@ -90,7 +91,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingSessionExpiration = useRef<symbol | undefined>(undefined)
   const [sessionExpiration, setSessionExpiration] = useState<symbol>()
   const [scope] = useState(configManager.getSessionScope)
-  const [session, setSession, readSession] = useLocalStorage<StoredSession | undefined>(scope.key, undefined, true)
+  const [storage] = useState(() => sessionStorageFor(scope))
+  const [session, setSession, readSession] = useLocalStorage<StoredSession | undefined>(
+    scope.key,
+    undefined,
+    true,
+    storage,
+  )
   const [adminSession, setAdminSession] = useState<Credentials>()
   const loginGeneration = useRef(0)
   const bound = useCallback(
@@ -116,20 +123,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const reload = (event: StorageEvent) => {
       if (event.key !== "rustfs-server-host" && !event.key?.startsWith("rustfs-s3-endpoint:")) return
-      if (!matchesDeployment()) window.location.replace(getLoginRoute())
+      if (!matchesDeployment()) {
+        clearOidcOnDeploymentChange(scope, configManager.getSessionScope())
+        window.location.replace(getLoginRoute())
+      }
     }
     window.addEventListener("storage", reload)
     return () => window.removeEventListener("storage", reload)
-  }, [matchesDeployment])
+  }, [matchesDeployment, scope])
 
   const setCredentials = useCallback(
-    (credentials: Credentials, oidcSession?: OidcLogoutSession) => {
+    (credentials: Credentials, oidcSession?: OidcLogoutSession | null) => {
       if (!scope.targets || !matchesDeployment() || !isValidCredentials(credentials)) throw new Error("Invalid session")
       // One write binds the logout handle to exactly the temporary credentials it belongs to.
       setSession({
         targets: scope.targets,
         credentials,
-        ...(isValidOidcLogoutSession(oidcSession) && { logoutToken: oidcSession.logoutToken }),
+        ...(oidcSession !== undefined && { oidc: true as const }),
+        ...(oidcSession && isValidOidcLogoutSession(oidcSession) && { logoutToken: oidcSession.logoutToken }),
       })
       loginGeneration.current++
       setAdminSession(undefined)
@@ -269,7 +280,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           SessionToken: creds.SessionToken,
           Expiration: creds.Expiration,
         },
-        oidcSession,
+        oidcSession ?? null,
       )
       configManager.clearCache()
     },

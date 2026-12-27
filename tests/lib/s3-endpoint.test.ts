@@ -6,6 +6,7 @@ import { configManager } from "../../lib/config"
 import { fetchMfaChallenge } from "../../lib/mfa-challenge"
 import { getStsToken } from "../../lib/sts"
 import { consumeOidcFragment } from "../../lib/oidc"
+import { sessionStorageFor, clearOidcOnDeploymentChange } from "../../lib/browser-session"
 import { getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "../../lib/config-helpers"
 
 const consoleHost = "http://storage.example.com:9001"
@@ -72,6 +73,120 @@ test("OIDC returns bind the initiating deployment and leave newer sessions intac
   assert.equal(callback(), "")
   assert.equal(callback(false), "", "legacy callbacks cannot replace a newer session")
   assert.equal(storage.getItem(initial.key), newer)
+})
+
+const scopedCredentials = {
+  AccessKeyId: "sample",
+  SecretAccessKey: "temporary",
+  SessionToken: "session",
+  Expiration: "2099-01-01T00:00:00Z",
+}
+
+test("OIDC sessions survive a refresh in this tab without persisting credentials or a logout token", (t) => {
+  const local = setupBrowser(t)
+  const scope = configManager.getSessionScope()
+  for (const logoutToken of ["signout", undefined]) {
+    const raw = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials, oidc: true, logoutToken })
+    sessionStorageFor(scope).setItem(scope.key, raw)
+    assert.equal(local.getItem(scope.key), null)
+    assert.equal(window.sessionStorage.getItem(scope.key), raw)
+    assert.equal(sessionStorageFor(scope).getItem(scope.key), raw)
+    window.history.replaceState({}, "", "/auth/oidc-callback/#sessionToken=other")
+    assert.equal(consumeOidcFragment(), "")
+    sessionStorageFor(scope).removeItem(scope.key)
+    assert.equal(window.sessionStorage.getItem(scope.key), null)
+  }
+})
+
+test("a marked legacy OIDC record moves once, keeps the logout handle and cannot replace a new tab session", (t) => {
+  const local = setupBrowser(t)
+  const scope = configManager.getSessionScope()
+  const old = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials, logoutToken: "signout" })
+  local.setItem(scope.key, old)
+  const moved = sessionStorageFor(scope).getItem(scope.key)
+  assert.equal(moved, old)
+  assert.equal(local.getItem(scope.key), null)
+  assert.equal(window.sessionStorage.getItem(scope.key), old)
+  local.setItem(scope.key, old.replace("signout", "older"))
+  assert.equal(sessionStorageFor(scope).getItem(scope.key), moved)
+  assert.equal(local.getItem(scope.key), null)
+  sessionStorageFor(scope).removeItem(scope.key)
+  assert.equal(sessionStorageFor(scope).getItem(scope.key), null)
+})
+
+test("ordinary STS logins remain shared and a different tab cannot change the OIDC identity in use", (t) => {
+  const local = setupBrowser(t)
+  const scope = configManager.getSessionScope()
+  const ordinary = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials })
+  const session = sessionStorageFor(scope)
+  session.setItem(scope.key, ordinary)
+  assert.equal(local.getItem(scope.key), ordinary)
+  assert.equal(session.getItem(scope.key), ordinary)
+  session.removeItem(scope.key)
+  const oidc = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials, oidc: true })
+  session.setItem(scope.key, oidc)
+  local.setItem(scope.key, ordinary)
+  assert.equal(session.getItem(scope.key), oidc)
+  session.removeItem(scope.key)
+  assert.equal(local.getItem(scope.key), ordinary)
+  assert.equal(window.sessionStorage.getItem(scope.key), null)
+})
+
+test("changing deployments removes the previous tab session without clearing unrelated or ordinary logins", (t) => {
+  const local = setupBrowser(t)
+  const before = configManager.getSessionScope()
+  const raw = JSON.stringify({ targets: before.targets, credentials: scopedCredentials, oidc: true })
+  const session = sessionStorageFor(before)
+  session.setItem(before.key, raw)
+  window.sessionStorage.setItem("other-ui", "preserved")
+  clearOidcOnDeploymentChange(before, before)
+  assert.equal(session.getItem(before.key), raw)
+  setStoredS3Endpoint(consoleHost, dataHost)
+  clearOidcOnDeploymentChange(before, configManager.getSessionScope())
+  assert.equal(window.sessionStorage.getItem(before.key), null)
+  session.setItem(before.key, raw)
+  local.setItem("rustfs-server-host", "https://other.example.test")
+  clearOidcOnDeploymentChange(before, configManager.getSessionScope())
+  assert.equal(window.sessionStorage.getItem(before.key), null)
+  assert.equal(window.sessionStorage.getItem("other-ui"), "preserved")
+})
+
+test("expired or foreign legacy OIDC sessions are removed without copying them to the current tab", (t) => {
+  const local = setupBrowser(t)
+  const scope = configManager.getSessionScope()
+  for (const [targets, Expiration] of [
+    [scope.targets, "2001-01-01T00:00:00Z"],
+    ["foreign", scopedCredentials.Expiration],
+  ]) {
+    local.setItem(
+      scope.key,
+      JSON.stringify({ targets, credentials: { ...scopedCredentials, Expiration }, logoutToken: "signout" }),
+    )
+    assert.equal(sessionStorageFor(scope).getItem(scope.key), null)
+    assert.equal(local.getItem(scope.key), null)
+    assert.equal(window.sessionStorage.getItem(scope.key), null)
+  }
+})
+
+test("an unavailable tab store never falls back to persisting an OIDC response", (t) => {
+  const local = setupBrowser(t)
+  const scope = configManager.getSessionScope()
+  const session = sessionStorageFor(scope)
+  const previous = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials, logoutToken: "signout" })
+  Object.defineProperty(window, "sessionStorage", {
+    configurable: true,
+    get() {
+      throw new Error("unavailable")
+    },
+  })
+  assert.throws(() => session.setItem(scope.key, previous))
+  assert.equal(local.getItem(scope.key), null)
+  local.setItem(scope.key, previous)
+  assert.throws(() => session.getItem(scope.key))
+  assert.equal(local.getItem(scope.key), null)
+  const ordinary = JSON.stringify({ targets: scope.targets, credentials: scopedCredentials })
+  session.setItem(scope.key, ordinary)
+  assert.equal(session.getItem(scope.key), ordinary)
 })
 
 test("a saved data endpoint applies only to its server and can be reset", async (t) => {

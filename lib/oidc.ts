@@ -3,6 +3,7 @@ import { isSafeRedirectPath } from "@/lib/routes"
 import { captureOidcFragment } from "./oidc-callback.js"
 import { configManager } from "./config"
 import { isValidCredentials, type StoredSession } from "./auth-session"
+import { sessionStorageFor } from "./browser-session"
 
 const pendingLogin = "auth.oidcDeployment"
 
@@ -16,7 +17,7 @@ export function consumeOidcFragment() {
     window.sessionStorage.removeItem(pendingLogin)
     const scope = configManager.getSessionScope()
     if (!scope.targets || (expected !== null && expected !== JSON.stringify(scope))) return ""
-    const active: StoredSession | null = JSON.parse(window.localStorage.getItem(scope.key) ?? "null")
+    const active: StoredSession | null = JSON.parse(sessionStorageFor(scope).getItem(scope.key) ?? "null")
     // Older login pages did not mark the deployment. Never let a late return replace a live session.
     if (isValidCredentials(active?.credentials) && (expected === null || active?.targets === scope.targets)) return ""
     return fragment

@@ -88,6 +88,25 @@ test("console version requests use the configured base path", async (t) => {
   assert.equal(storage.has(sessionScope(createDefaultConfig(serverHost)).key), true)
 })
 
+test("the embedded version request uses this tab's OIDC identity before a shared login", async (t) => {
+  const storage = stubSession(t, true)
+  const config = createDefaultConfig(serverHost)
+  const { key } = sessionScope(config)
+  const ordinary = storage.get(key)!
+  const tab = JSON.parse(ordinary)
+  tab.oidc = true
+  tab.credentials.AccessKeyId = "this-tab"
+  Object.defineProperty(window, "sessionStorage", {
+    value: { getItem: (name: string) => (name === key ? JSON.stringify(tab) : null) },
+  })
+  t.mock.method(AwsClient.prototype, "fetch", async function (this: AwsClient) {
+    assert.equal(this.accessKeyId, "this-tab")
+    return Response.json({ version: "test" })
+  })
+  assert.deepEqual(await fetchVersionConfigFromServer(config), { version: "test" })
+  assert.equal(storage.get(key), ordinary)
+})
+
 test("auto mode only requests the embedded Console version on its own origin", async (t) => {
   const previous = process.env.NEXT_PUBLIC_ADMIN_API_MODE
   process.env.NEXT_PUBLIC_ADMIN_API_MODE = "auto"

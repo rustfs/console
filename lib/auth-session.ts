@@ -11,6 +11,7 @@ export interface SessionCredentials {
 export interface StoredSession {
   targets: string
   credentials: SessionCredentials
+  oidc?: true
   logoutToken?: string
 }
 

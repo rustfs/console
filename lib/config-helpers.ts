@@ -1,6 +1,7 @@
 import type { SiteConfig } from "@/types/config"
 import { AwsClient } from "@/lib/aws4fetch"
 import { clearUnscopedSession, isValidCredentials, sessionScope, type StoredSession } from "./auth-session"
+import { sessionStorageFor } from "./browser-session"
 import { logger } from "./logger"
 
 type ConfigSource = "browser" | "localStorage" | "server" | "default"
@@ -151,8 +152,9 @@ export const fetchVersionConfigFromServer = async (config: SiteConfig): Promise<
     if (process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" && new URL(serverHost).origin !== window.location.origin) {
       return null
     }
-    const { key, targets } = sessionScope(config)
-    const session = parseStoredJson<StoredSession>(localStorage.getItem(key))
+    const scope = sessionScope(config)
+    const { key, targets } = scope
+    const session = parseStoredJson<StoredSession>(sessionStorageFor(scope).getItem(key))
     const credentials = session?.targets === targets ? session.credentials : undefined
     if (!credentials || !isValidCredentials(credentials)) {
       logger.warn("Skip version config fetch: no signing credentials available")

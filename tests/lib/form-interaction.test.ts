@@ -32,6 +32,7 @@ async function load(file: string) {
         specifier === "@/lib/mfa" ||
         (file.includes("oidc-callback") && (specifier === "@/lib/oidc" || specifier === "@/lib/routes")) ||
         specifier === "@/lib/console-endpoints" ||
+        specifier === "@/lib/browser-session" ||
         specifier === "@/lib/bucket-quota-display" ||
         specifier === "@/lib/sts-error" ||
         specifier === "@/lib/kv-cache/entries" ||
@@ -1398,7 +1399,14 @@ test("server configuration switches the S3 endpoint with the selected host and v
     },
     Button: (props: Props) => React.createElement("button", props),
     useRouter: () => ({}),
-    configManager: { loadRuntimeConfig: () => null, clearCache: () => {} },
+    configManager: {
+      loadRuntimeConfig: () => null,
+      clearCache: () => {},
+      getSessionScope: () => ({
+        key: window.localStorage.getItem("rustfs-server-host") ?? firstHost,
+        targets: "storage",
+      }),
+    },
     checkServerHealth: async () => ({ healthy: true }),
     getStoredS3Endpoint: (host: string) => endpoints.get(host) ?? "",
     setStoredS3Endpoint: (host: string, value: string) => endpoints.set(host, value),
@@ -1418,6 +1426,8 @@ test("server configuration switches the S3 endpoint with the selected host and v
       container.querySelector("form")!.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
     })
   await change("serverHost", firstHost)
+  const oidc = JSON.stringify({ oidc: true, targets: "storage" })
+  browser.sessionStorage.setItem(firstHost, oidc)
   assert.equal(inputs.get("s3Endpoint")!.value, endpoints.get(firstHost))
   await change("serverHost", secondHost)
   assert.equal(inputs.get("s3Endpoint")!.value, "")
@@ -1425,15 +1435,19 @@ test("server configuration switches the S3 endpoint with the selected host and v
   await submit()
   assert.equal(browser.localStorage.getItem("rustfs-server-host"), null)
   assert.equal(endpoints.has(secondHost), false)
+  assert.equal(browser.sessionStorage.getItem(firstHost), oidc)
   await change("s3Endpoint", "https://data.two.example:9443/")
   await submit()
   assert.equal(browser.localStorage.getItem("rustfs-server-host"), secondHost)
   assert.equal(endpoints.get(secondHost), "https://data.two.example:9443")
+  assert.equal(browser.sessionStorage.getItem(firstHost), null)
+  browser.sessionStorage.setItem(secondHost, oidc)
   await React.act(() =>
     [...container.querySelectorAll("button")].find((button) => button.textContent === "Reset")!.click(),
   )
   assert.equal(browser.localStorage.getItem("rustfs-server-host"), null)
   assert.equal(endpoints.get(secondHost), "")
+  assert.equal(browser.sessionStorage.getItem(secondHost), null)
 })
 
 test("server configuration shows deployment endpoints as read-only", async (t) => {

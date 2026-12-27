@@ -12,6 +12,7 @@ import {
   useTargetAccess,
   useTargetPage,
   targetSummaryColumns,
+  canEditTarget,
   type TargetAccess,
 } from "@/components/events-target/target-summary"
 import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
@@ -27,6 +28,7 @@ import { AuditTargetNewForm } from "@/components/audit-target/new-form"
 import { canManageAuditTargets } from "@/lib/audit-target-access"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import { targetErrorMessage } from "@/lib/target-form"
 import type { ColumnDef } from "@tanstack/react-table"
 
 function isConfigSource(source: string | undefined) {
@@ -54,13 +56,13 @@ function Targets(access: TargetAccess) {
   const [searchTerm, setSearchTerm] = useState("")
   const page = useTargetPage("listAuditTargets", access, searchTerm)
   const loading = page.legacy ? legacyLoading : page.pending
-  const [newFormOpen, setNewFormOpen] = useState(false)
+  const { changes, openEditor } = page
   const [legacyEnabled, setAuditEnabled] = useState<boolean | undefined>(undefined)
 
   const data = page.legacy ? legacyData : page.rows
   const loadError = page.legacy ? legacyError : page.error
   const auditEnabled = page.legacy ? legacyEnabled : page.metadata?.enabled
-  const canManageTargets = page.legacy && canManageAuditTargets(auditEnabled) && !loading && !loadError
+  const canManageTargets = page.legacy ? canManageAuditTargets(auditEnabled) && !loading && !loadError : !!changes
   const requestRef = React.useRef(0)
 
   const loadLegacy = useCallback(async () => {
@@ -116,15 +118,17 @@ function Targets(access: TargetAccess) {
 
       try {
         if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
-        await deleteAuditTarget(`audit_${row.service}`, row.account_id)
+        if (!page.legacy) {
+          if (!changes?.remove) throw new Error(t("Delete Failed"))
+          await changes.remove(row)
+        } else await deleteAuditTarget(`audit_${row.service}`, row.account_id)
         message.success(t("Delete Success"))
         loadData()
       } catch (error) {
-        const msg = (error as Error)?.message || t("Delete Failed")
-        message.error(msg)
+        message.error(targetErrorMessage(error, t("Delete Failed"), t))
       }
     },
-    [checkAction, canManageTargets, deleteAuditTarget, loadData, message, t],
+    [checkAction, canManageTargets, deleteAuditTarget, loadData, message, t, page.legacy, changes],
   )
 
   const confirmDelete = useCallback(
@@ -161,15 +165,22 @@ function Targets(access: TargetAccess) {
         header: () => t("Actions"),
         enableSorting: false,
         enableHiding: false,
-        meta: { width: 90 },
+        meta: { width: changes?.update ? 160 : 90 },
         cell: ({ row }) =>
           isConfigSource(row.original.source) ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {changes?.update && canManageAction && canEditTarget(row.original) && (
+                <Button variant="outline" size="sm" onClick={() => openEditor(row.original)}>
+                  {t("Edit")}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => confirmDelete(row.original)}
-                disabled={!canManageAction || !canManageTargets}
+                disabled={
+                  !canManageAction || !canManageTargets || (!page.legacy && (!changes?.remove || !row.original.etag))
+                }
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
                 <span>{t("Delete")}</span>
@@ -180,7 +191,7 @@ function Targets(access: TargetAccess) {
           ),
       },
     ],
-    [page.legacy, auditEnabled, canManageAction, canManageTargets, confirmDelete, t],
+    [page.legacy, auditEnabled, canManageAction, canManageTargets, confirmDelete, t, changes, openEditor],
   )
 
   const { table } = useDataTable<RowData>({
@@ -202,8 +213,8 @@ function Targets(access: TargetAccess) {
               <Button
                 variant="outline"
                 className="h-11 w-full sm:h-8 sm:w-auto"
-                onClick={() => setNewFormOpen(true)}
-                disabled={!canManageAction || !canManageTargets}
+                onClick={() => openEditor()}
+                disabled={!canManageAction || !canManageTargets || (!page.legacy && !changes?.create)}
               >
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("Add Audit Target")}</span>
@@ -264,7 +275,15 @@ function Targets(access: TargetAccess) {
 
       {page.server && <CursorPagination {...page} />}
 
-      <AuditTargetNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadData} />
+      {page.form && (
+        <AuditTargetNewForm
+          open
+          onOpenChange={page.closeEditor}
+          onSuccess={loadData}
+          changes={page.form.changes}
+          editing={page.form.target}
+        />
+      )}
     </Page>
   )
 }

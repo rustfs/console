@@ -11,6 +11,7 @@ import {
   useTargetAccess,
   useTargetPage,
   targetSummaryColumns,
+  canEditTarget,
   type TargetAccess,
 } from "@/components/events-target/target-summary"
 import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
@@ -32,6 +33,7 @@ import {
 } from "@/lib/event-destinations-state"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import { targetErrorMessage } from "@/lib/target-form"
 import type { ColumnDef } from "@tanstack/react-table"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { Spinner } from "@/components/ui/spinner"
@@ -70,7 +72,7 @@ function Targets(access: TargetAccess) {
   const [searchTerm, setSearchTerm] = useState("")
   const page = useTargetPage("listNotificationTargets", access, searchTerm)
   const loading = page.legacy ? legacyLoading : page.pending
-  const [newFormOpen, setNewFormOpen] = useState(false)
+  const { changes, openEditor } = page
   const [expandedRowId, setExpandedRowId] = useState<string>()
   const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionData[]>>({})
   const [subscriptionLoading, setSubscriptionLoading] = useState<Record<string, boolean>>({})
@@ -82,16 +84,16 @@ function Targets(access: TargetAccess) {
   const loadFailed = page.legacy ? loadState.loadFailed : page.error
   const notifyEnabled = page.legacy ? loadState.notifyEnabled : page.metadata?.enabled
   const notifyFailed = page.legacy && loadState.notifyFailed
-  const canManageDestinations =
-    page.legacy &&
-    (!canRead
+  const canManageDestinations = page.legacy
+    ? !canRead
       ? !loading && notifyEnabled !== false
       : canManageEventDestinations({
           notifyEnabled,
           loading,
           loadFailed,
           notifyFailed,
-        }))
+        })
+    : !!changes
 
   const clearSubscriptions = useCallback(() => {
     requestVersionRef.current += 1
@@ -167,15 +169,17 @@ function Targets(access: TargetAccess) {
 
       try {
         if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
-        await deleteEventTarget(`notify_${row.service}`, row.account_id)
+        if (!page.legacy) {
+          if (!changes?.remove) throw new Error(t("Delete Failed"))
+          await changes.remove(row)
+        } else await deleteEventTarget(`notify_${row.service}`, row.account_id)
         message.success(t("Delete Success"))
         loadData()
       } catch (error) {
-        const msg = (error as Error)?.message || t("Delete Failed")
-        message.error(msg)
+        message.error(targetErrorMessage(error, t("Delete Failed"), t))
       }
     },
-    [checkAction, canManageDestinations, deleteEventTarget, loadData, message, t],
+    [checkAction, canManageDestinations, deleteEventTarget, loadData, message, t, page.legacy, changes],
   )
 
   const confirmDelete = useCallback(
@@ -268,15 +272,24 @@ function Targets(access: TargetAccess) {
         header: () => t("Actions"),
         enableSorting: false,
         enableHiding: false,
-        meta: { width: 90 },
+        meta: { width: changes?.update ? 160 : 90 },
         cell: ({ row }) =>
           isConfigSource(row.original.source) ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {changes?.update && canManageAction && canEditTarget(row.original) && (
+                <Button variant="outline" size="sm" onClick={() => openEditor(row.original)}>
+                  {t("Edit")}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => confirmDelete(row.original)}
-                disabled={!canManageAction || !canManageDestinations}
+                disabled={
+                  !canManageAction ||
+                  !canManageDestinations ||
+                  (!page.legacy && (!changes?.remove || !row.original.etag))
+                }
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
                 <span>{t("Delete")}</span>
@@ -293,6 +306,8 @@ function Targets(access: TargetAccess) {
       canManageAction,
       canManageDestinations,
       confirmDelete,
+      changes,
+      openEditor,
       expandedRowId,
       t,
       toggleSubscriptions,
@@ -362,7 +377,10 @@ function Targets(access: TargetAccess) {
         count={canRead && !page.previous && !page.next && !loading && !loadFailed ? data.length : undefined}
         actions={
           <>
-            <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction || !canManageDestinations}>
+            <Button
+              onClick={() => openEditor()}
+              disabled={!canManageAction || !canManageDestinations || (!page.legacy && !changes?.create)}
+            >
               <RiAddLine className="size-4" aria-hidden />
               <span>{t("Add Event Destination")}</span>
             </Button>
@@ -435,7 +453,15 @@ function Targets(access: TargetAccess) {
 
       {page.server && <CursorPagination {...page} />}
 
-      <EventsTargetNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadData} />
+      {page.form && (
+        <EventsTargetNewForm
+          open
+          onOpenChange={page.closeEditor}
+          onSuccess={loadData}
+          changes={page.form.changes}
+          editing={page.form.target}
+        />
+      )}
     </Page>
   )
 }

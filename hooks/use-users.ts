@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApiOptional } from "@/contexts/api-context"
+import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 import {
   buildCreateUserServiceAccountRequest,
   buildListUserServiceAccountsRequest,
@@ -16,6 +16,7 @@ export interface UserMfaStatus {
 
 export function useUsers() {
   const api = useApiOptional()
+  const admin = useAdminOptional()
 
   type UserRequestOptions = {
     suppress403Redirect?: boolean
@@ -152,6 +153,7 @@ export function useUsers() {
     listUsers,
     createUser,
     getUser,
+    getUserForEdit: admin?.getUserForEdit,
     getUserMfa,
     resetUserMfa,
     deleteUser,

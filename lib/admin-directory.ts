@@ -28,6 +28,8 @@ export type DirectoryReader<Row> = (query: DirectoryQuery, request?: AbortSignal
 export interface DirectoryUser {
   accessKey: string
   status: string
+  etag?: string
+  remove?: () => Promise<void>
   policyName?: string
   memberOf?: string[]
   updatedAt?: string
@@ -79,6 +81,10 @@ function entries<T>(value: unknown) {
   return Object.entries(value as Record<string, T>)
 }
 
+export function userRevision(value: unknown): value is string {
+  return typeof value === "string" && /^"[0-9a-f]{64}"$/i.test(value)
+}
+
 export const userDirectory = {
   method: "ListUsers",
   path: "/list-users",
@@ -88,9 +94,9 @@ export const userDirectory = {
       value.users.map((row) => row?.name),
       "users/",
     )
-    const rows = value.users.map(({ accessKey, status: state }, index) => {
+    const rows = value.users.map(({ accessKey, status: state, etag }, index) => {
       if (accessKey !== keys[index]) throw new Error("Mismatched user identity")
-      return { accessKey, status: status(state) }
+      return { accessKey, status: status(state), ...(userRevision(etag) && { etag }) }
     })
     return { server: true, rows, nextPageToken: value.nextPageToken }
   },

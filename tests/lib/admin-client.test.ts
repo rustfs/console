@@ -1258,6 +1258,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     UpdateModuleSwitches: "/moduleSwitches",
     ListUsers: "/users",
     GetUser: "/users/{user}",
+    EnableUser: "/users/{user}:enable",
+    DisableUser: "/users/{user}:disable",
+    DeleteUser: "/users/{user}",
     GetUserMfa: "/users/{user}/mfa",
     BeginMfaChallenge: "/account:beginMfaChallenge",
     ListServiceAccounts: "/serviceAccounts",
@@ -1294,7 +1297,13 @@ test("generated routes use the selected management origin and reverse-proxy pref
     UpdatePluginInstance: "/pluginInstances/{instance}",
     DeletePluginInstance: "/pluginInstances/{instance}",
     ListAuditTargets: "/auditTargets",
+    CreateAuditTarget: "/auditTargets",
+    UpdateAuditTarget: "/auditTargets/{target}",
+    DeleteAuditTarget: "/auditTargets/{target}",
     ListNotificationTargets: "/notificationTargets",
+    CreateNotificationTarget: "/notificationTargets",
+    UpdateNotificationTarget: "/notificationTargets/{target}",
+    DeleteNotificationTarget: "/notificationTargets/{target}",
     ListTargetSubscriptions: "/notificationTargets/{target}/subscriptions",
     GetBucketNotifications: "/buckets/{bucket}/notifications",
     SaveBucketNotificationRule: "/buckets/{bucket}/notifications:saveRule",
@@ -1432,6 +1441,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
         name === "DeleteGroup" ||
         name === "DeletePolicy" ||
         name === "DeletePluginInstance" ||
+        name === "DeleteUser" ||
+        name === "DeleteAuditTarget" ||
+        name === "DeleteNotificationTarget" ||
         name === "DeleteTier"
       ) {
         assert.equal(method, "DELETE")
@@ -1450,6 +1462,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateKmsConfig",
           "UpdatePolicy",
           "UpdatePluginInstance",
+          "UpdateAuditTarget",
+          "UpdateNotificationTarget",
           "UpdateStorageUnits",
           "UpdateModuleSwitches",
           "UpdateReplicationSite",
@@ -1515,6 +1529,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "DetachPolicies",
           "ReplacePolicyBindings",
           "CreatePluginInstance",
+          "CreateAuditTarget",
+          "CreateNotificationTarget",
+          "EnableUser",
+          "DisableUser",
           "SaveBucketLifecycleRule",
           "RemoveBucketLifecycleRule",
           "SaveBucketNotificationRule",
@@ -6032,6 +6050,147 @@ const userDetail = {
   policyStatus: available,
   policies: ["policies/" + directoryName],
 }
+const userWrites = "ListUsers,GetUser,EnableUser,DisableUser,DeleteUser"
+const userOffer = { ...detailCapabilities, methods: userWrites.split(",") }
+const userRevision = '"' + "a".repeat(64) + '"'
+const userResource = directoryBase + "users/" + encodeURIComponent(directoryName)
+const userRow = { ...userSummary, name: userDetail.name, accessKey: directoryName, etag: userRevision }
+
+test("user status binds the observed user and revision to exactly one signed directional action", async () => {
+  for (const [action, before, after] of [
+    ["enable", "DISABLED", "ENABLED"],
+    ["disable", "ENABLED", "DISABLED"],
+  ]) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json(userOffer),
+        Response.json({ ...userDetail, status: before, etag: userRevision }),
+        Response.json({ ...userRow, status: after, etag: '"' + "b".repeat(64) + '"' }),
+      ],
+      "auto",
+      baseUrl,
+      userWrites,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot?.editor.canToggle)
+    assert.deepEqual(snapshot.user, { status: before.toLowerCase(), memberOf: ["a,b"], policies: [directoryName] })
+    await snapshot.editor.toggleStatus()
+    await assert.rejects(snapshot.editor.toggleStatus(), /unavailable/)
+    assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":" + action])
+    assert.equal(options[2]?.method, "POST")
+    const body = String(options[2]?.body)
+    const { requestId, ...condition } = JSON.parse(body)
+    assert.deepEqual(condition, { etag: userRevision })
+    assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.equal(
+      new Headers(options[2]?.headers).get("X-Amz-Content-Sha256"),
+      createHash("sha256").update(body).digest("hex"),
+    )
+  }
+})
+
+test("user editing never sends the opposite action or treats hidden bindings as empty", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json({ ...userOffer, methods: ["GetUser", "EnableUser"] }),
+      Response.json({
+        ...userDetail,
+        etag: userRevision,
+        groupStatus: { state: "PERMISSION_DENIED" },
+        groupNames: undefined,
+      }),
+    ],
+    "auto",
+    baseUrl,
+    userWrites,
+  )
+  const snapshot = await client.getUserForEdit(directoryName)
+  assert.ok(snapshot)
+  assert.equal(snapshot.editor.canToggle, false)
+  assert.equal(snapshot.user.memberOf, undefined)
+  await assert.rejects(snapshot.editor.toggleStatus(), /unavailable/)
+  assert.deepEqual(requests, [probe, userDetailUrl])
+})
+
+test("legacy users are selected only before opening a conditional form", async () => {
+  const { client, requests } = fixture([Response.json(detailCapabilities)], "auto", baseUrl, userWrites)
+  assert.equal(await client.getUserForEdit(directoryName), undefined)
+  await assert.rejects(client.getUserForEdit(directoryName, true), /unavailable/)
+  assert.deepEqual(requests, [probe])
+})
+
+test("user status rejects a lost session, stale revision or wrong response without an unconditional retry", async () => {
+  for (const result of [
+    new Response(null, { status: 409 }),
+    new Response(null, { status: 403 }),
+    Response.json({ ...userRow, status: "DISABLED", accessKey: "other" }),
+    Response.json({ ...userRow, status: "ENABLED" }),
+    Response.json({ ...userRow, status: "DISABLED", etag: undefined }),
+    undefined,
+  ]) {
+    const { client, requests, session } = fixture(
+      [Response.json(userOffer), Response.json({ ...userDetail, etag: userRevision }), ...(result ? [result] : [])],
+      "auto",
+      baseUrl,
+      userWrites,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot)
+    if (!result) session.abort()
+    await assert.rejects(snapshot.editor.toggleStatus())
+    await assert.rejects(snapshot.editor.toggleStatus())
+    assert.deepEqual(requests, [probe, userDetailUrl, ...(result ? [userResource + ":disable"] : [])])
+  }
+})
+
+test("user deletion uses only the listed revision, no GetUser permission or legacy retries", async () => {
+  for (const status of [200, 403, 409, 412]) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json({ ...userOffer, methods: ["ListUsers", "DeleteUser"] }),
+        Response.json({ users: [userRow] }),
+        Response.json({}, { status }),
+      ],
+      "auto",
+      baseUrl,
+      "ListUsers,DeleteUser",
+    )
+    const {
+      rows: [row],
+    } = await client.listUsers({ pageSize: 50 })
+    assert.ok(row.remove)
+    if (status === 200) await row.remove()
+    else await assert.rejects(row.remove(), { status })
+    await assert.rejects(row.remove(), /unavailable/)
+    assert.equal(requests.length, 3)
+    assert.ok(requests[2].startsWith(userResource + "?etag=" + encodeURIComponent(userRevision) + "&requestId="))
+    assert.equal(options[2]?.method, "DELETE")
+    assert.equal(options[2]?.body, undefined)
+  }
+})
+
+test("user mutations reject missing or malformed revisions before dispatch", async () => {
+  for (const etag of [undefined, "x", '"x"', '"' + "z".repeat(64) + '"']) {
+    const { client, requests } = fixture(
+      [
+        Response.json(userOffer),
+        Response.json({ ...userDetail, etag }),
+        Response.json({ users: [{ ...userRow, etag }] }),
+      ],
+      "auto",
+      baseUrl,
+      userWrites,
+    )
+    await assert.rejects(client.getUserForEdit(directoryName), /revision/)
+    const {
+      rows: [row],
+    } = await client.listUsers({ pageSize: 50 })
+    assert.ok(row.remove)
+    await assert.rejects(row.remove(), /revision/)
+    assert.equal(requests.length, 3)
+  }
+})
+
 const oidcId = "oidc:" + directoryName
 const oidcProvider = {
   name: "identityProviders/" + oidcId,

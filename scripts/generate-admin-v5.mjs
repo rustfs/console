@@ -199,6 +199,9 @@ const operationNames = [
   "UpdateModuleSwitches",
   "ListUsers",
   "GetUser",
+  "EnableUser",
+  "DisableUser",
+  "DeleteUser",
   "GetUserMfa",
   "ListServiceAccounts",
   "GetServiceAccount",
@@ -235,7 +238,13 @@ const operationNames = [
   "UpdatePluginInstance",
   "DeletePluginInstance",
   "ListAuditTargets",
+  "CreateAuditTarget",
+  "UpdateAuditTarget",
+  "DeleteAuditTarget",
   "ListNotificationTargets",
+  "CreateNotificationTarget",
+  "UpdateNotificationTarget",
+  "DeleteNotificationTarget",
   "ListTargetSubscriptions",
   "GetBucketMigration",
   "UpdateBucketMigration",
@@ -387,7 +396,17 @@ for (const name of operationNames) {
   const replicationSave = name === "SaveBucketReplicationRule"
   const operationCancel = name === "CancelOperation"
   const backfillCancel = name === "CancelBucketBackfill"
-  const emptyDelete = ["DeleteGroup", "DeletePolicy", "DeletePluginInstance"].includes(name)
+  const emptyDelete = [
+    "DeleteGroup",
+    "DeletePolicy",
+    "DeletePluginInstance",
+    "DeleteUser",
+    "DeleteAuditTarget",
+    "DeleteNotificationTarget",
+  ].includes(name)
+  const statusWrite = name === "EnableUser" || name === "DisableUser"
+  const createTarget = name === "CreateAuditTarget" || name === "CreateNotificationTarget"
+  const updateTarget = name === "UpdateAuditTarget" || name === "UpdateNotificationTarget"
   const bindingDelta = name === "AttachPolicies" || name === "DetachPolicies"
   const bindingWrite = bindingDelta || name === "ReplacePolicyBindings"
   const bucketDelete = name === "DeleteBucket"
@@ -429,6 +448,8 @@ for (const name of operationNames) {
     name === "SearchPolicyBindings" ||
     bindingWrite ||
     name === "CreatePluginInstance" ||
+    statusWrite ||
+    createTarget ||
     mfaChallenge ||
     quotaClear ||
     settingsClear ||
@@ -456,6 +477,7 @@ for (const name of operationNames) {
           name === "UpdateKmsConfig" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
+          updateTarget ||
           preferenceUpdate ||
           name === "UpdateTier" ||
           writePatch
@@ -559,6 +581,9 @@ for (const name of operationNames) {
     RetryTransitionRecovery: "record",
     AbandonRemoteCleanup: "record",
     GetUser: "user",
+    EnableUser: "user",
+    DisableUser: "user",
+    DeleteUser: "user",
     GetUserMfa: "user",
     GetServiceAccount: "serviceAccount",
     GetAccessKey: "key",
@@ -575,6 +600,10 @@ for (const name of operationNames) {
     GetPluginInstance: "instance",
     UpdatePluginInstance: "instance",
     DeletePluginInstance: "instance",
+    UpdateAuditTarget: "target",
+    DeleteAuditTarget: "target",
+    UpdateNotificationTarget: "target",
+    DeleteNotificationTarget: "target",
     StopProfile: "profile",
     GetKmsKey: "key",
     GetIdentityProvider: "provider",
@@ -975,6 +1004,14 @@ for (const name of operationNames) {
   } else if (verb !== "get") {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
+    const sharedRequest = {
+      EnableUser: "UserStatusRequest",
+      DisableUser: "UserStatusRequest",
+      CreateAuditTarget: "CreateTargetRequest",
+      CreateNotificationTarget: "CreateTargetRequest",
+      UpdateAuditTarget: "UpdateTargetRequest",
+      UpdateNotificationTarget: "UpdateTargetRequest",
+    }[name]
     const schemaName =
       resource === "node"
         ? "NodeControlRequest"
@@ -988,7 +1025,7 @@ for (const name of operationNames) {
                 ? "HourlyLifecycleResource"
                 : bindingDelta
                   ? "PolicyBindingDelta"
-                  : maintenanceName + "Request"
+                  : (sharedRequest ?? maintenanceName + "Request")
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
     if (settingsClear || lifecycleWrite || backfillCancel || replicationRemove || name === "ModifyObjectTags") {
@@ -1131,10 +1168,25 @@ for (const name of operationNames) {
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/PolicyBinding",
       )
-    } else if (["CreatePluginInstance", "UpdatePluginInstance", "CreatePolicy", "UpdatePolicy"].includes(name)) {
+    } else if (statusWrite) {
+      assert.equal(path, name === "EnableUser" ? "/users/{user}:enable" : "/users/{user}:disable")
+      assert.deepEqual(
+        operation.parameters.map((p) => p.name),
+        ["user"],
+      )
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, ["etag"])
+      assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      assertOptionalBodyId(schema)
+      assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/User")
+    } else if (
+      ["CreatePluginInstance", "UpdatePluginInstance", "CreatePolicy", "UpdatePolicy"].includes(name) ||
+      createTarget ||
+      updateTarget
+    ) {
       const create = verb === "post"
       const plugin = name.endsWith("PluginInstance")
-      const identifier = plugin ? "instanceId" : "policyId"
+      const identifier = createTarget ? "targetId" : plugin ? "instanceId" : "policyId"
       const queries = operation.parameters.filter((p) => p.in === "query")
       assert.deepEqual(
         queries.map((p) => [p.name, p.required]),
@@ -1147,7 +1199,15 @@ for (const name of operationNames) {
       assert.equal(schema.additionalProperties, false)
       if (!create) assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
       const response = operation.responses["200"].content["application/json"].schema
-      if (plugin) {
+      if (createTarget || updateTarget) {
+        const target = name.endsWith("AuditTarget") ? "AuditTarget" : "NotificationTarget"
+        assert.equal(response.$ref, "#/components/schemas/" + target)
+        assert.deepEqual(schema.required, create ? ["kind", "settings"] : ["name", "etag"])
+        assert.equal(schema.properties.settings.additionalProperties.type, "string")
+        assert.equal(schema.properties.credentials.writeOnly, true)
+        assert.equal(schema.properties.credentials.items.$ref, "#/components/schemas/Tag")
+        assert.equal(spec.components.schemas[target].properties.credentials, undefined)
+      } else if (plugin) {
         assert.equal(response.$ref, "#/components/schemas/PluginInstance")
         assert.deepEqual(schema.required, create ? ["plugin", "keyValues"] : ["name", "etag"])
         assert.equal(schema.properties.secrets.writeOnly, true)

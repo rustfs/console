@@ -1,6 +1,7 @@
 export type TargetSummary = {
   account_id: string
   service: string
+  etag?: string
   status: string
   source?: string
   health_state?: string

@@ -45,11 +45,10 @@ test("OIDC forms progressively disclose claim mapping without hiding connection 
 })
 
 test("long settings dialogs keep headers and actions visible while the form scrolls", () => {
-  const files = [
-    "components/events-target/new-form.tsx",
-    "components/audit-target/new-form.tsx",
-    "components/tiers/new-form.tsx",
-  ]
+  const audit = fs.readFileSync("components/audit-target/new-form.tsx", "utf8")
+  assert.match(audit, /import \{ TargetForm, type TargetFormProps \} from "@\/components\/events-target\/new-form"/)
+  assert.match(audit, /return <TargetForm \{\.\.\.props\} audit saveLegacy=\{updateAuditTarget\} \/>/)
+  const files = ["components/events-target/new-form.tsx", "components/tiers/new-form.tsx"]
 
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8")
@@ -63,11 +62,11 @@ test("long settings dialogs keep headers and actions visible while the form scro
     assert.match(source, /onClick=\{handleCancel\} disabled=\{submitting\}/)
   }
 
-  for (const file of [files[0], files[2]]) {
+  for (const file of files) {
     const source = fs.readFileSync(file, "utf8")
     assert.match(
       source,
-      file === files[2]
+      file === files[1]
         ? /disabled=\{!canManageAction \|\| !type \|\| submitting \|\| unconfirmed\}/
         : /disabled=\{\s*!canManageAction \|\|\s*!type \|\|\s*submitting\}/,
     )

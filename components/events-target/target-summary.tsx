@@ -1,5 +1,8 @@
 "use client"
 
+import { useCallback, useState } from "react"
+import type { TargetChanges } from "@/lib/admin-targets"
+import { EVENT_TARGET_TYPE_OPTIONS } from "@/lib/events-target-config"
 import type { ColumnDef } from "@tanstack/react-table"
 import { useTranslation } from "react-i18next"
 import { useAdmin } from "@/contexts/api-context"
@@ -34,10 +37,20 @@ export function useTargetPage(
 ) {
   const { t } = useTranslation()
   const admin = useAdmin()
-  // Redacted rows cannot back the existing create/reset flow. Select that flow before dispatch.
-  const enabled = access.canRead && !access.canManageAction
-  const page = useDirectoryPage(admin[method], { enabled, search })
+  const { canRead, canManageAction } = access
+  const read = useCallback(
+    (query: Parameters<(typeof admin)[typeof method]>[0], signal: AbortSignal) =>
+      admin[method](query, signal, { canRead, canManageAction }),
+    [admin, method, canRead, canManageAction],
+  )
+  const enabled = canRead || canManageAction
+  const page = useDirectoryPage(read, { enabled, search })
   const legacy = !enabled || page.legacy
+  const changes = page.metadata?.changes
+  const [editor, setEditor] = useState<{ legacy: boolean; changes?: TargetChanges; target?: TargetSummary }>()
+  // Bind an open form to the exact page that supplied its protocol and revision.
+  const form = editor && editor.legacy === legacy && editor.changes === changes ? editor : undefined
+  const openEditor = useCallback((target?: TargetSummary) => setEditor({ legacy, changes, target }), [changes, legacy])
   const moduleLabel = method === "listAuditTargets" ? t("Audit") : t("Notify")
   const state = page.metadata
   const label =
@@ -51,9 +64,22 @@ export function useTargetPage(
   return {
     ...page,
     legacy,
-    description: state ? [t("Read-only"), moduleLabel, label].join(" · ") : undefined,
+    changes,
+    openEditor,
+    form,
+    closeEditor: () => setEditor(undefined),
+    description: state ? [...(changes ? [] : [t("Read-only")]), moduleLabel, label].join(" · ") : undefined,
     searchLabel: legacy ? t("Search by target name or type") : t("Search"),
   }
+}
+
+export function canEditTarget(row: TargetSummary) {
+  return (
+    !!row.etag &&
+    row.source === "config" &&
+    row.status !== "error" &&
+    EVENT_TARGET_TYPE_OPTIONS.some(({ value }) => value.toLowerCase() === row.service)
+  )
 }
 
 export function targetSummaryColumns(

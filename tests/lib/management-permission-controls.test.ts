@@ -89,6 +89,8 @@ async function mount(
     importWait?: Promise<unknown>
     groupCreationError?: Error
     groupEditor?: GroupEditor
+    conditionalUser?: boolean
+    userWriteError?: Error
     translations?: Record<string, string>
     firstGroupReadError?: Error
     kmsStatusError?: Error
@@ -205,7 +207,29 @@ async function mount(
       requests.push({ method: "cancelKeyDeletion", args })
       return { success: true }
     },
-    getUser: async (name: string) => ({ accessKey: name, memberOf: [], policyName: "", status: "enabled" }),
+    getUser: async (name: string) => ({
+      accessKey: name,
+      memberOf: [],
+      policyName: "",
+      status: "enabled",
+    }),
+    getUserForEdit: async (name: string, pinned: boolean) => {
+      reads.push(name + ":" + pinned)
+      if (!options.conditionalUser) return undefined
+      return {
+        user: { status: "enabled", policies: [], memberOf: [] },
+        editor: {
+          canToggle: true,
+          async toggleStatus() {
+            requests.push({ method: "toggleStatus", args: [name] })
+            if (options.userWriteError) throw options.userWriteError
+          },
+        },
+      }
+    },
+    changeUserStatus: async (...args: unknown[]) => {
+      requests.push({ method: "changeUserStatus", args })
+    },
     listGroup: async () => [],
     getGroupForEdit: async (name: string, pinned: boolean) => {
       reads.push(`${name}:${pinned}`)
@@ -293,6 +317,7 @@ async function mount(
       if (name === "Switch")
         return React.createElement("input", {
           id: String(value.id),
+          checked: !!value.checked,
           type: "checkbox",
           disabled: value.disabled,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
@@ -774,6 +799,96 @@ test("user activation permission enables status but leaves credential editing re
   assert.ok(status)
   assert.equal(secret.disabled, true)
   assert.equal(status.disabled, false)
+})
+
+test("an enable-only operator cannot disable an active user", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:EnableUser"].includes(action),
+      conditionalUser: true,
+    },
+  )
+  assert.equal(ui.container.querySelector<TestInputElement>("#edit-user-status")?.disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a user status change confirms only its direction and does not send a password change", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+    },
+  )
+  const control = ui.container.querySelector<TestInputElement>("#edit-user-status")!
+  const secret = ui.container.querySelector<TestInputElement>('[data-permission-field="secret"]')!
+  assert.equal(secret.disabled, false)
+  await React.act(async () => control.click())
+  assert.equal(secret.disabled, true)
+  assert.deepEqual(ui.requests, [])
+  await ui.click("Disable")
+  assert.deepEqual(
+    ui.checks.map((check) => check.action),
+    ["admin:DisableUser"],
+  )
+  assert.deepEqual(ui.requests, [{ method: "toggleStatus", args: ["alice"] }])
+})
+
+test("revoking DisableUser before confirmation blocks both v5 and legacy calls", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:DisableUser"].includes(action),
+      freshAllowed: (action) => action !== "admin:DisableUser",
+      conditionalUser: true,
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Disable")
+  assert.match(ui.container.textContent ?? "", /Access Denied/)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("conditional user conflicts keep the intended status until an explicit pinned refresh", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+      userWriteError: Object.assign(new Error("conflict"), { status: 409, reason: "ETAG_MISMATCH" }),
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Disable")
+  assert.match(ui.container.textContent ?? "", /Configuration changed/)
+  assert.equal(ui.button("Disable").disabled, true)
+  assert.deepEqual(ui.reads, ["alice:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["alice:false", "alice:true"])
+  assert.deepEqual(ui.requests, [{ method: "toggleStatus", args: ["alice"] }])
+})
+
+test("without a user mutation capability the status change uses the original legacy hook", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:EnableUser"].includes(action),
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "changeUserStatus", args: ["alice", { status: "disabled" }] }])
 })
 
 test("key access does not require service control and omits unauthorized status requests", async (t) => {

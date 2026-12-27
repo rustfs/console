@@ -23,6 +23,7 @@ import { UserNewForm } from "@/components/user/new-form"
 import { UserEditForm } from "@/components/user/edit-form"
 import { UserAddToGroupForm } from "@/components/user/add-to-group-form"
 import { useUsers } from "@/hooks/use-users"
+import { useResource } from "@/hooks/use-resource"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
@@ -53,11 +54,15 @@ export default function UsersPage() {
   const { canCapability, mayCapability, canAction, checkAction, userInfo } = usePermissions()
   const canList = canAction("admin:ListUsers")
   const canView = canAction("admin:GetUser")
+  const admin = useAdmin()
+  const { data: hasUserDisable } = useResource(canView ? admin.hasUserDisable : null)
+  const canDisable = !!hasUserDisable && canAction("admin:DisableUser")
 
   const canCreateUser = canCapability("users.create")
   const canEditUser = (name: string) =>
     (canView &&
       (canCapability("users.edit") ||
+        canDisable ||
         canAction("admin:RemoveUserFromGroup") ||
         (canCapability("users.assignGroups") && canAction("admin:ListGroups")) ||
         (canCapability("users.policy.edit") && canAction("admin:ListUserPolicies")))) ||
@@ -70,7 +75,6 @@ export default function UsersPage() {
 
   const [detailsName, setDetailsName] = useState("")
   const [searchTerm, setSearchTerm] = useState("")
-  const admin = useAdmin()
   const page = useDirectoryPage(admin.listUsers, { enabled: canList, search: searchTerm, sortByName: true })
   const { rows: data, pending: loading, error: loadError, refresh: getDataList } = page
   const [newFormOpen, setNewFormOpen] = useState(false)
@@ -149,7 +153,13 @@ export default function UsersPage() {
             </Button>
           ) : null}
           {canDeleteUser ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!!row.original.remove && !row.original.etag}
+              onClick={() => confirmDelete(row.original)}
+            >
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -175,6 +185,8 @@ export default function UsersPage() {
   })
 
   const selectedKeys = selectedRowIds
+  const conditionalDelete = data.some((row) => row.remove)
+  const selectedUser = selectedKeys.length === 1 ? data.find((row) => row.accessKey === selectedKeys[0]) : undefined
 
   React.useEffect(() => {
     table.resetRowSelection()
@@ -198,19 +210,28 @@ export default function UsersPage() {
   const deleteItem = async (row: UserRow) => {
     try {
       if (!(await checkAction("admin:DeleteUser"))) throw new Error(t("Access Denied"))
-      await deleteUser(row.accessKey)
+      if (row.remove) await row.remove()
+      else await deleteUser(row.accessKey)
       message.success(t("Delete Success"))
       table.resetRowSelection()
       getDataList()
     } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+      const rejected = error as { status?: number; reason?: string }
+      if (rejected.status === 409 && rejected.reason === "ETAG_MISMATCH") {
+        message.error(t("Configuration changed. Refresh and try again."))
+      } else {
+        message.error(rejected.status === 403 ? t("Access Denied") : (error as Error)?.message || t("Delete Failed"))
+      }
     }
   }
 
   const deleteByList = () => {
     if (!selectedKeys.length) return
+    // BatchDeleteUsers must be a separate operation, never a series of conditional single deletes.
+    if (conditionalDelete) {
+      if (selectedUser?.remove && selectedUser.etag) confirmDelete(selectedUser)
+      return
+    }
     dialog.error({
       title: t("Warning"),
       content: t("Are you sure you want to delete all selected users?"),
@@ -279,7 +300,9 @@ export default function UsersPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={!canBulkDeleteUsers || !selectedKeys.length}
+                      disabled={
+                        !canBulkDeleteUsers || !selectedKeys.length || (conditionalDelete && !selectedUser?.etag)
+                      }
                       onClick={deleteByList}
                     >
                       <RiDeleteBin5Line className="size-4" aria-hidden />
@@ -330,7 +353,13 @@ export default function UsersPage() {
         )}
 
         <UserNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
-        <UserEditForm open={editFormOpen} onOpenChange={setEditFormOpen} row={editRow} onSuccess={getDataList} />
+        <UserEditForm
+          canDisable={canDisable}
+          open={editFormOpen}
+          onOpenChange={setEditFormOpen}
+          row={editRow}
+          onSuccess={getDataList}
+        />
         <UserAddToGroupForm
           open={addToGroupOpen}
           onOpenChange={setAddToGroupOpen}

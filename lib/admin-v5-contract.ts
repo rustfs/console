@@ -119,6 +119,9 @@ export const adminV5 = {
   UpdateModuleSwitches: { method: "PATCH", path: "/rustfs/admin/v5/moduleSwitches" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
+  EnableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:enable" },
+  DisableUser: { method: "POST", path: "/rustfs/admin/v5/users/{user}:disable" },
+  DeleteUser: { method: "DELETE", path: "/rustfs/admin/v5/users/{user}" },
   GetUserMfa: { method: "GET", path: "/rustfs/admin/v5/users/{user}/mfa" },
   ListServiceAccounts: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts" },
   GetServiceAccount: { method: "GET", path: "/rustfs/admin/v5/serviceAccounts/{serviceAccount}" },
@@ -155,7 +158,13 @@ export const adminV5 = {
   UpdatePluginInstance: { method: "PATCH", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
   DeletePluginInstance: { method: "DELETE", path: "/rustfs/admin/v5/pluginInstances/{instance}" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
+  CreateAuditTarget: { method: "POST", path: "/rustfs/admin/v5/auditTargets" },
+  UpdateAuditTarget: { method: "PATCH", path: "/rustfs/admin/v5/auditTargets/{target}" },
+  DeleteAuditTarget: { method: "DELETE", path: "/rustfs/admin/v5/auditTargets/{target}" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
+  CreateNotificationTarget: { method: "POST", path: "/rustfs/admin/v5/notificationTargets" },
+  UpdateNotificationTarget: { method: "PATCH", path: "/rustfs/admin/v5/notificationTargets/{target}" },
+  DeleteNotificationTarget: { method: "DELETE", path: "/rustfs/admin/v5/notificationTargets/{target}" },
   ListTargetSubscriptions: { method: "GET", path: "/rustfs/admin/v5/notificationTargets/{target}/subscriptions" },
   GetBucketMigration: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
   UpdateBucketMigration: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
@@ -2369,6 +2378,7 @@ export type ListUsersResponse = {
   users: Array<{
     name: string
     accessKey: string
+    etag?: string
     status: "ENABLED" | "DISABLED"
     mfaStatus?: {
       state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -2419,6 +2429,7 @@ export type ListUsersResponse = {
 export type GetUserResponse = {
   name: string
   accessKey: string
+  etag?: string
   status: "ENABLED" | "DISABLED"
   mfaStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -2463,6 +2474,110 @@ export type GetUserResponse = {
   }
   policies?: Array<string>
 }
+
+export type EnableUserRequest = { etag: string; requestId?: string }
+
+export type EnableUserResponse = {
+  name: string
+  accessKey: string
+  etag?: string
+  status: "ENABLED" | "DISABLED"
+  mfaStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  keyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  serviceAccountCount?: string
+  groupStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  groupNames?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policyPreview?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policies?: Array<string>
+}
+
+export type DisableUserRequest = { etag: string; requestId?: string }
+
+export type DisableUserResponse = {
+  name: string
+  accessKey: string
+  etag?: string
+  status: "ENABLED" | "DISABLED"
+  mfaStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  mfa?: { name: string; enabled: boolean; activatedAt?: string }
+  keyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  serviceAccountCount?: string
+  groupStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  groupNames?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policyPreview?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policies?: Array<string>
+}
+
+export type DeleteUserResponse = Record<string, never>
 
 export type GetUserMfaResponse = { name: string; enabled: boolean; activatedAt?: string }
 
@@ -2772,6 +2887,7 @@ export type ListAuditTargetsResponse = {
     settings: Record<string, never>
     source: "CONFIG" | "ENV" | "MIXED"
     lastError?: { field: string; reason: string; message?: string }
+    etag: string
   }>
   nextPageToken?: string
   moduleStatus?: {
@@ -2785,6 +2901,44 @@ export type ListAuditTargetsResponse = {
   moduleEnabled?: boolean
 }
 
+export type CreateAuditTargetRequest = {
+  kind: string
+  settings: Record<string, string>
+  credentials?: Array<{ key: string; value: string }>
+}
+
+export type CreateAuditTargetResponse = {
+  name: string
+  kind: string
+  state: "DISABLED" | "UNKNOWN" | "ERROR"
+  enabled: boolean
+  settings: Record<string, never>
+  source: "CONFIG" | "ENV" | "MIXED"
+  lastError?: { field: string; reason: string; message?: string }
+  etag: string
+}
+
+export type UpdateAuditTargetRequest = {
+  name: string
+  etag: string
+  settings?: Record<string, string>
+  credentials?: Array<{ key: string; value: string }>
+  enabled?: boolean
+}
+
+export type UpdateAuditTargetResponse = {
+  name: string
+  kind: string
+  state: "DISABLED" | "UNKNOWN" | "ERROR"
+  enabled: boolean
+  settings: Record<string, never>
+  source: "CONFIG" | "ENV" | "MIXED"
+  lastError?: { field: string; reason: string; message?: string }
+  etag: string
+}
+
+export type DeleteAuditTargetResponse = Record<string, never>
+
 export type ListNotificationTargetsResponse = {
   notificationTargets: Array<{
     name: string
@@ -2795,6 +2949,7 @@ export type ListNotificationTargetsResponse = {
     settings?: Record<string, never>
     source?: "CONFIG" | "ENV" | "MIXED"
     lastError?: { field: string; reason: string; message?: string }
+    etag?: string
   }>
   nextPageToken?: string
   moduleStatus?: {
@@ -2807,6 +2962,46 @@ export type ListNotificationTargetsResponse = {
   }
   moduleEnabled?: boolean
 }
+
+export type CreateNotificationTargetRequest = {
+  kind: string
+  settings: Record<string, string>
+  credentials?: Array<{ key: string; value: string }>
+}
+
+export type CreateNotificationTargetResponse = {
+  name: string
+  arn: string
+  kind?: string
+  state?: "DISABLED" | "UNKNOWN" | "ERROR"
+  enabled?: boolean
+  settings?: Record<string, never>
+  source?: "CONFIG" | "ENV" | "MIXED"
+  lastError?: { field: string; reason: string; message?: string }
+  etag?: string
+}
+
+export type UpdateNotificationTargetRequest = {
+  name: string
+  etag: string
+  settings?: Record<string, string>
+  credentials?: Array<{ key: string; value: string }>
+  enabled?: boolean
+}
+
+export type UpdateNotificationTargetResponse = {
+  name: string
+  arn: string
+  kind?: string
+  state?: "DISABLED" | "UNKNOWN" | "ERROR"
+  enabled?: boolean
+  settings?: Record<string, never>
+  source?: "CONFIG" | "ENV" | "MIXED"
+  lastError?: { field: string; reason: string; message?: string }
+  etag?: string
+}
+
+export type DeleteNotificationTargetResponse = Record<string, never>
 
 export type ListTargetSubscriptionsResponse = {
   subscriptions: Array<{ name: string; bucket: string; events: Array<string> }>

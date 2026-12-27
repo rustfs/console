@@ -38,6 +38,7 @@ import {
   type AddGroupMembersRequest,
   type BatchModifyGroupMembersRequest,
   type EnableGroupRequest,
+  type EnableUserRequest,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
   type CheckVectorKeysRequest,
@@ -132,7 +133,7 @@ import {
   providerQuery,
   type ProviderQuery,
 } from "./admin-identity-providers"
-import { targetPage, type TargetMethod } from "./admin-targets"
+import { targetPage, targetMethods, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierInventory, tierStatsPage } from "./tier-stats"
 import {
@@ -184,6 +185,8 @@ import {
   directoryId,
   directoryQuery,
   userDetails,
+  userRevision,
+  type DirectoryUser,
   userPolicyPreview,
   managedServiceAccount,
   groupDetails,
@@ -279,6 +282,9 @@ const optInMethods = [
   "UpdateKmsConfig",
   "ListUsers",
   "GetUser",
+  "EnableUser",
+  "DisableUser",
+  "DeleteUser",
   "ListServiceAccounts",
   "GetServiceAccount",
   "ListAccessKeys",
@@ -299,6 +305,8 @@ const optInMethods = [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  ...targetMethods.ListAuditTargets,
+  ...targetMethods.ListNotificationTargets,
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
@@ -664,19 +672,36 @@ export function createAdminClient(
   const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
 
   function targetReader(method: TargetMethod) {
-    return async (query: DirectoryQuery, request?: AbortSignal) => {
+    return async (
+      query: DirectoryQuery,
+      request?: AbortSignal,
+      access?: { canRead: boolean; canManageAction: boolean },
+    ) => {
       const scope = request ? AbortSignal.any([signal, request]) : signal
       scope.throwIfAborted()
-      const supported = await supports(method, method === "ListNotificationTargets" ? "FULL" : undefined)
+      // A legacy manager used a separate list and a whole-record PUT. Decide
+      // that path before the first business request, never from a write failure.
+      const selectingWrites = access?.canManageAction && targetMethods[method].some((name) => enabled.includes(name))
+      if (selectingWrites && !enabled.includes(method)) throw new Error("Target list is not enabled")
+      const offer =
+        enabled.includes(method) && (!access?.canManageAction || selectingWrites) ? await capabilities() : undefined
       scope.throwIfAborted()
-      if (!supported) {
-        if (query.pageToken !== undefined) throw new Error("Target capability changed")
+      if (!offer || !advertised(offer, method, "FULL")) {
+        if (query.pageToken !== undefined || (offer && targetMethods[method].some((name) => advertised(offer, name))))
+          throw new Error("Target capability changed")
         return undefined
       }
+      if (access && !access.canRead) throw new Error("Target directory unavailable")
       if (query.orderBy) throw new Error("Invalid target order")
       const params = directoryQuery(query)
       params.set("includeModuleState", "true")
-      const page = targetPage(method, await sendV5(adminV5[method], { query: params, scope }))
+      const page = targetPage(method, await sendV5(adminV5[method], { query: params, scope }), {
+        available: (name) => access?.canManageAction !== false && enabled.includes(name) && advertised(offer, name),
+        send: async (name, input) => {
+          if (!(await supports(name)) || !(await supports(method, "FULL"))) throw new Error("Target capability changed")
+          return sendV5(adminV5[name], { ...input, scope })
+        },
+      })
       checkPage(query, page.rows.length, page.nextPageToken)
       return page
     }
@@ -806,6 +831,71 @@ export function createAdminClient(
   }
 
   // These projections have no binding revision. Editors keep their complete legacy reads.
+  const readUsers = directoryReader(userDirectory)
+  const listUsers: DirectoryReader<DirectoryUser> = async (query, request) => {
+    const page = await readUsers(query, request)
+    if (!(await supports("DeleteUser"))) return page
+    request?.throwIfAborted()
+    // Bind deletion to the listed generation. Never substitute a later GetUser for a stale row.
+    for (const row of page.rows) {
+      const { accessKey, etag } = row
+      let used = false
+      row.remove = async () => {
+        if (!page.server || !userRevision(etag)) throw new Error("Missing user revision")
+        if (!(await supports("DeleteUser")) || used) throw new Error("User deletion is unavailable")
+        used = true
+        const result = await sendV5(adminV5.DeleteUser, {
+          id: accessKey,
+          query: new URLSearchParams({ etag, requestId: randomUUID() }),
+        })
+        if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length)
+          throw new Error("Invalid user deletion receipt")
+      }
+    }
+    return page
+  }
+
+  async function getUserForEdit(name: string, requireV5 = false) {
+    const actions = (["EnableUser", "DisableUser"] as const).filter((action) => enabled.includes(action))
+    const offer = actions.length && enabled.includes("GetUser") ? await capabilities() : undefined
+    if (!offer || !advertised(offer, "GetUser", "DETAIL") || !actions.some((action) => advertised(offer, action))) {
+      if (requireV5) throw new Error("User editing is unavailable")
+      return undefined
+    }
+    const query = new URLSearchParams({ view: "DETAIL" })
+    const value = await sendV5(adminV5.GetUser, { id: name, query })
+    const detail = userDetails(name, value)
+    const etag: unknown = value.etag
+    if (!userRevision(etag)) throw new Error("Missing user revision")
+    const action = detail.status === "enabled" ? "DisableUser" : "EnableUser"
+    const canToggle = actions.includes(action) && advertised(offer, action)
+    let used = false
+    return {
+      user: {
+        status: detail.status,
+        memberOf: detail.groups.state === "AVAILABLE" ? detail.groups.value : undefined,
+        policies: detail.policies.state === "AVAILABLE" ? detail.policies.value : undefined,
+      },
+      editor: {
+        canToggle,
+        async toggleStatus() {
+          if (!canToggle || !(await supports(action)) || used) throw new Error("User editing is unavailable")
+          used = true
+          const input: EnableUserRequest = { etag, requestId: randomUUID() }
+          const result = await sendV5(adminV5[action], { id: name, body: JSON.stringify(input) })
+          if (
+            result?.name !== value.name ||
+            result.accessKey !== name ||
+            result.status !== (action === "EnableUser" ? "ENABLED" : "DISABLED") ||
+            !userRevision(result.etag) ||
+            result.etag === etag
+          )
+            throw new Error("Invalid user status receipt")
+        },
+      },
+    }
+  }
+
   async function getUserForView(name: string, request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
@@ -2444,7 +2534,9 @@ export function createAdminClient(
     queryVectorsByKey,
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
-    listUsers: directoryReader(userDirectory),
+    listUsers,
+    getUserForEdit,
+    hasUserDisable: async () => (await supports("DisableUser")) && (await supports("GetUser", "DETAIL")),
     listServiceAccounts: directoryReader(serviceAccountDirectory),
     listUserServiceAccounts,
     getServiceAccountForEdit,
@@ -2539,5 +2631,6 @@ export function createAdminClient(
   }
 }
 export type AdminClient = ReturnType<typeof createAdminClient>
+export type UserStatusEditor = NonNullable<Awaited<ReturnType<AdminClient["getUserForEdit"]>>>["editor"]
 export type GroupEditor = NonNullable<Awaited<ReturnType<AdminClient["getGroupForEdit"]>>>["editor"]
 export type BucketLifecycleRead = NonNullable<Awaited<ReturnType<AdminClient["getBucketLifecycle"]>>>

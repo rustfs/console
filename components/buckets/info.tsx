@@ -218,6 +218,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const requestRef = React.useRef<AbortController | null>(null)
   const mutationRef = React.useRef<BucketMutation | null>(null)
 
+  // The conditional v5 write checks authorization on the server. Keep the extra preflight for legacy writes.
   const beginMutation = (next: BucketMutation) => {
     if (loading || mutationRef.current) return false
     if (
@@ -586,6 +587,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     const signal = requestRef.current?.signal
     try {
       if (
+        !policyEdit.revision &&
         !(await checkCapability(policyFormPolicy === "private" ? "bucket.policy.delete" : "bucket.policy.put", {
           bucket: bucketName,
         }))
@@ -719,7 +721,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } catch (error) {
       if (signal?.aborted) return false
       const status = (error as { status?: number })?.status
-      if (status === 400) throw error
+      if (status === 400 || status === 403) throw error
       if (status === 409) setEncryptionReview(t("Configuration changed. Refresh and try again."))
     }
     setEncryptionReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
@@ -734,7 +736,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("encryption")) return
     const signal = requestRef.current?.signal
     try {
-      if (!(await checkCapability("bucket.encryption.edit", { bucket: bucketName })))
+      if (!encryptionEdit.revision && !(await checkCapability("bucket.encryption.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
       if (signal?.aborted) return
       if (encryptFormType === "SSE-KMS" && !encryptFormKmsKeyId) {
@@ -807,7 +809,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } catch (error) {
       if (signal?.aborted) return false
       const status = (error as { status?: number })?.status
-      if (status === 400) throw error
+      if (status === 400 || status === 403) throw error
       if (status === 409) setCorsReview(t("Configuration changed. Refresh and try again."))
     }
     setCorsReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
@@ -827,7 +829,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     const signal = requestRef.current?.signal
     try {
       const action = corsFormEnabled ? "s3:PutBucketCors" : "s3:DeleteBucketCors"
-      if (!(await checkAction(action, { bucket: bucketName }))) throw new Error(t("Permission required"))
+      if (!corsEdit.etag && !(await checkAction(action, { bucket: bucketName })))
+        throw new Error(t("Permission required"))
       if (signal?.aborted) return
       const next = corsFormEnabled ? corsValidation.config : null
       if (corsEdit.etag) {
@@ -896,7 +899,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } catch (error) {
       if (signal?.aborted) return false
       const status = (error as { status?: number })?.status
-      if (status === 400) throw error
+      if (status === 400 || status === 403) throw error
       if (status === 409) setTagReview(t("kvCache.changed"))
     }
     setTagReview((text) => text || t("Unable to load this setting. Refresh before making changes."))
@@ -915,7 +918,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
     if (!beginMutation("tagging")) return
     try {
-      if (!(await checkCapability("bucket.tag.edit", { bucket: bucketName }))) throw new Error(t("Permission required"))
+      if (!tagEdit.revision && !(await checkCapability("bucket.tag.edit", { bucket: bucketName })))
+        throw new Error(t("Permission required"))
       const latestResponse = tagEdit.revision
         ? null
         : await getBucketTagging(bucketName).catch((error: unknown) => {
@@ -961,7 +965,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!canEditTags || !tagEditCurrent || !tagEdit || tagReview || deleteTagIndex === null) return
     if (!beginMutation("tagging")) return
     try {
-      if (!(await checkCapability("bucket.tag.edit", { bucket: bucketName }))) throw new Error(t("Permission required"))
+      if (!tagEdit.revision && !(await checkCapability("bucket.tag.edit", { bucket: bucketName })))
+        throw new Error(t("Permission required"))
       const target = tagEdit.tags[deleteTagIndex]
       if (!target) throw new Error(t("Configuration changed. Refresh and try again."))
       const latestResponse = tagEdit.revision ? null : await getBucketTagging(bucketName)
@@ -1029,7 +1034,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     let attempted = false
     setVersioningError("")
     try {
-      if (!(await checkCapability("bucket.versioning.edit", { bucket: bucketName })))
+      if (!etag && !(await checkCapability("bucket.versioning.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
       if (requestVersion !== requestVersionRef.current) return
       if (etag) {
@@ -1116,7 +1121,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     let refreshLegacy = false
     let v5WriteAttempted = false
     try {
-      if (!(await checkCapability("bucket.quota.edit", { bucket: bucketName })))
+      if (!quotaEdit.etag && !(await checkCapability("bucket.quota.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
       if (requestVersion !== requestVersionRef.current) return
       if (quotaEdit.etag) {
@@ -1240,7 +1245,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     let v5WriteAttempted = false
     let refreshLegacy = false
     try {
-      if (!(await checkCapability("bucket.objectLock.edit", { bucket: bucketName })))
+      if (!retentionEdit.etag && !(await checkCapability("bucket.objectLock.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
       if (requestVersion !== requestVersionRef.current) return
       const days = unit === "Days" ? period : undefined

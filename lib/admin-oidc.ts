@@ -238,7 +238,7 @@ export function oidcClient(
   async function revokeIdentityProviderTokens(id: string, etag: string, reason: string, user?: string) {
     if (!(await supports("RevokeIdentityProviderTokens"))) return false
     check(id.startsWith("oidc:") && oidcId(id.slice(5)) === id)
-    check(reason.trim() && !/[\p{Cc}\p{Cs}]/u.test(reason) && new TextEncoder().encode(reason).length <= 512)
+    check(reason.trim() && !/[\p{Cc}\p{Cs}]/u.test(reason) && new TextEncoder().encode(reason).length <= 256)
     const body: RevokeIdentityProviderTokensRequest = {
       etag: revision(etag),
       reason,

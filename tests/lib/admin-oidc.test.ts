@@ -195,8 +195,16 @@ test("OIDC removal rejects enabled providers, and token revocation cannot target
   await assert.rejects(api.deleteOidcProvider({ ...original, etag, enabled: true }))
   await assert.rejects(api.revokeIdentityProviderTokens("ldap:team", etag, "reset"))
   await assert.rejects(api.revokeIdentityProviderTokens("oidc:team", etag, "reset", ""))
-  await assert.rejects(api.revokeIdentityProviderTokens("oidc:team", etag, "设".repeat(171)))
   assert.deepEqual(calls, [])
+})
+
+test("OIDC revocation accepts 256 UTF-8 bytes of reason and rejects 257 before sending", async () => {
+  const { api, calls } = fixture([{ accepted: true }])
+  const reason = "设".repeat(85) + "a"
+  assert.equal(await api.revokeIdentityProviderTokens("oidc:team", etag, reason), true)
+  assert.equal(calls[0].body?.reason, reason)
+  await assert.rejects(api.revokeIdentityProviderTokens("oidc:team", etag, reason + "b"))
+  assert.equal(calls.length, 1)
 })
 
 test("OIDC revocation scopes the principal and reason to the provider without adding either to its URL", async () => {

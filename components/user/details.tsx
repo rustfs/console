@@ -11,7 +11,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useUsers } from "@/hooks/use-users"
 import { useAdmin } from "@/contexts/api-context"
-import { readUserDetailView, type UserDetailView } from "@/lib/user-detail-view"
+import { readUserDetailView, validMfaResetReason, type UserDetailView } from "@/lib/user-detail-view"
 import { buildRoute } from "@/lib/routes"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
@@ -37,6 +37,7 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
   const activatedAt = detail?.mfa.value?.activatedAt ?? legacy?.mfa?.activated_at
   const [version, setVersion] = useState(0)
   const [confirm, setConfirm] = useState<string | null>(null)
+  const [reason, setReason] = useState("")
   const [saving, setSaving] = useState(false)
   const caller = userInfo?.account_name
   const self = name === caller
@@ -45,16 +46,23 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
     typeof caller === "string" &&
     caller.length > 0 &&
     !self &&
+    canAction("admin:GetUser") &&
     canAction("admin:EnableUser") &&
-    legacy?.user &&
-    legacy.mfa?.enabled &&
-    legacy.mfa.access_key === name
+    mfa?.enabled &&
+    (!!detail?.resetMfa || (legacy?.user && legacy.mfa?.access_key === name))
+  const validReason = !detail?.resetMfa || validMfaResetReason(reason)
+  const ready = !saving && !loading && canReset && confirm === name && validReason
+
+  function clearConfirmation() {
+    setConfirm(null)
+    setReason("")
+  }
 
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     setView(undefined)
-    setConfirm(null)
+    clearConfirmation()
     const load = async () => {
       // Wait for the same preflight batch before choosing a read path, including on direct lookup.
       if (!self)
@@ -102,20 +110,26 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
         : legacy && (!legacy.user || !legacy.mfa || (canListKeys && legacy.keyCount === null))
 
   const reset = async () => {
-    if (saving || loading || !canReset || confirm !== name) return
+    if (!ready) return
     setSaving(true)
     try {
       if (!(await checkAction("admin:GetUser")) || !(await checkAction("admin:EnableUser"))) {
         message.error(t("Access Denied"))
         return
       }
-      await resetUserMfa(name)
+      if (detail?.resetMfa) await detail.resetMfa(reason)
+      else if (legacy) await resetUserMfa(name)
+      else return
       setView(undefined)
-      setConfirm(null)
+      clearConfirmation()
       message.success(t("MFA reset successfully"))
       setVersion((v) => v + 1)
     } catch {
       message.error(t("Failed to reset MFA"))
+      if (detail?.resetMfa) {
+        clearConfirmation()
+        setView({ kind: "detail", user: { ...detail, resetMfa: undefined, mfa: { state: "UNAVAILABLE" } } })
+      }
     } finally {
       setSaving(false)
     }
@@ -226,6 +240,27 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
                             "Resetting MFA invalidates the authenticator and all recovery codes. The user must set up MFA again.",
                           )}
                         </p>
+                        {detail?.resetMfa && (
+                          <>
+                            <FieldLabel htmlFor="reset-mfa-reason">
+                              {t("Reason")} ({t("Required")})
+                            </FieldLabel>
+                            <Input
+                              id="reset-mfa-reason"
+                              autoComplete="off"
+                              required
+                              spellCheck={false}
+                              value={reason}
+                              onChange={(event) => setReason(event.target.value)}
+                              aria-invalid={reason.length > 0 && !validReason}
+                              aria-describedby="reset-mfa-limit"
+                              disabled={saving}
+                            />
+                            <p id="reset-mfa-limit" className="text-xs text-muted-foreground tabular-nums">
+                              {new TextEncoder().encode(reason).length} / 512 B
+                            </p>
+                          </>
+                        )}
                         <FieldLabel htmlFor="confirm-reset-mfa" className="break-all">
                           {t("Type {name} to confirm", { name })}
                         </FieldLabel>
@@ -247,15 +282,10 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
         <DialogFooter>
           {canReset && confirm !== null ? (
             <>
-              <Button type="button" variant="outline" disabled={saving} onClick={() => setConfirm(null)}>
+              <Button type="button" variant="outline" disabled={saving} onClick={clearConfirmation}>
                 {t("Cancel")}
               </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={saving || loading || confirm !== name}
-                onClick={reset}
-              >
+              <Button type="button" variant="destructive" disabled={!ready} onClick={reset}>
                 {saving && <Spinner />}
                 {t("Reset MFA")}
               </Button>

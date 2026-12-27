@@ -2865,7 +2865,7 @@
   "Unrecoverable": "Unrecoverable",
   "Cleanup pending": "Cleanup pending",
   "Target slots": "Target slots",
-  "Reason": "Reason",
+  "Reason": "사유",
   "Blocked recovery records": "Blocked recovery records",
   "Reserves target slots": "Reserves target slots",
   "Replacement recovery could not be verified.": "Replacement recovery could not be verified.",

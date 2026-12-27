@@ -28,6 +28,7 @@ function moduleUrl(path: string) {
     compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const rewritten = source
+    .replace('import Link from "next/link";', "const Link = () => null;")
     .replace('import Image from "next/image";', "const Image = () => null;")
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
@@ -36,6 +37,7 @@ function moduleUrl(path: string) {
         specifier.startsWith("@/hooks/") ||
         specifier === "react-i18next" ||
         specifier === "@/contexts/storage-unit-context" ||
+        specifier === "@/contexts/api-context" ||
         specifier === "@/lib/feedback/message" ||
         (specifier.startsWith(".") && specifier !== "./permission-context")
       ) {
@@ -73,6 +75,7 @@ const { TiersChangeKey } = await import(moduleUrl("components/tiers/change-key.t
 const { TableDialog } = await import(moduleUrl("components/table-catalog/table-dialog.tsx"))
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
 const { UserEditForm } = await import(moduleUrl("components/user/edit-form.tsx"))
+const { UserDetails } = await import(moduleUrl("components/user/details.tsx"))
 const { UserNewForm } = await import(moduleUrl("components/user/new-form.tsx"))
 const { MfaSetupDialog } = await import(moduleUrl("components/account/mfa-setup-dialog.tsx"))
 const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.tsx"))
@@ -99,6 +102,7 @@ async function mount(
     revokeSessions?: boolean
     loseResetOnRefresh?: boolean
     userWriteError?: Error
+    mfaView?: "legacy" | "reset" | "read"
     translations?: Record<string, string>
     firstGroupReadError?: Error
     kmsStatusError?: Error
@@ -131,6 +135,8 @@ async function mount(
     error: (value: string) => errors.push(value),
   }
   const permissions = {
+    userInfo: options.mfaView ? { account_name: "operator" } : undefined,
+    loadAction: async () => {},
     hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
@@ -236,6 +242,29 @@ async function mount(
     createUser: async ({ accessKey, status }: { accessKey: string; status: string }) => {
       requests.push({ method: "add-user", args: [accessKey, status] })
     },
+    getUserForView: async (name: string, _signal: AbortSignal, forReset: boolean) => {
+      if (options.mfaView === "legacy") return undefined
+      const hidden = { state: "PERMISSION_DENIED" }
+      return {
+        status: "enabled",
+        policies: hidden,
+        groups: hidden,
+        keyCount: hidden,
+        mfa: { state: "AVAILABLE", value: { enabled: true } },
+        resetMfa:
+          options.mfaView === "reset" && forReset
+            ? async (reason: string) => {
+                requests.push({ method: "ResetUserMfa", args: [name, reason] })
+                if (options.userWriteError) throw options.userWriteError
+              }
+            : undefined,
+      }
+    },
+    getUserMfa: async (name: string) => ({ enabled: true, access_key: name }),
+    listAllUserServiceAccounts: async () => ({ accounts: [] }),
+    resetUserMfa: async (name: string) => {
+      requests.push({ method: "legacyReset", args: [name] })
+    },
     getUser: async (name: string) => ({
       accessKey: name,
       memberOf: [],
@@ -306,6 +335,8 @@ async function mount(
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "usePermissions") return permissions
+      if (name === "useAdmin") return api
+      if (name === "Spinner") return null
       if (name === "useAccount")
         return {
           enrollMfa: async () => {
@@ -439,6 +470,85 @@ async function mount(
       })
     },
   }
+}
+
+test("MFA reset requires both the name and a valid V5 reason, cleared on cancel and success", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "reset" })
+  await ui.click("Reset MFA")
+  await ui.change("confirm-reset-mfa", "alice")
+  for (const invalid of ["", "  ", "bad\tinput", "é".repeat(257)]) {
+    await ui.change("reset-mfa-reason", invalid)
+    assert.equal(ui.button("Reset MFA").disabled, true)
+  }
+  await ui.click("Cancel")
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("input#reset-mfa-reason")?.getAttribute("value"), "")
+  const reason = "é".repeat(256)
+  await ui.change("reset-mfa-reason", reason)
+  assert.equal(ui.button("Reset MFA").disabled, true)
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "ResetUserMfa", args: ["alice", reason] }])
+  assert.deepEqual(
+    ui.checks.map((x) => x.action),
+    ["admin:GetUser", "admin:EnableUser"],
+  )
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("input#reset-mfa-reason")?.getAttribute("value"), "")
+})
+
+test("a rejected conditional MFA reset never falls through to legacy", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "reset", userWriteError: new Error("stale") })
+  await ui.click("Reset MFA")
+  await ui.change("reset-mfa-reason", "device lost")
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "ResetUserMfa", args: ["alice", "device lost"] }])
+  assert.deepEqual(ui.errors, ["Failed to reset MFA"])
+  assert.equal(ui.container.querySelector("#reset-mfa-reason"), null)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Reset MFA/)
+  await ui.click("Retry")
+  assert.equal(ui.requests.length, 1)
+  assert.ok(ui.button("Reset MFA"))
+})
+
+test("MFA reset rechecks permissions after confirmation", async (t) => {
+  const ui = await mount(
+    t,
+    UserDetails,
+    { name: "alice" },
+    {
+      mfaView: "reset",
+      freshAllowed: (action) => action !== "admin:EnableUser",
+    },
+  )
+  await ui.click("Reset MFA")
+  await ui.change("reset-mfa-reason", "device lost")
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("legacy MFA reset binds the name and does not ask for a V5 reason", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "legacy" })
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("#reset-mfa-reason"), null)
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "legacyReset", args: ["alice"] }])
+})
+
+for (const [name, mfaView, denied] of [
+  ["operator", "reset", ""],
+  ["alice", "read", ""],
+  ["alice", "legacy", "admin:GetUser"],
+  ["alice", "reset", "admin:EnableUser"],
+] as const) {
+  test("MFA reset is hidden for " + [name, mfaView, denied].join("/"), async (t) => {
+    const ui = await mount(t, UserDetails, { name }, { mfaView, allowed: (action) => action !== denied })
+    assert.doesNotMatch(ui.container.textContent ?? "", /Reset MFA/)
+  })
 }
 
 const editGroup = { row: { name: "team", readOnly: false } }

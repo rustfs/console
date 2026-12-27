@@ -1289,6 +1289,27 @@ function accountSession(key: string, isAdmin = false) {
   )
 }
 
+test("a sole admin:GetUser grant lets a SESSION identity look up a user without list or reset", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "denied" }),
+    admin: {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        return {
+          results: checks.map(({ action, id }) => ({
+            id,
+            decision: action === "admin:GetUser" ? "ALLOWED" : "DENIED",
+          })),
+        }
+      },
+    },
+  })
+  assert.equal(mounted.firstRoute.route, "/users")
+  assert.equal(mounted.permissions.canAccessPath("/users"), true)
+  assert.equal(mounted.permissions.canAction("admin:ListUsers"), false)
+  assert.equal(mounted.permissions.canAction("admin:EnableUser"), false)
+})
+
 test("v5 bootstrap shares the account across routes and only preflight decisions authorize actions", async (t) => {
   const batch: PermissionRequest[][] = []
   const getAccountSession = t.mock.fn(async () => accountSession("first"))

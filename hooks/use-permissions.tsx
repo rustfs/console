@@ -129,7 +129,7 @@ const sessionEntryActions: Record<string, readonly string[]> = {
   "/table-catalog": ["admin:GetTableCatalog", "admin:GetTableBucket"],
   "/access-keys": ["admin:ListServiceAccounts"],
   "/policies": ["admin:ListUserPolicies", "admin:CreatePolicy"],
-  "/users": ["admin:ListUsers", "admin:CreateUser"],
+  "/users": ["admin:ListUsers", "admin:CreateUser", "admin:GetUser"],
   "/user-groups": ["admin:ListGroups", "admin:AddUserToGroup"],
   "/import-export": ["admin:ExportIAM", "admin:ImportIAM"],
   "/oidc": ["admin:ServerInfo"],

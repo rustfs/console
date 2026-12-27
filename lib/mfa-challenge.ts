@@ -1,14 +1,12 @@
 import { joinURL } from "ufo"
-import { readCapabilities } from "@/lib/admin-capabilities"
+import { isLegacyAdminDiscovery, readCapabilities } from "@/lib/admin-capabilities"
 import { adminV5, type BeginMfaChallengeResponse } from "@/lib/admin-v5-contract"
 import { AwsClient } from "@/lib/aws4fetch"
-import { getXmlErrorCode } from "@/lib/error-handler"
 import type { MfaChallenge } from "@/lib/mfa"
 import { adminEndpoint } from "@/lib/admin-endpoint"
 import type { SiteConfig } from "@/types/config"
 
 const JSON_TYPE = /^application\/json(?:\s*;|$)/i
-const XML_TYPE = /^(?:application|text)\/xml(?:\s*;|$)/i
 
 /** Sign the pre-session challenge with the credentials entered at login. */
 export async function fetchMfaChallenge(
@@ -38,7 +36,8 @@ export async function fetchMfaChallenge(
       process.env.NEXT_PUBLIC_ADMIN_API_METHODS?.split(",").some((name) => name.trim() === "BeginMfaChallenge")
     if (enabled) {
       const { path, method } = adminV5.GetApiCapabilities
-      const capabilities = await authRequest(adminEndpoint(apiBase, path), method)
+      const discoveryUrl = adminEndpoint(apiBase, path)
+      const capabilities = await authRequest(discoveryUrl, method)
       const contentType = capabilities.headers.get("Content-Type") ?? ""
       if (capabilities.status === 200 && JSON_TYPE.test(contentType)) {
         if (readCapabilities(await capabilities.json()).methods.includes("BeginMfaChallenge")) {
@@ -57,11 +56,7 @@ export async function fetchMfaChallenge(
             return { required: true, challenge: challenge.challenge, expires_at: challenge.expireTime }
           return
         }
-      } else {
-        if (capabilities.status !== 501 || !XML_TYPE.test(contentType)) return
-        const xml = await capabilities.text()
-        if (!/^\s*(?:<\?xml[^>]*\?>\s*)?<Error(?:\s|>)/.test(xml) || getXmlErrorCode(xml) !== "NotImplemented") return
-      }
+      } else if (!(await isLegacyAdminDiscovery(capabilities, discoveryUrl))) return
     }
 
     const response = await authRequest(joinURL(apiBase, "/mfa/challenge"), "GET")

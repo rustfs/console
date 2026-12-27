@@ -1,6 +1,7 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
-import { readCapabilities } from "./admin-capabilities"
+import { isLegacyAdminDiscovery, readCapabilities } from "./admin-capabilities"
+import { AwsClient } from "./aws4fetch"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
@@ -531,6 +532,16 @@ export function createAdminClient(
     })
     requestSignal.throwIfAborted()
     if (!response.ok) {
+      if (
+        route === adminV5.GetApiCapabilities &&
+        transport instanceof AwsClient &&
+        accessKeyId &&
+        transport.accessKeyId === accessKeyId &&
+        (await isLegacyAdminDiscovery(response, url))
+      ) {
+        requestSignal.throwIfAborted()
+        return { name: "apiCapabilities", apiVersion: "v5", methods: [] } satisfies GetApiCapabilitiesResponse
+      }
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }

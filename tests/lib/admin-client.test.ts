@@ -1772,12 +1772,105 @@ test("an unavailable method or unsupported full view selects legacy before any b
   }
 })
 
+const oldDiscoveryXml =
+  '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>NotImplemented</Code><Message>Not implemented</Message></Error>'
+
+function oldDiscoveryResponse(body = oldDiscoveryXml, status = 501) {
+  return new Response(body, { status, headers: { "Content-Type": "application/xml" } })
+}
+
+function signedQuotaClient(signal = new AbortController().signal) {
+  const signer = new AwsClient({
+    accessKeyId: "test",
+    secretAccessKey: "secret",
+    sessionToken: "temporary",
+    region: "us-east-1",
+    service: "s3",
+  })
+  return createAdminClient(new ApiClient(signer, { baseUrl, management: true }), signer, {
+    mode: "auto",
+    methods: quotaEditMethods,
+    accessKeyId: signer.accessKeyId,
+    signal,
+    errorHandler: new ApiErrorHandler(),
+  })
+}
+
+test("only the signed 1.1.0 discovery fingerprint on the configured management endpoint selects legacy", async (t) => {
+  const requests: Request[] = []
+  let response = oldDiscoveryResponse()
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request)
+    if (request.url === probe) return response
+    assert.equal(request.url, legacyQuota)
+    return Response.json(legacy)
+  })
+  const client = signedQuotaClient()
+  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  assert.equal(await client.supportsBucketQuotaEdits(), false)
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [probe, legacyQuota],
+  )
+  for (const request of requests) {
+    assert.equal(request.method, "GET")
+    assert.equal(request.redirect, "error")
+    assert.match(request.headers.get("Authorization") ?? "", /^AWS4-HMAC-SHA256 /)
+    assert.equal(request.headers.get("X-Amz-Security-Token"), "temporary")
+  }
+
+  for (response of [
+    oldDiscoveryResponse("<html><Error><Code>NotImplemented</Code></Error></html>"),
+    oldDiscoveryResponse("<Error><Code>AccessDenied</Code></Error>"),
+    oldDiscoveryResponse("<Error><Code>NotImplemented</Code>"),
+    oldDiscoveryResponse("<Error><Code>NotImplemented</Code><Code>AccessDenied</Code></Error>"),
+    oldDiscoveryResponse(oldDiscoveryXml, 403),
+    oldDiscoveryResponse(oldDiscoveryXml, 404),
+    oldDiscoveryResponse(oldDiscoveryXml, 503),
+    Object.defineProperty(oldDiscoveryResponse(), "url", { value: probe.replace(":9043", ":9000") }),
+    Object.defineProperty(oldDiscoveryResponse(), "redirected", { value: true }),
+  ]) {
+    requests.length = 0
+    await assert.rejects(signedQuotaClient().getBucketQuota("photos"), { status: response.status })
+    assert.deepEqual(
+      requests.map((request) => request.url),
+      [probe],
+    )
+  }
+
+  requests.length = 0
+  response = oldDiscoveryResponse()
+  const session = new AbortController()
+  t.mock.method(response, "text", async () => {
+    session.abort()
+    return oldDiscoveryXml
+  })
+  await assert.rejects(signedQuotaClient(session.signal).getBucketQuota("photos"), { name: "AbortError" })
+  assert.deepEqual(
+    requests.map((request) => request.url),
+    [probe],
+  )
+})
+
+test("a legacy-looking XML error on a business request cannot switch versions or repeat a write", async (t) => {
+  const requests: string[] = []
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    requests.push(request.url)
+    return request.url === probe ? Response.json(quotaEditCapabilities) : oldDiscoveryResponse()
+  })
+  const client = signedQuotaClient()
+  await assert.rejects(client.getBucketQuota("photos"), { status: 501 })
+  await assert.rejects(client.saveBucketQuota("photos", measured.etag, 4096n), { status: 501 })
+  assert.deepEqual(requests, [probe, quota, quota + "?updateMask=limitBytes"])
+})
+
 test("an indeterminate probe never opts into either protocol", async () => {
   for (const response of [
     new Response("<html>Proxy login</html>"),
     new Response(null, { status: 404 }),
     new Response(null, { status: 426 }),
     new Response("<html>NotImplemented</html>", { status: 501 }),
+    oldDiscoveryResponse(), // Unsigned transport, even when the XML matches.
     Response.json({ code: "NotImplemented" }, { status: 501 }),
     Response.json({ ...capabilities, apiVersion: "v4" }),
     Response.json({ ...capabilities, methods: ["GetBucketQuota", "GetBucketQuota"] }),

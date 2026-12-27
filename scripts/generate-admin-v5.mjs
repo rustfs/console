@@ -131,6 +131,13 @@ const maintenanceOperations = [
   "CreateSpeedTest",
 ]
 const observationLists = ["ListLogEntries", "ListTraceEntries", "ListMetricSamples"]
+const selfServiceWrites = {
+  ChangeAccountPassword: ["/account:changePassword", "ChangeAccountPasswordRequest", "PasswordChange"],
+  EnrollAccountMfa: ["/account/mfa:enroll", "EnrollAccountMfaRequest", "MfaEnrollment"],
+  ActivateAccountMfa: ["/account/mfa:activate", "AccountMfaCodeRequest", "RecoveryCodes"],
+  DisableAccountMfa: ["/account/mfa:disable", "AccountMfaProofRequest", "Empty"],
+  RegenerateMfaRecoveryCodes: ["/account/mfa:regenerateRecoveryCodes", "AccountMfaCodeRequest", "RecoveryCodes"],
+}
 const operationNames = [
   "GetApiCapabilities",
   "GetOperation",
@@ -155,6 +162,7 @@ const operationNames = [
   "GetAccount",
   "GetAccountAdminStatus",
   "GetAccountMfa",
+  ...Object.keys(selfServiceWrites),
   "BeginMfaChallenge",
   "GetAccountUsage",
   "CheckAccountPermissions",
@@ -386,6 +394,7 @@ for (const name of operationNames) {
   const kvPost = name === "VerifyKvEntryRead"
   const accessKeySearch = name === "SearchAccessKeys"
   const mfaChallenge = name === "BeginMfaChallenge"
+  const selfServiceWrite = selfServiceWrites[name]
   const quotaUpdate = name === "UpdateBucketQuota"
   const quotaClear = name === "ClearBucketQuota"
   const quotaCheck = name === "CheckBucketQuota"
@@ -465,6 +474,7 @@ for (const name of operationNames) {
     name === "ResetUserSecret" ||
     name === "ResetConfigSection" ||
     createTarget ||
+    selfServiceWrite ||
     mfaChallenge ||
     quotaClear ||
     settingsClear ||
@@ -988,6 +998,29 @@ for (const name of operationNames) {
   } else if (verifyTier) {
     assert.equal(path, "/tiers/{tier}:verify")
     assert.equal(operation.requestBody, undefined)
+  } else if (selfServiceWrite) {
+    const [route, input, result] = selfServiceWrite
+    assert.equal(path, route)
+    assert.equal(operation.parameters, undefined)
+    assert.equal(operation.requestBody.required, true)
+    const request = operation.requestBody.content["application/json"].schema
+    assert.equal(request.$ref, "#/components/schemas/" + input)
+    const schema = spec.components.schemas[input]
+    assert.equal(schema.additionalProperties, false)
+    const fields =
+      name === "ChangeAccountPassword"
+        ? ["currentSecretKey", "newSecretKey"]
+        : name === "EnrollAccountMfa" || name === "DisableAccountMfa"
+          ? ["currentSecretKey", "code"]
+          : ["code"]
+    assert.deepEqual(Object.keys(schema.properties).sort(), [...fields].sort())
+    assert.deepEqual([...(schema.required ?? [])].sort(), name === "EnrollAccountMfa" ? [] : [...fields].sort())
+    for (const field of fields) {
+      assert.equal(schema.properties[field].type, "string")
+      assert.equal(schema.properties[field].writeOnly, true)
+    }
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
+    types.push(`export type ${name}Request = ${typeOf(request)}`)
   } else if (mfaChallenge) {
     assert.equal(path, "/account:beginMfaChallenge")
     assert.equal(operation.requestBody, undefined)
@@ -1276,8 +1309,20 @@ for (const name of operationNames) {
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(schema.required, create ? ["secretKey"] : ["newSecretKey", "etag"])
       assert.equal(schema.properties[create ? "secretKey" : "newSecretKey"].writeOnly, true)
-      if (create) assertRequestId(operation.parameters[1].schema)
-      else assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      if (create) {
+        assertRequestId(operation.parameters[1].schema)
+        assert.equal(schema.properties.initialAccess.$ref, "#/components/schemas/InitialAccess")
+        const initial = spec.components.schemas.InitialAccess
+        assert.equal(initial.additionalProperties, false)
+        assert.deepEqual(Object.keys(initial.properties).sort(), ["groups", "policies"])
+        for (const property of Object.values(initial.properties)) {
+          assert.equal(property.type, "array")
+          assert.equal(property.items.type, "string")
+          assert.equal(property.maxItems, 100)
+          assert.equal(property.uniqueItems, true)
+        }
+        assert.equal(spec.components.schemas.ApiCapabilities.properties.features.items.type, "string")
+      } else assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/" + (create ? "User" : "PasswordChange"),

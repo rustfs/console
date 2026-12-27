@@ -24,6 +24,11 @@ export const adminV5 = {
   GetAccount: { method: "GET", path: "/rustfs/admin/v5/account" },
   GetAccountAdminStatus: { method: "GET", path: "/rustfs/admin/v5/account/adminStatus" },
   GetAccountMfa: { method: "GET", path: "/rustfs/admin/v5/account/mfa" },
+  ChangeAccountPassword: { method: "POST", path: "/rustfs/admin/v5/account:changePassword" },
+  EnrollAccountMfa: { method: "POST", path: "/rustfs/admin/v5/account/mfa:enroll" },
+  ActivateAccountMfa: { method: "POST", path: "/rustfs/admin/v5/account/mfa:activate" },
+  DisableAccountMfa: { method: "POST", path: "/rustfs/admin/v5/account/mfa:disable" },
+  RegenerateMfaRecoveryCodes: { method: "POST", path: "/rustfs/admin/v5/account/mfa:regenerateRecoveryCodes" },
   BeginMfaChallenge: { method: "POST", path: "/rustfs/admin/v5/account:beginMfaChallenge" },
   GetAccountUsage: { method: "GET", path: "/rustfs/admin/v5/account/usage" },
   CheckAccountPermissions: { method: "POST", path: "/rustfs/admin/v5/account:checkPermissions" },
@@ -1290,6 +1295,35 @@ export type GetAccountMfaResponse = {
   remainingCodes?: number
 }
 
+export type ChangeAccountPasswordRequest = { currentSecretKey: string; newSecretKey: string }
+
+export type ChangeAccountPasswordResponse = { sessionsRevoked: boolean; propagationState?: string }
+
+export type EnrollAccountMfaRequest = { currentSecretKey?: string; code?: string }
+
+export type EnrollAccountMfaResponse = {
+  secretBase32: string
+  otpauthUri: string
+  qrSvg: string
+  qrUtf8?: string
+  algorithm: string
+  digits: number
+  periodSeconds: number
+  expireTime: string
+}
+
+export type ActivateAccountMfaRequest = { code: string }
+
+export type ActivateAccountMfaResponse = { recoveryCodes: Array<string>; generateTime: string }
+
+export type DisableAccountMfaRequest = { currentSecretKey: string; code: string }
+
+export type DisableAccountMfaResponse = Record<string, never>
+
+export type RegenerateMfaRecoveryCodesRequest = { code: string }
+
+export type RegenerateMfaRecoveryCodesResponse = { recoveryCodes: Array<string>; generateTime: string }
+
 export type BeginMfaChallengeResponse = { required: false } | { required: true; challenge: string; expireTime: string }
 
 export type GetAccountUsageResponse = {
@@ -2530,7 +2564,10 @@ export type GetUserResponse = {
   policies?: Array<string>
 }
 
-export type CreateUserRequest = { secretKey: string }
+export type CreateUserRequest = {
+  secretKey: string
+  initialAccess?: { groups?: Array<string>; policies?: Array<string> }
+}
 
 export type CreateUserResponse = {
   name: string

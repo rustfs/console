@@ -37,6 +37,17 @@ export const adminV5 = {
   ReloadPools: { method: "POST", path: "/rustfs/admin/v5/pools:reload" },
   RestartNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:restart" },
   StopNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:stop" },
+  FreezeNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:freeze" },
+  UnfreezeNode: { method: "POST", path: "/rustfs/admin/v5/nodes/{node}:unfreeze" },
+  FlushObjectDataCache: { method: "POST", path: "/rustfs/admin/v5/objectDataCache:flush" },
+  CreateSpeedTest: { method: "POST", path: "/rustfs/admin/v5/speedTests" },
+  ForceUnlock: { method: "POST", path: "/rustfs/admin/v5/locks/{lock}:forceUnlock" },
+  RefreshHealResponsibility: { method: "POST", path: "/rustfs/admin/v5/healResponsibilities/{responsibility}:refresh" },
+  RecheckHealResponsibility: { method: "POST", path: "/rustfs/admin/v5/healResponsibilities/{responsibility}:recheck" },
+  AcceptHealUnverifiedRisk: {
+    method: "POST",
+    path: "/rustfs/admin/v5/healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+  },
   ResetScannerCycle: { method: "POST", path: "/rustfs/admin/v5/scanner:resetCycle" },
   ResetScannerUsage: { method: "POST", path: "/rustfs/admin/v5/scanner:resetUsage" },
   CreateDecommission: { method: "POST", path: "/rustfs/admin/v5/decommissions" },
@@ -47,6 +58,25 @@ export const adminV5 = {
   CreateHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs" },
   CancelHealJob: { method: "POST", path: "/rustfs/admin/v5/healJobs/{job}:cancel" },
   DiscardDeleteResidue: { method: "POST", path: "/rustfs/admin/v5/deleteResidues/{residue}:discard" },
+  RefreshNodeHealResponsibility: {
+    method: "POST",
+    path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities/{responsibility}:refresh",
+  },
+  RecheckNodeHealResponsibility: {
+    method: "POST",
+    path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities/{responsibility}:recheck",
+  },
+  AcceptNodeHealUnverifiedRisk: {
+    method: "POST",
+    path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities/{responsibility}:acceptUnverifiedRisk",
+  },
+  ListHealResponsibilities: { method: "GET", path: "/rustfs/admin/v5/healResponsibilities" },
+  ListNodeHealResponsibilities: { method: "GET", path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities" },
+  GetNodeHealResponsibility: {
+    method: "GET",
+    path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities/{responsibility}",
+  },
+  ListLocks: { method: "GET", path: "/rustfs/admin/v5/locks" },
   GetHealJob: { method: "GET", path: "/rustfs/admin/v5/healJobs/{job}" },
   ListDeleteResidues: { method: "GET", path: "/rustfs/admin/v5/deleteResidues" },
   GetDeleteResidue: { method: "GET", path: "/rustfs/admin/v5/deleteResidues/{residue}" },
@@ -486,6 +516,8 @@ export type GetOperationResponse = {
       }
     | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
     | { name: string; state: "VALIDATED" }
+    | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+    | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -752,6 +784,8 @@ export type ListOperationsResponse = {
         }
       | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
       | { name: string; state: "VALIDATED" }
+      | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+      | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
@@ -1084,6 +1118,8 @@ export type CreateIamExportResponse = {
       }
     | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
     | { name: string; state: "VALIDATED" }
+    | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+    | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -1462,6 +1498,73 @@ export type StopNodeRequest = { etag: string; reason: string; requestId?: string
 
 export type StopNodeResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
 
+export type FreezeNodeRequest = { etag: string; reason: string; requestId?: string }
+
+export type FreezeNodeResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type UnfreezeNodeRequest = { etag: string; reason: string; requestId?: string }
+
+export type UnfreezeNodeResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type FlushObjectDataCacheRequest = { scope: string; node?: string; requestId?: string }
+
+export type FlushObjectDataCacheResponse = GetOperationResponse
+
+export type CreateSpeedTestRequest = { kind: "DRIVE" | "NET"; duration: string; concurrency: 1; target?: string }
+
+export type CreateSpeedTestResponse = GetOperationResponse
+
+export type ForceUnlockRequest = { etag: string; reason: string; requestId?: string }
+
+export type ForceUnlockResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type RefreshHealResponsibilityRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId?: string
+  requestId?: string
+}
+
+export type RefreshHealResponsibilityResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type RecheckHealResponsibilityRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId: string
+  requestId?: string
+}
+
+export type RecheckHealResponsibilityResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type AcceptHealUnverifiedRiskRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId: string
+  requestId?: string
+  acknowledgeUnverifiedDataRisk: true
+  acknowledgeUnknownSourceIncarnation?: boolean
+  acknowledgeBucketIncarnationMismatch?: boolean
+  reason: string
+  reference: string
+}
+
+export type AcceptHealUnverifiedRiskResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
 export type ResetScannerCycleRequest = { etag: string; reason: string; requestId?: string }
 
 export type ResetScannerCycleResponse = GetOperationResponse
@@ -1552,6 +1655,88 @@ export type CancelHealJobResponse = { accepted: boolean; state?: string; warning
 export type DiscardDeleteResidueRequest = { expectedFingerprint: string; requestId?: string }
 
 export type DiscardDeleteResidueResponse = Record<string, never>
+
+export type RefreshNodeHealResponsibilityRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId?: string
+  requestId?: string
+}
+
+export type RefreshNodeHealResponsibilityResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type RecheckNodeHealResponsibilityRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId: string
+  requestId?: string
+}
+
+export type RecheckNodeHealResponsibilityResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type AcceptNodeHealUnverifiedRiskRequest = {
+  expectedRevision: string
+  expectedBucketIncarnationId: string
+  requestId?: string
+  acknowledgeUnverifiedDataRisk: true
+  acknowledgeUnknownSourceIncarnation?: boolean
+  acknowledgeBucketIncarnationMismatch?: boolean
+  reason: string
+  reference: string
+}
+
+export type AcceptNodeHealUnverifiedRiskResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type ListHealResponsibilitiesResponse = {
+  healResponsibilities: Array<{
+    name: string
+    node: string
+    state: string
+    revision: string
+    bucketIncarnationId?: string
+  }>
+  nextPageToken?: string
+}
+
+export type ListNodeHealResponsibilitiesResponse = {
+  healResponsibilities: Array<{
+    name: string
+    node: string
+    state: string
+    revision: string
+    bucketIncarnationId?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetNodeHealResponsibilityResponse = {
+  name: string
+  node: string
+  state: string
+  revision: string
+  bucketIncarnationId?: string
+}
+
+export type ListLocksResponse = {
+  locks: Array<{ name: string; target: string; generation: string; etag: string }>
+  nextPageToken?: string
+}
 
 export type GetHealJobResponse = {
   name: string
@@ -1739,7 +1924,7 @@ export type GetObjectDataCacheResponse = { name: "objectDataCache"; node: string
 export type GetProfilingStatusResponse = {
   name: "profilingStatus"
   state: "NOT_SUPPORTED"
-  profile?: { name: string; etag?: string }
+  profile?: { name: string; etag?: string; frozen?: boolean }
 }
 
 export type GetTlsDiagnosticsResponse = {
@@ -4192,7 +4377,7 @@ export type GetClusterResponse = {
   deploymentId: string
   version: string
   state: "ONLINE" | "DEGRADED" | "UNKNOWN"
-  nodes: Array<{ name: string; etag?: string }>
+  nodes: Array<{ name: string; etag?: string; frozen?: boolean }>
   etag: string
 }
 
@@ -4214,7 +4399,7 @@ export type GetClusterSnapshotResponse = {
     deploymentId: string
     version: string
     state: "ONLINE" | "DEGRADED" | "UNKNOWN"
-    nodes: Array<{ name: string; etag?: string }>
+    nodes: Array<{ name: string; etag?: string; frozen?: boolean }>
     etag: string
   }
   inventory?: Array<{
@@ -4436,6 +4621,7 @@ export type GetBucketSettingsResponse = {
       canEdit?: boolean
     }
   }
+  allowedActions?: Array<string>
   policy?: Record<string, unknown>
   encryption?: {
     rules: Array<{

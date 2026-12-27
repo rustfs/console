@@ -78,6 +78,11 @@ const replicationWrites = {
   RetryTransitionRecovery: "Operation",
   AbandonRemoteCleanup: "RecoveryResult",
 }
+const nodeHealRequests = {
+  RefreshNodeHealResponsibility: "RefreshHealResponsibility",
+  RecheckNodeHealResponsibility: "RecheckHealResponsibility",
+  AcceptNodeHealUnverifiedRisk: "AcceptHealUnverifiedRisk",
+}
 const maintenancePosts = {
   CheckPoolConfig: ["config"],
   EnterPoolMaintenance: ["pools", "etag", "reason"],
@@ -86,6 +91,20 @@ const maintenancePosts = {
   ReloadPools: ["planId", "etag", "requestId"],
   RestartNode: ["etag", "reason"],
   StopNode: ["etag", "reason"],
+  FreezeNode: ["etag", "reason"],
+  UnfreezeNode: ["etag", "reason"],
+  FlushObjectDataCache: ["scope"],
+  CreateSpeedTest: ["kind", "duration", "concurrency"],
+  ForceUnlock: ["etag", "reason"],
+  RefreshHealResponsibility: ["expectedRevision"],
+  RecheckHealResponsibility: ["expectedRevision", "expectedBucketIncarnationId"],
+  AcceptHealUnverifiedRisk: [
+    "expectedRevision",
+    "expectedBucketIncarnationId",
+    "acknowledgeUnverifiedDataRisk",
+    "reason",
+    "reference",
+  ],
   ResetScannerCycle: ["etag", "reason"],
   ResetScannerUsage: ["etag", "reason", "validateOnly"],
   CreateDecommission: ["pools", "etag"],
@@ -103,6 +122,8 @@ const maintenanceOperations = [
   "ResetScannerUsage",
   "StartRebalance",
   "CreateDiagnosticReport",
+  "FlushObjectDataCache",
+  "CreateSpeedTest",
 ]
 const observationLists = ["ListLogEntries", "ListTraceEntries", "ListMetricSamples"]
 const operationNames = [
@@ -136,6 +157,11 @@ const operationNames = [
   "GetPool",
   "GetPoolMaintenance",
   ...Object.keys(maintenancePosts),
+  ...Object.keys(nodeHealRequests),
+  "ListHealResponsibilities",
+  "ListNodeHealResponsibilities",
+  "GetNodeHealResponsibility",
+  "ListLocks",
   "GetHealJob",
   "ListDeleteResidues",
   "GetDeleteResidue",
@@ -346,8 +372,9 @@ for (const name of operationNames) {
   const writeUpload = name === "WriteUpload"
   const createIamExport = name === "CreateIamExport"
   const downloadArtifact = name === "DownloadArtifact"
+  const maintenanceName = nodeHealRequests[name] ?? name
   const usesPost =
-    name in maintenancePosts ||
+    maintenanceName in maintenancePosts ||
     (writeResponse && !writePatch) ||
     name === "CreateKmsKey" ||
     name === "CreateTier" ||
@@ -461,6 +488,14 @@ for (const name of operationNames) {
     GetPool: "pool",
     RestartNode: "node",
     StopNode: "node",
+    FreezeNode: "node",
+    UnfreezeNode: "node",
+    ForceUnlock: "lock",
+    ListNodeHealResponsibilities: "node",
+    GetNodeHealResponsibility: "responsibility",
+    RefreshHealResponsibility: "responsibility",
+    RecheckHealResponsibility: "responsibility",
+    AcceptHealUnverifiedRisk: "responsibility",
     CancelDecommission: "decommission",
     ClearDecommission: "decommission",
     GetHealJob: "job",
@@ -499,7 +534,7 @@ for (const name of operationNames) {
     DisableGroup: "group",
     GetPolicy: "policy",
     GetIdentityProvider: "provider",
-  }[name]
+  }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
   if (vectorPost) {
     const action = name === "CheckVectorKeys" ? "checkKeys" : "queryByKey"
@@ -511,6 +546,11 @@ for (const name of operationNames) {
       assert.equal(segment.schema.minLength, 3)
       assert.equal(segment.schema.maxLength, 63)
     }
+  } else if (resource === "responsibility" && (name in nodeHealRequests || name === "GetNodeHealResponsibility")) {
+    assert.deepEqual(path.match(/\{[^}]+\}/g), ["{node}", "{responsibility}"])
+    const node = operation.parameters.find((p) => p.in === "path" && p.name === "node")
+    assert.equal(node?.required, true)
+    assert.equal(node.schema.pattern, "^[0-9a-f]{64}$")
   } else {
     const segments =
       targetDelete || name === "UpdateReplicationTarget"
@@ -528,7 +568,9 @@ for (const name of operationNames) {
     const key = operation.parameters.find((p) => p.in === "path" && p.name === resource)
     assert.equal(key?.required, true)
     assert.equal(key.schema.type, "string")
-    if (resource === "decommission") assert.equal(key.schema.pattern, "^[0-9a-f]{64}$")
+    if (name === "ListNodeHealResponsibilities") assert.equal(key.schema.pattern, "^(?:[0-9a-f]{64}|-)$")
+    if (resource === "decommission" || resource === "lock") assert.equal(key.schema.pattern, "^[0-9a-f]{64}$")
+    if (resource === "responsibility") assert.equal(key.schema.format, "uuid")
   }
   if (configPath) {
     assert.equal(path, "/buckets/{bucket}/" + configPath + (configReset ? ":reset" : ""))
@@ -616,7 +658,16 @@ for (const name of operationNames) {
       assert.deepEqual(filters.get("set"), { type: "integer", minimum: 0 })
     } else assert.deepEqual(parameters, [])
   }
-  if (observationLists.includes(name) || name === "ListDeleteResidues" || name === "GetHealJob") {
+  if (
+    observationLists.includes(name) ||
+    [
+      "ListDeleteResidues",
+      "GetHealJob",
+      "ListHealResponsibilities",
+      "ListNodeHealResponsibilities",
+      "ListLocks",
+    ].includes(name)
+  ) {
     assert.equal(operation.requestBody, undefined)
     const queries = operation.parameters.filter((p) => p.in === "query")
     const fields = observationLists.includes(name)
@@ -858,7 +909,7 @@ for (const name of operationNames) {
               ? "ReplicationTargetWrite"
               : name === "UpdateHourlyLifecycle"
                 ? "HourlyLifecycleResource"
-                : name + "Request"
+                : maintenanceName + "Request"
     if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
     const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
     if (settingsClear || lifecycleWrite || backfillCancel || replicationRemove || name === "ModifyObjectTags") {
@@ -868,17 +919,22 @@ for (const name of operationNames) {
       )
       if (!settingsClear) assertOptionalBodyId(schema)
     }
-    if (name in maintenancePosts) {
+    if (maintenanceName in maintenancePosts) {
       assert.equal(schema.additionalProperties, false)
-      assert.deepEqual(schema.required ?? [], maintenancePosts[name])
+      assert.deepEqual(schema.required ?? [], maintenancePosts[maintenanceName])
       const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
-      if (["CreateHealJob", "CreateDecommission", "CreateDiagnosticReport"].includes(name)) {
+      if (["CreateHealJob", "CreateDecommission", "CreateDiagnosticReport", "CreateSpeedTest"].includes(name)) {
         assert.deepEqual(
           queries.map((p) => [p.name, p.required ?? false]),
           [["requestId", false]],
         )
         assertRequestId(queries[0].schema)
         assert.equal(schema.properties.requestId, undefined)
+        if (name === "CreateSpeedTest") {
+          assert.deepEqual(schema.properties.kind.enum, ["DRIVE", "NET"])
+          assert.equal(schema.properties.concurrency.const, 1)
+          assert.equal(schema.properties.target.pattern, "^peer-[1-9][0-9]*$")
+        }
         if (name === "CreateDecommission") assert.equal(schema.properties.pools.items.pattern, "^pools/[0-9a-f]{64}$")
         if (name === "CreateDiagnosticReport")
           assert.deepEqual(schema.properties.sections.items.enum, ["STORAGE", "MEMORY"])
@@ -908,8 +964,17 @@ for (const name of operationNames) {
         else assertOptionalBodyId(schema)
       }
       const response = operation.responses["200"].content["application/json"].schema
-      if (maintenanceOperations.includes(name) || resource === "node") {
-        assert.equal(response.$ref, "#/components/schemas/" + (resource === "node" ? "Receipt" : "Operation"))
+      if (resource === "node" || resource === "lock") {
+        assert.equal(response.$ref, "#/components/schemas/Receipt")
+      } else if (maintenanceOperations.includes(name)) {
+        assert.equal(response.$ref, "#/components/schemas/Operation")
+      } else if (resource === "responsibility") {
+        assert.equal(response.$ref, "#/components/schemas/HealResponsibility")
+        assert.equal(schema.properties.expectedRevision.pattern, "^[0-9a-f]{64}$")
+        if (maintenanceName !== "RefreshHealResponsibility")
+          assert.equal(schema.properties.expectedBucketIncarnationId.format, "uuid")
+        if (maintenanceName === "AcceptHealUnverifiedRisk")
+          assert.equal(schema.properties.acknowledgeUnverifiedDataRisk.const, true)
       } else if (name === "CreateDecommission" || name === "CancelDecommission") {
         assert.equal(response.$ref, "#/components/schemas/Decommission")
       } else if (name === "ClearDecommission") {
@@ -1417,6 +1482,12 @@ for (const name of operationNames) {
     )
   }
   if (name === "GetBucketSettings") {
+    const settings = spec.components.schemas.BucketSettings
+    const actions = settings.properties.allowedActions
+    assert.ok(!settings.required.includes("allowedActions"))
+    assert.equal(actions.type, "array")
+    assert.equal(actions.uniqueItems, true)
+    assert.equal(actions.items.type, "string")
     const sections = operation.parameters.find((p) => p.in === "query" && p.name === "sections")
     assert.equal(sections?.style, "form")
     assert.equal(sections.explode, true)

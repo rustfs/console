@@ -109,7 +109,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const bucketApi = useBucket()
   const {
     getBucketQuotaConfig,
+    getLegacyBucketQuotaForEdit,
     saveBucketQuota,
+    supportsBucketQuotaEdits,
     getBucketTagSettings,
     saveBucketTags,
     getBucketCorsSettings,
@@ -211,14 +213,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [loading, setLoading] = React.useState(true)
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
   const quotaV5 = quotaEditMode === "v5"
+  const legacyQuotaRead = legacy === true && !quotaInfo?.etag
   const canEditQuota =
     (quotaV5
       ? !readErrors.quota || currentSettings?.quotaReadDenied
       : quotaEditMode === "legacy" &&
-        legacy === true &&
-        !quotaInfo?.etag &&
         !readErrors.quota &&
-        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota))) && canEdit("bucket.quota.edit")
+        (quotaInfo?.quota == null ||
+          (typeof quotaInfo.quota === "bigint"
+            ? quotaInfo.quota <= Number.MAX_SAFE_INTEGER
+            : Number.isSafeInteger(quotaInfo.quota)))) && canEdit("bucket.quota.edit")
   const [pendingVersioning, setPendingVersioning] = React.useState<{
     bucket: string
     save: typeof saveBucketVersioning
@@ -1099,11 +1103,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const openQuotaModal = async () => {
     if (!canEditQuota || loading || mutationRef.current) return
     let current = quotaInfo
-    if (quotaV5 && (!current?.etag || readErrors.quota)) {
+    if (quotaV5 ? !current?.etag || readErrors.quota : !legacyQuotaRead) {
       if (!beginMutation("quota")) return
       const requestVersion = requestVersionRef.current
       try {
-        current = await getBucketQuotaConfig(bucketName)
+        if (!quotaV5 && !(await checkCapability("bucket.quota.edit", bucketContext))) {
+          if (requestVersion === requestVersionRef.current) message.error(t("Access Denied"))
+          return
+        }
+        if (requestVersion !== requestVersionRef.current) return
+        current = quotaV5 ? await getBucketQuotaConfig(bucketName) : await getLegacyBucketQuotaForEdit(bucketName)
         if (requestVersion !== requestVersionRef.current) return
       } catch {
         if (requestVersion === requestVersionRef.current)
@@ -1148,6 +1157,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     try {
       if (!quotaEdit.etag && !(await checkCapability("bucket.quota.edit", { bucket: bucketName })))
         throw new Error(t("Permission required"))
+      if (requestVersion !== requestVersionRef.current) return
+      if (!quotaEdit.etag && !legacyQuotaRead && (await supportsBucketQuotaEdits()))
+        throw new Error(t("Configuration changed. Refresh and try again."))
       if (requestVersion !== requestVersionRef.current) return
       if (quotaEdit.etag) {
         v5WriteAttempted = true
@@ -1215,7 +1227,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (requestVersion === requestVersionRef.current) finishMutation()
     }
-    if (refreshLegacy && requestVersion === requestVersionRef.current) await fetchData()
+    if (refreshLegacy && requestVersion === requestVersionRef.current) await (page?.retry ?? fetchData)()
   }
 
   const openRetentionModal = () => {

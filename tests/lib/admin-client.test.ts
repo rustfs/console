@@ -1219,6 +1219,52 @@ test("quota editing requires configuration reads and both mutation capabilities"
   }
 })
 
+test("read-only quota rollout starts an independent legacy edit without borrowing the v5 revision", async () => {
+  for (const omitted of ["UpdateBucketQuota", "ClearBucketQuota", "client"] as const) {
+    const offer = {
+      ...quotaEditCapabilities,
+      methods: quotaEditCapabilities.methods.filter((name) => name !== omitted),
+    }
+    const { client, requests } = fixture(
+      [Response.json(offer), Response.json(measured), Response.json(legacy)],
+      "auto",
+      baseUrl,
+      omitted === "client" ? "GetBucketQuota" : quotaEditMethods,
+    )
+    assert.equal((await client.getBucketQuota("photos"))?.etag, measured.etag)
+    assert.deepEqual(requests, [probe, quota])
+    assert.equal((await client.getLegacyBucketQuotaForEdit("photos")).quota, legacy.quota)
+    assert.deepEqual(requests, [probe, quota, legacyQuota])
+  }
+})
+
+test("the legacy quota editor stops at an unknown or complete offer and rejects an unusable snapshot", async () => {
+  for (const first of [
+    Response.json(quotaEditCapabilities),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 503 }),
+  ]) {
+    const { client, requests } = fixture([first], "auto", baseUrl, quotaEditMethods)
+    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
+    assert.deepEqual(requests, [probe])
+  }
+  for (const response of [
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 503 }),
+    Response.json({ ...legacy, bucket: "other" }),
+    Response.json({ ...legacy, quota: Number.MAX_SAFE_INTEGER + 1 }),
+    Response.json({ ...legacy, quota: -1 }),
+    Response.json({ ...legacy, quota: "1024" }),
+    Response.json({ ...legacy, etag: measured.etag }),
+    Response.json({}),
+  ]) {
+    const { client, requests } = fixture([Response.json(capabilities), response], "auto", baseUrl, quotaEditMethods)
+    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
+    assert.deepEqual(requests, [probe, legacyQuota])
+  }
+})
+
 test("legacy mode never probes and keeps the old missing-quota behavior", async () => {
   const { client, requests } = fixture([Response.json(legacy), new Response(null, { status: 404 })], "legacy")
   assert.deepEqual(await client.getBucketQuota("photos"), legacy)

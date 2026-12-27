@@ -2664,15 +2664,22 @@ export function createAdminClient(
     return value
   }
 
+  async function loadLegacyQuota(bucket: string, fresh = false) {
+    const value = await legacy.get(
+      `/quota/${encodeURIComponent(bucket)}`,
+      fresh ? { ...legacyOptions, dedupe: false } : legacyOptions,
+    )
+    signal.throwIfAborted()
+    return value as (BucketQuota & { bucket: string }) | null
+  }
+
   async function load(bucket: string) {
     signal.throwIfAborted()
     if (!validBucket(bucket)) throw new Error("Invalid quota bucket")
     if (await supports("GetBucketQuota", "FULL"))
       return readQuota(bucket, await sendV5(adminV5.GetBucketQuota, { bucket }))
     try {
-      const value = await legacy.get(`/quota/${encodeURIComponent(bucket)}`, legacyOptions)
-      signal.throwIfAborted()
-      return value as BucketQuota | null
+      return await loadLegacyQuota(bucket)
     } catch (error) {
       signal.throwIfAborted()
       if (isMissingBucketConfiguration(error, "quota")) return null
@@ -2730,6 +2737,21 @@ export function createAdminClient(
 
   async function supportsBucketQuotaEdits() {
     return Boolean(await quotaEditOffer())
+  }
+
+  async function getLegacyBucketQuotaForEdit(bucket: string): Promise<BucketQuota> {
+    if (!validBucket(bucket) || (await supportsBucketQuotaEdits())) throw new Error("Quota editing capability changed")
+    signal.throwIfAborted()
+    // A new legacy edit must start from its own successful read, never a v5 revision or a missing response.
+    const value = await loadLegacyQuota(bucket, true)
+    if (
+      value?.bucket !== bucket ||
+      value.etag !== undefined ||
+      (value.quota !== null && (!Number.isSafeInteger(value.quota) || value.quota < 0)) ||
+      (value.size !== null && (!Number.isSafeInteger(value.size) || value.size < 0))
+    )
+      throw new Error("Invalid legacy quota configuration")
+    return value
   }
 
   async function getBucketQuotaConfig(bucket: string) {
@@ -2879,6 +2901,7 @@ export function createAdminClient(
     getBucketQuota,
     getBucketProvisioner,
     getBucketQuotaConfig,
+    getLegacyBucketQuotaForEdit,
     saveBucketQuota,
     supportsBucketQuotaEdits,
     getKvOverview,

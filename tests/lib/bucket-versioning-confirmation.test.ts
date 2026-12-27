@@ -116,6 +116,10 @@ async function mountBucket(
     canEdit?: boolean
     readError?: "versioning" | "objectLock"
     canEditQuota?: boolean
+    quotaEditMode?: "legacy" | "v5" | "unavailable"
+    readLegacyQuota?: AdminClient["getLegacyBucketQuotaForEdit"]
+    readQuota?: AdminClient["getBucketQuota"]
+    supportsQuotaEdits?: AdminClient["supportsBucketQuotaEdits"]
     canViewMigration?: boolean
     pendingRead?: Promise<unknown>
     hasFetchedPolicy?: boolean
@@ -156,7 +160,9 @@ async function mountBucket(
       if (options.pendingRead) await options.pendingRead
       return { Status: options.status }
     },
-    getBucketQuota: t.mock.fn(async () => null),
+    getBucketQuota: t.mock.fn<AdminClient["getBucketQuota"]>(options.readQuota ?? (async () => null)),
+    putBucketQuota: t.mock.fn<(bucket: string, config: unknown) => Promise<void>>(),
+    deleteBucketQuota: t.mock.fn<(bucket: string) => Promise<void>>(),
     putBucketVersioning: (bucket: string, status: string) => {
       const result = Promise.withResolvers<void>()
       writes.push({ bucket, status, result })
@@ -194,6 +200,8 @@ async function mountBucket(
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
     useAdmin: () => ({
+      getLegacyBucketQuotaForEdit: options.readLegacyQuota,
+      supportsBucketQuotaEdits: options.supportsQuotaEdits ?? (async () => false),
       getBucketQuotaConfig: options.readQuotaConfig,
       saveBucketQuota: options.writeQuota,
       getBucketVersioningSettings: options.readVersioning,
@@ -207,7 +215,7 @@ async function mountBucket(
       hasFetchedPolicy,
       checkAction: options.checkAction,
       permissionServiceStatus: options.checkAction ? "supported" : "unsupported",
-      quotaEditMode: options.canEditQuota ? "v5" : "legacy",
+      quotaEditMode: options.quotaEditMode ?? (options.canEditQuota ? "v5" : "legacy"),
       canCapability,
       checkCapability,
     }),
@@ -313,6 +321,7 @@ async function mountBucket(
     button,
     click,
     editQuota,
+    projection,
     render,
     unmount,
     writes,
@@ -581,6 +590,128 @@ const configuredQuota: AdminClient["getBucketSettings"] = async (bucket) =>
       usageState: "UNKNOWN",
     },
   })
+
+test("a read-only v5 quota projection starts one fresh legacy edit and checks the grant again on save", async (t) => {
+  const projection = await configuredQuota("test-bucket", "all")
+  assert.ok(projection?.view === "all")
+  const readLegacyQuota = t.mock.fn(async () => ({ quota: 8192, size: null }))
+  const view = await mountBucket(t, {
+    quotaEditMode: "legacy",
+    canEditQuota: true,
+    projection: { ...projection, allowedActions: ["admin:SetBucketQuota"] },
+    readLegacyQuota,
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  assert.equal(readLegacyQuota.mock.callCount(), 0)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
+  await view.editQuota()
+  assert.equal(readLegacyQuota.mock.callCount(), 1)
+  assert.equal(view.checkCapability.mock.callCount(), 1)
+  const save = view.button("Save Quota")
+  await act(async () => {
+    save.click()
+    save.click()
+  })
+  assert.equal(view.checkCapability.mock.callCount(), 2)
+  assert.deepEqual(
+    view.api.putBucketQuota.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket", { quota: 8192, quota_type: "HARD" }]],
+  )
+  assert.equal(view.projection?.retry.mock.callCount(), 1)
+})
+
+test("a legacy quota read in flight cannot be duplicated or open a different bucket's editor", async (t) => {
+  const read = Promise.withResolvers<{ quota: number; size: null }>()
+  const readLegacyQuota = t.mock.fn(async () => read.promise)
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    quotaEditMode: "legacy",
+    readSettings: configuredQuota,
+    readLegacyQuota,
+  })
+  const edit = [...view.container.querySelectorAll("button")].find(
+    (button) => button.getAttribute("aria-label") === "Edit Bucket Quota",
+  )
+  assert.ok(edit)
+  await act(async () => {
+    edit.click()
+    edit.click()
+  })
+  assert.equal(readLegacyQuota.mock.callCount(), 1)
+  await view.render({ bucketName: "next" })
+  await act(async () => read.resolve({ quota: 8192, size: null }))
+  assert.doesNotMatch(view.container.textContent, /Save Quota/)
+  assert.equal(view.api.putBucketQuota.mock.callCount(), 0)
+})
+
+test("an individual v5 quota read does not replace the legacy editor's own read or grant", async (t) => {
+  const readLegacyQuota = t.mock.fn(async () => ({ quota: 4096, size: null }))
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    quotaEditMode: "legacy",
+    readQuota: async () => ({ quota: 1024n, etag: '"display"', size: 20n }),
+    readLegacyQuota,
+  })
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 1)
+  assert.equal(readLegacyQuota.mock.callCount(), 0)
+  await view.editQuota()
+  assert.equal(readLegacyQuota.mock.callCount(), 1)
+  view.checkCapability.mock.mockImplementation(async () => false)
+  await view.click(view.button("Save Quota"))
+  assert.equal(view.api.putBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.deleteBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 1)
+  assert.equal(view.message.error.mock.callCount(), 1)
+})
+
+test("an unavailable or denied legacy quota snapshot cannot open a draft, and a changed offer blocks saving", async (t) => {
+  for (const status of [403, 503, 200]) {
+    await t.test(String(status), async (t) => {
+      const readLegacyQuota = t.mock.fn(async () => {
+        if (status !== 200) throw Object.assign(new Error("unavailable"), { status })
+        return { quota: null, size: null }
+      })
+      const view = await mountBucket(t, {
+        canEditQuota: true,
+        quotaEditMode: "legacy",
+        readSettings: configuredQuota,
+        readLegacyQuota,
+        supportsQuotaEdits: async () => true,
+      })
+      await view.editQuota()
+      if (status === 200) await view.click(view.button("Save Quota"))
+      else assert.doesNotMatch(view.container.textContent, /Save Quota/)
+      assert.equal(view.message.error.mock.callCount(), 1)
+      assert.equal(readLegacyQuota.mock.callCount(), 1)
+      assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+      assert.equal(view.api.putBucketQuota.mock.callCount(), 0)
+      assert.equal(view.api.deleteBucketQuota.mock.callCount(), 0)
+    })
+  }
+})
+
+test("an unavailable or unauthorized v5 quota never offers a legacy edit", async (t) => {
+  const snapshot = await configuredQuota("test-bucket", "all")
+  assert.ok(snapshot?.view === "all")
+  for (const reason of ["read", "write", "discovery"]) {
+    await t.test(reason, async (t) => {
+      const readLegacyQuota = t.mock.fn(async () => ({ quota: 4096, size: null }))
+      const view = await mountBucket(t, {
+        canEditQuota: true,
+        quotaEditMode: reason === "discovery" ? "unavailable" : "legacy",
+        projection: {
+          ...snapshot,
+          ...(reason === "read" && { quota: { status: "rejected" as const, reason: { status: 403 } } }),
+          allowedActions: reason === "write" ? [] : ["admin:SetBucketQuota"],
+        },
+        readLegacyQuota,
+      })
+      assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
+      assert.equal(view.checkCapability.mock.callCount(), 0)
+      assert.equal(readLegacyQuota.mock.callCount(), 0)
+    })
+  }
+})
 
 test("a revoked quota edit is denied by the single conditional write without a follow-up read", async (t) => {
   const writeQuota = t.mock.fn<AdminClient["saveBucketQuota"]>(async () => {

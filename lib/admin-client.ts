@@ -1,11 +1,24 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
-import { readKms, readKmsConfig, readKmsStatus } from "./admin-kms"
+import {
+  KmsDefaultUnavailable,
+  readCreatedKmsKey,
+  readKms,
+  readKmsConfig,
+  readKmsStatus,
+  submitKmsChange,
+  validKmsRevision,
+} from "./admin-kms"
 import { withSiteActions, type SiteWriteMethod } from "./admin-site-actions"
 import { siteResyncReader } from "./admin-site-resync"
 import { readSiteOverview, siteStatusReader, withSiteStatus } from "./admin-site-overview"
-import type { KmsConfigResponse, KmsDetailedStatusResponse, KmsServiceStatusResponse } from "@/types/kms"
+import type {
+  KmsConfigResponse,
+  KmsCreateKeyRequest,
+  KmsDetailedStatusResponse,
+  KmsServiceStatusResponse,
+} from "@/types/kms"
 import {
   backfillProgress,
   backfillStarted,
@@ -36,6 +49,9 @@ import {
   type GetBucketQuotaResponse,
   type InspectObjectRequest,
   type SearchObjectVersionsRequest,
+  type CreateKmsKeyRequest,
+  type UpdateKmsConfigRequest,
+  type UpdateKmsConfigResponse,
   type GetStorageUnitsResponse,
   type ListNotificationTargetsResponse,
   type GetKvOverviewResponse,
@@ -254,6 +270,8 @@ const optInMethods = [
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
+  "CreateKmsKey",
+  "UpdateKmsConfig",
   "ListUsers",
   "GetUser",
   "ListServiceAccounts",
@@ -2138,6 +2156,43 @@ export function createAdminClient(
     return value as KmsDetailedStatusResponse
   }
 
+  function updateKmsDefault(keyId: string, etag: string) {
+    if (!validKmsRevision(etag)) throw new KmsDefaultUnavailable()
+    const query = new URLSearchParams({ updateMask: "defaultKey", requestId: randomUUID() })
+    const body = JSON.stringify({ name: "kms/config", etag, defaultKey: keyId } satisfies UpdateKmsConfigRequest)
+    return submitKmsChange(signal, async () => {
+      const value: UpdateKmsConfigResponse = await sendV5(adminV5.UpdateKmsConfig, { query, body })
+      const config = readKmsConfig(value)
+      if (config.default_key_id !== keyId || !validKmsRevision(value.etag))
+        throw new Error("Invalid KMS default key receipt")
+      return { state: "APPLIED", keyId, configEtag: value.etag }
+    })
+  }
+
+  async function createKmsKey(input: KmsCreateKeyRequest, setDefault?: { etag?: string }) {
+    if (!(await supports("CreateKmsKey"))) return undefined
+    if (
+      setDefault &&
+      (!validKmsRevision(setDefault.etag) || !(await supports("GetKms")) || !(await supports("UpdateKmsConfig")))
+    ) {
+      throw new KmsDefaultUnavailable()
+    }
+    if (input.key_usage !== undefined && input.key_usage !== "EncryptDecrypt") throw new Error("Invalid key usage")
+    const query = new URLSearchParams({ requestId: randomUUID() })
+    const body = JSON.stringify({
+      keyUsage: "ENCRYPT_DECRYPT",
+      description: input.description,
+      tags: input.tags && Object.entries(input.tags).map(([key, value]) => ({ key, value })),
+      defaultConfigEtag: setDefault?.etag,
+    } satisfies CreateKmsKeyRequest)
+    return submitKmsChange(signal, async () => {
+      const value = await sendV5(adminV5.CreateKmsKey, { query, body })
+      const result = readCreatedKmsKey(value, Boolean(setDefault))
+      if (result.state !== "FAILED") return result
+      return { ...result, assign: (etag) => updateKmsDefault(result.keyId, etag) }
+    })
+  }
+
   async function getStorageUnits() {
     if (!(await supports("GetStorageUnits"))) {
       const value = await legacy.get("/storage-units", { ...legacyOptions, dedupe: false })
@@ -2378,6 +2433,7 @@ export function createAdminClient(
     getStorageUnits,
     getKms,
     getKmsConfig,
+    createKmsKey,
     getSiteResync,
     createSiteResync: getSiteResync.create,
     cancelSiteResync: getSiteResync.cancel,

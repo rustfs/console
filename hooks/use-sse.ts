@@ -84,20 +84,25 @@ export function useSSE() {
   }, [api])
 
   const createKey = useCallback(
-    async (data: KmsCreateKeyRequest): Promise<KmsCreateKeyResponse> => {
+    async (data: KmsCreateKeyRequest, setDefault?: { etag?: string }) => {
+      const result = await admin.createKmsKey(data, setDefault)
+      if (result !== undefined) return result
       const requestData = {
         key_usage: data.key_usage || "EncryptDecrypt",
         description: data.description,
         tags: data.tags,
       }
       try {
-        return (await api.post("/kms/keys", requestData, { suppress403Redirect: true })) as KmsCreateKeyResponse
+        const response = (await api.post("/kms/keys", requestData, {
+          suppress403Redirect: true,
+        })) as KmsCreateKeyResponse
+        return { state: "LEGACY", response } as const
       } catch (error) {
         if (typeof (error as { status?: number })?.status === "number") throw error
         throw new KmsKeyCreationUnconfirmed("Unconfirmed KMS key creation", { cause: error })
       }
     },
-    [api],
+    [admin, api],
   )
 
   const getKeyDetails = useCallback(

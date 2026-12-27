@@ -74,6 +74,8 @@ export const adminV5 = {
   GetKms: { method: "GET", path: "/rustfs/admin/v5/kms" },
   GetKmsStatus: { method: "GET", path: "/rustfs/admin/v5/kms/status" },
   GetKmsConfig: { method: "GET", path: "/rustfs/admin/v5/kms/config" },
+  CreateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys" },
+  UpdateKmsConfig: { method: "PATCH", path: "/rustfs/admin/v5/kms/config" },
   GetKmsBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/backupStatus" },
   GetTlsCertificate: { method: "GET", path: "/rustfs/admin/v5/tlsCertificate" },
   GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
@@ -1983,6 +1985,35 @@ export type GetKmsStatusResponse = {
 }
 
 export type GetKmsConfigResponse = {
+  name: "kms/config"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  settings: { cacheEnabled: boolean; cacheMaxKeys: string; cacheTtlSeconds: string }
+  credentialsConfigured: boolean
+  etag: string
+  defaultKey?: string
+}
+
+export type CreateKmsKeyRequest = {
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  description?: string
+  tags?: Array<{ key: string; value: string }>
+  defaultConfigEtag?: string
+}
+
+export type CreateKmsKeyResponse = {
+  name: string
+  state: "ENABLED" | "DISABLED" | "PENDING_DELETION" | "PENDING_IMPORT" | "UNAVAILABLE"
+  keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
+  defaultAssignment?: {
+    state: "APPLIED" | "FAILED"
+    configEtag?: string
+    error?: { code: number; message: string; details: Array<Record<string, unknown>> }
+  }
+}
+
+export type UpdateKmsConfigRequest = { name: "kms/config"; etag: string; defaultKey: string }
+
+export type UpdateKmsConfigResponse = {
   name: "kms/config"
   provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
   settings: { cacheEnabled: boolean; cacheMaxKeys: string; cacheTtlSeconds: string }

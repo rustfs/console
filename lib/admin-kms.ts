@@ -4,7 +4,12 @@ import type {
   KmsDetailedStatusResponse,
   KmsServiceStatusResponse,
 } from "@/types/kms"
-import type { GetKmsConfigResponse, GetKmsResponse, GetKmsStatusResponse } from "./admin-v5-contract"
+import type {
+  CreateKmsKeyResponse,
+  GetKmsConfigResponse,
+  GetKmsResponse,
+  GetKmsStatusResponse,
+} from "./admin-v5-contract"
 import { parseUint64, validEtag } from "./admin-values"
 
 const providers = {
@@ -120,6 +125,7 @@ export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
     status,
     backend_type,
     healthy,
+    config_etag: value.configEtag,
     config_summary: {
       backend_type,
       default_key_id: value.defaultKey,
@@ -198,4 +204,79 @@ export function readKmsStatus(value: GetKmsStatusResponse): KmsDetailedStatusRes
     capabilities,
     cluster_config: { consistent: value.clusterConfig.consistent },
   }
+}
+
+export type KmsKeyRecovery =
+  | { state: "UNCONFIRMED"; check: () => Promise<KmsKeyResult> }
+  | { state: "FAILED"; keyId: string; assign: (etag: string) => Promise<KmsKeyResult> }
+
+export type KmsKeyResult = Exclude<KmsCreatedKey, { state: "FAILED" }> | KmsKeyRecovery
+
+export class KmsDefaultUnavailable extends Error {}
+
+// The confirmation belongs to this session, exact request body and request ID.
+// A failed transport does not authorize a background retry or a legacy write.
+export function submitKmsChange(signal: AbortSignal, write: () => Promise<KmsKeyResult>) {
+  async function submit(): Promise<KmsKeyResult> {
+    signal.throwIfAborted()
+    try {
+      const result = await write()
+      signal.throwIfAborted()
+      return result
+    } catch (error) {
+      signal.throwIfAborted()
+      const status = (error as { status?: number })?.status
+      if (typeof status === "number" && status < 500) throw error
+      return { state: "UNCONFIRMED", check: submit }
+    }
+  }
+  return submit()
+}
+
+type KmsCreatedKey =
+  | { state: "CREATED"; keyId: string }
+  | { state: "APPLIED"; keyId: string; configEtag: string }
+  | { state: "FAILED"; keyId: string }
+
+export function validKmsRevision(value: unknown): value is string {
+  return typeof value === "string" && /^"[0-9a-fA-F]{64}"$/.test(value)
+}
+
+export function readCreatedKmsKey(value: CreateKmsKeyResponse, requestedDefault: boolean): KmsCreatedKey {
+  expect(
+    text(value?.name) &&
+      ["ENABLED", "DISABLED", "PENDING_DELETION", "PENDING_IMPORT", "UNAVAILABLE"].includes(value.state),
+  )
+  expect(value.keyUsage === undefined || value.keyUsage === "ENCRYPT_DECRYPT")
+  const keyId = decodeURIComponent(value.name.slice("kmsKeys/".length))
+  const segment = encodeURIComponent(keyId).replace(
+    /[!'()*]/g,
+    (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase(),
+  )
+  expect(
+    value.name === "kmsKeys/" + segment &&
+      text(keyId) &&
+      keyId !== "." &&
+      keyId !== ".." &&
+      !/\p{Cc}/u.test(keyId) &&
+      new TextEncoder().encode(keyId).byteLength <= 2048,
+  )
+  const assignment = value.defaultAssignment
+  if (!requestedDefault) {
+    expect(assignment === undefined)
+    return { state: "CREATED", keyId }
+  }
+  expect(assignment && (assignment.configEtag === undefined || validKmsRevision(assignment.configEtag)))
+  if (assignment.state === "FAILED") {
+    const error = assignment.error
+    expect(
+      error === undefined ||
+        ((error?.code === 9 || error?.code === 10) &&
+          typeof error.message === "string" &&
+          Array.isArray(error.details)),
+    )
+    return { state: "FAILED", keyId }
+  }
+  expect(assignment.state === "APPLIED" && assignment.error === undefined && validKmsRevision(assignment.configEtag))
+  return { state: "APPLIED", keyId, configEtag: assignment.configEtag }
 }

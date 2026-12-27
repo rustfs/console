@@ -1228,6 +1228,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetKms: "/kms",
     GetKmsStatus: "/kms/status",
     GetKmsConfig: "/kms/config",
+    CreateKmsKey: "/kmsKeys",
+    UpdateKmsConfig: "/kms/config",
     GetKmsBackupStatus: "/kms/backupStatus",
     GetTlsCertificate: "/tlsCertificate",
     GetKmsRekeyStatus: "/kms/rekeyStatus",
@@ -1404,6 +1406,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateBucketEtagConfig",
           "UpdateHourlyLifecycle",
           "UpdateTier",
+          "UpdateKmsConfig",
           "UpdateReplicationSite",
           "UpdateReplicationTarget",
           "UpdateSiteReplication",
@@ -1429,6 +1432,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelIntegrityJob",
           "VerifyTier",
           "CreateTier",
+          "CreateKmsKey",
           "ClearTiers",
           "RetryTierCleanup",
           "CancelTierMutation",
@@ -2654,6 +2658,149 @@ const kmsConfig = {
   credentialsConfigured: false,
   settings: { cacheEnabled: false, cacheMaxKeys: "0", cacheTtlSeconds: "540" },
 }
+const displayedKmsVersion = '"' + "a".repeat(64) + '"'
+const rereadKmsVersion = '"' + "b".repeat(64) + '"'
+const appliedKmsVersion = '"' + "c".repeat(64) + '"'
+const kmsWriteMethods = "GetKms,CreateKmsKey,UpdateKmsConfig"
+const kmsWriteOffer = { ...capabilities, methods: [...capabilities.methods, ...kmsWriteMethods.split(",")] }
+const kmsCreatePath = origin + "/rustfs/admin/v5/kmsKeys"
+const kmsPatchPath = origin + "/rustfs/admin/v5/kms/config"
+const kmsReceipt = { name: "kmsKeys/alias%2Fid%252F%20%2B", state: "ENABLED" }
+const kmsInput = { description: "single + create", tags: { created_by: "console", name: "new key" } }
+
+test("an ordinary KMS key needs no service reads and does not touch the default", async () => {
+  const tx = fixture(
+    [Response.json({ ...capabilities, methods: ["GetApiCapabilities", "CreateKmsKey"] }), Response.json(kmsReceipt)],
+    "auto",
+    baseUrl,
+    "CreateKmsKey",
+  )
+  assert.deepEqual(await tx.client.createKmsKey(kmsInput), { state: "CREATED", keyId: "alias/id%2F +" })
+  assert.equal(tx.requests.length, 2)
+  const url = new URL(tx.requests[1])
+  assert.equal(url.origin + url.pathname, kmsCreatePath)
+  assert.deepEqual([...url.searchParams.keys()], ["requestId"])
+  assert.match(
+    url.searchParams.get("requestId")!,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  )
+  assert.equal(tx.options[1]?.method, "POST")
+  assert.deepEqual(JSON.parse(String(tx.options[1]?.body)), {
+    keyUsage: "ENCRYPT_DECRYPT",
+    description: kmsInput.description,
+    tags: [
+      { key: "created_by", value: "console" },
+      { key: "name", value: "new key" },
+    ],
+  })
+})
+
+test("a selected default uses only the displayed configuration revision", async () => {
+  const assignment = { state: "APPLIED", configEtag: appliedKmsVersion }
+  const tx = fixture(
+    [Response.json(kmsWriteOffer), Response.json({ ...kmsReceipt, defaultAssignment: assignment })],
+    "auto",
+    baseUrl,
+    kmsWriteMethods,
+  )
+  assert.deepEqual(await tx.client.createKmsKey({}, { etag: displayedKmsVersion }), {
+    ...assignment,
+    keyId: "alias/id%2F +",
+  })
+  assert.deepEqual(JSON.parse(String(tx.options[1]?.body)), {
+    keyUsage: "ENCRYPT_DECRYPT",
+    defaultConfigEtag: displayedKmsVersion,
+  })
+  assert.equal(tx.requests.length, 2)
+})
+
+test("a committed key recovers with a conditional default-only PATCH, never another create", async () => {
+  const tx = fixture(
+    [
+      Response.json(kmsWriteOffer),
+      Response.json({
+        ...kmsReceipt,
+        defaultAssignment: { state: "FAILED", error: { code: 10, message: "stale", details: [] } },
+      }),
+      new Response(null, { status: 503 }),
+      Response.json({ ...kmsConfig, etag: appliedKmsVersion, defaultKey: "alias/id%2F +" }),
+    ],
+    "auto",
+    baseUrl,
+    kmsWriteMethods,
+  )
+  const result = await tx.client.createKmsKey(kmsInput, { etag: displayedKmsVersion })
+  assert.equal(result?.state, "FAILED")
+  assert.equal(tx.requests.length, 2)
+  assert.equal(result.keyId, "alias/id%2F +")
+  const pending = await result.assign(rereadKmsVersion)
+  assert.equal(pending.state, "UNCONFIRMED")
+  assert.equal(tx.requests.length, 3)
+  assert.deepEqual(await pending.check(), { state: "APPLIED", keyId: result.keyId, configEtag: appliedKmsVersion })
+  assert.deepEqual(
+    tx.options.slice(1).map((r) => r?.method),
+    ["POST", "PATCH", "PATCH"],
+  )
+  const query = new URL(tx.requests[2])
+  assert.equal(query.origin + query.pathname, kmsPatchPath)
+  assert.deepEqual([...query.searchParams.keys()], ["updateMask", "requestId"])
+  assert.equal(query.searchParams.get("updateMask"), "defaultKey")
+  assert.notEqual(query.searchParams.get("requestId"), new URL(tx.requests[1]).searchParams.get("requestId"))
+  assert.equal(tx.requests[2], tx.requests[3])
+  assert.deepEqual(JSON.parse(String(tx.options[2]?.body)), {
+    name: "kms/config",
+    etag: rereadKmsVersion,
+    defaultKey: result.keyId,
+  })
+  assert.equal(tx.options[2]?.body, tx.options[3]?.body)
+})
+
+test("a lost KMS receipt only checks the original submission in this session", async () => {
+  const tx = fixture(
+    [Response.json(kmsWriteOffer), new Response(""), Response.json(kmsReceipt)],
+    "auto",
+    baseUrl,
+    kmsWriteMethods,
+  )
+  const pending = await tx.client.createKmsKey(kmsInput)
+  assert.equal(pending?.state, "UNCONFIRMED")
+  assert.equal(tx.requests.length, 2)
+  assert.equal((await pending.check()).state, "CREATED")
+  assert.equal(tx.requests[1], tx.requests[2])
+  assert.equal(tx.options[1]?.body, tx.options[2]?.body)
+  tx.session.abort()
+  await assert.rejects(pending.check(), { name: "AbortError" })
+  assert.equal(tx.requests.length, 3)
+})
+
+test("an old or disabled create may use the legacy flow only before a write", async () => {
+  const old = fixture([Response.json(capabilities)], "auto", baseUrl, kmsWriteMethods)
+  assert.equal(await old.client.createKmsKey(kmsInput), undefined)
+  assert.equal(old.requests.length, 1)
+  const off = fixture([], "legacy", baseUrl, kmsWriteMethods)
+  assert.equal(await off.client.createKmsKey(kmsInput), undefined)
+  assert.deepEqual(off.requests, [])
+  for (const methods of ["CreateKmsKey", "CreateKmsKey,UpdateKmsConfig", "CreateKmsKey,GetKms"]) {
+    const tx = fixture([Response.json(kmsWriteOffer)], "auto", baseUrl, methods)
+    await assert.rejects(tx.client.createKmsKey(kmsInput, { etag: displayedKmsVersion }))
+    assert.equal(tx.requests.length, 1)
+  }
+  const noVersion = fixture([Response.json(kmsWriteOffer)], "auto", baseUrl, kmsWriteMethods)
+  await assert.rejects(noVersion.client.createKmsKey(kmsInput, {}))
+  assert.equal(noVersion.requests.length, 1)
+  for (const status of [400, 403, 409]) {
+    const tx = fixture(
+      [Response.json(kmsWriteOffer), Response.json({ error: { message: "stopped" } }, { status })],
+      "auto",
+      baseUrl,
+      kmsWriteMethods,
+    )
+    await assert.rejects(tx.client.createKmsKey(kmsInput, { etag: displayedKmsVersion }), { status })
+    assert.equal(tx.requests.length, 2)
+    assert.equal(tx.options[1]?.method, "POST")
+  }
+})
+
 const kmsRuntime = {
   name: "kms/status",
   state: "RUNNING",

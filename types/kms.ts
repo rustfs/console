@@ -92,6 +92,7 @@ export interface KmsServiceStatusResponse {
   status: KmsServiceStatus
   backend_type: KmsBackendType | null
   healthy: boolean | null
+  config_etag?: string
   config_summary: KmsConfigSummary | null
 }
 

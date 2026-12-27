@@ -42,6 +42,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { KmsKeyCreationUnconfirmed, useSSE } from "@/hooks/use-sse"
+import { KmsDefaultUnavailable, type KmsKeyRecovery, type KmsKeyResult } from "@/lib/admin-kms"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isImmediateKeyDeletionConfirmed, isKeyPendingDeletion } from "@/lib/sse/key-deletion"
@@ -224,7 +225,12 @@ export default function SSEPage() {
   const [creatingKey, setCreatingKey] = React.useState(false)
   const [createKeyName, setCreateKeyName] = React.useState("")
   const [createKeyDescription, setCreateKeyDescription] = React.useState("")
-  const [createKeySetAsDefault, setCreateKeySetAsDefault] = React.useState(false)
+  const [createKeySetAsDefault, setCreateKeySetAsDefault] = React.useState<{ etag?: string }>()
+  const [keyRecovery, setKeyRecovery] = React.useState<KmsKeyRecovery | null>(null)
+  React.useEffect(() => {
+    setKeyRecovery(null)
+    setCreateKeySetAsDefault(undefined)
+  }, [createKey])
 
   const [selectedKeyId, setSelectedKeyId] = React.useState<string | null>(null)
   const [loadingKeyDetails, setLoadingKeyDetails] = React.useState(false)
@@ -959,7 +965,52 @@ export default function SSEPage() {
     }
   }
 
+  const finishKeyWrite = async (result: KmsKeyResult) => {
+    setKeyRecovery(result.state === "UNCONFIRMED" || result.state === "FAILED" ? result : null)
+    if (result.state === "UNCONFIRMED") return
+    if (result.state === "CREATED") message.success(t("KMS key created successfully"))
+    else if (canControlKms) {
+      try {
+        const current = await loadStatus(false)
+        if (result.state === "APPLIED") {
+          if (current.config_etag === result.configEtag && current.config_summary?.default_key_id === result.keyId)
+            message.success(t("Default SSE key updated successfully"))
+          else
+            message.warning(
+              t("KMS configuration changed on the server. Reset the form to the current status before saving."),
+            )
+        }
+      } catch (error) {
+        message.warning((error as Error).message || t("Failed to load KMS status"))
+      }
+    }
+    if (canListKeys && !(await loadKeys(currentMarker, false))) message.warning(t("Failed to fetch KMS keys"))
+  }
+
+  const handleKeyRecovery = async () => {
+    if (!keyRecovery || !beginMutation("recover-key")) return
+    try {
+      if (!(await checkAction("kms:Configure"))) throw new Error(t("Access Denied"))
+      if (keyRecovery.state === "UNCONFIRMED") await finishKeyWrite(await keyRecovery.check())
+      else if (canSetCreatedKeyAsDefault && status?.config_etag)
+        await finishKeyWrite(await keyRecovery.assign(status.config_etag))
+    } catch (error) {
+      message.error((error as Error).message || t("Save Failed"))
+      await reconcileMutationState()
+    } finally {
+      endMutation("recover-key")
+    }
+  }
+
+  const closeCreateKey = () => {
+    setCreateKeyOpen(false)
+    setCreateKeyName("")
+    setCreateKeyDescription("")
+    setCreateKeySetAsDefault(undefined)
+  }
+
   const handleCreateKey = async () => {
+    if (keyRecovery || (createKeySetAsDefault && !canSetCreatedKeyAsDefault)) return
     if (statusError || keysError || loadingKeys || loadingStatus || !beginMutation("create-key")) return
     setCreatingKey(true)
     try {
@@ -968,11 +1019,20 @@ export default function SSEPage() {
       if (createKeyName.trim()) {
         tags.name = createKeyName.trim()
       }
-      const response = await createKey({
-        key_usage: "EncryptDecrypt",
-        description: createKeyDescription.trim() || undefined,
-        tags,
-      })
+      const result = await createKey(
+        {
+          key_usage: "EncryptDecrypt",
+          description: createKeyDescription.trim() || undefined,
+          tags,
+        },
+        createKeySetAsDefault,
+      )
+      if (result.state !== "LEGACY") {
+        closeCreateKey()
+        await finishKeyWrite(result)
+        return
+      }
+      const { response } = result
       const createdKeyId = response.key_id ?? response.key_metadata?.key_id
 
       if (response.success === false) {
@@ -982,10 +1042,7 @@ export default function SSEPage() {
       }
 
       message.success(t("KMS key created successfully"))
-      setCreateKeyOpen(false)
-      setCreateKeyName("")
-      setCreateKeyDescription("")
-      setCreateKeySetAsDefault(false)
+      closeCreateKey()
 
       if (createKeySetAsDefault && createdKeyId && canSetCreatedKeyAsDefault) {
         const updated = await submitConfiguration(createdKeyId, "defaultKey", buildFormStateFromStatus(status))
@@ -1005,16 +1062,22 @@ export default function SSEPage() {
         if (!keysSynced) message.warning(t("Failed to fetch KMS keys"))
       }
     } catch (error) {
+      if (error instanceof KmsDefaultUnavailable) {
+        setCreateKeySetAsDefault(undefined)
+        message.warning(
+          t(
+            "This server cannot safely change the default key during creation. Create the key without changing the default.",
+          ),
+        )
+        return
+      }
       if (error instanceof KmsKeyCreationUnconfirmed) {
         message.warning(t("The KMS key may have been created. Check the key list before trying again."))
       } else {
         message.error((error as Error).message || t("Failed to create KMS key"))
       }
-      setCreateKeyOpen(false)
-      setCreateKeyName("")
-      setCreateKeyDescription("")
-      setCreateKeySetAsDefault(false)
-      await reconcileMutationState(true)
+      closeCreateKey()
+      await reconcileMutationState(error instanceof KmsKeyCreationUnconfirmed)
     } finally {
       setCreatingKey(false)
       endMutation("create-key")
@@ -1182,6 +1245,7 @@ export default function SSEPage() {
     loadingStatus ||
     submittingConfig ||
     Boolean(configBaselineConflict) ||
+    Boolean(keyRecovery) ||
     unsupportedKmsReadOnly ||
     staticKmsReadOnly
   const mutationInFlight = Boolean(activeMutation || submittingConfig || creatingKey || processingKeyAction)
@@ -1413,11 +1477,60 @@ export default function SSEPage() {
                 </CardContent>
               </Card>
             )}
+            {keyRecovery && canConfigureKms && (
+              <Alert>
+                <AlertTitle>
+                  {keyRecovery.state === "UNCONFIRMED"
+                    ? t(
+                        "The KMS change could not be confirmed. Check the original request before making another change.",
+                      )
+                    : t("The key was created, but it was not set as the default.")}
+                </AlertTitle>
+                {keyRecovery.state === "FAILED" && (
+                  <AlertDescription className="break-all">
+                    <span>
+                      {t("KMS Key ID")} · {keyRecovery.keyId}
+                    </span>
+                    {status?.config_summary?.default_key_id && (
+                      <span>
+                        {t("Default SSE Key")} · {status.config_summary.default_key_id}
+                      </span>
+                    )}
+                  </AlertDescription>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleKeyRecovery}
+                    disabled={
+                      Boolean(activeMutation) ||
+                      loadingStatus ||
+                      (keyRecovery.state === "FAILED" && (!canSetCreatedKeyAsDefault || !status?.config_etag))
+                    }
+                  >
+                    {keyRecovery.state === "UNCONFIRMED" ? t("Verify") : t("Set as default SSE key")}
+                  </Button>
+                  {keyRecovery.state === "FAILED" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(activeMutation)}
+                      onClick={() => setKeyRecovery(null)}
+                    >
+                      {t("Close")}
+                    </Button>
+                  )}
+                </div>
+              </Alert>
+            )}
             {!canListKeys && canConfigureKms && (isRunning || !canControlKms) && !staticKmsReadOnly && (
               <Button
                 type="button"
                 onClick={() => setCreateKeyOpen(true)}
-                disabled={Boolean(activeMutation) || loadingStatus}
+                disabled={Boolean(activeMutation) || loadingStatus || Boolean(keyRecovery)}
               >
                 <RiAddLine className="size-4" aria-hidden />
                 {t("Create Key")}
@@ -1457,6 +1570,7 @@ export default function SSEPage() {
                           loadingStatus ||
                           Boolean(keysError) ||
                           Boolean(statusError) ||
+                          Boolean(keyRecovery) ||
                           staticKmsReadOnly
                         }
                       >
@@ -2493,12 +2607,8 @@ export default function SSEPage() {
         disablePointerDismissal={creatingKey}
         onOpenChange={(open) => {
           if (!open && creatingKey) return
-          setCreateKeyOpen(open)
-          if (!open) {
-            setCreateKeyName("")
-            setCreateKeyDescription("")
-            setCreateKeySetAsDefault(false)
-          }
+          if (open) setCreateKeyOpen(true)
+          else closeCreateKey()
         }}
       >
         <DialogContent className="max-h-[min(90dvh,42rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
@@ -2544,8 +2654,10 @@ export default function SSEPage() {
             <div className="flex items-start gap-3 border p-3">
               <Checkbox
                 name="setAsDefaultKey"
-                checked={createKeySetAsDefault}
-                onCheckedChange={(checked) => setCreateKeySetAsDefault(checked === true)}
+                checked={Boolean(createKeySetAsDefault)}
+                onCheckedChange={(checked) =>
+                  setCreateKeySetAsDefault(checked === true ? { etag: status?.config_etag } : undefined)
+                }
                 id="setAsDefaultKey"
                 disabled={creatingKey || Boolean(activeMutation) || !canSetCreatedKeyAsDefault}
               />

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { readKms, readKmsConfig } from "../../lib/admin-kms"
+import { readKms, readKmsConfig, readCreatedKmsKey, submitKmsChange } from "../../lib/admin-kms"
 import { buildFormStateFromStatus } from "../../lib/sse/config"
 
 const service = { name: "kms", state: "CONFIGURED", provider: "local", etag: '"v1"' } as const
@@ -85,6 +85,7 @@ test("GetKms distinguishes absent configuration, redacted configuration and fail
 })
 
 test("GetKms hydrates each provider with the old form fields and never supplies secret values", () => {
+  assert.equal(readKms(configured).config_etag, configured.configEtag)
   const summary = readKms(configured).config_summary
   assert.equal(summary?.backend_summary?.has_master_key, false)
   assert.equal(summary?.backend_summary?.file_permissions, undefined)
@@ -162,5 +163,65 @@ test("GetKms rejects unbound, incomplete or lossy configuration before populatin
     // Like JSON.parse, the transport cannot establish any of the schema invariants.
     const value = { ...configured, ...changes } as Parameters<typeof readKms>[0]
     assert.throws(() => readKms(value), /Invalid KMS|[Uu]int64/)
+  }
+})
+
+test("a KMS key resource is decoded once and never confused with an existing default", () => {
+  const key = { name: "kmsKeys/tenant%2Fid%252F%20%2B%21", state: "ENABLED" } as const
+  const keyId = "tenant/id%2F +!"
+  assert.deepEqual(readCreatedKmsKey(key, false), { state: "CREATED", keyId })
+  const applied = { state: "APPLIED", configEtag: '"' + "a".repeat(64) + '"' } as const
+  assert.deepEqual(readCreatedKmsKey({ ...key, defaultAssignment: applied }, true), { ...applied, keyId })
+  const failed = { state: "FAILED" as const, error: { code: 10, message: "private provider error", details: [] } }
+  assert.deepEqual(readCreatedKmsKey({ ...key, defaultAssignment: failed }, true), { state: "FAILED", keyId })
+  assert.throws(() => readCreatedKmsKey(key, true))
+  assert.throws(() => readCreatedKmsKey({ ...key, defaultAssignment: applied }, false))
+  for (const name of [
+    "kmsKeys/",
+    "other/id",
+    "kmsKeys/raw/id",
+    "kmsKeys/%",
+    "kmsKeys/%00",
+    "kmsKeys/.",
+    "kmsKeys/..",
+    "kmsKeys/" + "x".repeat(2049),
+    "kmsKeys/%2f",
+    "kmsKeys/a+b",
+  ]) {
+    assert.throws(() => readCreatedKmsKey({ ...key, name }, false))
+  }
+  for (const defaultAssignment of [
+    { state: "PENDING" },
+    { state: "APPLIED" },
+    { ...applied, configEtag: "weak" },
+    { ...applied, configEtag: '"short"' },
+    { ...failed, error: { code: 10, message: "incomplete" } },
+  ]) {
+    assert.throws(() => readCreatedKmsKey({ ...key, defaultAssignment: defaultAssignment as never }, true))
+  }
+})
+
+test("checking an unconfirmed KMS write is explicit, session-bound, and never retries a denial", async () => {
+  const session = new AbortController()
+  let submissions = 0
+  const original = { state: "CREATED", keyId: "id" } as const
+  const pending = await submitKmsChange(session.signal, async () => {
+    if (++submissions === 1) throw new TypeError("connection closed")
+    return original
+  })
+  assert.equal(pending.state, "UNCONFIRMED")
+  assert.equal(submissions, 1)
+  assert.equal(await pending.check(), original)
+  session.abort()
+  await assert.rejects(pending.check(), { name: "AbortError" })
+  assert.equal(submissions, 2)
+  for (const status of [400, 403, 409]) {
+    const error = Object.assign(new Error("rejected"), { status })
+    await assert.rejects(
+      submitKmsChange(new AbortController().signal, async () => {
+        throw error
+      }),
+      (value) => value === error,
+    )
   }
 })

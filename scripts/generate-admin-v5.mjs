@@ -157,6 +157,8 @@ const operationNames = [
   "GetKms",
   "GetKmsStatus",
   "GetKmsConfig",
+  "CreateKmsKey",
+  "UpdateKmsConfig",
   "GetKmsBackupStatus",
   "GetTlsCertificate",
   "GetKmsRekeyStatus",
@@ -347,6 +349,7 @@ for (const name of operationNames) {
   const usesPost =
     name in maintenancePosts ||
     (writeResponse && !writePatch) ||
+    name === "CreateKmsKey" ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
     name === "ClearTiers" ||
@@ -387,7 +390,13 @@ for (const name of operationNames) {
     ? "put"
     : bucketDelete || targetDelete || deleteUpload || tierDelete
       ? "delete"
-      : quotaUpdate || settingsUpdate || migrationUpdate || configUpdate || name === "UpdateTier" || writePatch
+      : quotaUpdate ||
+          settingsUpdate ||
+          migrationUpdate ||
+          configUpdate ||
+          name === "UpdateKmsConfig" ||
+          name === "UpdateTier" ||
+          writePatch
         ? "patch"
         : usesPost
           ? "post"
@@ -953,6 +962,42 @@ for (const name of operationNames) {
           assert.deepEqual(schema.required, ["etag"])
           assert.equal(schema.properties.etag.$ref, "#/components/schemas/Etag")
         }
+      }
+    } else if (name === "CreateKmsKey" || name === "UpdateKmsConfig") {
+      const create = name === "CreateKmsKey"
+      assert.equal(path, create ? "/kmsKeys" : "/kms/config")
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in, !!p.required]),
+        create
+          ? [["requestId", "query", true]]
+          : [
+              ["updateMask", "query", true],
+              ["requestId", "query", false],
+            ],
+      )
+      assert.equal(
+        operation.parameters.find((p) => p.name === "requestId").schema.pattern,
+        "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      )
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        create ? "#/components/schemas/KmsKey" : "#/components/schemas/KmsConfig",
+      )
+      if (create) {
+        assert.ok(schema.properties.keyUsage.enum.includes("ENCRYPT_DECRYPT"))
+        assert.deepEqual(schema.properties.tags.items.required, ["key", "value"])
+        assert.equal(schema.properties.defaultConfigEtag.pattern, '^"[0-9a-fA-F]{64}"$')
+        assert.deepEqual(spec.components.schemas.DefaultAssignment.properties.state.enum, ["APPLIED", "FAILED"])
+        assert.equal(
+          spec.components.schemas.KmsKey.properties.defaultAssignment.$ref,
+          "#/components/schemas/DefaultAssignment",
+        )
+      } else {
+        assert.deepEqual(schema.required, ["name", "etag", "defaultKey"])
+        assert.equal(operation.parameters[0].schema.const, "defaultKey")
+        assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+        assert.equal(schema.properties.defaultKey.type, "string")
       }
     } else if (tierWrite) {
       const create = name === "CreateTier"

@@ -30,7 +30,11 @@ const { KmsKeyCreationUnconfirmed, useSSE } = (await import(
   `data:text/javascript,${encodeURIComponent(testSource)}`
 )) as typeof import("../../hooks/use-sse")
 
-async function mountSse(t: TestContext, postError?: Error) {
+async function mountSse(
+  t: TestContext,
+  postError?: Error,
+  createKmsKey: () => Promise<unknown> = async () => undefined,
+) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previousDescriptors = Object.keys(globals).map(
@@ -57,6 +61,7 @@ async function mountSse(t: TestContext, postError?: Error) {
     },
   }
   const admin = {
+    createKmsKey,
     getKms: async () => calls.push({ method: "admin", path: "GetKms" }),
     getKmsStatus: async () => calls.push({ method: "admin", path: "GetKmsStatus" }),
   }
@@ -113,6 +118,22 @@ test("an explicit KMS creation denial keeps the original status and detail", asy
   const { sse, calls } = await mountSse(t, denied)
   await assert.rejects(sse.createKey({}), (error) => error === denied)
   assert.equal(calls.length, 1)
+})
+
+test("a negotiated failure never falls through to legacy key creation", async (t) => {
+  const conflict = Object.assign(new Error("stale default"), { status: 409 })
+  const { sse, calls } = await mountSse(t, undefined, async () => {
+    throw conflict
+  })
+  await assert.rejects(sse.createKey({}), (error) => error === conflict)
+  assert.deepEqual(calls, [])
+})
+
+test("an unconfirmed create is returned to the operator without a legacy POST", async (t) => {
+  const pending = { state: "UNCONFIRMED", check: async () => assert.fail("requires explicit confirmation") }
+  const { sse, calls } = await mountSse(t, undefined, async () => pending)
+  assert.equal(await sse.createKey({}), pending)
+  assert.deepEqual(calls, [])
 })
 
 test("rotateKey posts the key id to the rotate endpoint", async (t) => {

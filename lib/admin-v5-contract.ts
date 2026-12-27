@@ -204,6 +204,8 @@ export const adminV5 = {
   CreateBucketMetadataImport: { method: "POST", path: "/rustfs/admin/v5/bucketMetadataImports" },
   CreateTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs" },
   CancelTransitionJob: { method: "POST", path: "/rustfs/admin/v5/transitionJobs/{job}:cancel" },
+  CreateBatchJob: { method: "POST", path: "/rustfs/admin/v5/batchJobs" },
+  CancelBatchJob: { method: "POST", path: "/rustfs/admin/v5/batchJobs/{job}:cancel" },
   ReconcileTransitionState: { method: "POST", path: "/rustfs/admin/v5/transitionState:reconcile" },
   ReconcileTransitionTransaction: {
     method: "POST",
@@ -246,6 +248,9 @@ export const adminV5 = {
   GetLatestTierMutation: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/latestMutation" },
   GetTierMutation: { method: "GET", path: "/rustfs/admin/v5/tiers/{tier}/mutations/{mutation}" },
   GetTransitionJob: { method: "GET", path: "/rustfs/admin/v5/transitionJobs/{job}" },
+  ListBatchJobs: { method: "GET", path: "/rustfs/admin/v5/batchJobs" },
+  GetBatchJob: { method: "GET", path: "/rustfs/admin/v5/batchJobs/{job}" },
+  GetBatchJobStatus: { method: "GET", path: "/rustfs/admin/v5/batchJobs/{job}/status" },
   GetTransitionTransaction: { method: "GET", path: "/rustfs/admin/v5/transitionTransactions/{transaction}" },
   GetTransitionState: { method: "GET", path: "/rustfs/admin/v5/transitionState" },
   ListRecoveryRecords: { method: "GET", path: "/rustfs/admin/v5/recoveryRecords" },
@@ -1958,6 +1963,9 @@ export type GetReplacementRecoveryResponse = {
       | "COMPLETED"
       | "MIXED"
       | "UNKNOWN"
+      | "PENDING"
+      | "CANCELED"
+      | "FAILED"
     completed?: string
     total?: string
     lastError?: { field: string; reason: string; message?: string }
@@ -3944,6 +3952,20 @@ export type CancelTransitionJobResponse = {
   etag: string
 }
 
+export type CreateBatchJobRequest = { kind: "REPLICATE"; specification: { bucket: string; targetArn: string } }
+
+export type CreateBatchJobResponse = {
+  name: string
+  kind: "REPLICATE"
+  specification: { bucket: string; targetArn: string }
+  state: "VALIDATED" | "PENDING" | "RUNNING" | "COMPLETED" | "CANCELED" | "FAILED" | "UNKNOWN"
+  etag: string
+}
+
+export type CancelBatchJobRequest = { etag: string; requestId?: string }
+
+export type CancelBatchJobResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
 export type ReconcileTransitionStateRequest = {
   etag: string
   validateOnly: boolean
@@ -4791,6 +4813,46 @@ export type GetTransitionJobResponse = {
     updateTime?: string
   }
   etag: string
+}
+
+export type ListBatchJobsResponse = {
+  batchJobs: Array<{
+    name: string
+    kind: "REPLICATE"
+    specification: { bucket: string; targetArn: string }
+    state: "VALIDATED" | "PENDING" | "RUNNING" | "COMPLETED" | "CANCELED" | "FAILED" | "UNKNOWN"
+    etag: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetBatchJobResponse = {
+  name: string
+  kind: "REPLICATE"
+  specification: { bucket: string; targetArn: string }
+  state: "VALIDATED" | "PENDING" | "RUNNING" | "COMPLETED" | "CANCELED" | "FAILED" | "UNKNOWN"
+  etag: string
+}
+
+export type GetBatchJobStatusResponse = {
+  state:
+    | "IDLE"
+    | "WAITING_FOR_REPLACEMENT"
+    | "RUNNING"
+    | "INCOMPLETE"
+    | "UNRECOVERABLE"
+    | "TRANSFERRED"
+    | "CLEANUP_PENDING"
+    | "COMPLETED"
+    | "MIXED"
+    | "UNKNOWN"
+    | "PENDING"
+    | "CANCELED"
+    | "FAILED"
+  completed?: string
+  total?: string
+  lastError?: { field: string; reason: string; message?: string }
+  updateTime?: string
 }
 
 export type GetTransitionTransactionResponse = {

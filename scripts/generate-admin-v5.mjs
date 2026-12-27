@@ -73,6 +73,8 @@ const replicationWrites = {
   CreateBucketMetadataImport: "Operation",
   CreateTransitionJob: "TransitionJob",
   CancelTransitionJob: "TransitionJob",
+  CreateBatchJob: "BatchJob",
+  CancelBatchJob: "Receipt",
   ReconcileTransitionState: "Operation",
   ReconcileTransitionTransaction: "Operation",
   RetryTransitionRecovery: "Operation",
@@ -301,6 +303,9 @@ const operationNames = [
   "GetLatestTierMutation",
   "GetTierMutation",
   "GetTransitionJob",
+  "ListBatchJobs",
+  "GetBatchJob",
+  "GetBatchJobStatus",
   "GetTransitionTransaction",
   "GetTransitionState",
   "ListRecoveryRecords",
@@ -585,6 +590,9 @@ for (const name of operationNames) {
     CancelTierMutation: "tier",
     GetTransitionJob: "job",
     CancelTransitionJob: "job",
+    GetBatchJob: "job",
+    GetBatchJobStatus: "job",
+    CancelBatchJob: "job",
     GetTransitionTransaction: "transaction",
     ReconcileTransitionTransaction: "transaction",
     GetRecoveryRecord: "record",
@@ -718,7 +726,27 @@ for (const name of operationNames) {
     assert.equal(key.required, true)
     assert.equal(key.schema.format, "uuid")
   }
+  const batchJob = {
+    ListBatchJobs: ["/batchJobs", "ListBatchJobsResponse"],
+    CreateBatchJob: ["/batchJobs", "BatchJob"],
+    GetBatchJob: ["/batchJobs/{job}", "BatchJob"],
+    GetBatchJobStatus: ["/batchJobs/{job}/status", "Progress"],
+    CancelBatchJob: ["/batchJobs/{job}:cancel", "Receipt"],
+  }[name]
+  if (batchJob) {
+    assert.equal(path, batchJob[0])
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/" + batchJob[1],
+    )
+    if (resource === "job") {
+      assert.equal(operation.parameters.length, 1)
+      assertRequestId(operation.parameters[0].schema)
+    }
+    if (verb === "get") assert.equal(operation.requestBody, undefined)
+  }
   const queryFields = {
+    ListBatchJobs: ["filter", "pageSize", "pageToken"],
     ListKmsKeys: ["filter", "pageSize", "pageToken"],
     GetTierStats: ["tier"],
     GetTransitionState: ["bucket", "object", "versionId"],
@@ -1173,7 +1201,7 @@ for (const name of operationNames) {
         queries.map((p) => [p.name, !!p.required, p.schema.format ?? p.schema.type]),
         [
           ...(writePatch ? [["updateMask", true, "string"]] : []),
-          ...(target ? [["validateOnly", false, "boolean"]] : []),
+          ...(target || name === "CreateBatchJob" ? [["validateOnly", false, "boolean"]] : []),
           ...(writePatch || name.startsWith("Create") ? [["requestId", false, "uuid"]] : []),
         ],
       )
@@ -1184,7 +1212,18 @@ for (const name of operationNames) {
         if (writePatch) assert.ok(schema.required.includes("name") && schema.required.includes("etag"))
         else if (name === "RetryTransitionRecovery" || name === "AbandonRemoteCleanup") assertOptionalBodyId(schema)
         else if (!name.startsWith("Create")) assert.equal(schema.properties.requestId.format, "uuid")
-        if (name === "CreateTransitionJob") {
+        if (name === "CreateBatchJob") {
+          assert.equal(queries[0].schema.default, false)
+          assertRequestId(queries[1].schema)
+          assert.deepEqual(schema.required, ["kind", "specification"])
+          assert.deepEqual(schema.properties.kind.enum, ["REPLICATE"])
+          assert.equal(schema.properties.specification.$ref, "#/components/schemas/BatchReplicationSpec")
+          assert.deepEqual(spec.components.schemas.BatchReplicationSpec.required, ["bucket", "targetArn"])
+        } else if (name === "CancelBatchJob") {
+          assert.deepEqual(schema.required, ["etag"])
+          assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+          assertOptionalBodyId(schema)
+        } else if (name === "CreateTransitionJob") {
           assert.deepEqual(schema.required, ["bucket", "mode"])
           assert.deepEqual(schema.properties.mode.enum, ["ASYNC"])
           assert.deepEqual(schema.properties.maxObjects, {

@@ -1321,6 +1321,20 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetPluginDelegation: "/pluginDelegations/{delegation}",
     RevokePluginDelegation: "/pluginDelegations/{delegation}:revoke",
     IssuePluginAttempt: "/pluginDelegations/{delegation}:issueAttempt",
+    GetConfiguration: "/configuration",
+    UpdateConfiguration: "/configuration",
+    RestoreConfigRevision: "/configRevisions/{revision}:restore",
+    PurgeConfigRevisions: "/configRevisions:purge",
+    SetUserAccess: "/users/{user}:setAccess",
+    CreateIamImport: "/iamImports",
+    CreateInspectionArchive: "/inspectionArchives",
+    PublishTlsCertificate: "/tlsCertificate:publish",
+    CreatePluginRun: "/pluginDelegations/{delegation}/runs",
+    ListPluginRuns: "/pluginDelegations/{delegation}/runs",
+    GetPluginRun: "/pluginDelegations/{delegation}/runs/{run}",
+    ListPluginRunEvents: "/pluginDelegations/{delegation}/runs/{run}/events",
+    CancelPluginRun: "/pluginDelegations/{delegation}/runs/{run}:cancel",
+    ReplayPluginRun: "/pluginDelegations/{delegation}/runs/{run}:replay",
     ListGroups: "/groups",
     CreateGroup: "/groups",
     GetGroup: "/groups/{group}",
@@ -1520,6 +1534,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "UpdateKmsKey",
           "UpdateServiceAccount",
           "UpdateIdentityProvider",
+          "UpdateConfiguration",
           "UpdatePolicy",
           "UpdatePluginInstance",
           "UpdateAuditTarget",
@@ -1572,6 +1587,15 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CreatePluginDelegation",
           "RevokePluginDelegation",
           "IssuePluginAttempt",
+          "RestoreConfigRevision",
+          "PurgeConfigRevisions",
+          "SetUserAccess",
+          "CreateIamImport",
+          "CreateInspectionArchive",
+          "PublishTlsCertificate",
+          "CreatePluginRun",
+          "CancelPluginRun",
+          "ReplayPluginRun",
           "CreateServiceAccount",
           "IssueServiceAccount",
           "RotateServiceAccountSecret",
@@ -6310,6 +6334,95 @@ const userRow = { ...userSummary, name: userDetail.name, accessKey: directoryNam
 
 const credentialMethods = "CreateUser,GetUser,ResetUserSecret,DisableUser"
 const credentialOffer = { ...detailCapabilities, methods: credentialMethods.split(",") }
+
+const accessMethods = "GetUser,SetUserAccess"
+const accessOffer = { ...detailCapabilities, methods: accessMethods.split(",") }
+const accessEtag = '"' + "b".repeat(64) + '"'
+const accessDetail = { ...userDetail, etag: userRevision, accessEtag }
+
+test("one conditional user access change keeps direct policy clearing distinct from group-only edits", async () => {
+  for (const policies of [undefined, [], ["reader"]]) {
+    const { client, requests, options } = fixture(
+      [
+        Response.json(accessOffer),
+        Response.json(accessDetail),
+        Response.json({ ...userRow, status: "ENABLED", accessEtag: '"' + "c".repeat(64) + '"' }),
+      ],
+      "auto",
+      baseUrl,
+      accessMethods,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot?.editor.access?.save)
+    const change = { policies, addGroups: ["开发"], removeGroups: ["a,b"] }
+    await snapshot.editor.access.save(change)
+    await assert.rejects(snapshot.editor.access.save(change))
+    assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":setAccess"])
+    const { requestId, ...body } = JSON.parse(String(options[2]?.body))
+    assert.match(requestId, /^[0-9a-f-]{36}$/)
+    assert.deepEqual(body, {
+      etag: accessEtag,
+      ...(policies && { policies: policies.map((policy) => "policies/" + policy) }),
+      addGroups: ["groups/开发"],
+      removeGroups: ["groups/a,b"],
+    })
+  }
+})
+
+test("user access requires a complete conditional snapshot, disjoint groups and bounded assignments", async () => {
+  for (const value of [
+    { ...accessDetail, accessEtag: undefined },
+    { ...accessDetail, groupNames: undefined, groupStatus: { state: "PERMISSION_DENIED" } },
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(accessOffer), Response.json(value)],
+      "auto",
+      baseUrl,
+      accessMethods,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot?.editor.access)
+    assert.equal(snapshot.editor.access.save, undefined)
+    assert.deepEqual(requests, [probe, userDetailUrl])
+  }
+  const { client, requests } = fixture(
+    [Response.json(accessOffer), Response.json(accessDetail)],
+    "auto",
+    baseUrl,
+    accessMethods,
+  )
+  const snapshot = await client.getUserForEdit(directoryName)
+  assert.ok(snapshot?.editor.access?.save)
+  for (const invalid of [
+    {},
+    { addGroups: ["one"], removeGroups: ["one"] },
+    { policies: ["a,b"] },
+    { policies: ["again", "again"] },
+    { addGroups: Array.from({ length: 100 }, (_, i) => String(i)), removeGroups: ["old"] },
+  ])
+    await assert.rejects(snapshot.editor.access.save(invalid))
+  assert.deepEqual(requests, [probe, userDetailUrl])
+})
+
+test("a failed user access change cannot resend, switch protocol or accept another account's receipt", async () => {
+  for (const result of [
+    new Response(null, { status: 409 }),
+    new Response(null, { status: 403 }),
+    Response.json({ ...accessDetail, accessKey: "wrong" }),
+  ]) {
+    const { client, requests } = fixture(
+      [Response.json(accessOffer), Response.json(accessDetail), result],
+      "auto",
+      baseUrl,
+      accessMethods,
+    )
+    const snapshot = await client.getUserForEdit(directoryName)
+    assert.ok(snapshot?.editor.access?.save)
+    await assert.rejects(snapshot.editor.access.save({ policies: [] }))
+    await assert.rejects(snapshot.editor.access.save({ policies: [] }))
+    assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":setAccess"])
+  }
+})
 
 test("user creation signs only the write-only body and binds the receipt to the requested account", async () => {
   const { client, requests, options } = fixture(

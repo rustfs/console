@@ -168,6 +168,20 @@ const serviceAccountWrites = {
   ],
 }
 const identityAndRecoveryWrites = {
+  UpdateConfiguration: ["/configuration", ["name", "etag", "sections"], "Configuration"],
+  RestoreConfigRevision: ["/configRevisions/{revision}:restore", ["etag", "validateOnly"], "Operation"],
+  PurgeConfigRevisions: ["/configRevisions:purge", ["revisions", "etag", "confirm"], "Receipt"],
+  SetUserAccess: ["/users/{user}:setAccess", ["etag"], "User"],
+  CreateIamImport: ["/iamImports", ["upload", "validateOnly"], "Operation"],
+  CreateInspectionArchive: ["/inspectionArchives", ["targets", "encryptionKeyRef"], "Operation"],
+  PublishTlsCertificate: [
+    "/tlsCertificate:publish",
+    ["resourceId", "expectedTargetRevision", "issuanceId", "upload"],
+    "Operation",
+  ],
+  CreatePluginRun: ["/pluginDelegations/{delegation}/runs", ["idempotencyKey", "object"], "PluginRun"],
+  CancelPluginRun: ["/pluginDelegations/{delegation}/runs/{run}:cancel", [], "PluginRun"],
+  ReplayPluginRun: ["/pluginDelegations/{delegation}/runs/{run}:replay", ["idempotencyKey", "deadline"], "PluginRun"],
   CreateIdentityProvider: [
     "/identityProviders",
     ["providerType", "settings"],
@@ -277,6 +291,7 @@ const operationNames = [
   "UpdateConfigSection",
   "ResetConfigSection",
   "GetConfigSchema",
+  "GetConfiguration",
   "ListConfigRevisions",
   "ListUsers",
   "GetUser",
@@ -299,6 +314,9 @@ const operationNames = [
   "GetIdentityProvider",
   "DeleteIdentityProvider",
   "GetPluginDelegation",
+  "ListPluginRuns",
+  "GetPluginRun",
+  "ListPluginRunEvents",
   ...Object.keys(identityAndRecoveryWrites),
   "ListGroups",
   "CreateGroup",
@@ -523,7 +541,7 @@ for (const name of operationNames) {
     (kmsKeyWrite && name !== "UpdateKmsKey") ||
     name in kmsControls ||
     (name in serviceAccountWrites && name !== "UpdateServiceAccount") ||
-    (name in identityAndRecoveryWrites && name !== "UpdateIdentityProvider") ||
+    (name in identityAndRecoveryWrites && name !== "UpdateIdentityProvider" && name !== "UpdateConfiguration") ||
     name === "CreateTier" ||
     name === "CancelTierMutation" ||
     name === "ClearTiers" ||
@@ -584,6 +602,7 @@ for (const name of operationNames) {
           name === "UpdateKmsKey" ||
           name === "UpdateServiceAccount" ||
           name === "UpdateIdentityProvider" ||
+          name === "UpdateConfiguration" ||
           name === "UpdatePolicy" ||
           name === "UpdatePluginInstance" ||
           updateTarget ||
@@ -696,6 +715,8 @@ for (const name of operationNames) {
     ResetUserSecret: "user",
     ResetUserMfa: "user",
     GetConfigSection: "section",
+    RestoreConfigRevision: "revision",
+    SetUserAccess: "user",
     UpdateConfigSection: "section",
     ResetConfigSection: "section",
     GetConfigSchema: "schema",
@@ -745,6 +766,12 @@ for (const name of operationNames) {
     GetPluginDelegation: "delegation",
     RevokePluginDelegation: "delegation",
     IssuePluginAttempt: "delegation",
+    CreatePluginRun: "delegation",
+    ListPluginRuns: "delegation",
+    GetPluginRun: "run",
+    ListPluginRunEvents: "run",
+    CancelPluginRun: "run",
+    ReplayPluginRun: "run",
   }[maintenanceName]
   const parameter = bucket ? "bucket" : resource
   if (vectorPost) {
@@ -757,6 +784,13 @@ for (const name of operationNames) {
       assert.equal(segment.schema.minLength, 3)
       assert.equal(segment.schema.maxLength, 63)
     }
+  } else if (resource === "run") {
+    assert.deepEqual(path.match(/\{[^}]+\}/g), ["{delegation}", "{run}"])
+    assert.deepEqual(
+      operation.parameters.filter((p) => p.in === "path" && p.required).map((p) => p.name),
+      ["delegation", "run"],
+    )
+    assert.equal(operation.parameters.find((p) => p.name === "run").schema.format, "uuid")
   } else if (resource === "responsibility" && (name in nodeHealRequests || name === "GetNodeHealResponsibility")) {
     assert.deepEqual(path.match(/\{[^}]+\}/g), ["{node}", "{responsibility}"])
     const node = operation.parameters.find((p) => p.in === "path" && p.name === "node")
@@ -1118,6 +1152,28 @@ for (const name of operationNames) {
       operation.responses["200"].content["application/json"].schema.$ref,
       "#/components/schemas/PluginDelegation",
     )
+  } else if (["GetConfiguration", "ListPluginRuns", "GetPluginRun", "ListPluginRunEvents"].includes(name)) {
+    const [route, queries, result] = {
+      GetConfiguration: ["/configuration", [], "Configuration"],
+      ListPluginRuns: [
+        "/pluginDelegations/{delegation}/runs",
+        ["filter", "pageSize", "pageToken"],
+        "ListPluginRunsResponse",
+      ],
+      GetPluginRun: ["/pluginDelegations/{delegation}/runs/{run}", [], "PluginRun"],
+      ListPluginRunEvents: [
+        "/pluginDelegations/{delegation}/runs/{run}/events",
+        ["pageSize", "pageToken"],
+        "ListPluginRunEventsResponse",
+      ],
+    }[name]
+    assert.equal(path, route)
+    assert.equal(operation.requestBody, undefined)
+    assert.deepEqual(
+      (operation.parameters ?? []).filter((p) => p.in === "query").map((p) => p.name),
+      queries,
+    )
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
   } else if (name in identityAndRecoveryWrites) {
     const [route, fields, result, input = name + "Request"] = identityAndRecoveryWrites[name]
     assert.equal(path, route)
@@ -1139,6 +1195,16 @@ for (const name of operationNames) {
           ["requestId", false],
         ],
         CreatePluginDelegation: [["requestId", false]],
+        UpdateConfiguration: [
+          ["updateMask", true],
+          ["requestId", false],
+        ],
+        CreatePluginRun: [
+          ["instanceId", true],
+          ["requestId", false],
+        ],
+        CreateIamImport: [["requestId", false]],
+        CreateInspectionArchive: [["requestId", false]],
         CreateKmsBackup: [["requestId", false]],
         CreateKmsRestore: [["requestId", false]],
       }[name] ?? []
@@ -1147,6 +1213,18 @@ for (const name of operationNames) {
       expected,
     )
     if (queries.length) assertRequestId(queries.at(-1).schema)
+    if (name === "SetUserAccess") {
+      assert.equal(schema.properties.requestId.format, "uuid")
+      for (const key of ["policies", "addGroups", "removeGroups"]) {
+        assert.equal(schema.properties[key].maxItems, 100)
+        assert.equal(schema.properties[key].uniqueItems, true)
+      }
+      assert.equal(spec.components.schemas.User.properties.accessEtag.$ref, "#/components/schemas/Etag")
+    }
+    if (name === "CreateIamImport") {
+      assert.deepEqual(schema.else.required, ["planId"])
+      assert.equal(operation.responses["202"].content["application/json"].schema.$ref, "#/components/schemas/Operation")
+    }
     if (name.startsWith("Batch")) {
       assert.equal(schema.properties.requests.maxItems, 100)
       assert.equal(schema.properties.requests.minItems, 1)
@@ -2201,6 +2279,7 @@ for (const name of operationNames) {
     assert.equal(path, "/{artifact}")
     assert.deepEqual(operation.servers, [{ url: "/rustfs/admin/media/v5/artifacts" }])
     assert.deepEqual(operation.responses["200"].content, {
+      "application/vnd.rustfs.inspect-archive.v1": { schema: { type: "string", format: "binary" } },
       "application/zip": { schema: { type: "string", format: "binary" } },
       "application/json": { schema: { type: "object" } },
     })

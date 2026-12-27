@@ -7,6 +7,7 @@ import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { GroupEditor } from "../../lib/admin-client"
+import type { IamImportPreview } from "../../lib/admin-iam-archive"
 import { groupMemberOperation } from "../../lib/admin-directory"
 import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 
@@ -93,9 +94,11 @@ async function mount(
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
+    previewIamConfig?: (file: File) => Promise<IamImportPreview>
     groupCreationError?: Error
     groupEditor?: GroupEditor
     conditionalUser?: boolean
+    conditionalAccess?: "ready" | "unavailable" | "lose-on-refresh"
     createUserV5?: boolean
     initialAccess?: boolean
     userDiscoveryError?: Error
@@ -147,6 +150,7 @@ async function mount(
   }
   const api = {
     isLoading: false,
+    previewIamConfig: options.previewIamConfig,
     importIamConfig: async (...args: unknown[]) => {
       requests.push({ method: "importIamConfig", args })
       await options.importWait
@@ -278,6 +282,18 @@ async function mount(
         user: { status: "enabled", policies: [], memberOf: [] },
         editor: {
           canToggle: true,
+          access:
+            !options.conditionalAccess || (pinned && options.conditionalAccess === "lose-on-refresh")
+              ? undefined
+              : {
+                  save:
+                    options.conditionalAccess === "unavailable"
+                      ? undefined
+                      : async (change: unknown) => {
+                          requests.push({ method: "SetUserAccess", args: [name, change] })
+                          if (options.userWriteError) throw options.userWriteError
+                        },
+                },
           resetSecret:
             options.revokeSessions === undefined || (pinned && options.loseResetOnRefresh)
               ? undefined
@@ -319,6 +335,9 @@ async function mount(
     }),
     updateGroupMembers: async (...args: unknown[]) => {
       requests.push({ method: "updateGroupMembers", args })
+    },
+    setUserOrGroupPolicy: async (...args: unknown[]) => {
+      requests.push({ method: "setUserOrGroupPolicy", args })
     },
     createTable: async (...args: unknown[]) => {
       requests.push({ method: "createTable", args })
@@ -396,6 +415,17 @@ async function mount(
       if (name === "UserEditSecretKey") {
         inputs.set("edit-user-secret-key", ({ target }) => (value.onChange as (key: string) => void)(target.value))
         return React.createElement("input", { "data-permission-field": "secret", disabled: value.disabled })
+      }
+      if (name === "UserEditGroups" || name === "UserEditPolicies") {
+        const id = name === "UserEditGroups" ? "operators" : "reader"
+        return React.createElement(
+          "button",
+          {
+            disabled: value.disabled,
+            onClick: () => (value.onChange as (ids: string[]) => void)([id]),
+          },
+          id,
+        )
       }
       if (name === "Switch")
         return React.createElement("input", {
@@ -945,6 +975,65 @@ test("namespace creation authorizes the warehouse root rather than the new names
     context: { bucket: "warehouse", objectKey: "" },
   })
   assert.equal(ui.requests[0]?.method, "createNamespace")
+})
+
+const accessEditor = {
+  allowed: (action: string) =>
+    [
+      "admin:GetUser",
+      "admin:ListGroups",
+      "admin:AddUserToGroup",
+      "admin:AttachUserOrGroupPolicy",
+      "admin:ListUserPolicies",
+    ].includes(action),
+  conditionalUser: true,
+  conditionalAccess: "ready" as const,
+  initialAccess: true,
+}
+
+test("an access-only operator saves group and policy changes in one conditional call", async (t) => {
+  const ui = await mount(t, UserEditForm, { row: { accessKey: "alice" } }, accessEditor)
+  await ui.click("operators")
+  await ui.click("reader")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [
+    { method: "SetUserAccess", args: ["alice", { policies: ["reader"], addGroups: ["operators"], removeGroups: [] }] },
+  ])
+})
+
+test("an unreadable access partition disables assignment controls", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    { ...accessEditor, conditionalAccess: "unavailable" },
+  )
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.equal(ui.button("operators").disabled, true)
+  assert.equal(ui.button("reader").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("access conflicts pin the V5 editor on refresh without replaying legacy changes", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      ...accessEditor,
+      conditionalAccess: "lose-on-refresh",
+      userWriteError: Object.assign(new Error("stale"), { status: 409, reason: "ETAG_MISMATCH" }),
+    },
+  )
+  await ui.click("operators")
+  await ui.click("Submit")
+  assert.match(ui.container.textContent ?? "", /Configuration changed/)
+  assert.equal(ui.button("Submit").disabled, true)
+  await ui.click("Refresh")
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.deepEqual(ui.requests, [
+    { method: "SetUserAccess", args: ["alice", { addGroups: ["operators"], removeGroups: [] }] },
+  ])
 })
 
 test("user activation permission enables status but leaves credential editing read-only", async (t) => {
@@ -1575,6 +1664,81 @@ function deferred<T>() {
   })
   return { promise, resolve, reject }
 }
+
+test("conditional IAM import confirms the current file once, rechecks permission and reports partial results", async (t) => {
+  const calls: string[] = []
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      previewIamConfig: async (file) => {
+        calls.push("preview " + file.name)
+        return {
+          counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+          async apply() {
+            calls.push("apply " + file.name)
+            return { applied: 0, skipped: 0, failed: 0, unconfirmed: 1 }
+          },
+        }
+      },
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview", true)
+  assert.ok(ui.container.textContent.includes("Validated"))
+  await ui.chooseFile(new File(["two"], "two.zip"))
+  assert.equal(ui.container.textContent.includes("Validated"), false)
+  await ui.click("Preview")
+  await ui.click("Import Now", true)
+  assert.deepEqual(calls, ["preview one.zip", "preview two.zip", "apply two.zip"])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    Array(3).fill("admin:ImportIAM"),
+  )
+  assert.ok(ui.container.textContent.includes("Review the incomplete IAM import"))
+  assert.ok(ui.container.textContent.includes("Unconfirmed"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "importIamConfig"),
+    false,
+  )
+  assert.equal(ui.button("Preview").disabled, true)
+})
+
+test("a rejected IAM preview or withdrawn permission never applies or switches protocols", async (t) => {
+  let attempts = 0
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      freshAllowed: () => ++attempts < 3,
+      previewIamConfig: async (file) =>
+        file.name === "invalid.zip"
+          ? { counts: { applied: 0, skipped: 0, failed: 1, unconfirmed: 0 } }
+          : {
+              counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+              async apply() {
+                attempts++
+                throw new Error("unexpected apply")
+              },
+            },
+    },
+  )
+  await ui.chooseFile(new File(["one"], "invalid.zip"))
+  await ui.click("Preview")
+  assert.ok(ui.container.textContent.includes("Validation failed"))
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.chooseFile(new File(["two"], "valid.zip"))
+  await ui.click("Preview")
+  await ui.click("Import Now")
+  assert.equal(attempts, 3)
+  assert.equal(ui.button("Preview").disabled, false)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "importIamConfig"),
+    false,
+  )
+})
 
 test("IAM import synchronously locks permission checks and freezes the selected file", async (t) => {
   const permission = deferred<boolean>()

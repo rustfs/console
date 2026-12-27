@@ -6,6 +6,7 @@ import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
 import { serviceAccountClient, serviceAccountWrites } from "./admin-service-accounts"
 import { oidcClient, oidcMethods } from "./admin-oidc"
+import { iamArchiveClient, iamArchiveMethods } from "./admin-iam-archive"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
@@ -49,6 +50,8 @@ import {
   type EnableUserRequest,
   type CreateUserRequest,
   type CreateUserResponse,
+  type SetUserAccessRequest,
+  type SetUserAccessResponse,
   type ResetUserSecretRequest,
   type ResetUserMfaRequest,
   type ResetUserSecretResponse,
@@ -297,6 +300,7 @@ const optInMethods = [
   "ListUsers",
   "GetUser",
   "CreateUser",
+  "SetUserAccess",
   "ResetUserSecret",
   "ResetUserMfa",
   "EnableUser",
@@ -312,6 +316,7 @@ const optInMethods = [
   "ListIdentityProviders",
   "GetIdentityProvider",
   ...oidcMethods,
+  ...iamArchiveMethods,
   "ListGroups",
   "CreateGroup",
   "AddGroupMembers",
@@ -534,6 +539,7 @@ export function createAdminClient(
     const acceptedJob =
       response.status === 202 &&
       (route === adminV5.CreateObjectDeletion ||
+        route === adminV5.CreateIamImport ||
         route === adminV5.ReloadPools ||
         route === adminV5.CreateObjectTransfer ||
         route === adminV5.DeleteTier ||
@@ -864,19 +870,21 @@ export function createAdminClient(
     return page
   }
 
+  function assignmentReferences(kind: "groups" | "policies", ids: string[]) {
+    if (!Array.isArray(ids) || ids.length > 100 || new Set(ids).size !== ids.length)
+      throw new Error("Invalid user assignments")
+    return ids.map((id) => {
+      if (groupId(id).endsWith("__XLDIR__") || (kind === "policies" && id.includes(",")))
+        throw new Error("Invalid user assignment")
+      return kind + "/" + id
+    })
+  }
+
   function initialUserAccess(selection?: UserAssignments) {
     if (!selection || (!selection.groups.length && !selection.policies.length)) return undefined
-    function references(kind: "groups" | "policies", ids: string[]) {
-      if (ids.length > 100 || new Set(ids).size !== ids.length) throw new Error("Invalid user assignments")
-      return ids.map((id) => {
-        if (groupId(id).endsWith("__XLDIR__") || (kind === "policies" && id.includes(",")))
-          throw new Error("Invalid user assignment")
-        return kind + "/" + id
-      })
-    }
     return {
-      ...(selection.groups.length && { groups: references("groups", selection.groups) }),
-      ...(selection.policies.length && { policies: references("policies", selection.policies) }),
+      ...(selection.groups.length && { groups: assignmentReferences("groups", selection.groups) }),
+      ...(selection.policies.length && { policies: assignmentReferences("policies", selection.policies) }),
     }
   }
 
@@ -916,15 +924,12 @@ export function createAdminClient(
     const actions = (["EnableUser", "DisableUser", "ResetUserSecret"] as const).filter((action) =>
       enabled.includes(action),
     )
-    const offer = actions.length ? await capabilities() : undefined
+    const offer = actions.length || enabled.includes("SetUserAccess") ? await capabilities() : undefined
     const canReset = actions.includes("ResetUserSecret") && !!offer && advertised(offer, "ResetUserSecret")
-    if (
-      !offer ||
-      !enabled.includes("GetUser") ||
-      !advertised(offer, "GetUser", "DETAIL") ||
-      !actions.some((action) => advertised(offer, action))
-    ) {
-      if (requireV5 || canReset) throw new Error("User editing is unavailable")
+    const access = !!offer && enabled.includes("SetUserAccess") && advertised(offer, "SetUserAccess")
+    const account = !!offer && actions.some((action) => advertised(offer, action))
+    if (!offer || !enabled.includes("GetUser") || !advertised(offer, "GetUser", "DETAIL") || (!account && !access)) {
+      if (requireV5 || canReset || access) throw new Error("User editing is unavailable")
       return undefined
     }
     const query = new URLSearchParams({ view: "DETAIL" })
@@ -934,7 +939,45 @@ export function createAdminClient(
     if (!userRevision(etag)) throw new Error("Missing user revision")
     const action = detail.status === "enabled" ? "DisableUser" : "EnableUser"
     const canToggle = actions.includes(action) && advertised(offer, action)
+    const accessEtag: unknown = value.accessEtag
     let used = false
+    const saveAccess =
+      access && userRevision(accessEtag) && detail.policies.state === "AVAILABLE" && detail.groups.state === "AVAILABLE"
+        ? async ({
+            policies,
+            addGroups = [],
+            removeGroups = [],
+          }: Pick<SetUserAccessRequest, "policies" | "addGroups" | "removeGroups">) => {
+            const changes = addGroups.length + removeGroups.length
+            if (
+              changes > 100 ||
+              (policies === undefined && !changes) ||
+              addGroups.some((id) => removeGroups.includes(id))
+            )
+              throw new Error("Invalid user assignments")
+            const request: SetUserAccessRequest = {
+              etag: accessEtag,
+              requestId: randomUUID(),
+              ...(policies !== undefined && { policies: assignmentReferences("policies", policies) }),
+              ...(addGroups.length && { addGroups: assignmentReferences("groups", addGroups) }),
+              ...(removeGroups.length && { removeGroups: assignmentReferences("groups", removeGroups) }),
+            }
+            const body = JSON.stringify(request)
+            if (new TextEncoder().encode(body).length > 64 * 1024) throw new Error("Invalid user assignment size")
+            if (!(await supports("SetUserAccess")) || !(await supports("GetUser", "DETAIL")) || used)
+              throw new Error("User editing is unavailable")
+            used = true
+            const result: SetUserAccessResponse = await sendV5(adminV5.SetUserAccess, { id: name, body })
+            if (
+              result?.name !== value.name ||
+              result.accessKey !== name ||
+              result.status !== value.status ||
+              !userRevision(result.etag) ||
+              !userRevision(result.accessEtag)
+            )
+              throw new Error("Invalid user access receipt")
+          }
+        : undefined
     return {
       user: {
         status: detail.status,
@@ -943,6 +986,8 @@ export function createAdminClient(
       },
       editor: {
         canToggle,
+        accessOnly: !account,
+        access: access ? { save: saveAccess } : undefined,
         resetSecret: canReset
           ? async (newSecretKey: string) => {
               if (!isSecretKeyValid(newSecretKey) || /\p{Cs}/u.test(newSecretKey))
@@ -2664,6 +2709,7 @@ export function createAdminClient(
     listIdentityProviders,
     getIdentityProvider,
     ...oidcClient(supports, sendV5, getIdentityProvider),
+    ...iamArchiveClient(supports, sendV5, legacy, transport, signal, (url) => errorHandler.handle401(url)),
     getGroupForView,
     getGroupForEdit,
     getPolicyForView,

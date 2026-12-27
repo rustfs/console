@@ -24,6 +24,7 @@ import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { useImportExport } from "@/hooks/use-import-export"
 import type { ImportReport } from "@/lib/iam-import"
+import type { IamImportCounts, IamImportPreview } from "@/lib/admin-iam-archive"
 import { useMessage } from "@/lib/feedback/message"
 
 function ImportResults({ report }: { report: ImportReport }) {
@@ -67,21 +68,57 @@ function ImportResults({ report }: { report: ImportReport }) {
   )
 }
 
+function ImportSummary({ counts, preview }: { counts: IamImportCounts; preview: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <section className="space-y-2 border-t pt-4" aria-live="polite">
+      <h2 className="text-sm font-semibold">
+        {preview
+          ? t("Preview")
+          : counts.failed || counts.skipped || counts.unconfirmed
+            ? t("Review the incomplete IAM import")
+            : t("IAM import results")}
+      </h2>
+      <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+        {[
+          [preview ? t("Validated") : t("Applied"), preview ? counts.skipped : counts.applied],
+          ...(!preview ? [[t("Skipped"), counts.skipped]] : []),
+          [t("Failed Status"), counts.failed],
+          [t("Unconfirmed"), counts.unconfirmed],
+        ].map(([label, count]) => (
+          <div key={label}>
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd>{count}</dd>
+          </div>
+        ))}
+      </dl>
+      {preview && (counts.failed > 0 || counts.unconfirmed > 0) && (
+        <p className="text-sm text-destructive">{t("Validation failed")}</p>
+      )}
+    </section>
+  )
+}
+
 export default function ImportExportPage() {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const { isLoading, exportIamConfig, importIamConfig } = useImportExport()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:ExportIAM" }, { action: "admin:ImportIAM" }])
   const canExport = canAction("admin:ExportIAM")
   const canImport = canAction("admin:ImportIAM")
+  const { isLoading, exportIamConfig, importIamConfig, previewIamConfig, importPending, importUnavailable } =
+    useImportExport(canImport)
 
   const [activeTab, setActiveTab] = useState<"export" | "import">("export")
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [uploadError, setUploadError] = useState<"type" | "size" | null>(null)
   const [pendingOperation, setPendingOperation] = useState<"export" | "import" | null>(null)
   const [report, setReport] = useState<ImportReport | null>()
+  const [stage, setStage] = useState<{ prepare: typeof previewIamConfig; result: IamImportPreview }>()
+  const [summary, setSummary] = useState<IamImportCounts>()
+  const preview = stage && stage.prepare === previewIamConfig ? stage.result : undefined
+  const importBlocked = importPending || importUnavailable || (stage !== undefined && !preview?.apply)
   const operationLock = useRef(false)
   const isBusy = isLoading || pendingOperation !== null
   const isExporting = pendingOperation === "export"
@@ -115,6 +152,7 @@ export default function ImportExportPage() {
 
   const resetSelectedFile = () => {
     setSelectedFile(null)
+    setStage(undefined)
     setUploadError(null)
   }
 
@@ -144,6 +182,8 @@ export default function ImportExportPage() {
       return
     }
     setReport(undefined)
+    setStage(undefined)
+    setSummary(undefined)
     if (validateFile(file)) {
       setSelectedFile(file)
     } else {
@@ -168,13 +208,25 @@ export default function ImportExportPage() {
   }
 
   const handleImportIam = async () => {
-    if (operationLock.current || isLoading || !selectedFile) return
+    if (operationLock.current || isLoading || !selectedFile || importBlocked) return
     const file = selectedFile
     operationLock.current = true
     setPendingOperation("import")
     try {
       if (!(await checkAction("admin:ImportIAM"))) {
+        setStage(undefined)
         message.error(t("Access Denied"))
+        return
+      }
+      if (previewIamConfig) {
+        if (!preview?.apply) {
+          setStage({ prepare: previewIamConfig, result: await previewIamConfig(file) })
+          return
+        }
+        resetSelectedFile()
+        const counts = await preview.apply()
+        setSummary(counts)
+        if (!counts.skipped && !counts.failed && !counts.unconfirmed) message.success(t("Import Success"))
         return
       }
       const result = await importIamConfig(file)
@@ -182,7 +234,8 @@ export default function ImportExportPage() {
       if (result && !result.failed.length && !result.skipped.length) message.success(t("Import Success"))
       resetSelectedFile()
     } catch {
-      // Error already handled in hook
+      if (preview?.apply) setReport(null)
+      else if (previewIamConfig) message.error(t("Failed to import IAM configuration"))
     } finally {
       operationLock.current = false
       setPendingOperation(null)
@@ -296,6 +349,13 @@ export default function ImportExportPage() {
                     </p>
                   )}
                   {canImport && report && <ImportResults report={report} />}
+                  {canImport && importUnavailable && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {t("Failed to import IAM configuration")}
+                    </p>
+                  )}
+                  {canImport && preview && <ImportSummary counts={preview.counts} preview />}
+                  {canImport && summary && <ImportSummary counts={summary} preview={false} />}
                   {canImport && selectedFile && (
                     <div className="flex items-start justify-between gap-3 bg-muted/30 p-4">
                       <div className="min-w-0 flex-1">
@@ -328,11 +388,17 @@ export default function ImportExportPage() {
                   variant="default"
                   size="lg"
                   className="w-full sm:w-auto"
-                  disabled={!canImport || isBusy || !selectedFile}
+                  disabled={!canImport || isBusy || !selectedFile || importBlocked}
                   onClick={handleImportIam}
                 >
                   <RiUpload2Line className="size-4" aria-hidden />
-                  <span>{isImporting ? t("Importing…") : t("Import Now")}</span>
+                  <span>
+                    {isImporting
+                      ? t("Importing…")
+                      : previewIamConfig && !preview?.apply
+                        ? t("Preview")
+                        : t("Import Now")}
+                  </span>
                 </Button>
               </CardFooter>
             </Card>

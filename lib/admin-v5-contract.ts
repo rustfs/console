@@ -142,6 +142,7 @@ export const adminV5 = {
   UpdateConfigSection: { method: "PATCH", path: "/rustfs/admin/v5/configSections/{section}" },
   ResetConfigSection: { method: "POST", path: "/rustfs/admin/v5/configSections/{section}:reset" },
   GetConfigSchema: { method: "GET", path: "/rustfs/admin/v5/configSchemas/{schema}" },
+  GetConfiguration: { method: "GET", path: "/rustfs/admin/v5/configuration" },
   ListConfigRevisions: { method: "GET", path: "/rustfs/admin/v5/configRevisions" },
   ListUsers: { method: "GET", path: "/rustfs/admin/v5/users" },
   GetUser: { method: "GET", path: "/rustfs/admin/v5/users/{user}" },
@@ -170,6 +171,19 @@ export const adminV5 = {
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   DeleteIdentityProvider: { method: "DELETE", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   GetPluginDelegation: { method: "GET", path: "/rustfs/admin/v5/pluginDelegations/{delegation}" },
+  ListPluginRuns: { method: "GET", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs" },
+  GetPluginRun: { method: "GET", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs/{run}" },
+  ListPluginRunEvents: { method: "GET", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs/{run}/events" },
+  UpdateConfiguration: { method: "PATCH", path: "/rustfs/admin/v5/configuration" },
+  RestoreConfigRevision: { method: "POST", path: "/rustfs/admin/v5/configRevisions/{revision}:restore" },
+  PurgeConfigRevisions: { method: "POST", path: "/rustfs/admin/v5/configRevisions:purge" },
+  SetUserAccess: { method: "POST", path: "/rustfs/admin/v5/users/{user}:setAccess" },
+  CreateIamImport: { method: "POST", path: "/rustfs/admin/v5/iamImports" },
+  CreateInspectionArchive: { method: "POST", path: "/rustfs/admin/v5/inspectionArchives" },
+  PublishTlsCertificate: { method: "POST", path: "/rustfs/admin/v5/tlsCertificate:publish" },
+  CreatePluginRun: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs" },
+  CancelPluginRun: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs/{run}:cancel" },
+  ReplayPluginRun: { method: "POST", path: "/rustfs/admin/v5/pluginDelegations/{delegation}/runs/{run}:replay" },
   CreateIdentityProvider: { method: "POST", path: "/rustfs/admin/v5/identityProviders" },
   UpdateIdentityProvider: { method: "PATCH", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   ValidateIdentityProvider: { method: "POST", path: "/rustfs/admin/v5/identityProviders:validate" },
@@ -450,6 +464,13 @@ export type GetOperationResponse = {
         }
       }
     | {
+        name: "configuration"
+        sections: Array<{ name: string; values: Record<string, string>; secretKeys: Array<string>; etag: string }>
+        activeRevision: string
+        restartRequired: boolean
+        etag: string
+      }
+    | {
         name: string
         snapshotGeneration: string
         deploymentIdentity: string
@@ -457,7 +478,7 @@ export type GetOperationResponse = {
         artifactCount: number
         artifact?: {
           name: string
-          mediaType: "application/zip" | "application/json"
+          mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
           sizeBytes: string
           sha256: string
           expireTime: string
@@ -494,7 +515,7 @@ export type GetOperationResponse = {
       }
     | {
         name: string
-        mediaType: "application/zip" | "application/json"
+        mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
         sizeBytes: string
         sha256: string
         expireTime: string
@@ -713,6 +734,7 @@ export type GetOperationResponse = {
         configEtag?: string
         defaultKey?: string
       }
+    | { name: "tlsCertificate"; fingerprint: string; expireTime: string; revision: string }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
@@ -823,6 +845,13 @@ export type ListOperationsResponse = {
           }
         }
       | {
+          name: "configuration"
+          sections: Array<{ name: string; values: Record<string, string>; secretKeys: Array<string>; etag: string }>
+          activeRevision: string
+          restartRequired: boolean
+          etag: string
+        }
+      | {
           name: string
           snapshotGeneration: string
           deploymentIdentity: string
@@ -830,7 +859,7 @@ export type ListOperationsResponse = {
           artifactCount: number
           artifact?: {
             name: string
-            mediaType: "application/zip" | "application/json"
+            mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
             sizeBytes: string
             sha256: string
             expireTime: string
@@ -867,7 +896,7 @@ export type ListOperationsResponse = {
         }
       | {
           name: string
-          mediaType: "application/zip" | "application/json"
+          mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
           sizeBytes: string
           sha256: string
           expireTime: string
@@ -1086,6 +1115,7 @@ export type ListOperationsResponse = {
           configEtag?: string
           defaultKey?: string
         }
+      | { name: "tlsCertificate"; fingerprint: string; expireTime: string; revision: string }
       | Record<string, never>
     error?: { code: number; message: string; details: Array<Record<string, unknown>> }
   }>
@@ -1111,16 +1141,16 @@ export type CancelOperationRequest = { requestId?: string }
 export type CancelOperationResponse = Record<string, never>
 
 export type CreateUploadRequest = {
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
-  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
   sizeBytes: string
   sha256: string
 }
 
 export type CreateUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
-  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -1130,8 +1160,8 @@ export type CreateUploadResponse = {
 
 export type GetUploadResponse = {
   name: string
-  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE"
-  target: "iamImports" | "bucketMetadataImports" | "kmsRestores"
+  purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
+  target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -1262,6 +1292,13 @@ export type CreateIamExportResponse = {
         }
       }
     | {
+        name: "configuration"
+        sections: Array<{ name: string; values: Record<string, string>; secretKeys: Array<string>; etag: string }>
+        activeRevision: string
+        restartRequired: boolean
+        etag: string
+      }
+    | {
         name: string
         snapshotGeneration: string
         deploymentIdentity: string
@@ -1269,7 +1306,7 @@ export type CreateIamExportResponse = {
         artifactCount: number
         artifact?: {
           name: string
-          mediaType: "application/zip" | "application/json"
+          mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
           sizeBytes: string
           sha256: string
           expireTime: string
@@ -1306,7 +1343,7 @@ export type CreateIamExportResponse = {
       }
     | {
         name: string
-        mediaType: "application/zip" | "application/json"
+        mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
         sizeBytes: string
         sha256: string
         expireTime: string
@@ -1525,13 +1562,14 @@ export type CreateIamExportResponse = {
         configEtag?: string
         defaultKey?: string
       }
+    | { name: "tlsCertificate"; fingerprint: string; expireTime: string; revision: string }
     | Record<string, never>
   error?: { code: number; message: string; details: Array<Record<string, unknown>> }
 }
 
 export type GetArtifactResponse = {
   name: string
-  mediaType: "application/zip" | "application/json"
+  mediaType: "application/zip" | "application/json" | "application/vnd.rustfs.inspect-archive.v1"
   sizeBytes: string
   sha256: string
   expireTime: string
@@ -3124,6 +3162,14 @@ export type GetConfigSchemaResponse = {
   fields: Array<{ key: string; type: string; sensitive: boolean; restartRequired: boolean; choices?: Array<string> }>
 }
 
+export type GetConfigurationResponse = {
+  name: "configuration"
+  sections: Array<{ name: string; values: Record<string, string>; secretKeys: Array<string>; etag: string }>
+  activeRevision: string
+  restartRequired: boolean
+  etag: string
+}
+
 export type ListConfigRevisionsResponse = {
   configRevisions: Array<{ name: string; createTime: string; sections: Array<string> }>
   nextPageToken?: string
@@ -3131,6 +3177,7 @@ export type ListConfigRevisionsResponse = {
 
 export type ListUsersResponse = {
   users: Array<{
+    accessEtag?: string
     name: string
     accessKey: string
     etag?: string
@@ -3182,6 +3229,7 @@ export type ListUsersResponse = {
 }
 
 export type GetUserResponse = {
+  accessEtag?: string
   name: string
   accessKey: string
   etag?: string
@@ -3236,6 +3284,7 @@ export type CreateUserRequest = {
 }
 
 export type CreateUserResponse = {
+  accessEtag?: string
   name: string
   accessKey: string
   etag?: string
@@ -3295,6 +3344,7 @@ export type ResetUserMfaResponse = Record<string, never>
 export type EnableUserRequest = { etag: string; requestId?: string }
 
 export type EnableUserResponse = {
+  accessEtag?: string
   name: string
   accessKey: string
   etag?: string
@@ -3346,6 +3396,7 @@ export type EnableUserResponse = {
 export type DisableUserRequest = { etag: string; requestId?: string }
 
 export type DisableUserResponse = {
+  accessEtag?: string
   name: string
   accessKey: string
   etag?: string
@@ -3658,6 +3709,163 @@ export type GetPluginDelegationResponse = {
     outputPrefix: string
     expireTime: string
   }
+}
+
+export type ListPluginRunsResponse = {
+  runs: Array<{
+    name: string
+    instanceId: string
+    state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+    originRun?: string
+  }>
+  nextPageToken?: string
+}
+
+export type GetPluginRunResponse = {
+  name: string
+  instanceId: string
+  state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+  originRun?: string
+}
+
+export type ListPluginRunEventsResponse = {
+  events: Array<{
+    name: string
+    time: string
+    state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+  }>
+  nextPageToken?: string
+}
+
+export type UpdateConfigurationRequest = {
+  name: "configuration"
+  etag: string
+  sections: Array<{ section: string; values: Record<string, string>; secrets?: Record<string, string> }>
+}
+
+export type UpdateConfigurationResponse = {
+  name: "configuration"
+  sections: Array<{ name: string; values: Record<string, string>; secretKeys: Array<string>; etag: string }>
+  activeRevision: string
+  restartRequired: boolean
+  etag: string
+}
+
+export type RestoreConfigRevisionRequest = { etag: string; validateOnly: boolean; requestId?: string }
+
+export type RestoreConfigRevisionResponse = GetOperationResponse
+
+export type PurgeConfigRevisionsRequest = { revisions: Array<string>; etag: string; confirm: true; requestId?: string }
+
+export type PurgeConfigRevisionsResponse = { accepted: boolean; state?: string; warnings?: Array<string> }
+
+export type SetUserAccessRequest = {
+  etag: string
+  policies?: Array<string>
+  addGroups?: Array<string>
+  removeGroups?: Array<string>
+  requestId?: string
+}
+
+export type SetUserAccessResponse = {
+  accessEtag?: string
+  name: string
+  accessKey: string
+  etag?: string
+  status: "ENABLED" | "DISABLED"
+  mfaStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  mfa?: { name: string; etag?: string; enabled: boolean; activatedAt?: string }
+  keyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  serviceAccountCount?: string
+  groupStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  groupNames?: Array<string>
+  policyStatus?: {
+    state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
+    sampleTime?: string
+    etag?: string
+    stale?: boolean
+    reason?: string
+    canEdit?: boolean
+  }
+  policyPreview?: {
+    direct: Array<string>
+    inherited: Array<{ group: string; policies: Array<string> }>
+    document: Record<string, unknown>
+    revision: string
+  }
+  policies?: Array<string>
+}
+
+export type CreateIamImportRequest = { upload: string; validateOnly: boolean; planId?: string }
+
+export type CreateIamImportResponse = GetOperationResponse
+
+export type CreateInspectionArchiveRequest = {
+  targets: Array<{ bucket: string; object: string; versionId?: string }>
+  encryptionKeyRef: string
+}
+
+export type CreateInspectionArchiveResponse = GetOperationResponse
+
+export type PublishTlsCertificateRequest = {
+  resourceId: "server-default"
+  expectedTargetRevision: string
+  issuanceId: string
+  upload: string
+  requestId?: string
+}
+
+export type PublishTlsCertificateResponse = GetOperationResponse
+
+export type CreatePluginRunRequest = {
+  idempotencyKey: string
+  object: { bucket: string; object: string; versionId: string }
+}
+
+export type CreatePluginRunResponse = {
+  name: string
+  instanceId: string
+  state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+  originRun?: string
+}
+
+export type CancelPluginRunRequest = { requestId?: string }
+
+export type CancelPluginRunResponse = {
+  name: string
+  instanceId: string
+  state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+  originRun?: string
+}
+
+export type ReplayPluginRunRequest = { idempotencyKey: string; deadline: string; requestId?: string }
+
+export type ReplayPluginRunResponse = {
+  name: string
+  instanceId: string
+  state: "QUEUED" | "LEASED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELLED"
+  originRun?: string
 }
 
 export type CreateIdentityProviderRequest = {

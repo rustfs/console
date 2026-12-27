@@ -3236,5 +3236,11 @@
   "Invalid scanner response.": "扫描器响应无效。",
   "Scanner settings save timed out. Refresh to verify the saved values.": "保存扫描器设置超时。请刷新以核实已保存的值。",
   "A scanner configuration update is already in progress.": "扫描器配置更新正在进行中。",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "部署环境中的 RUSTFS_SCANNER_ENABLED 已禁用扫描器。"
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "部署环境中的 RUSTFS_SCANNER_ENABLED 已禁用扫描器。",
+  "S3 URI": "S3 URI",
+  "Object URL": "对象 URL",
+  "Bucket URL": "存储桶 URL",
+  "Bucket Identifiers": "存储桶标识符",
+  "Direct URL access follows the bucket policy.": "直接 URL 访问受存储桶策略控制。",
+  "Copy {label}": "复制 {label}"
 }

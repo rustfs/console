@@ -384,3 +384,8 @@ test("mobile rule toolbars stack controls instead of forcing two columns", () =>
     assert.match(source, /flex-col[^\n]*sm:flex-row/)
   }
 })
+
+test("bucket settings renders the copyable identifiers section and navigation entry", () => {
+  assert.match(bucketInfoSource, /<BucketIdentifiers bucketName=\{bucketName\} \/>/)
+  assert.match(bucketInfoSource, /\{ href: "#bucket-identifiers", label: t\("Bucket Identifiers"\) \}/)
+})

@@ -3236,5 +3236,11 @@
   "Invalid scanner response.": "استجابة الماسح غير صالحة.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "انتهت مهلة حفظ إعدادات الماسح. حدّث الصفحة للتحقق من القيم المحفوظة.",
   "A scanner configuration update is already in progress.": "تجري بالفعل عملية تحديث لإعدادات الماسح.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "تم تعطيل الماسح بواسطة RUSTFS_SCANNER_ENABLED في بيئة النشر."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "تم تعطيل الماسح بواسطة RUSTFS_SCANNER_ENABLED في بيئة النشر.",
+  "S3 URI": "S3 URI",
+  "Object URL": "URL الكائن",
+  "Bucket URL": "URL الحاوية",
+  "Bucket Identifiers": "معرّفات الحاوية",
+  "Direct URL access follows the bucket policy.": "يتبع الوصول المباشر عبر URL سياسة الحاوية.",
+  "Copy {label}": "نسخ {label}"
 }

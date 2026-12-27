@@ -1,3 +1,5 @@
+import { encodeS3KeyPath } from "./s3-location"
+
 export type ObjectRenameValidation = "empty" | "containsSlash" | "sameName"
 
 export function getObjectBaseName(key: string): string {
@@ -36,7 +38,7 @@ export function validateObjectRename(sourceKey: string, newName: string): Object
 }
 
 export function encodeObjectCopySource(bucket: string, key: string, versionId?: string): string {
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/")
+  const encodedKey = encodeS3KeyPath(key)
   const source = `/${encodeURIComponent(bucket)}/${encodedKey}`
   return versionId ? `${source}?versionId=${encodeURIComponent(versionId)}` : source
 }

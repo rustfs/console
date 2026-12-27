@@ -10,6 +10,7 @@ import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiEdit2Line } from "@remixic
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useSSE } from "@/hooks/use-sse"
+import { BucketIdentifiers } from "@/components/buckets/identifiers"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
 import { OnDemandMigrationSettingsRow } from "@/components/on-demand-migration/settings-row"
 import { Button } from "@/components/ui/button"
@@ -762,6 +763,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         }
       : {}
   const settingsNav = [
+    { href: "#bucket-identifiers", label: t("Bucket Identifiers") },
     { href: "#access-sharing", label: t("Access & Sharing") },
     { href: "#data-protection", label: t("Data Protection") },
     { href: "#capacity-metadata", label: t("Capacity & Metadata") },
@@ -792,6 +794,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
+        <BucketIdentifiers bucketName={bucketName} />
         <BucketSettingsSection
           id="access-sharing"
           title={t("Access & Sharing")}

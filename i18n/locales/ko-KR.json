@@ -3236,5 +3236,11 @@
   "Invalid scanner response.": "잘못된 스캐너 응답입니다.",
   "Scanner settings save timed out. Refresh to verify the saved values.": "스캐너 설정 저장 시간이 초과되었습니다. 새로고침하여 저장된 값을 확인하세요.",
   "A scanner configuration update is already in progress.": "스캐너 구성 업데이트가 이미 진행 중입니다.",
-  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "배포 환경의 RUSTFS_SCANNER_ENABLED로 인해 스캐너가 비활성화되었습니다."
+  "The scanner is disabled by RUSTFS_SCANNER_ENABLED in the deployment environment.": "배포 환경의 RUSTFS_SCANNER_ENABLED로 인해 스캐너가 비활성화되었습니다.",
+  "S3 URI": "S3 URI",
+  "Object URL": "객체 URL",
+  "Bucket URL": "버킷 URL",
+  "Bucket Identifiers": "버킷 식별자",
+  "Direct URL access follows the bucket policy.": "직접 URL 액세스는 버킷 정책을 따릅니다.",
+  "Copy {label}": "{label} 복사"
 }

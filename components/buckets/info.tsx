@@ -24,6 +24,7 @@ import { useTranslation } from "react-i18next"
 import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiEdit2Line } from "@remixicon/react"
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
+import { capabilityCheckGroups, capabilityDecision, type ConsoleCapability } from "@/lib/permission-capabilities"
 import { useSSE } from "@/hooks/use-sse"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
 import { OnDemandMigrationSettingsRow } from "@/components/on-demand-migration/settings-row"
@@ -141,28 +142,45 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const { getKeyList } = useSSE()
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const [legacy, setLegacy] = React.useState<boolean>()
+  const [loaded, setLoaded] = React.useState<{
+    bucket: string
+    reader: typeof getBucketSettings
+    quotaReadDenied: boolean
+    allowedActions?: string[]
+  }>()
+  const currentSettings = loaded?.bucket === bucketName && loaded.reader === getBucketSettings ? loaded : undefined
+  const actions = currentSettings?.allowedActions
+  function canEdit(capability: ConsoleCapability) {
+    if (!currentSettings) return false
+    if (actions === undefined) return canCapability(capability, bucketContext)
+    return (
+      capabilityDecision(capabilityCheckGroups(capability, bucketContext), ({ action }) => ({
+        decision: actions.includes(action) ? "allowed" : "denied",
+      })) === "allowed"
+    )
+  }
   const [policyRevision, setPolicyRevision] = React.useState<BucketPolicyRevision>()
   const policyWritable = legacy === true || Boolean(policyRevision)
-  const canPutBucketPolicy = policyWritable && canCapability("bucket.policy.put", bucketContext)
-  const canDeleteBucketPolicy = policyWritable && canCapability("bucket.policy.delete", bucketContext)
+  const canPutBucketPolicy = policyWritable && canEdit("bucket.policy.put")
+  const canDeleteBucketPolicy = policyWritable && canEdit("bucket.policy.delete")
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
   const [encryptionRevision, setEncryptionRevision] = React.useState<BucketEncryptionRevision>()
-  const canEditEncryption =
-    (legacy === true || Boolean(encryptionRevision)) && canCapability("bucket.encryption.edit", bucketContext)
+  const canEditEncryption = (legacy === true || Boolean(encryptionRevision)) && canEdit("bucket.encryption.edit")
   const [corsEtag, setCorsEtag] = React.useState<string>()
   const corsWritable = legacy === true || corsEtag !== undefined
-  const canPutCors = corsWritable && canCapability("bucket.cors.edit", bucketContext)
-  const canDeleteCors = corsWritable && canAction("s3:DeleteBucketCors", bucketContext)
+  const canPutCors = corsWritable && canEdit("bucket.cors.edit")
+  const canDeleteCors =
+    Boolean(currentSettings) &&
+    corsWritable &&
+    (actions?.includes("s3:DeleteBucketCors") ?? canAction("s3:DeleteBucketCors", bucketContext))
   const canEditCors = canPutCors || canDeleteCors
   const supportsChecks = permissionServiceStatus !== "unsupported"
   const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
-  const canEditTags = (legacy === true || Boolean(tagRevision)) && canCapability("bucket.tag.edit", bucketContext)
+  const canEditTags = (legacy === true || Boolean(tagRevision)) && canEdit("bucket.tag.edit")
   const [versioningEtag, setVersioningEtag] = React.useState<string>()
-  const canEditVersioning =
-    (legacy === true || Boolean(versioningEtag)) && canCapability("bucket.versioning.edit", bucketContext)
+  const canEditVersioning = (legacy === true || Boolean(versioningEtag)) && canEdit("bucket.versioning.edit")
   const [objectLockEtag, setObjectLockEtag] = React.useState<string>()
-  const canEditObjectLock =
-    (legacy === true || Boolean(objectLockEtag)) && canCapability("bucket.objectLock.edit", bucketContext)
+  const canEditObjectLock = (legacy === true || Boolean(objectLockEtag)) && canEdit("bucket.objectLock.edit")
 
   const [policy, setPolicy] = React.useState<string | null>(null)
   const [policyType, setPolicyType] = React.useState<BucketPolicyType | "custom">("private")
@@ -185,22 +203,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setRetentionUnit(rule?.Years ? "Years" : rule?.Days ? "Days" : null)
   }, [])
   const [loading, setLoading] = React.useState(true)
-  const [loaded, setLoaded] = React.useState<{
-    bucket: string
-    reader: typeof getBucketSettings
-    quotaReadDenied: boolean
-  }>()
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
   const quotaV5 = quotaEditMode === "v5"
   const canEditQuota =
-    canCapability("bucket.quota.edit", bucketContext) &&
     (quotaV5
-      ? !readErrors.quota || loaded?.quotaReadDenied
+      ? !readErrors.quota || currentSettings?.quotaReadDenied
       : quotaEditMode === "legacy" &&
         legacy === true &&
         !quotaInfo?.etag &&
         !readErrors.quota &&
-        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota)))
+        (quotaInfo?.quota == null || Number.isSafeInteger(quotaInfo.quota))) && canEdit("bucket.quota.edit")
   const [pendingVersioning, setPendingVersioning] = React.useState<{
     bucket: string
     save: typeof saveBucketVersioning
@@ -446,6 +458,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       setLoaded({
         bucket: bucketName,
         reader: getBucketSettings,
+        allowedActions: settings?.allowedActions,
         quotaReadDenied: quotaResult.status === "rejected" && quotaResult.reason?.status === 403,
       })
     } catch (error) {
@@ -1304,7 +1317,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const corsRules = corsConfig?.CORSRules ?? []
   const corsMethods = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedMethods ?? [])))
   const corsOrigins = Array.from(new Set(corsRules.flatMap((rule) => rule.AllowedOrigins ?? [])))
-  const initialLoading = loaded?.bucket !== bucketName || loaded.reader !== getBucketSettings
   const readErrorProps = (key: BucketSettingKey) =>
     readErrors[key]
       ? {
@@ -1332,7 +1344,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     "SSE-S3": "SSE-S3",
   }
 
-  if (initialLoading) {
+  if (!currentSettings) {
     return (
       <div className="flex items-center justify-center py-16" role="status" aria-live="polite">
         <Spinner className="size-8 text-muted-foreground" aria-label={t("Loading")} />
@@ -1676,7 +1688,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               }
             />
           ))}
-          <OnDemandMigrationSettingsRow bucketName={bucketName} />
+          <OnDemandMigrationSettingsRow
+            bucketName={bucketName}
+            allowed={actions?.includes("admin:GetBucketOnDemandMigration")}
+          />
         </BucketSettingsSection>
       </div>
 

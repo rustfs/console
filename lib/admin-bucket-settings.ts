@@ -408,8 +408,17 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     if (value.sections.quota?.etag !== raw.etag) throw new Error("Mismatched quota revision")
     return readQuota(bucket, raw)
   })
+  const actions = value.allowedActions
   return {
     view,
+    // Only absence means an older server. Malformed hints cannot grant controls.
+    allowedActions:
+      actions === undefined ||
+      (Array.isArray(actions) &&
+        actions.every((action) => typeof action === "string") &&
+        new Set(actions).size === actions.length)
+        ? actions
+        : [],
     policy,
     policyRevision,
     encryption,

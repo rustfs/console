@@ -4,6 +4,7 @@ import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
+import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
   KmsDefaultUnavailable,
@@ -47,6 +48,7 @@ import {
   type CreateUserRequest,
   type CreateUserResponse,
   type ResetUserSecretRequest,
+  type ResetUserMfaRequest,
   type ResetUserSecretResponse,
   type CheckAccountPermissionsRequest,
   type CheckAccountPermissionsResponse,
@@ -194,6 +196,7 @@ import {
   directoryId,
   directoryQuery,
   userDetails,
+  type UserDetailsSnapshot,
   userRevision,
   type DirectoryUser,
   userPolicyPreview,
@@ -295,6 +298,7 @@ const optInMethods = [
   "GetUser",
   "CreateUser",
   "ResetUserSecret",
+  "ResetUserMfa",
   "EnableUser",
   "DisableUser",
   "DeleteUser",
@@ -986,14 +990,39 @@ export function createAdminClient(
     }
   }
 
-  async function getUserForView(name: string, request?: AbortSignal) {
+  async function getUserForView(
+    name: string,
+    request?: AbortSignal,
+    forReset = false,
+  ): Promise<UserDetailsSnapshot | undefined> {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
+    if (forReset && !(await supports("ResetUserMfa"))) return undefined
     const supported = await supports("GetUser", "DETAIL")
     scope.throwIfAborted()
+    if (!supported && forReset) throw new Error("User MFA reset requires user details")
     if (!supported) return undefined
     const query = new URLSearchParams({ view: "DETAIL" })
-    return userDetails(name, await sendV5(adminV5.GetUser, { id: name, query, scope }))
+    const value = await sendV5(adminV5.GetUser, { id: name, query, scope })
+    const detail = userDetails(name, value)
+    if (!forReset || name === accessKeyId || !detail.mfa.value?.enabled) return detail
+    // The enrollment can change independently of the user's profile.
+    const etag: unknown = value.mfa.etag
+    if (!userRevision(etag)) throw new Error("Missing MFA revision")
+    let used = false
+    return {
+      ...detail,
+      async resetMfa(reason: string) {
+        scope.throwIfAborted()
+        if (!validMfaResetReason(reason)) throw new Error("Invalid MFA reset reason")
+        if (!(await supports("ResetUserMfa")) || used) throw new Error("MFA reset unavailable")
+        used = true
+        const input: ResetUserMfaRequest = { etag, reason }
+        const result = await sendV5(adminV5.ResetUserMfa, { id: name, body: JSON.stringify(input), scope })
+        if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length)
+          throw new Error("Invalid MFA reset receipt")
+      },
+    }
   }
 
   async function listIdentityProviders(query: ProviderQuery) {

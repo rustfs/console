@@ -11,6 +11,15 @@ interface LegacyUser {
 type Readers = Pick<AdminClient, "getUserForView"> &
   Pick<ReturnType<typeof useUsers>, "getUser" | "getUserMfa" | "listAllUserServiceAccounts">
 
+export function validMfaResetReason(reason: string) {
+  return (
+    typeof reason === "string" &&
+    reason.trim().length > 0 &&
+    !/[\p{Cc}\p{Cs}]/u.test(reason) &&
+    new TextEncoder().encode(reason).length <= 512
+  )
+}
+
 export type UserDetailView =
   | { kind: "detail"; user: UserDetailsSnapshot }
   | { kind: "legacy"; user: LegacyUser | null; mfa: UserMfaStatus | null; keyCount: number | null }
@@ -23,12 +32,9 @@ export async function readUserDetailView(
   signal: AbortSignal,
 ): Promise<UserDetailView> {
   signal.throwIfAborted()
-  // A reset needs its original read flow. Only unsupported DETAIL can select that flow for a viewer.
-  if (!access.canReset) {
-    const user = await readers.getUserForView(name, signal)
-    signal.throwIfAborted()
-    if (user !== undefined) return { kind: "detail", user }
-  }
+  const user = await readers.getUserForView(name, signal, access.canReset)
+  signal.throwIfAborted()
+  if (user !== undefined) return { kind: "detail", user }
   const [profile, status, keys] = await Promise.allSettled([
     readers.getUser(name),
     readers.getUserMfa(name),

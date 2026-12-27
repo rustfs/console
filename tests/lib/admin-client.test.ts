@@ -6626,6 +6626,110 @@ function userView(client: AdminClient, canReset = false, canListKeys = true) {
   return { load, calls, controller }
 }
 
+const mfaResetMethods = "GetUser,ResetUserMfa"
+const mfaResetOffer = { ...detailCapabilities, methods: mfaResetMethods.split(",") }
+const mfaRevision = '"' + "b".repeat(64) + '"'
+const mfaDetail = { ...userDetail, etag: userRevision, mfa: { ...userDetail.mfa, etag: mfaRevision } }
+
+test("administrator MFA reset signs the displayed enrollment revision and reason exactly once", async () => {
+  const tx = fixture(
+    [Response.json(mfaResetOffer), Response.json(mfaDetail), Response.json({})],
+    "auto",
+    baseUrl,
+    mfaResetMethods,
+  )
+  const view = userView(tx.client, true)
+  const result = await view.load()
+  assert.ok(result.kind === "detail" && result.user.resetMfa)
+  const reset = result.user.resetMfa
+  for (const reason of ["", "  ", "a\nb", "a\u0000b", "界".repeat(171), "\ud800"]) {
+    await assert.rejects(reset(reason))
+  }
+  assert.deepEqual(tx.requests, [probe, userDetailUrl])
+  const reason = "界".repeat(170) + "ok"
+  await Promise.all([reset(reason), assert.rejects(reset(reason))])
+  assert.deepEqual(tx.requests, [probe, userDetailUrl, userResource + ":resetMfa"])
+  assert.deepEqual(view.calls, [])
+  const body = String(tx.options[2]?.body)
+  assert.deepEqual(JSON.parse(body), { etag: mfaRevision, reason })
+  assert.equal(tx.options[2]?.method, "POST")
+  assert.equal(
+    new Headers(tx.options[2]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("administrator MFA reset never falls back on refusals, stale revisions or uncertain replies", async () => {
+  for (const response of [
+    ...[403, 409, 503].map((status) => Response.json({}, { status })),
+    Response.json({ enabled: false }),
+    Response.json([]),
+    new Response("incomplete"),
+  ]) {
+    const tx = fixture(
+      [Response.json(mfaResetOffer), Response.json(mfaDetail), response],
+      "auto",
+      baseUrl,
+      mfaResetMethods,
+    )
+    const view = userView(tx.client, true)
+    const result = await view.load()
+    assert.ok(result.kind === "detail" && result.user.resetMfa)
+    await assert.rejects(result.user.resetMfa("support request"))
+    await assert.rejects(result.user.resetMfa("retry"))
+    assert.deepEqual(tx.requests, [probe, userDetailUrl, userResource + ":resetMfa"])
+    assert.deepEqual(view.calls, [])
+  }
+})
+
+test("administrator MFA reset requires a current view, its own revision and an enabled enrollment", async () => {
+  for (const etag of [undefined, "invalid"]) {
+    const tx = fixture(
+      [Response.json(mfaResetOffer), Response.json({ ...mfaDetail, mfa: { ...mfaDetail.mfa, etag } })],
+      "auto",
+      baseUrl,
+      mfaResetMethods,
+    )
+    const view = userView(tx.client, true)
+    await assert.rejects(view.load())
+    assert.deepEqual(view.calls, [])
+    assert.deepEqual(tx.requests, [probe, userDetailUrl])
+  }
+  for (const [canReset, detail] of [
+    [false, mfaDetail],
+    [true, { ...userDetail, mfaStatus: { state: "PERMISSION_DENIED" }, mfa: undefined }],
+    [true, { ...mfaDetail, mfa: { ...mfaDetail.mfa, enabled: false, activatedAt: undefined } }],
+  ] as const) {
+    const tx = fixture([Response.json(mfaResetOffer), Response.json(detail)], "auto", baseUrl, mfaResetMethods)
+    const result = await userView(tx.client, canReset).load()
+    assert.ok(result.kind === "detail" && !result.user.resetMfa)
+  }
+  for (const source of ["dialog", "session"]) {
+    const tx = fixture([Response.json(mfaResetOffer), Response.json(mfaDetail)], "auto", baseUrl, mfaResetMethods)
+    const view = userView(tx.client, true)
+    const result = await view.load()
+    assert.ok(result.kind === "detail" && result.user.resetMfa)
+    if (source === "dialog") view.controller.abort()
+    else tx.session.abort()
+    await assert.rejects(result.user.resetMfa("support request"))
+    assert.deepEqual(tx.requests, [probe, userDetailUrl])
+  }
+  const ownDetail = {
+    ...mfaDetail,
+    name: "users/alice",
+    accessKey: "alice",
+    mfa: { ...mfaDetail.mfa, name: "users/alice/mfa" },
+  }
+  const own = fixture([Response.json(mfaResetOffer), Response.json(ownDetail)], "auto", baseUrl, mfaResetMethods)
+  const self = await own.client.getUserForView("alice", undefined, true)
+  assert.ok(self && !self.resetMfa)
+  const missing = fixture([Response.json(mfaResetOffer)], "auto", baseUrl, "ResetUserMfa")
+  const view = userView(missing.client, true)
+  await assert.rejects(view.load())
+  assert.deepEqual(view.calls, [])
+  assert.deepEqual(missing.requests, [probe])
+})
+
 test("user DETAIL reads only the authorized snapshot and preserves exact counts, zero and independent denials", async () => {
   const partial = {
     ...userDetail,

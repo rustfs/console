@@ -223,7 +223,9 @@ export function userDetails(name: string, value: GetUserResponse) {
   }
 }
 
-export type UserDetailsSnapshot = ReturnType<typeof userDetails>
+export type UserDetailsSnapshot = ReturnType<typeof userDetails> & {
+  resetMfa?: (reason: string) => Promise<void>
+}
 
 export function groupDetails(name: string, value: GetGroupResponse) {
   if (resourceId(value?.name, "groups/") !== name) throw new Error("Mismatched group identity")

@@ -65,11 +65,11 @@ test("policy editor keeps the form fixed while the policy textarea scrolls withi
 })
 
 test("IAM multi-selectors expose their current selection and listbox semantics", () => {
-  for (const file of [
-    "components/user/selector.tsx",
-    "components/user/edit/groups.tsx",
-    "components/user-group/policies.tsx",
-  ]) {
+  for (const file of ["components/user/selector.tsx", "components/user/edit/policies.tsx"]) {
+    assert.match(read(file), /<UserSelection/)
+  }
+
+  for (const file of ["components/user/edit/groups.tsx", "components/user-group/policies.tsx"]) {
     const source = read(file)
 
     assert.match(source, /CommandList[^>]+role="listbox"[^>]+aria-label=/)

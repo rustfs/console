@@ -194,10 +194,12 @@ export function PoolFacts({ row }: { row: GetPoolResponse }) {
 export function PoolRows({
   page,
   showProgress,
+  action,
   onDetails,
 }: {
   page: ListPoolsResponse
   showProgress: boolean
+  action?: (name: string) => ReactNode
   onDetails?: (name: string) => void
 }) {
   const { t } = useTranslation()
@@ -213,6 +215,7 @@ export function PoolRows({
         cell: ({ row: { original } }) => (
           <div className="grid min-w-0 gap-1 whitespace-normal">
             <code className="text-xs break-all">{original.name}</code>
+            {action?.(original.name)}
             {onDetails && (
               <Button
                 variant="link"

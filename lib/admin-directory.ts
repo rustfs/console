@@ -1,4 +1,6 @@
 import type {
+  BatchDeleteServiceAccountsRequest,
+  BatchDeleteUsersRequest,
   ListUsersResponse,
   ListServiceAccountsResponse,
   GetServiceAccountResponse,
@@ -39,11 +41,15 @@ export interface DirectoryUser {
 export interface DirectoryGroup {
   name: string
   status?: string
+  bindingEtag?: string
+  etag?: string
+  memberCount?: string
 }
 
 export interface DirectoryPolicy {
   name: string
   builtIn: boolean
+  etag?: string
   content?: string | object
 }
 
@@ -85,6 +91,47 @@ export function userRevision(value: unknown): value is string {
   return typeof value === "string" && /^"[0-9a-f]{64}"$/i.test(value)
 }
 
+export function remainingUsers(rows: DirectoryUser[], selected: DirectoryUser[], failedIndices: number[]) {
+  const submitted = new Set(selected)
+  const selection = Object.fromEntries(failedIndices.map((index) => [selected[index].accessKey, true]))
+  return {
+    rows: rows.filter((row) => !submitted.has(row) || Object.hasOwn(selection, row.accessKey)),
+    selection,
+  }
+}
+
+export function legacyUserDeletionFailures(results: PromiseSettledResult<unknown>[]) {
+  return results.flatMap((result, index) => {
+    if (result.status === "fulfilled") return []
+    const status = result.reason?.status
+    const confirmed = typeof status === "number" && status >= 400 && status < 500 && status !== 408
+    return [{ index, confirmed, reason: result.reason }]
+  })
+}
+
+// Keep the exact listing and submission order through polling. A replacement user
+// with the same access key must never inherit the old selection or revision.
+export function userDeletionBatch(
+  rows: DirectoryUser[],
+  selected: DirectoryUser[],
+  currentUser: unknown,
+  retryTargets?: ReadonlySet<DirectoryUser>,
+) {
+  if (!selected.length || selected.length > 100) return
+  if (selected.length === 1 && !retryTargets?.has(selected[0])) return
+  const listed = new Map(rows.map((row) => [row.accessKey, row]))
+  const requests: BatchDeleteUsersRequest["requests"] = []
+  for (const row of selected) {
+    if (listed.get(row.accessKey) !== row || row.accessKey === currentUser || !userRevision(row.etag)) return
+    listed.delete(row.accessKey)
+    requests.push({ name: "users/" + row.accessKey, etag: row.etag })
+  }
+  return {
+    requests,
+    remaining: (failedIndices: number[]) => remainingUsers(rows, selected, failedIndices),
+  }
+}
+
 export const userDirectory = {
   method: "ListUsers",
   path: "/list-users",
@@ -114,7 +161,14 @@ export const groupDirectory = {
       value.groups.map((row) => row?.name),
       "groups/",
     )
-    const rows = value.groups.map((row, index) => ({ name: names[index], status: status(row.status) }))
+    const rows = value.groups.map((row, index) => ({
+      name: names[index],
+      status: status(row.status),
+      ...(userRevision(row.bindingEtag) && { bindingEtag: row.bindingEtag }),
+      ...(userRevision(row.etag) && { etag: row.etag }),
+      ...(typeof row.memberCount === "string" &&
+        /^(0|[1-9][0-9]{0,19})$/.test(row.memberCount) && { memberCount: row.memberCount }),
+    }))
     return { server: true, rows, nextPageToken: value.nextPageToken }
   },
   legacy(value: unknown): DirectoryGroup[] {
@@ -138,7 +192,12 @@ export const policyDirectory = {
       value.policies.map((row) => row?.name),
       "policies/",
     )
-    const rows = value.policies.map((row, index) => policySummary(names[index], row.builtIn))
+    const rows = value.policies.map((row, index) => {
+      const policy = policySummary(names[index], row.builtIn)
+      if (policy.builtIn || row.etag === undefined) return policy
+      if (!userRevision(row.etag)) throw new Error("Invalid policy revision")
+      return { ...policy, etag: row.etag }
+    })
     return { server: true, rows, nextPageToken: value.nextPageToken }
   },
   legacy(value: unknown): DirectoryPolicy[] {
@@ -232,7 +291,13 @@ export function groupDetails(name: string, value: GetGroupResponse) {
   const members = ids(value.members, "users/")
   const policies = ids(value.policies, "policies/")
   if (value.memberCount !== String(members.length)) throw new Error("Incomplete group membership")
-  return { name, status: status(value.status), members, policies }
+  return {
+    name,
+    status: status(value.status),
+    members,
+    policies,
+    ...(userRevision(value.bindingEtag) && { bindingEtag: value.bindingEtag }),
+  }
 }
 
 export function groupMemberOperation(name: string, value: GetOperationResponse) {
@@ -296,10 +361,28 @@ export function policyDetails(name: string, value: GetPolicyResponse) {
 
 export interface DirectoryServiceAccount {
   accessKey: string
+  parent?: string
+  etag?: string
   expiration: string | null
   name: string
   description: string
   accountStatus: string
+}
+
+export function serviceAccountDeletionBatch(
+  rows: DirectoryServiceAccount[],
+  selected: DirectoryServiceAccount[],
+  owner?: string,
+): BatchDeleteServiceAccountsRequest["requests"] {
+  const parent = "users/" + directoryId(owner ?? "")
+  if (!selected.length || selected.length > 100) throw new Error("Invalid service account selection")
+  const listed = new Map(rows.map((row) => [row.accessKey, row]))
+  return selected.map((row) => {
+    if (listed.get(row.accessKey) !== row || row.parent !== parent || !userRevision(row.etag))
+      throw new Error("Invalid service account selection")
+    listed.delete(row.accessKey)
+    return { name: "serviceAccounts/" + directoryId(row.accessKey), etag: row.etag }
+  })
 }
 
 function serviceAccountSummary(row: ListServiceAccountsResponse["serviceAccounts"][number]): DirectoryServiceAccount {
@@ -330,7 +413,7 @@ export const serviceAccountDirectory = {
     const rows = value.serviceAccounts.map((row) => {
       const summary = serviceAccountSummary(row)
       if (parent !== undefined && row.parent !== `users/${parent}`) throw new Error("Mismatched service account parent")
-      return summary
+      return userRevision(row.etag) ? { ...summary, parent: row.parent, etag: row.etag } : summary
     })
     if (new Set(rows.map((row) => row.accessKey)).size !== rows.length) throw new Error("Repeated service account")
     return { server: true, rows, nextPageToken: value.nextPageToken }

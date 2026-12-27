@@ -7,13 +7,14 @@ import type {
 } from "./admin-v5-contract"
 import { checkPage, pageQuery, type PageRequest } from "./admin-listings"
 import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
+import type { poolMovement } from "./admin-pool-movement"
 import type { FileExpansion } from "./admin-pool-expansion"
 
 export type PoolView = "BASIC" | "OPERATIONS"
 export interface PoolPage extends PageRequest {
   snapshotEtag?: string
 }
-export interface PoolReads {
+export interface PoolReads extends Partial<ReturnType<typeof poolMovement>> {
   supportsPoolReload?: boolean
   fileExpansion?: FileExpansion
   listPools?: (page: PoolPage, signal: AbortSignal) => Promise<ListPoolsResponse>

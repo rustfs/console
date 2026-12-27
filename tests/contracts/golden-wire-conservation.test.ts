@@ -518,7 +518,9 @@ test("GetKms preserves the v3 service summary and the redacted Vault configurati
   const wire = loadV5<GetKmsResponse>("kms_status.json")
   const current = readKms(wire)
   assert.match(wire.configEtag ?? "", /^"[0-9a-fA-F]{64}"$/)
-  assert.deepEqual(current, { ...legacy, config_etag: wire.configEtag })
+  assert.match(wire.etag, /^"[0-9a-fA-F]{64}"$/)
+  assert.notEqual(wire.etag, wire.configEtag)
+  assert.deepEqual(current, { ...legacy, config_etag: wire.configEtag, service_etag: wire.etag })
   assert.deepEqual(buildFormStateFromStatus(current), buildFormStateFromStatus(legacy))
   assert.doesNotMatch(
     JSON.stringify(wire),

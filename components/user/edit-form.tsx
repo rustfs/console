@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Spinner } from "@/components/ui/spinner"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryOptions } from "@/hooks/use-directory-options"
 import { useUsers } from "@/hooks/use-users"
 import type { UserStatusEditor } from "@/lib/admin-client"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
@@ -67,8 +69,8 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     { action: "admin:UpdateServiceAccount" },
     { action: "admin:RemoveServiceAccount" },
   ])
-  const { listPolicies, setUserOrGroupPolicy } = usePolicies()
-  const { listGroup, updateGroupMembers } = useGroups()
+  const { setUserOrGroupPolicy } = usePolicies()
+  const { updateGroupMembers } = useGroups()
   const canChangeSecret = canAction("admin:CreateUser")
   const canEditAccount = canAction("admin:GetUser") && (canChangeSecret || canAction("admin:EnableUser") || canDisable)
   const canListGroups = canAction("admin:ListGroups")
@@ -100,8 +102,6 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const [originalMemberOf, setOriginalMemberOf] = React.useState<string[]>([])
   const [secretKey, setSecretKey] = React.useState("")
   const [errors, setErrors] = React.useState({ secretKey: "" })
-  const [groupsList, setGroupsList] = React.useState<{ label: string; value: string }[]>([])
-  const [policiesList, setPoliciesList] = React.useState<{ label: string; value: string }[]>([])
   const [activeTab, setActiveTab] = React.useState("account")
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState("")
@@ -175,8 +175,6 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     setSecretKey("")
     setErrors({ secretKey: "" })
     setActiveTab(availableTabs[0] ?? "account")
-    setGroupsList([])
-    setPoliciesList([])
     setLoadedAccessKey("")
     setLoadError("")
     setLoading(true)
@@ -206,12 +204,8 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
       }
       return { user: await getUser(targetAccessKey), editor: undefined }
     }
-    Promise.all([
-      loadUser(),
-      canAssignGroups && canListGroups ? listGroup().catch(() => null) : Promise.resolve([]),
-      canEditPolicies ? listPolicies().catch(() => null) : Promise.resolve({}),
-    ])
-      .then(([latest, groups, policies]) => {
+    loadUser()
+      .then((latest) => {
         if (cancelled) return
         if (needsUserDetail && !latest?.user) throw new Error(t("Failed to get data"))
         setEditor(latest?.editor)
@@ -220,8 +214,8 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
         const directPolicies = latestInfo.policies ?? latestInfo.policyName?.split(",").filter(Boolean) ?? []
         setOriginalPolicies(directPolicies)
         const unavailable = !!latest?.editor?.access && !latest.editor.access.save
-        setGroupUnavailable(unavailable || !Array.isArray(groups) || (!!latest?.editor && !latestInfo.memberOf))
-        setPolicyUnavailable(unavailable || !policies || (!!latest?.editor && !latestInfo.policies))
+        setGroupUnavailable(unavailable || (!!latest?.editor && !latestInfo.memberOf))
+        setPolicyUnavailable(unavailable || (!!latest?.editor && !latestInfo.policies))
         const latestStatus = latestInfo.status ?? initialStatus
 
         setUser({
@@ -232,14 +226,6 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
         })
         setOriginalMemberOf(latestMemberOf)
         setOriginalStatus(latestStatus)
-        const names = canListGroups && Array.isArray(groups) ? (groups as string[]) : latestMemberOf
-        setGroupsList(names.map((group) => ({ label: group, value: group })))
-        setPoliciesList(
-          Object.keys((policies as Record<string, unknown> | undefined) ?? {}).map((policy) => ({
-            label: policy,
-            value: policy,
-          })),
-        )
         setLoadedAccessKey(targetAccessKey)
       })
       .catch((error) => {
@@ -257,20 +243,28 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     }
   }, [
     availableTabs,
-    canListGroups,
     canAssignGroups,
     canEditAccount,
     canEditPolicies,
     getUser,
     getUserForEdit,
-    listGroup,
-    listPolicies,
     loadVersion,
     message,
     open,
     row,
     t,
   ])
+
+  const admin = useAdmin()
+  const groupOptions = useDirectoryOptions(admin.listGroups, {
+    enabled: open && isCurrentUserLoaded && canAssignGroups && !groupUnavailable,
+    owner: row?.accessKey,
+    known: canListGroups ? undefined : originalMemberOf,
+  })
+  const policyOptions = useDirectoryOptions(admin.listPolicies, {
+    enabled: open && isCurrentUserLoaded && canEditPolicies && !policyUnavailable,
+    owner: row?.accessKey,
+  })
 
   const validate = () => {
     const newErrors = { secretKey: "" }
@@ -496,7 +490,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
                   )}
                   <UserEditGroups
                     value={user.memberOf}
-                    options={groupsList}
+                    {...groupOptions}
                     disabled={
                       loading || submitting || groupUnavailable || separateStatus || separateSecret || !!statusError
                     }
@@ -515,7 +509,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
                   )}
                   <UserEditPolicies
                     value={user.policy}
-                    options={policiesList}
+                    {...policyOptions}
                     disabled={
                       loading || submitting || policyUnavailable || separateStatus || separateSecret || !!statusError
                     }

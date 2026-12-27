@@ -252,7 +252,8 @@ export default function SSEPage() {
   const setPendingKeyAction = React.useCallback(
     (action: KeyActionState) => {
       const requestId = ++keyActionRequestRef.current
-      if (action && action.type !== "forceDelete") {
+      if (action) {
+        setConfirmKeyId("")
         setPendingKeyActionState({ ...action, preparing: true })
         void prepareKeyAction(action.type, action.key, DEFAULT_PENDING_DELETE_DAYS).then(
           (submit) => {
@@ -272,7 +273,11 @@ export default function SSEPage() {
     [message, prepareKeyAction, t],
   )
   const [processingKeyAction, setProcessingKeyAction] = React.useState(false)
-  const [pendingServiceAction, setPendingServiceAction] = React.useState<"start" | "restart" | "stop" | null>(null)
+  const [serviceRequest, setPendingServiceAction] = React.useState<{
+    action: "start" | "restart" | "stop"
+    etag?: string
+  } | null>(null)
+  const pendingServiceAction = serviceRequest?.action
   const [pendingNavigation, setPendingNavigation] = React.useState<PendingNavigation>(null)
   const allowNavigationRef = React.useRef(false)
   const mutationRef = React.useRef<string | null>(null)
@@ -914,12 +919,11 @@ export default function SSEPage() {
     }
   }
 
-  const handleStartKMS = async () => {
+  const handleStartKMS = async (force: boolean) => {
     if (statusError || loadingStatus || !beginMutation("start-kms")) return
     setStartingKMS(true)
     try {
       if (!(await checkAction("kms:ServiceControl"))) throw new Error(t("Access Denied"))
-      const force = isRunning
       const res = await startKMS(force ? { force: true } : {})
       if (res?.success) {
         message.success(force ? t("KMS service restarted successfully") : t("KMS service started successfully"))
@@ -945,12 +949,12 @@ export default function SSEPage() {
     }
   }
 
-  const handleStopKMS = async () => {
+  const handleStopKMS = async (etag?: string) => {
     if (statusError || loadingStatus || !beginMutation("stop-kms")) return
     setStoppingKMS(true)
     try {
       if (!(await checkAction("kms:ServiceControl"))) throw new Error(t("Access Denied"))
-      const res = await stopKMS()
+      const res = await stopKMS(etag)
       if (res?.success) {
         message.success(t("KMS service stopped successfully"))
         try {
@@ -973,12 +977,12 @@ export default function SSEPage() {
 
   const requestStartKMS = () => {
     if (!canControlKms || statusError || loadingStatus || mutationLocked) return
-    setPendingServiceAction(isRunning ? "restart" : "start")
+    setPendingServiceAction({ action: isRunning ? "restart" : "start" })
   }
 
   const requestStopKMS = () => {
     if (!canControlKms || statusError || loadingStatus || mutationLocked) return
-    setPendingServiceAction("stop")
+    setPendingServiceAction({ action: "stop", etag: status?.service_etag })
   }
 
   const confirmServiceAction = async () => {
@@ -986,9 +990,9 @@ export default function SSEPage() {
     if (!action) return
     setPendingServiceAction(null)
     if (action === "stop") {
-      await handleStopKMS()
+      await handleStopKMS(serviceRequest?.etag)
     } else {
-      await handleStartKMS()
+      await handleStartKMS(action === "restart")
     }
   }
 
@@ -1173,12 +1177,16 @@ export default function SSEPage() {
           await loadKeys(currentMarker, false)
           return
         }
-        const response = await forceDeleteKey(pendingKeyAction.key.key_id, confirmKeyId)
-        if (response.success === false) {
-          message.error(response.message || t("Failed to force delete key"))
-          setPendingKeyAction(null)
-          await reconcileMutationState()
-          return
+        if (pendingKeyAction.submit) {
+          await pendingKeyAction.submit(confirmKeyId)
+        } else {
+          const response = await forceDeleteKey(pendingKeyAction.key.key_id, confirmKeyId)
+          if (response.success === false) {
+            message.error(response.message || t("Failed to force delete key"))
+            setPendingKeyAction(null)
+            await reconcileMutationState()
+            return
+          }
         }
         message.success(t("Key deleted immediately"))
       } else if (action === "cancelDeletion") {

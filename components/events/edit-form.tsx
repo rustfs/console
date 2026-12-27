@@ -98,7 +98,12 @@ export function EventsEditForm({
     setArnLoading(true)
     try {
       await native.loadMore()
-    } catch {
+    } catch (error) {
+      if ((error as { status?: number })?.status === 403) {
+        setResourceName((current) => (current === subscription?.arn ? current : ""))
+        message.error(t("Access Denied"))
+        return
+      }
       message.error(t("Unable to load event targets."))
     } finally {
       setArnLoading(false)

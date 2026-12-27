@@ -97,6 +97,10 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
               ...view,
               targets: { state: "AVAILABLE", data: { ...page, rows: [...targets.rows, ...page.rows] } },
             })
+          } catch (error) {
+            if ((error as { status?: number })?.status === 403)
+              replaceSnapshot({ ...view, targets: { state: "PERMISSION_DENIED", data: undefined } })
+            throw error
           } finally {
             setLoadingTargets(false)
           }
@@ -485,7 +489,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
             onOpenChange={setNewFormOpen}
             bucketName={bucketName}
             onSuccess={loadData}
-            disabled={!canSave}
+            disabled={!canSave || view?.targets.state === "PERMISSION_DENIED"}
             native={
               view
                 ? { arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }

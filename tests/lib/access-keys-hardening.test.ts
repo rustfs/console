@@ -36,6 +36,10 @@ function moduleUrl(path: string) {
       let url: string
       if (specifier === "@/hooks/use-bucket-settings-route") {
         url = new URL("../../hooks/use-bucket-settings-route.ts", import.meta.url).href
+      } else if (specifier === "@/components/iam-batch-status") {
+        url = moduleUrl("components/iam-batch-status.tsx")
+      } else if (specifier === "@/hooks/use-iam-batch") {
+        url = new URL("../../hooks/use-iam-batch.ts", import.meta.url).href
       } else if (path === "components/user/edit/access-keys.tsx" && specifier === "@/hooks/use-directory-page") {
         url = moduleUrl("hooks/use-directory-page.ts")
       } else if (
@@ -660,3 +664,170 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
   })
   assert.deepEqual(deleted, ["SVC_1"])
 })
+
+for (const result of [
+  "partial",
+  "lost capability",
+  "unconfirmed",
+  "all failed",
+  "complete",
+  "unknown",
+  "denied",
+  "unsupported",
+  "changed",
+  "mixed",
+  "stale",
+] as const) {
+  test(`AccessKeysPage batch deletion handles ${result} without replaying a write`, async (t) => {
+    const { container, root } = setupDom(t)
+    const rows = ["first", "second", "unselected"].map((accessKey, index) => ({
+      accessKey,
+      parent: "users/alice",
+      etag: '"' + String(index).repeat(64) + '"',
+    }))
+    let selectedRows = [rows[1], rows[0]]
+    const calls: string[] = []
+    let visible: typeof rows = []
+    let selection: Record<string, boolean> = {}
+    let confirm: (() => Promise<void>) | undefined
+    const table = {
+      resetRowSelection() {
+        selection = {}
+      },
+      setRowSelection(next: Record<string, boolean>) {
+        selection = next
+        selectedRows = rows.filter((row) => next[row.accessKey])
+      },
+    }
+    const api = {
+      async hasIamBatch(method: string) {
+        assert.equal(method, "BatchDeleteServiceAccounts")
+        return result !== "unsupported" && !(result === "lost capability" && calls.length > 0)
+      },
+      async prepareIamBatch(method: string, requests: unknown[], signal: AbortSignal) {
+        assert.equal(method, "BatchDeleteServiceAccounts")
+        assert.deepEqual(
+          requests,
+          selectedRows.map((row) => ({ name: "serviceAccounts/" + row.accessKey, etag: row.etag })),
+        )
+        assert.equal(signal.aborted, false)
+        if (result === "changed" || !(await api.hasIamBatch(method))) return undefined
+        return async () => {
+          calls.push("POST")
+          if (result === "stale") throw new Error("Conflict")
+          return {
+            name: "operations/fixture",
+            async check() {
+              calls.push("GET")
+              if (result === "unknown") throw new Error("Unavailable")
+              return {
+                done: true,
+                failedIndices:
+                  result === "all failed"
+                    ? [1, 0]
+                    : ["partial", "lost capability", "unconfirmed"].includes(result) && requests.length > 1
+                      ? [1]
+                      : [],
+                unconfirmed: result === "unconfirmed",
+              }
+            },
+          }
+        }
+      },
+      async prepareServiceAccountDeletion() {
+        calls.push("prepare single")
+        return async () => calls.push("single")
+      },
+    }
+    const mocks = {
+      invoke(specifier: string, name: string, ...args: unknown[]) {
+        if (name === "useTranslation") return { t: (text: string) => text }
+        if (name === "useMessage")
+          return { success: (text: string) => calls.push(text), error: (text: string) => calls.push(text) }
+        if (name === "useDialog")
+          return {
+            error: (options: { onPositiveClick: () => Promise<void> }) => {
+              confirm = options.onPositiveClick
+            },
+          }
+        if (name === "useAccessKeys") return api
+        if (name === "usePermissions")
+          return {
+            userInfo: { account_name: "alice", is_service_account: result === "denied" },
+            canCapability: () => true,
+            mayCapability: () => true,
+            checkAction: async () => false,
+          }
+        if (name === "useDirectoryPage")
+          return { rows, server: result !== "mixed", refresh: () => calls.push("refresh") }
+        if (name === "useDataTable") {
+          visible = (args[0] as { data: typeof rows }).data
+          return { table, selectedRows, selectedRowIds: selectedRows.map((row) => row.accessKey) }
+        }
+        const props = (args[0] ?? {}) as Props
+        if (name === "DataTable") return props.toolbar
+        if (name === "Button")
+          return React.createElement("button", { disabled: props.disabled, onClick: props.onClick }, props.children)
+        if (specifier.startsWith("@/components/") || specifier === "@remixicon/react") return props.children ?? null
+        throw new Error(`Unexpected mock ${specifier}:${name}`)
+      },
+    }
+    Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
+    await React.act(async () => root.render(React.createElement(AccessKeysPage)))
+    const button = Array.from(container.querySelectorAll("button")).find(
+      (node) => node.textContent === "Delete Selected",
+    )
+    assert.ok(button)
+    await React.act(async () => button.click())
+    if (result === "changed" || result === "mixed") {
+      assert.equal(confirm, undefined)
+      assert.deepEqual(calls, ["Failed to get data"])
+      return
+    }
+    assert.ok(confirm)
+    assert.deepEqual(calls, result === "unsupported" ? ["prepare single"] : [])
+    await React.act(async () => {
+      await confirm?.()
+    })
+    if (result === "partial" || result === "lost capability") {
+      assert.deepEqual(calls, ["POST", "GET", "Delete Failed (1/2)"])
+      assert.deepEqual(selection, { first: true })
+      assert.deepEqual(visible, [rows[0], rows[2]])
+      const previous = confirm
+      await React.act(async () => button.click())
+      if (result === "lost capability") {
+        assert.equal(confirm, previous)
+        assert.deepEqual(calls, ["POST", "GET", "Delete Failed (1/2)", "Failed to get data"])
+      } else {
+        assert.notEqual(confirm, previous)
+        await React.act(async () => {
+          await confirm?.()
+        })
+        assert.deepEqual(calls, ["POST", "GET", "Delete Failed (1/2)", "POST", "GET", "Delete Success", "refresh"])
+      }
+    } else if (result === "unconfirmed") {
+      assert.equal(button.disabled, true)
+      assert.deepEqual(calls, ["POST", "GET"])
+      const reconcile = Array.from(container.querySelectorAll("button")).find((node) => node.textContent === "Refresh")
+      assert.ok(reconcile)
+      await React.act(async () => reconcile.click())
+      assert.equal(button.disabled, false)
+      assert.deepEqual(calls, ["POST", "GET", "refresh"])
+      assert.deepEqual(selection, {})
+    } else if (result === "all failed") {
+      assert.deepEqual(calls, ["POST", "GET", "Delete Failed (2/2)"])
+      assert.deepEqual(selection, { first: true, second: true })
+      assert.deepEqual(visible, rows)
+    } else if (result === "unknown") {
+      assert.equal(button.disabled, true)
+      assert.equal(container.querySelector("fieldset")?.disabled, true)
+      await React.act(async () => button.click())
+      assert.deepEqual(calls, ["POST", "GET"])
+      assert.deepEqual(visible, rows)
+    } else if (result === "denied") assert.deepEqual(calls, ["Access Denied"])
+    else if (result === "stale") assert.deepEqual(calls, ["POST", "Conflict"])
+    else if (result === "unsupported")
+      assert.deepEqual(calls, ["prepare single", "single", "Delete Success", "refresh"])
+    else assert.deepEqual(calls, ["POST", "GET", "Delete Success", "refresh"])
+  })
+}

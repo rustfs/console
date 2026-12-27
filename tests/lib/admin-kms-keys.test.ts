@@ -266,3 +266,108 @@ test("description and tags write only the chosen field, bind the canonical name,
   await assert.rejects(api.removeKmsKeyTags(binding, []))
   assert.equal(calls.length, 3)
 })
+
+const running = { name: "kms", state: "RUNNING", provider: "local", etag: revision }
+const stopped = { ...running, state: "CONFIGURED", etag: updated.etag }
+const controls = ["StartKms", "StopKms", "ClearKmsCache"]
+
+test("KMS controls bind the displayed service revision and keep cache permission independent", async () => {
+  const { api, calls } = client(
+    [...controls, "GetKms"],
+    [running, stopped, running, { accepted: true, state: "CLEARED" }],
+  )
+  const status = await api.getKms()
+  assert.equal(status.service_etag, revision)
+  assert.deepEqual(await api.stopKms(status.service_etag), { success: true })
+  assert.deepEqual(await api.startKms(), { success: true })
+  assert.deepEqual(await api.clearKmsCache(), { success: true })
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    ["kms", "kms:stop", "kms:start", "kms:clearCache"],
+  )
+  const ids = new Set()
+  for (const { path, method, body } of calls.slice(1)) {
+    assert.equal(method, "POST")
+    assert.match(String(body?.requestId), /^[a-f0-9-]{36}$/)
+    ids.add(body?.requestId)
+    assert.deepEqual(body, { ...(path === "kms:stop" && { etag: revision }), requestId: body?.requestId })
+  }
+  assert.equal(ids.size, 3)
+  const cacheOnly = client(["ClearKmsCache"], [{ accepted: true, warnings: ["partial"] }])
+  assert.deepEqual(await cacheOnly.api.clearKmsCache(), { success: false })
+  assert.equal(cacheOnly.calls.length, 1)
+})
+
+test("only missing KMS control capabilities permit the legacy path", async () => {
+  const legacy = client([], [], controls)
+  assert.equal(await legacy.api.startKms(), undefined)
+  assert.equal(await legacy.api.stopKms(), undefined)
+  assert.equal(await legacy.api.clearKmsCache(), undefined)
+  assert.deepEqual(legacy.calls, [])
+  const noRevision = client(controls, [])
+  for (const value of [undefined, "missing", '"config"']) await assert.rejects(noRevision.api.stopKms(value))
+  assert.deepEqual(noRevision.calls, [])
+  for (const error of [
+    new Error("response lost"),
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 409 }),
+    {},
+  ]) {
+    const start = client(controls, [error])
+    await assert.rejects(start.api.startKms())
+    assert.equal(start.calls.length, 1)
+    const stop = client(controls, [error instanceof Response ? Response.json({}, { status: error.status }) : error])
+    await assert.rejects(stop.api.stopKms(revision))
+    assert.equal(stop.calls.length, 1)
+    const clear = client(controls, [error instanceof Response ? Response.json({}, { status: error.status }) : error])
+    await assert.rejects(clear.api.clearKmsCache())
+    assert.equal(clear.calls.length, 1)
+  }
+  await assert.rejects(client(controls, [stopped]).api.startKms())
+  await assert.rejects(client(controls, [running]).api.stopKms(revision))
+  await assert.rejects(client(controls, [{ accepted: true, state: "PENDING" }]).api.clearKmsCache())
+})
+
+test("immediate KMS deletion sends the exact typed ID and the pending revision once", async () => {
+  const methods = ["GetKmsKey", "DestroyKmsKey"]
+  const pending = { ...key, status: "PendingDeletion" }
+  const detail = { ...current, state: "PENDING_DELETION", deleteTime: "2030-07-01T00:00:00Z" }
+  const { api, calls } = client(methods, [detail, {}])
+  const submit = await api.prepareKmsKeyAction("forceDelete", pending, 7)
+  assert.ok(submit)
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    [resource],
+  )
+  await assert.rejects(submit())
+  await assert.rejects(submit(key.key_id + " "))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await submit(key.key_id), { state: "SUCCEEDED" })
+  assert.deepEqual(calls[1], {
+    path: resource + ":destroy",
+    method: "POST",
+    body: { etag: revision, confirmKeyId: key.key_id },
+  })
+  await assert.rejects(submit(key.key_id))
+  assert.equal(calls.length, 2)
+  for (const result of [
+    new Error("response lost"),
+    Response.json({}, { status: 403 }),
+    Response.json({}, { status: 409 }),
+    { ok: true },
+  ]) {
+    const fixture = client(methods, [detail, result])
+    const send = await fixture.api.prepareKmsKeyAction("forceDelete", pending, 7)
+    assert.ok(send)
+    await assert.rejects(send(key.key_id))
+    await assert.rejects(send(key.key_id))
+    assert.equal(fixture.calls.length, 2)
+  }
+  for (const row of [current, { ...detail, etag: undefined }, { ...detail, name: "kmsKeys/other" }]) {
+    const fixture = client(methods, [row])
+    await assert.rejects(fixture.api.prepareKmsKeyAction("forceDelete", pending, 7))
+    assert.equal(fixture.calls.length, 1)
+  }
+  await assert.rejects(client(["DestroyKmsKey"], []).api.prepareKmsKeyAction("forceDelete", pending, 7))
+  assert.equal(await client(["GetKmsKey"], [], methods).api.prepareKmsKeyAction("forceDelete", pending, 7), undefined)
+})

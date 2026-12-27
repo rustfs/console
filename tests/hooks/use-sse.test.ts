@@ -5,11 +5,15 @@ import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { readKms } from "../../lib/admin-kms"
+import { kmsKeyClient } from "../../lib/admin-kms-keys"
+import { adminV5 } from "../../lib/admin-v5-contract"
 import type { useSSE as UseSSE } from "../../hooks/use-sse"
 
 type Sse = ReturnType<typeof UseSSE>
 type ApiCall = { method: string; path: string; body?: unknown }
 const mocksKey = Symbol.for("console-use-sse")
+const running = { name: "kms", state: "RUNNING", provider: "local", etag: '"' + "a".repeat(64) + '"' } as const
 
 const source = ts.transpileModule(readFileSync(new URL("../../hooks/use-sse.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
@@ -60,11 +64,25 @@ async function mountSse(
       return { success: true }
     },
   }
+  const enabled = new Set<string>()
   const admin = {
+    ...kmsKeyClient(
+      async (method) => enabled.has(method),
+      async (route, { body }) => {
+        assert.ok(body)
+        calls.push({ method: route.method, path: route.path, body: JSON.parse(body) })
+        if (postError) throw postError
+        assert.equal(route, adminV5.StopKms)
+        return { ...running, state: "CONFIGURED", etag: '"' + "b".repeat(64) + '"' }
+      },
+    ),
     createKmsKey,
     listKmsKeys: async () => undefined,
     getKmsKey: async () => undefined,
-    getKms: async () => calls.push({ method: "admin", path: "GetKms" }),
+    getKms: async () => {
+      calls.push({ method: "admin", path: "GetKms" })
+      return readKms(running)
+    },
     getKmsStatus: async () => calls.push({ method: "admin", path: "GetKmsStatus" }),
   }
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: { api, admin } })
@@ -90,19 +108,52 @@ async function mountSse(
   })
 
   assert.ok(sse)
-  return { sse: sse as Sse, calls }
+  return { sse: sse as Sse, calls, enabled }
 }
 
-test("service and detailed reads negotiate independently while control stays on its existing route", async (t) => {
+test("service and detailed reads negotiate independently while unsupported controls keep their legacy routes", async (t) => {
   const { sse, calls } = await mountSse(t)
   await sse.getKMSStatus()
   await sse.getDetailedStatus()
   await sse.stopKMS()
+  await sse.startKMS()
+  await sse.clearCache()
   assert.deepEqual(calls, [
     { method: "admin", path: "GetKms" },
     { method: "admin", path: "GetKmsStatus" },
     { method: "post", path: "/kms/stop", body: {} },
+    { method: "post", path: "/kms/start", body: {} },
+    { method: "post", path: "/kms/clear-cache", body: {} },
   ])
+})
+
+test("StopKms requires the displayed service revision and a forced restart keeps its distinct legacy route", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t)
+  enabled.add("StopKms")
+  enabled.add("StartKms")
+  const shown = await sse.getKMSStatus()
+  assert.equal(shown.service_etag, running.etag)
+  await assert.rejects(sse.stopKMS(), /Invalid KMS key or revision/)
+  assert.deepEqual(await sse.stopKMS(shown.service_etag), { success: true })
+  await sse.startKMS({ force: true })
+  const { requestId } = calls[1].body as { requestId: string }
+  assert.match(requestId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+  assert.deepEqual(calls, [
+    { method: "admin", path: "GetKms" },
+    { method: "POST", path: "/rustfs/admin/v5/kms:stop", body: { etag: running.etag, requestId } },
+    { method: "post", path: "/kms/start", body: { force: true } },
+  ])
+})
+
+test("StopKms conflicts are not retried on the legacy route", async (t) => {
+  const stale = Object.assign(new Error("stale service revision"), { status: 409 })
+  const { sse, calls, enabled } = await mountSse(t, stale)
+  enabled.add("StopKms")
+  await assert.rejects(sse.stopKMS(running.etag), (error) => error === stale)
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    ["/rustfs/admin/v5/kms:stop"],
+  )
 })
 
 test("legacy KMS keeps legacy markers and encodes the original ID once", async (t) => {

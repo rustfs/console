@@ -99,6 +99,7 @@ export function TableDetailDialog({
   const [table, setTable] = React.useState<LoadedTable | null>(null)
   const [refs, setRefs] = React.useState<TableRefs | null>(null)
   const [refsError, setRefsError] = React.useState("")
+  const [loadingRefs, setLoadingRefs] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState("")
   const requestId = React.useRef(0)
@@ -108,40 +109,41 @@ export function TableDetailDialog({
     const currentRequest = ++requestId.current
     setLoading(true)
     setError("")
+    setRefs(null)
+    setLoadingRefs(false)
     setRefsError("")
     try {
-      const [tableResult, refsResult] = await Promise.allSettled([
-        loadTable(bucket, identifier.namespace, identifier.name),
-        getTableRefs(bucket, identifier.namespace, identifier.name),
-      ])
-      if (currentRequest !== requestId.current) return
-      if (tableResult.status === "rejected") throw tableResult.reason
-      setTable(tableResult.value)
-      if (refsResult.status === "fulfilled") {
-        setRefs(refsResult.value)
-        setRefsError("")
-      } else {
-        setRefs(null)
-        setRefsError(
-          refsResult.reason instanceof Error && refsResult.reason.message
-            ? refsResult.reason.message
-            : t("Snapshot references are unavailable."),
-        )
-      }
+      const result = await loadTable(bucket, identifier.namespace, identifier.name)
+      if (currentRequest === requestId.current) setTable(result)
     } catch (loadError) {
       if (currentRequest !== requestId.current) return
       setTable(null)
-      setRefs(null)
-      setRefsError("")
       setError(loadError instanceof Error && loadError.message ? loadError.message : t("Unable to load table details"))
     } finally {
       if (currentRequest === requestId.current) setLoading(false)
     }
-  }, [bucket, getTableRefs, identifier, loadTable, t])
+  }, [bucket, identifier, loadTable, t])
+
+  const loadRefs = async () => {
+    if (!open || !identifier || !table || loadingRefs) return
+    const currentRequest = requestId.current
+    setLoadingRefs(true)
+    setRefsError("")
+    try {
+      const result = await getTableRefs(bucket, identifier.namespace, identifier.name)
+      if (currentRequest === requestId.current) setRefs(result)
+    } catch {
+      if (currentRequest === requestId.current) setRefsError(t("Snapshot references are unavailable."))
+    } finally {
+      if (currentRequest === requestId.current) setLoadingRefs(false)
+    }
+  }
 
   React.useEffect(() => {
     if (open) void loadDetails()
-    else requestId.current += 1
+    return () => {
+      requestId.current += 1
+    }
   }, [loadDetails, open])
 
   const title = identifier?.name ?? t("Table details")
@@ -252,12 +254,19 @@ export function TableDetailDialog({
                   </dl>
                 </section>
 
-                {refsError ? (
-                  <div className="border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="status">
-                    <p className="font-medium">{t("Snapshot references are unavailable.")}</p>
-                    <p className="mt-1 break-words text-muted-foreground">{refsError}</p>
+                {!refs && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button type="button" size="sm" variant="outline" disabled={loadingRefs} onClick={loadRefs}>
+                      {loadingRefs && <Spinner aria-hidden className="size-4" />}
+                      {t("Snapshot references")}
+                    </Button>
+                    {refsError && (
+                      <p role="status" className="break-words text-sm text-muted-foreground">
+                        {refsError}
+                      </p>
+                    )}
                   </div>
-                ) : null}
+                )}
 
                 {refs ? (
                   <section aria-labelledby="table-detail-refs-heading" className="space-y-3">

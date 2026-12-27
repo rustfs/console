@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "يرجى إصلاح أخطاء النموذج قبل الحفظ",
   "Please fix the form errors before validating": "يرجى إصلاح أخطاء النموذج قبل التحقق",
   "Please provide credentials": "الرجاء تقديم بيانات الاعتماد",
+  "Remove the policy assignments first.": "أزل تعيينات السياسة أولاً.",
   "Please remove members first": "يرجى إزالة الأعضاء أولًا",
   "Please select KMS key": "الرجاء تحديد مفتاح KMS",
   "Please select a KMS key for SSE-KMS encryption": "الرجاء تحديد مفتاح KMS لتشفير SSE-KMS",

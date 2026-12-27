@@ -17,16 +17,24 @@ test("add-to-group dialog exposes loading failures and retries only failed group
 })
 
 test("user selector distinguishes loading, failure, and empty states", () => {
-  const source = read("components/user/selector.tsx")
+  const selector = read("components/user/selector.tsx")
+  const source = read("components/user/edit/groups.tsx")
 
-  assert.match(source, /const \[loading, setLoading\] = React\.useState\(false\)/)
-  assert.match(source, /const \[loadError, setLoadError\] = React\.useState\(""\)/)
-  assert.match(source, /const \[loadVersion, setLoadVersion\] = React\.useState\(0\)/)
-  assert.match(source, /let cancelled = false/)
-  assert.match(source, /setUsers\(\[\]\)/)
+  assert.match(
+    selector,
+    /useDirectoryOptions\(admin\.listUsers, \{ enabled: autoLoad && !disabled, known: knownUsers \}\)/,
+  )
+  assert.match(selector, /<UserSelection/)
   assert.match(source, /if \(disabled\) setOpen\(false\)/)
-  assert.match(source, /aria-busy=\{loading\}/)
+  assert.match(source, /aria-busy=\{page\?\.pending\}/)
+  assert.match(source, /page\?\.pending \? t\("Loading…"\) : t\("No Data"\)/)
+  assert.match(source, /page\?\.error && \(/)
+  assert.match(source, /onClick=\{page\.refresh\}/)
   assert.match(source, /w-\(--anchor-width\) max-w-\(--available-width\)/)
+  assert.match(
+    read("components/user-group/members.tsx"),
+    /knownUsers=\{canAdd \? undefined : \(group.members \?\? \[\]\)\}/,
+  )
 })
 
 test("member editor applies additive changes before destructive removals and locks submission", () => {
@@ -45,9 +53,12 @@ test("policy editor rejects stale group work and exposes policy loading failures
   const source = read("components/user-group/policies.tsx")
 
   assert.match(source, /const activeGroupRef = React\.useRef/)
-  assert.match(source, /const \[loading, setLoading\] = React\.useState\(false\)/)
-  assert.match(source, /const \[loadError, setLoadError\] = React\.useState\(""\)/)
-  assert.match(source, /let cancelled = false/)
+  assert.match(source, /useDirectoryPage\(admin\.listPolicies,/)
+  assert.match(source, /const loading = page\.pending/)
+  assert.match(source, /const loadError = page\.error/)
+  assert.match(source, /activeWrite\.current\?\.abort\(\)/)
+  assert.match(source, /if \(signal\.aborted \|\| activeGroupRef\.current !== targetName\) return/)
+  assert.match(source, /onClick=\{writeError \? onSearch : page\.refresh\}/)
   assert.match(source, /activeGroupRef\.current !== targetName/)
   assert.match(source, /setSearchTerm\(""\)/)
   assert.match(source, /aria-busy=\{loading \|\| submitting\}/)

@@ -23,6 +23,7 @@ import { usePolicies } from "@/hooks/use-policies"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type { DirectoryPolicy } from "@/lib/admin-directory"
+import { policyRevisionChanged, policyWriteError } from "@/lib/admin-policy-writes"
 import type { ColumnDef } from "@tanstack/react-table"
 
 export default function PoliciesPage() {
@@ -66,40 +67,61 @@ export default function PoliciesPage() {
     setShowPolicyForm(true)
   }
 
-  const openByName = async (name: string, readOnly = !canEditPolicy || isBuiltInPolicy(name)) => {
+  const openByName = async (
+    name: string,
+    readOnly = !canEditPolicy || isBuiltInPolicy(name),
+    listed?: DirectoryPolicy["content"],
+  ) => {
     const version = ++detailVersion.current
     setOpening(true)
     try {
-      if (!(await checkAction("admin:GetPolicy"))) throw new Error("Access denied")
+      const canFetch = canRead && (listed !== undefined || (await checkAction("admin:GetPolicy")))
       if (version !== detailVersion.current) return
-      const policy = (await (readOnly ? viewPolicy(name) : getPolicy(name))) as { policy: object }
+      if (listed === undefined && !canFetch) throw new Error("Access denied")
+      const edit = readOnly ? undefined : await admin.getPolicyForEdit(name, canFetch)
       if (version !== detailVersion.current) return
-      if (!policy?.policy) throw new Error("Missing policy")
-      handleEdit({ name, content: policy.policy, readOnly })
+      // Only legacy listings include the document. A conditional edit must use
+      // the document and revision from a single GetPolicy response.
+      const content =
+        edit?.policy ??
+        listed ??
+        ((await (readOnly ? viewPolicy(name) : getPolicy(name))) as { policy: object })?.policy
+      if (version !== detailVersion.current) return
+      if (!content) throw new Error("Missing policy")
+      handleEdit({ name, content, readOnly, save: edit?.save })
     } finally {
       if (version === detailVersion.current) setOpening(false)
     }
   }
 
   const openPolicy = (row: DirectoryPolicy) => {
-    const readOnly = row.builtIn || !canEditPolicy
-    if (row.content !== undefined) {
-      handleEdit({ name: row.name, content: row.content, readOnly })
-      return
-    }
-    if (!canRead || opening) return
-    void openByName(row.name, readOnly).catch(() => message.error(t("Failed to get data")))
+    if (opening || (row.content === undefined && !canRead)) return
+    void openByName(row.name, row.builtIn || !canEditPolicy, row.content).catch((error) =>
+      message.error(t(policyWriteError(error, "Failed to get data"))),
+    )
   }
 
-  const confirmDelete = (row: DirectoryPolicy) => {
-    if (row.builtIn) return
-    dialog.error({
-      title: t("Warning"),
-      content: `${row.name}: ${t("Are you sure you want to delete this policy?")}`,
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: () => deleteItem(row),
-    })
+  const confirmDelete = async (row: DirectoryPolicy) => {
+    if (row.builtIn || opening) return
+    const version = ++detailVersion.current
+    setOpening(true)
+    try {
+      const remove = await admin.preparePolicyDeletion(row.name, canRead, row.etag)
+      if (version !== detailVersion.current) return
+      dialog.error({
+        title: t("Warning"),
+        content: `${row.name}: ${t("Are you sure you want to delete this policy?")}`,
+        positiveText: t("Confirm"),
+        negativeText: t("Cancel"),
+        onPositiveClick: () => {
+          if (version === detailVersion.current) return deleteItem(row, remove)
+        },
+      })
+    } catch (error) {
+      if (version === detailVersion.current) message.error(t(policyWriteError(error, "Failed to get data")))
+    } finally {
+      if (version === detailVersion.current) setOpening(false)
+    }
   }
 
   const columns: ColumnDef<DirectoryPolicy>[] = [
@@ -148,7 +170,7 @@ export default function PoliciesPage() {
             </Button>
           )}
           {canDeletePolicy && !row.original.builtIn ? (
-            <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+            <Button variant="outline" size="sm" disabled={opening} onClick={() => confirmDelete(row.original)}>
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -166,9 +188,17 @@ export default function PoliciesPage() {
     getRowId: (row) => row.name,
   })
 
-  const handleNew = () => {
-    setCurrentPolicy({ name: "", content: "{}" })
-    setShowPolicyForm(true)
+  const handleNew = async () => {
+    const version = ++detailVersion.current
+    setOpening(true)
+    try {
+      const save = await admin.getPolicyCreator()
+      if (version === detailVersion.current) handleEdit({ name: "", content: "{}", save })
+    } catch (error) {
+      if (version === detailVersion.current) message.error(t(policyWriteError(error, "Failed to get data")))
+    } finally {
+      if (version === detailVersion.current) setOpening(false)
+    }
   }
 
   const handleShowChange = (show: boolean) => {
@@ -176,19 +206,22 @@ export default function PoliciesPage() {
     if (!show) setCurrentPolicy(null)
   }
 
-  const deleteItem = async (row: DirectoryPolicy) => {
+  const deleteItem = async (row: DirectoryPolicy, remove?: () => Promise<void>) => {
     try {
       if (row.builtIn || !(await checkAction("admin:DeletePolicy"))) {
         message.error(t("Access Denied"))
         return
       }
-      await removePolicy(row.name)
+      if (remove) await remove()
+      else await removePolicy(row.name)
       message.success(t("Delete Success"))
       listPolicies()
     } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+      message.error(t(policyWriteError(error, "Delete Failed")))
+      if (remove && policyRevisionChanged(error)) {
+        detailVersion.current += 1
+        listPolicies()
+      }
     }
   }
 

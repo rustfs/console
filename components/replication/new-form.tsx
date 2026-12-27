@@ -47,6 +47,9 @@ interface ReplicationNewFormProps {
   onOpenChange: (open: boolean) => void
   bucketName: string | null
   choices: TargetChoice[]
+  targetPagination?: React.ReactNode
+  loadingTargets?: boolean
+  targetsDenied?: boolean
   allowNewTarget: boolean
   saveRule?: SaveReplicationRule
   onSuccess?: () => void
@@ -64,6 +67,9 @@ export function ReplicationNewForm({
   onOpenChange,
   bucketName,
   choices,
+  targetPagination,
+  loadingTargets = false,
+  targetsDenied = false,
   allowNewTarget,
   saveRule,
   onSuccess,
@@ -91,6 +97,7 @@ export function ReplicationNewForm({
       .filter(Boolean)
       .join(" · ")
   const selectedChoice = choices.find((option) => option.arn === selectedArn)
+  if (targetsDenied && selectedArn && !selectedChoice) setSelectedArn("")
   const canManageReplication =
     (Boolean(savedArn || selectedChoice) || (canCreateTarget && !selectedArn)) &&
     canAction("s3:GetReplicationConfiguration", { bucket: bucketName ?? undefined }) &&
@@ -211,6 +218,7 @@ export function ReplicationNewForm({
   ].every(canEditTargetField)
   const controlsLocked =
     !canManageReplication ||
+    loadingTargets ||
     submitting ||
     capabilitiesLoading ||
     !replicationFeaturesSupported ||
@@ -510,13 +518,13 @@ export function ReplicationNewForm({
               <p className="break-all text-sm">
                 {t("Destination Bucket")} · {getReplicationDestinationBucket(savedArn, bucket)}
               </p>
-            ) : choices.length ? (
+            ) : choices.length || targetPagination ? (
               <Field>
                 <FieldLabel htmlFor="replication-choose-target">{t("Replication target")}</FieldLabel>
                 <Select
                   value={selectedArn || (canCreateTarget ? "create" : null)}
                   onValueChange={(value) => setSelectedArn(value && value !== "create" ? value : "")}
-                  disabled={submitting}
+                  disabled={submitting || loadingTargets || !choices.length}
                 >
                   <SelectTrigger id="replication-choose-target" className="w-full">
                     <SelectValue placeholder={t("Reuse a target")}>
@@ -534,6 +542,12 @@ export function ReplicationNewForm({
                 </Select>
               </Field>
             ) : null}
+            {!savedArn && targetPagination && <fieldset disabled={submitting}>{targetPagination}</fieldset>}
+            {targetsDenied && !choices.length && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("Access Denied")}
+              </p>
+            )}
             {editingTarget && canCreateTarget ? (
               <>
                 <DialogSection title={t("Destination Bucket")}>

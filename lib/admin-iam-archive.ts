@@ -6,14 +6,16 @@ import {
   type CreateUploadRequest,
   type CreateUploadResponse,
   type WriteUploadResponse,
+  type ListOperationResultsResponse,
 } from "./admin-v5-contract"
 import { randomUUID } from "./functions"
+import { checkPage, pageQuery } from "./admin-listings"
 
 const imports = ["CreateIamImport", "CreateUpload", "WriteUpload", "GetOperation"] as const
 const exports = ["CreateIamExport", "DownloadArtifact"] as const
 export const iamArchiveMethods = [...exports, "CreateIamImport", "CreateUpload", "WriteUpload"] as const
 
-type Method = (typeof iamArchiveMethods)[number] | "GetOperation"
+type Method = (typeof iamArchiveMethods)[number] | "GetOperation" | "ListOperationResults"
 type Send = (
   route: (typeof adminV5)[Method],
   options: { id?: string; body?: string; query?: URLSearchParams; scope?: AbortSignal },
@@ -22,7 +24,39 @@ type Send = (
 export const maxIamArchiveSize = 10 * 1024 * 1024
 
 export type IamImportCounts = { applied: number; skipped: number; failed: number; unconfirmed: number }
-export type IamImportPreview = { counts: IamImportCounts; apply?: () => Promise<IamImportCounts> }
+const targets = {
+  policies: "IAM Policies",
+  users: "Users",
+  groups: "User Groups",
+  serviceAccounts: "Access Keys",
+  userPolicyBindings: "User policies",
+  groupPolicyBindings: "Group policies",
+  stsPolicyBindings: "STS policies",
+} as const
+const outcomes = { SUCCEEDED: "applied", SKIPPED: "skipped", FAILED: "failed", UNCONFIRMED: "unconfirmed" } as const
+
+type ResultReader = (request?: AbortSignal) => Promise<IamImportPage>
+export type IamImportPage = {
+  items: { name: string; sequence: string; kind: string; state: keyof IamImportCounts }[]
+  next?: ResultReader
+}
+export type IamImportPreview = {
+  name: string
+  counts: IamImportCounts
+  results?: ResultReader
+  apply?: () => Promise<IamImportPreview>
+}
+
+export class IamImportLookup extends Error {
+  readonly operation: string
+  readonly read: () => Promise<IamImportPreview>
+
+  constructor(operation: string, read: () => Promise<IamImportPreview>) {
+    super("IAM import status unavailable")
+    this.operation = operation
+    this.read = read
+  }
+}
 
 function requireValid(condition: unknown): asserts condition {
   if (!condition) throw new Error("Invalid IAM archive response")
@@ -123,51 +157,130 @@ export function iamArchiveClient(
     return new Blob([bytes], { type: "application/zip" })
   }
 
-  async function submit(input: CreateIamImportRequest) {
+  function resultReader(id: string, counts: IamImportCounts): ResultReader {
+    const total = counts.applied + counts.skipped + counts.failed + counts.unconfirmed
+    const read =
+      (offset: number, remaining: IamImportCounts, pageToken?: string): ResultReader =>
+      async (request) => {
+        const scope = request ? AbortSignal.any([signal, request]) : signal
+        scope.throwIfAborted()
+        requireValid(await supports("ListOperationResults"))
+        const query = { pageSize: 20, pageToken }
+        const { results, nextPageToken } = (await send(adminV5.ListOperationResults, {
+          id,
+          scope,
+          query: pageQuery(query),
+        })) as ListOperationResultsResponse
+        scope.throwIfAborted()
+        requireValid(Array.isArray(results))
+        checkPage(query, results.length, nextPageToken)
+        const left = { ...remaining }
+        const items: IamImportPage["items"] = []
+        for (const { name, sequence, inputIndex, state, target, retryable } of results) {
+          requireValid(
+            inputIndex !== undefined &&
+              Number.isSafeInteger(inputIndex) &&
+              inputIndex >= 0 &&
+              name === "operations/" + id + "/results/" + inputIndex &&
+              sequence === String(inputIndex + 1) &&
+              typeof target === "string" &&
+              Object.hasOwn(targets, target) &&
+              state !== "CANCELLED" &&
+              Object.hasOwn(outcomes, state) &&
+              retryable === false,
+          )
+          // Result names are the operation plus the zero-based archive index.
+          if (inputIndex < offset + items.length) continue
+          const outcome = outcomes[state]
+          requireValid(inputIndex === offset + items.length && left[outcome]-- > 0)
+          items.push({ name, sequence, kind: targets[target as keyof typeof targets], state: outcome })
+        }
+        const end = offset + items.length
+        requireValid(items.length && (nextPageToken ? end < total : end === total))
+        return { items, next: nextPageToken ? read(end, left, nextPageToken) : undefined }
+      }
+    return read(0, counts)
+  }
+
+  async function submit(input: CreateIamImportRequest, expireTime: string): Promise<IamImportPreview> {
     const requestId = randomUUID()
     const id = "create-iam-import-" + requestId
-    const scope = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-    let receipt = record(
-      await send(adminV5.CreateIamImport, {
+    const name = "operations/" + id
+    let consumed = false
+    async function poll(scope: AbortSignal, first?: Record<string, unknown>): Promise<IamImportPreview> {
+      let receipt = first
+      for (;;) {
+        if (!receipt) {
+          scope.throwIfAborted()
+          requireValid(await supports("GetOperation"))
+          receipt = record(await send(adminV5.GetOperation, { id, scope }))
+        }
+        const metadata = record(receipt.metadata)
+        requireValid(
+          receipt.name === name &&
+            metadata.target === "iamImports" &&
+            metadata.validateOnly === input.validateOnly &&
+            !receipt.error,
+        )
+        if (receipt.done === true) {
+          const result = record(receipt.response)
+          const counts = {
+            applied: count(result.applied),
+            skipped: count(result.skipped),
+            failed: count(result.failed),
+            unconfirmed: count(result.unconfirmed),
+          }
+          const partial = counts.failed || counts.unconfirmed || (!input.validateOnly && counts.skipped)
+          requireValid(
+            metadata.state === (partial ? "PARTIAL" : "SUCCEEDED") &&
+              counts.applied + counts.skipped + counts.failed + counts.unconfirmed === metadata.totalCount &&
+              (!input.validateOnly || counts.applied === 0) &&
+              (input.validateOnly
+                ? partial || (typeof result.planId === "string" && /^[a-f0-9]{64}$/.test(result.planId))
+                : result.planId === input.planId),
+          )
+          const summary: IamImportPreview = { name, counts }
+          if (
+            metadata.resultsAvailable === true &&
+            metadata.totalCount > 0 &&
+            (await supports("ListOperationResults"))
+          ) {
+            summary.results = resultReader(id, counts)
+          }
+          if (input.validateOnly && !partial) {
+            summary.apply = async () => {
+              requireValid(!consumed)
+              consumed = true
+              requireValid(Date.parse(expireTime) > Date.now() && (await available(imports)))
+              return submit({ upload: input.upload, validateOnly: false, planId: result.planId as string }, expireTime)
+            }
+          }
+          return summary
+        }
+        requireValid(
+          receipt.done === false && (metadata.state === "RUNNING" || metadata.state === "PENDING") && !receipt.response,
+        )
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        receipt = undefined
+      }
+    }
+
+    const timeout = () => AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+    const scope = timeout()
+    let accepted = false
+    try {
+      const response = await send(adminV5.CreateIamImport, {
         body: JSON.stringify(input),
         query: new URLSearchParams({ requestId }),
         scope,
-      }),
-    )
-    for (;;) {
-      const metadata = record(receipt.metadata)
-      requireValid(
-        receipt.name === "operations/" + id &&
-          metadata.target === "iamImports" &&
-          metadata.validateOnly === input.validateOnly &&
-          !receipt.error,
-      )
-      if (receipt.done === true) {
-        const result = record(receipt.response)
-        const counts = {
-          applied: count(result.applied),
-          skipped: count(result.skipped),
-          failed: count(result.failed),
-          unconfirmed: count(result.unconfirmed),
-        }
-        const partial = counts.failed || counts.unconfirmed || (!input.validateOnly && counts.skipped)
-        requireValid(
-          metadata.state === (partial ? "PARTIAL" : "SUCCEEDED") &&
-            counts.applied + counts.skipped + counts.failed + counts.unconfirmed === metadata.totalCount &&
-            (!input.validateOnly || counts.applied === 0) &&
-            (input.validateOnly
-              ? partial || (typeof result.planId === "string" && /^[a-f0-9]{64}$/.test(result.planId))
-              : result.planId === input.planId),
-        )
-        return { counts, planId: partial ? undefined : (result.planId as string) }
-      }
-      requireValid(
-        receipt.done === false && (metadata.state === "RUNNING" || metadata.state === "PENDING") && !receipt.response,
-      )
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      scope.throwIfAborted()
-      requireValid(await supports("GetOperation"))
-      receipt = record(await send(adminV5.GetOperation, { id, scope }))
+      })
+      accepted = true
+      return await poll(scope, record(response))
+    } catch (error) {
+      const status = (error as { status?: number })?.status
+      if (signal.aborted || (!accepted && status && status < 500 && status !== 408)) throw error
+      // The operation ID is known even if the POST response was lost. Never repeat the upload or create.
+      throw new IamImportLookup(name, () => poll(timeout()))
     }
   }
 
@@ -204,18 +317,7 @@ export function iamArchiveClient(
         stored.sha256 === binding.sha256 &&
         stored.sizeBytes === binding.sizeBytes,
     )
-    const { counts, planId } = await submit({ upload: upload.name, validateOnly: true })
-    if (!planId) return { counts }
-    let consumed = false
-    return {
-      counts,
-      async apply() {
-        requireValid(!consumed)
-        consumed = true
-        requireValid(Date.parse(upload.expireTime) > Date.now() && (await available(imports)))
-        return (await submit({ upload: upload.name, validateOnly: false, planId })).counts
-      },
-    }
+    return submit({ upload: upload.name, validateOnly: true }, upload.expireTime)
   }
 
   async function getIamImporter() {

@@ -34,6 +34,7 @@ import type { VerificationControls } from "./verification"
 type EntriesProps = {
   bucket: string
   client: KvClient
+  bindingEtag?: string
   initialKey: string | null
   onDiagnose: (keys: string[]) => void
   canDiagnose?: boolean
@@ -212,6 +213,7 @@ function EntryTable({ bucket, items, onDiagnose, canDiagnose, verify, onDetails,
 
 export function Entries({
   bucket,
+  bindingEtag,
   client,
   initialKey,
   onDiagnose,
@@ -449,6 +451,7 @@ export function Entries({
       {deleting.length > 0 && (
         <EntryDelete
           bucket={bucket}
+          bindingEtag={bindingEtag}
           client={client}
           keys={deleting}
           onDeleted={(keys) => {

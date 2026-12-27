@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { ProviderList } from "@/components/oidc/provider-list"
 import { OidcForm } from "@/components/oidc/form"
 import { useOidcConfig } from "@/hooks/use-oidc-config"
+import type { OidcPage as ProviderPage, ReadOidcPage } from "@/lib/oidc-directory"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -116,7 +118,8 @@ export default function OidcPage() {
   const [validating, setValidating] = useState(false)
   const [restartRequired, setRestartRequired] = useState(false)
   const selectedProviderIdRef = useRef<string | null>(null)
-  const request = useRef<symbol | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const [directory, setDirectory] = useState<ProviderPage>()
 
   const selectedProvider = useMemo(
     () => providers.find((provider) => provider.provider_id === selectedProviderId) ?? null,
@@ -143,23 +146,22 @@ export default function OidcPage() {
   }, [])
 
   const loadProviders = useCallback(
-    async (preferredProviderId?: string | null, existing?: OidcConfigProvider[]) => {
-      const current = Symbol()
+    async (preferredProviderId?: string | null, source: ReadOidcPage | OidcConfigProvider[] = getOidcConfig) => {
+      request.current?.abort()
+      const current = new AbortController()
       request.current = current
       setLoading(true)
       setLoadError(false)
       try {
-        const response = existing ? undefined : await getOidcConfig()
+        const response = typeof source === "function" ? await source(current.signal) : undefined
         if (current !== request.current) return
-        const nextProviders = existing ?? response?.providers ?? []
+        const nextProviders = Array.isArray(source) ? source : (response?.providers ?? [])
 
+        const preferred = preferredProviderId === undefined ? selectedProviderIdRef.current : preferredProviderId
         const candidateProviderId =
-          preferredProviderId !== undefined
-            ? preferredProviderId
-            : selectedProviderIdRef.current &&
-                nextProviders.some((provider) => provider.provider_id === selectedProviderIdRef.current)
-              ? selectedProviderIdRef.current
-              : (nextProviders[0]?.provider_id ?? null)
+          preferredProviderId === null || nextProviders.some((provider) => provider.provider_id === preferred)
+            ? preferred
+            : (nextProviders[0]?.provider_id ?? null)
 
         const selected = nextProviders.find((row) => row.provider_id === candidateProviderId)
         const detail =
@@ -168,7 +170,10 @@ export default function OidcPage() {
             : undefined
         if (current !== request.current) return
         const rows = detail ? nextProviders.map((row) => (row === selected ? detail : row)) : nextProviders
-        if (response) setRestartRequired(Boolean(response.restart_required))
+        if (response) {
+          setDirectory(response)
+          setRestartRequired(Boolean(response.restart_required))
+        }
         setProviders(rows)
         applySelection(candidateProviderId, rows)
       } catch (error) {
@@ -185,6 +190,7 @@ export default function OidcPage() {
   useEffect(() => {
     if (canRead) void loadProviders()
     return () => {
+      request.current?.abort()
       request.current = null
     }
   }, [canRead, loadProviders])
@@ -215,6 +221,15 @@ export default function OidcPage() {
     },
     [dialog, t],
   )
+
+  const pageAction = (read?: ReadOidcPage) => {
+    if (!read) return
+    const select = () => void loadProviders(undefined, read)
+    return () => {
+      if (isDirty) confirmDiscardChanges(select)
+      else select()
+    }
+  }
 
   const requestSelection = useCallback(
     (providerId: string | null) => {
@@ -460,14 +475,25 @@ export default function OidcPage() {
           </div>
         ) : loadError && providers.length === 0 ? null : (
           <div className="grid items-start gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-            <ProviderList
-              providers={providers}
-              loading={loading}
-              selectedProviderId={selectedProviderId}
-              canAddProvider={canUpdateOidcProviders && !loading && !loadError && !saving && !validating}
-              onAddProvider={() => requestSelection(null)}
-              onSelectProvider={(providerId) => requestSelection(providerId)}
-            />
+            <div className="min-w-0">
+              <ProviderList
+                providers={providers}
+                loading={loading}
+                paginated={!!(directory?.next || directory?.previous)}
+                selectedProviderId={selectedProviderId}
+                canAddProvider={canUpdateOidcProviders && !loading && !loadError && !saving && !validating}
+                onAddProvider={() => requestSelection(null)}
+                onSelectProvider={(providerId) => requestSelection(providerId)}
+              />
+              {directory && (
+                <CursorPagination
+                  page={directory.page}
+                  previous={pageAction(directory.previous)}
+                  next={pageAction(directory.next)}
+                  pending={loading || loadError || saving || validating}
+                />
+              )}
+            </div>
 
             <OidcForm
               values={formValues}

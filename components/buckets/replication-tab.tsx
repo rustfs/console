@@ -98,7 +98,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     Boolean(saveRule) && canReadRules && canAction("s3:PutReplicationConfiguration", replicationContext)
   const [targetError, setTargetError] = React.useState(false)
   const [role, setRole] = React.useState("")
-  const canCreateTarget = canWriteTargets || (canSaveReplication && targetAccess && canSetTarget && !role)
+  const targetsDenied = snapshot?.targetState === "PERMISSION_DENIED"
+  const canCreateTarget =
+    canWriteTargets || (canSaveReplication && targetAccess && !targetsDenied && canSetTarget && !role)
   const [data, setData] = React.useState<ReplicationRule[]>([])
   const [targets, setTargets] = React.useState<RemoteReplicationTarget[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -229,8 +231,16 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         Array.from(new Map([...current, ...page.targets].map((target) => [target.arn, target])).values()),
       )
       setNextPageToken(page.nextPageToken)
-    } catch {
-      if (requestVersion === requestVersionRef.current) setTargetPageError(true)
+    } catch (error) {
+      if (requestVersion !== requestVersionRef.current) return
+      if ((error as { status?: number })?.status === 403) {
+        // Authorized rules retain their destination ARNs, but no target details.
+        setSnapshot({ ...snapshot, targetState: "PERMISSION_DENIED", targets: [], nextPageToken: undefined })
+        setTargets([])
+        setNextPageToken(undefined)
+        setEditing((current) => current && { ...current, target: null })
+        setTargetError(true)
+      } else setTargetPageError(true)
     } finally {
       if (pagingRequest.current === pageRequest) {
         pagingRequest.current = undefined
@@ -536,9 +546,27 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       </>
     )
   }
+  const targetPagination =
+    canReadTargets && snapshot?.nextTargets && nextPageToken ? (
+      <div className="space-y-2">
+        {targetPageError ? (
+          <p role="alert" className="text-sm text-muted-foreground">
+            {t("Target details unavailable")}
+          </p>
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={loadMoreTargets}
+          disabled={loadingTargets || mutatingRuleId !== null}
+        >
+          {t(loadingTargets ? "Loading" : targetPageError ? "Retry" : "Load more")}
+        </Button>
+      </div>
+    ) : null
   const actions = (
     <>
-      {(canEditLegacyReplication || canSaveReplication) && targetChoices.length > 0 ? (
+      {(canEditLegacyReplication || canSaveReplication) && (targetChoices.length > 0 || targetPagination) ? (
         <Button
           variant={canCreateTarget ? "outline" : "default"}
           onClick={() => {
@@ -705,7 +733,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         )}
       </div>
 
-      {unusedTargets.length > 0 || (canReadTargets && snapshot?.nextTargets && nextPageToken) ? (
+      {unusedTargets.length > 0 || targetPagination ? (
         <section className="divide-y border bg-card" aria-labelledby="unused-targets">
           <h2 id="unused-targets" className="px-4 py-3 font-medium">
             {t("Unused replication targets")}
@@ -730,23 +758,15 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
               </div>
             )
           })}
-          {canReadTargets && snapshot?.nextTargets && nextPageToken ? (
-            <div className="space-y-2 p-4">
-              {targetPageError ? (
-                <p role="alert" className="text-sm text-muted-foreground">
-                  {t("Target details unavailable")}
-                </p>
-              ) : null}
-              <Button type="button" variant="outline" onClick={loadMoreTargets} disabled={loadingTargets}>
-                {t(loadingTargets ? "Loading" : targetPageError ? "Retry" : "Load more")}
-              </Button>
-            </div>
-          ) : null}
+          {targetPagination && <div className="p-4">{targetPagination}</div>}
         </section>
       ) : null}
       {newFormOpen && (canEditLegacyReplication || canSaveReplication) ? (
         <ReplicationNewForm
           choices={targetChoices}
+          targetPagination={targetPagination}
+          loadingTargets={loadingTargets}
+          targetsDenied={targetsDenied}
           allowNewTarget={canCreateTarget && !reuseTarget}
           saveRule={saveRule}
           open={newFormOpen}

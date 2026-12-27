@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { OidcForm as OidcFormComponent } from "../../components/oidc/form"
+import type { ReadOidcPage } from "../../lib/oidc-directory"
 import type {
   OidcConfigProvider,
   OidcProviderFormValues,
@@ -71,6 +72,7 @@ async function mount(
   initialReadError?: Error,
   denyRead = "",
   denyWrite = "",
+  next?: ReadOidcPage,
 ) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
@@ -103,7 +105,7 @@ async function mount(
     getOidcConfig: async () => {
       reads += 1
       if (readError) throw readError
-      return { providers: [currentProvider], restart_required: saves.length > 0 }
+      return { providers: [currentProvider], restart_required: saves.length > 0, page: 1, next }
     },
     saveOidcConfig: async (providerId: string, payload: SaveOidcConfigPayload) => {
       saves.push({ providerId, payload })
@@ -117,11 +119,17 @@ async function mount(
     },
   }
   let onAddProvider: (() => void) | undefined
+  let nextPage: (() => void) | undefined
+  let discard: (() => void) | undefined
   const passthrough = ({ children }: { children: React.ReactNode }) => React.createElement("div", null, children)
   const mocks = {
     useTranslation: () => ({ t: tKey }),
     useMessage: () => message,
-    useDialog: () => ({}),
+    useDialog: () => ({
+      warning: ({ onPositiveClick }: { onPositiveClick: () => void }) => {
+        discard = onPositiveClick
+      },
+    }),
     usePermissions: () => ({
       canAction: (action: string) => action !== denyRead,
       checkAction: async (action: string) => action !== denyWrite,
@@ -135,6 +143,10 @@ async function mount(
     Alert: passthrough,
     AlertTitle: passthrough,
     AlertDescription: passthrough,
+    CursorPagination: (props: { next?: () => void }) => {
+      nextPage = props.next
+      return null
+    },
     ProviderList: (props: { onAddProvider?: () => void }) => {
       onAddProvider = props.onAddProvider
       return null
@@ -191,6 +203,14 @@ async function mount(
     validates,
     errors,
     successes,
+    nextPage: async () => {
+      assert.ok(nextPage)
+      await React.act(async () => nextPage?.())
+    },
+    discard: async () => {
+      assert.ok(discard)
+      await React.act(async () => discard?.())
+    },
     getReads: () => reads,
     getDetailReads: () => detailReads,
     hasForm: () => form !== undefined,
@@ -320,6 +340,41 @@ test("a credentialed OIDC revision requires a new secret to change clients and d
   await ui.save()
   assert.equal(ui.saves.length, 1)
   assert.equal(ui.getForm().values.client_secret, "")
+})
+
+test("OIDC pagination confirms discarded changes and preserves disabled read-only details", async (t) => {
+  const next = { ...provider, provider_id: "other", enabled: false, source: "env" as const, editable: false }
+  let pages = 0
+  const ui = await mount(t, {}, undefined, undefined, "", "", async () => {
+    pages++
+    return { page: 2, providers: [next], restart_required: true }
+  })
+  await ui.change("display_name", "Pending")
+  await ui.nextPage()
+  assert.equal(pages, 0)
+  assert.equal(ui.getForm().values.display_name, "Pending")
+  await ui.discard()
+  assert.equal(pages, 1)
+  assert.equal(ui.getReads(), 1)
+  assert.equal(ui.getDetailReads(), 1)
+  assert.equal(ui.getForm().values.provider_id, "other")
+  assert.equal(ui.getForm().values.enabled, false)
+  assert.equal(ui.getForm().values.config_url, next.config_url)
+  assert.equal(ui.getForm().restartRequired, true)
+  assert.equal(ui.getForm().isReadOnly, true)
+})
+
+test("a failed OIDC page keeps the old selection read-only until an explicit reload", async (t) => {
+  const ui = await mount(t, {}, undefined, undefined, "", "", async () => {
+    throw new Error("Cursor expired")
+  })
+  await ui.nextPage()
+  assert.equal(ui.getForm().values.provider_id, "example")
+  assert.equal(ui.getForm().isReadOnly, true)
+  assert.equal(ui.getReads(), 1)
+  await ui.retry()
+  assert.equal(ui.getReads(), 2)
+  assert.equal(ui.getForm().isReadOnly, false)
 })
 
 test("environment providers never fetch editable stored settings", async (t) => {

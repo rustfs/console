@@ -945,6 +945,7 @@
   "Please fix the form errors before saving": "Please fix the form errors before saving",
   "Please fix the form errors before validating": "Please fix the form errors before validating",
   "Please provide credentials": "Please provide credentials",
+  "Remove the policy assignments first.": "Remove the policy assignments first.",
   "Please remove members first": "Please remove members first",
   "Please select KMS key": "Please select KMS key",
   "Please select a KMS key for SSE-KMS encryption": "Please select a KMS key for SSE-KMS encryption",

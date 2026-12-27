@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "저장하기 전에 폼 오류를 수정하세요",
   "Please fix the form errors before validating": "검증하기 전에 폼 오류를 수정하세요",
   "Please provide credentials": "자격 증명을 제공하세요",
+  "Remove the policy assignments first.": "먼저 정책 할당을 해제하세요.",
   "Please remove members first": "먼저 구성원을 제거하세요",
   "Please select KMS key": "KMS 키를 선택하세요",
   "Please select a KMS key for SSE-KMS encryption": "SSE-KMS 암호화를 위한 KMS 키를 선택하세요",

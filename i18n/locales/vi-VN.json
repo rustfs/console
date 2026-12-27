@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Vui lòng sửa lỗi biểu mẫu trước khi lưu",
   "Please fix the form errors before validating": "Vui lòng sửa lỗi biểu mẫu trước khi xác thực",
   "Please provide credentials": "Vui lòng cung cấp thông tin đăng nhập",
+  "Remove the policy assignments first.": "Hãy hủy gán chính sách này trước.",
   "Please remove members first": "Vui lòng xóa thành viên trước",
   "Please select KMS key": "Vui lòng chọn khóa KMS",
   "Please select a KMS key for SSE-KMS encryption": "Vui lòng chọn một khóa KMS để mã hóa SSE-KMS",

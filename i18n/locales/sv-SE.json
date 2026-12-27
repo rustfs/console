@@ -945,6 +945,7 @@
   "Please fix the form errors before saving": "Åtgärda felen i formuläret innan du sparar",
   "Please fix the form errors before validating": "Åtgärda felen i formuläret innan du validerar",
   "Please provide credentials": "Ange autentiseringsuppgifter",
+  "Remove the policy assignments first.": "Ta först bort tilldelningarna av policyn.",
   "Please remove members first": "Ta bort medlemmarna först",
   "Please select KMS key": "Välj KMS-nyckel",
   "Please select a KMS key for SSE-KMS encryption": "Välj en KMS-nyckel för SSE-KMS-kryptering",

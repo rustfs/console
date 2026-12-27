@@ -336,6 +336,29 @@ function appendQuery(path: string, params: Record<string, string>) {
   return `${path}?${query.toString()}`
 }
 
+function pageParams(pageToken?: string) {
+  const params: Record<string, string> = { pageSize: "50" }
+  if (pageToken) params.pageToken = pageToken
+  return params
+}
+
+function checkCatalogPage<T extends { namespace: string[] }>(
+  page: { items: T[]; nextPageToken?: string },
+  parent: string[],
+  children = false,
+) {
+  if (page.items.length > 50) throw new Error("Invalid catalog page size")
+  for (const { namespace } of page.items) {
+    if (
+      namespace.length !== parent.length + Number(children) ||
+      namespace.some((part) => part.includes(TABLE_CATALOG_NAMESPACE_SEPARATOR)) ||
+      parent.some((part, index) => namespace[index] !== part)
+    )
+      throw new Error("Mismatched catalog namespace")
+  }
+  return page
+}
+
 const catalogOptions = { dataRequest: true, suppress403Redirect: true, redirect: "error" } as const
 
 export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
@@ -393,38 +416,12 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   )
 
   const listNamespaces = useCallback(
-    async (bucket: string, canReadChildren: (parent: string[]) => Promise<boolean>) => {
-      const items: NamespaceSummary[] = []
-      const visited = new Set<string>()
-
-      const listChildren = async (parent?: string[]) => {
-        const children: NamespaceSummary[] = []
-        let nextPageToken: string | undefined
-        do {
-          const path = buildTableCatalogPath(`${encodeCatalogSegment(bucket)}/namespaces`, catalogPrefixRef.current)
-          const params: Record<string, string> = { pageSize: "1000" }
-          if (parent?.length) params.parent = parent.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
-          if (nextPageToken) params.pageToken = nextPageToken
-          const response = await api.get(requestUrl(appendQuery(path, params)), catalogOptions)
-          const page = normalizeNamespacePage(response)
-          children.push(...page.items)
-          nextPageToken = page.nextPageToken
-        } while (nextPageToken)
-        return children
-      }
-
-      const visit = async (parent?: string[]) => {
-        for (const child of await listChildren(parent)) {
-          const key = child.namespace.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
-          if (visited.has(key)) continue
-          visited.add(key)
-          items.push(child)
-          if (await canReadChildren(child.namespace)) await visit(child.namespace)
-        }
-      }
-
-      await visit()
-      return items
+    async (bucket: string, parent: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = buildTableCatalogPath(`${encodeCatalogSegment(bucket)}/namespaces`, catalogPrefixRef.current)
+      const params = pageParams(pageToken)
+      if (parent.length) params.parent = parent.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
+      const response = await api.get(requestUrl(appendQuery(path, params)), { ...catalogOptions, signal })
+      return checkCatalogPage(normalizeNamespacePage(response), parent, true)
     },
     [api, requestUrl],
   )
@@ -483,24 +480,13 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   )
 
   const listTables = useCallback(
-    async (bucket: string, namespace: string[]) => {
-      const items: TableIdentifier[] = []
-      let nextPageToken: string | undefined
-      do {
-        const path = tablesCatalogPath(bucket, namespace, catalogPrefixRef.current)
-        const response = await api.get(
-          requestUrl(
-            nextPageToken
-              ? appendQuery(path, { pageSize: "1000", pageToken: nextPageToken })
-              : appendQuery(path, { pageSize: "1000" }),
-          ),
-          catalogOptions,
-        )
-        const page = normalizeTablePage(response)
-        items.push(...page.items)
-        nextPageToken = page.nextPageToken
-      } while (nextPageToken)
-      return items
+    async (bucket: string, namespace: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = tablesCatalogPath(bucket, namespace, catalogPrefixRef.current)
+      const response = await api.get(requestUrl(appendQuery(path, pageParams(pageToken))), {
+        ...catalogOptions,
+        signal,
+      })
+      return checkCatalogPage(normalizeTablePage(response), namespace)
     },
     [api, requestUrl],
   )
@@ -570,24 +556,13 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   )
 
   const listViews = useCallback(
-    async (bucket: string, namespace: string[]) => {
-      const items: ViewIdentifier[] = []
-      let nextPageToken: string | undefined
-      do {
-        const path = viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)
-        const response = await api.get(
-          requestUrl(
-            nextPageToken
-              ? appendQuery(path, { pageSize: "1000", pageToken: nextPageToken })
-              : appendQuery(path, { pageSize: "1000" }),
-          ),
-          catalogOptions,
-        )
-        const page = normalizeViewPage(response)
-        items.push(...page.items)
-        nextPageToken = page.nextPageToken
-      } while (nextPageToken)
-      return items
+    async (bucket: string, namespace: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)
+      const response = await api.get(requestUrl(appendQuery(path, pageParams(pageToken))), {
+        ...catalogOptions,
+        signal,
+      })
+      return checkCatalogPage(normalizeViewPage(response), namespace)
     },
     [api, requestUrl],
   )

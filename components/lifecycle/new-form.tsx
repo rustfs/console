@@ -54,6 +54,7 @@ interface LifecycleNewFormProps {
   standardAvailable: boolean
   hourlyConfig: HourlyLifecycleConfiguration | null
   adminLifecycle?: BucketLifecycleRead
+  loadMoreTiers?: () => Promise<void>
   saveRule?: (body: SaveBucketLifecycleRuleRequest) => Promise<void>
   onSuccess?: () => void
 }
@@ -70,6 +71,7 @@ export function LifecycleNewForm({
   standardAvailable,
   hourlyConfig,
   adminLifecycle,
+  loadMoreTiers,
   saveRule,
   onSuccess,
 }: LifecycleNewFormProps) {
@@ -94,7 +96,6 @@ export function LifecycleNewForm({
   const [expiredDeleteMark, setExpiredDeleteMark] = useState(false)
   const [tags, setTags] = useState<Tag[]>([{ key: "", value: "" }])
   const [tiers, setTiers] = useState<Array<{ label: string; value: string; type: string }>>([])
-  const [tierPageToken, setTierPageToken] = useState<string>()
   const tierReadVersion = useRef(0)
   const [tiersLoading, setTiersLoading] = useState(false)
   const [tiersError, setTiersError] = useState("")
@@ -127,7 +128,6 @@ export function LifecycleNewForm({
 
   const loadTiers = useCallback(async () => {
     const read = ++tierReadVersion.current
-    setTierPageToken(undefined)
     if (adminLifecycle) {
       const rows = new Map(
         [...adminLifecycle.tiers, ...adminLifecycle.referencedTiers].map(({ name, provider }) => [
@@ -136,7 +136,6 @@ export function LifecycleNewForm({
         ]),
       )
       setTiers([...rows.values()])
-      setTierPageToken(adminLifecycle.nextTiers ? adminLifecycle.nextTierPageToken : undefined)
       setTiersLoading(false)
       setTiersError(adminLifecycle.sections.tiers.state === "AVAILABLE" ? "" : t("Unable to load storage tiers."))
       return
@@ -165,21 +164,19 @@ export function LifecycleNewForm({
     }
   }, [adminLifecycle, listTiers, t])
 
-  const loadMoreTiers = async () => {
-    if (!adminLifecycle?.nextTiers || !tierPageToken || tiersLoading) return
+  const nextTierPage = async () => {
+    if (!loadMoreTiers || tiersLoading) return
     const read = ++tierReadVersion.current
     setTiersLoading(true)
     try {
-      const page = await adminLifecycle.nextTiers(tierPageToken)
+      await loadMoreTiers()
+    } catch (error) {
       if (read !== tierReadVersion.current) return
-      setTiers((current) => {
-        const rows = new Map(current.map((row) => [row.value, row]))
-        for (const { name, provider } of page.tiers) rows.set(name, { label: name, value: name, type: provider })
-        return [...rows.values()]
-      })
-      setTierPageToken(page.nextPageToken)
-    } catch {
-      if (read === tierReadVersion.current) setTiersError(t("Unable to load storage tiers."))
+      if ((error as { status?: number })?.status === 403) {
+        setTiers([])
+        setStorageType("")
+      }
+      setTiersError(t("Unable to load storage tiers."))
     } finally {
       if (read === tierReadVersion.current) setTiersLoading(false)
     }
@@ -850,8 +847,14 @@ export function LifecycleNewForm({
                       </Select>
                     </FieldContent>
                     {tiersLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
-                    {tierPageToken && !tiersError ? (
-                      <Button type="button" variant="outline" size="sm" onClick={loadMoreTiers} disabled={tiersLoading}>
+                    {loadMoreTiers && !tiersError ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={nextTierPage}
+                        disabled={tiersLoading || submitting}
+                      >
                         {t("Load more")}
                       </Button>
                     ) : null}

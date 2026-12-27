@@ -11,6 +11,7 @@ import { createAdminClient } from "../../lib/admin-client"
 import { ApiClient } from "../../lib/api-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
 import { AwsClient } from "../../lib/aws4fetch"
+import { readOidcDirectory } from "../../lib/oidc-directory"
 
 const context = Symbol.for("iam-redirect-test")
 
@@ -66,6 +67,7 @@ test("signed legacy identity management, archives and OIDC configuration never f
       useApi: () => api,
       useApiOptional: () => api,
       useAdmin: () => admin,
+      readOidcDirectory,
       useAdminOptional: () => admin,
       useTranslation: () => ({ t: (key: string) => key }),
       useMessage: () => ({ success: () => {}, error: () => {} }),
@@ -87,7 +89,7 @@ test("signed legacy identity management, archives and OIDC configuration never f
     const policies = usePolicies()
     submit = () =>
       Promise.allSettled([
-        oidc.getOidcConfig(),
+        oidc.getOidcConfig(new AbortController().signal),
         oidc.saveOidcConfig("example", {}, null),
         oidc.validateOidcConfig({}),
         oidc.deleteOidcConfig({ provider_id: "example" }),

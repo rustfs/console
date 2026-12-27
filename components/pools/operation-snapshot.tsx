@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
@@ -8,8 +8,10 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
+import { usePoolMovement } from "@/hooks/use-pool-movement"
 import { useResource } from "@/hooks/use-resource"
 import type { AdminClient } from "@/lib/admin-client"
+import { useDialogController } from "@/lib/feedback/dialog"
 import { canManageDecommission, canStartPoolMovement } from "@/lib/admin-pool-expansion"
 import type { PoolPage, PoolReads } from "@/lib/admin-pools"
 import type { ListDecommissionsResponse, ListPoolsResponse } from "@/lib/admin-v5-contract"
@@ -27,6 +29,7 @@ import {
 const titles = { expand: "Pool Expansion", decommission: "Pool Decommission", rebalance: "Rebalance" } as const
 type Mode = keyof typeof titles
 type BoundaryProps = { mode: Mode; children: ReactNode }
+type Cursor = PoolPage & { previous?: ListPoolsResponse["pools"] }
 const pageSize = 50
 
 function Problem({ error, retry }: { error: unknown; retry?: () => void }) {
@@ -79,12 +82,19 @@ type SnapshotProps = { reads: PoolReads; mode: Mode; manage: () => void }
 function Snapshot(props: SnapshotProps) {
   const { t } = useTranslation()
   const { reads, mode } = props
-  const [pages, setPages] = useState<PoolPage[]>([{ pageSize }])
+  const [pages, setPages] = useState<Cursor[]>([{ pageSize }])
   const page = pages[pages.length - 1]
   const list = reads.listPools
   const load = useCallback((signal: AbortSignal) => list!(page, signal), [list, page])
   const { data, loading, error, reload } = useResource(list ? load : null)
   const refresh = () => setPages([{ pageSize }])
+  // Cursors are bound to a single snapshot. Keep previously seen pools for movement
+  // checks without showing them again on the current page.
+  const movementPage = useMemo(
+    () =>
+      data && pages.length > 1 ? { ...data, pools: [...pages.flatMap((p) => p.previous ?? []), ...data.pools] } : data,
+    [data, pages],
+  )
   if (loading || error)
     return (
       <Page>
@@ -96,7 +106,7 @@ function Snapshot(props: SnapshotProps) {
     )
   const next = data?.nextPageToken
   return (
-    <SnapshotContent {...props} page={data} refresh={refresh} reload={reload}>
+    <SnapshotContent {...props} page={data} movementPage={movementPage} refresh={refresh} reload={reload}>
       {list && (
         <div className="flex flex-wrap justify-end gap-2">
           {pages.length > 1 && (
@@ -110,7 +120,12 @@ function Snapshot(props: SnapshotProps) {
             ) : (
               <Button
                 variant="outline"
-                onClick={() => setPages([...pages, { pageSize, pageToken: next, snapshotEtag: data.snapshotEtag }])}
+                onClick={() =>
+                  setPages([
+                    ...pages,
+                    { pageSize, pageToken: next, snapshotEtag: data.snapshotEtag, previous: data.pools },
+                  ])
+                }
               >
                 {t("Next Page")}
               </Button>
@@ -128,11 +143,13 @@ function SnapshotContent({
   mode,
   manage,
   page,
+  movementPage,
   refresh,
   reload,
   children,
 }: SnapshotProps & {
   page?: ListPoolsResponse
+  movementPage?: ListPoolsResponse
   refresh: () => void
   reload: () => void
   children: ReactNode
@@ -141,16 +158,31 @@ function SnapshotContent({
   const { canAction, checkAction } = usePermissions()
   const action = mode === "rebalance" ? "admin:Rebalance" : "admin:Decommission"
   const allowed = canAction(action)
-  const [checking, setChecking] = useState(false)
+  const [entering, setChecking] = useState(false)
   const [denied, setDenied] = useState(false)
   const [fileOpen, setFileOpen] = useState(false)
   const [detail, setDetail] = useState<DrillDown>()
   const [tracking, setTracking] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [operation, setOperation] = useState<string>()
+  const controls =
+    mode === "rebalance" ? reads.rebalanceControls : mode === "decommission" ? reads.decommissionControls : undefined
   const direct = !page || tracking
-  const run = useResource(direct && reads.getRebalance ? reads.getRebalance : null)
+  const lookup = useCallback(
+    (signal: AbortSignal) => reads.rebalanceControls!.read(operation!, signal),
+    [reads, operation],
+  )
+  const run = useResource(operation ? lookup : direct && reads.getRebalance ? reads.getRebalance : null)
+  const follow = (name: string) => {
+    if (operation === name) run.reload()
+    else setOperation(name)
+  }
+  const movement = usePoolMovement({ reads, mode, page: movementPage, run: run.data, follow, refresh })
+  const checking = entering || movement.busy
   const summary = direct ? run.data : page.rebalance
   const showTask = !!reads.getRebalance && !!summary && !page?.rebalanceStatus?.stale
-  const moving = showTask && (summary?.state === "RUNNING" || summary?.state === "STOPPING")
+  const moving =
+    showTask && (summary?.state === "RUNNING" || summary?.state === "STOPPING" || summary?.pendingTerminalReload)
   const retiring =
     mode === "decommission" &&
     !page?.decommissionStatus?.stale &&
@@ -158,16 +190,19 @@ function SnapshotContent({
       const state = row.decommission?.progress.state
       return state === "RUNNING" || state === "QUEUED"
     })
-  const reloadRun = run.reload
+  const confirming = useDialogController().dialogs.some((dialog) => dialog.open)
+  const { reload: reloadRun } = run
+  const currentRun = reads.rebalanceControls && run.data?.operation
   useEffect(() => {
-    if (detail || checking || (!moving && !retiring)) return
+    if (detail || checking || confirming || movement.error || (!moving && !retiring)) return
     const timeout = setTimeout(() => {
       if (retiring) reload()
+      else if (currentRun && !operation) setOperation(currentRun)
       else if (direct) reloadRun()
       else setTracking(true)
     }, 5000)
     return () => clearTimeout(timeout)
-  }, [detail, checking, moving, retiring, direct, reload, reloadRun])
+  }, [detail, checking, confirming, movement.error, moving, retiring, direct, currentRun, operation, reload, reloadRun])
 
   const loadDetail = useCallback(
     async (signal: AbortSignal) => {
@@ -200,12 +235,24 @@ function SnapshotContent({
     !lock?.active ||
     lock.controlProtocol === "V3" ||
     (!reads.supportsPoolReload && !lock.controlProtocol)
-  const refetch = page ? refresh : reloadRun
+  const showControls = canManage && editing && !movement.error
+  const rebalance = showControls && mode === "rebalance" ? movement.rebalance() : undefined
+  function refetch() {
+    movement.clearError()
+    setEditing(false)
+    setOperation(undefined)
+    if (page) refresh()
+    else reloadRun()
+  }
   async function enter() {
     if (!canManage || checking) return
     setChecking(true)
-    if (await checkAction(action).catch(() => false)) manage()
-    else {
+    if (await checkAction(action).catch(() => false)) {
+      if (!controls) return manage()
+      setEditing(true)
+      if (mode === "rebalance") setTracking(true)
+      setChecking(false)
+    } else {
       setDenied(true)
       setChecking(false)
     }
@@ -223,7 +270,12 @@ function SnapshotContent({
                 {t("Read config file")}
               </Button>
             )}
-            {canManage && allowNative && !showFile && (
+            {rebalance && (
+              <Button disabled={checking} onClick={rebalance.confirm}>
+                {rebalance.label}
+              </Button>
+            )}
+            {canManage && !editing && allowNative && !showFile && (
               <Button disabled={checking} onClick={() => void enter()}>
                 {t("Manage")}
               </Button>
@@ -232,14 +284,21 @@ function SnapshotContent({
         }
       >
         <h1 className="text-2xl font-bold">{t(titles[mode])}</h1>
-        <Badge variant="outline">
-          {canManage && showFile
-            ? lock?.pendingCommit
-              ? t("Commit pending")
-              : t("Server Config File")
-            : t("Read only")}
-        </Badge>
+        {!showControls && (
+          <Badge variant="outline">
+            {canManage && showFile
+              ? lock?.pendingCommit
+                ? t("Commit pending")
+                : t("Server Config File")
+              : t("Read only")}
+          </Badge>
+        )}
       </PageHeader>
+      {movement.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {movement.error}
+        </p>
+      )}
       {denied && <p role="alert">{t("Access Denied")}</p>}
       {canManage && page && file && showFile && (
         <FileExpansionPanel page={page} client={file} refresh={refresh} close={() => setFileOpen(false)} />
@@ -284,6 +343,9 @@ function SnapshotContent({
           </dd>
         </div>
       </dl>
+      {run.data?.operation && reads.rebalanceControls && (
+        <p className="font-mono text-xs break-all">{run.data.operation}</p>
+      )}
       {run.data && <RunDetails run={run.data} />}
       {detail && (
         <section className="min-w-0 space-y-3 text-sm" aria-label={t("Details")}>
@@ -309,6 +371,26 @@ function SnapshotContent({
         <PoolRows
           page={page}
           showProgress={!direct}
+          action={
+            showControls && mode === "decommission"
+              ? (name) => {
+                  const command = movement.retirement(name)
+                  return (
+                    command && (
+                      <Button
+                        className="min-h-11 w-fit max-w-full whitespace-normal sm:min-h-0"
+                        size="sm"
+                        variant="outline"
+                        disabled={checking}
+                        onClick={command.confirm}
+                      >
+                        {command.label}
+                      </Button>
+                    )
+                  )
+                }
+              : undefined
+          }
           onDetails={reads.getPool && !checking ? (pool) => setDetail({ pool }) : undefined}
         />
       )}

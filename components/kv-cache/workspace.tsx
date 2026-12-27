@@ -153,6 +153,7 @@ export function Workspace({
         <TabsContent value="entries">
           <Entries
             bucket={bucket}
+            bindingEtag={bindingEtag}
             client={client}
             initialKey={key}
             verify={verify}

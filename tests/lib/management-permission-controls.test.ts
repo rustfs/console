@@ -7,7 +7,7 @@ import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { GroupEditor } from "../../lib/admin-client"
-import type { IamImportPreview } from "../../lib/admin-iam-archive"
+import { IamImportLookup, type IamImportPreview } from "../../lib/admin-iam-archive"
 import { groupMemberOperation } from "../../lib/admin-directory"
 import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 
@@ -35,11 +35,14 @@ function moduleUrl(path: string) {
       let url: string
       if (
         specifier.startsWith("@/components/") ||
-        specifier.startsWith("@/hooks/") ||
+        (specifier.startsWith("@/hooks/") &&
+          specifier !== "@/hooks/use-iam-batch" &&
+          specifier !== "@/hooks/use-directory-options") ||
         specifier === "react-i18next" ||
         specifier === "@/contexts/storage-unit-context" ||
         specifier === "@/contexts/api-context" ||
         specifier === "@/lib/feedback/message" ||
+        specifier === "@/lib/feedback/dialog" ||
         (specifier.startsWith(".") && specifier !== "./permission-context")
       ) {
         const names = bindings
@@ -72,6 +75,9 @@ function moduleUrl(path: string) {
 const { UserGroupNewForm } = await import(moduleUrl("components/user-group/new-form.tsx"))
 const { UserGroupEditForm } = await import(moduleUrl("components/user-group/edit-form.tsx"))
 const { UserGroupMembers } = await import(moduleUrl("components/user-group/members.tsx"))
+const { UserGroupPolicies } = await import(moduleUrl("components/user-group/policies.tsx"))
+const { UserGroupSetPoliciesMultiple } = await import(moduleUrl("components/user-group/set-policies-multiple.tsx"))
+const { IamBatchStatus } = await import(moduleUrl("components/iam-batch-status.tsx"))
 const { TiersChangeKey } = await import(moduleUrl("components/tiers/change-key.tsx"))
 const { TableDialog } = await import(moduleUrl("components/table-catalog/table-dialog.tsx"))
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
@@ -83,6 +89,7 @@ const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.ts
 const { TableCommitDialog } = await import(moduleUrl("components/table-catalog/table-commit-dialog.tsx"))
 const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dialog.tsx"))
 const { RekeyCard } = await import(moduleUrl("components/sse/rekey-card.tsx"))
+const { default: UserGroupsPage } = await import(moduleUrl("app/(dashboard)/user-groups/page.tsx"))
 const { default: ImportExportPage } = await import(moduleUrl("app/(dashboard)/import-export/page.tsx"))
 
 async function mount(
@@ -97,6 +104,12 @@ async function mount(
     previewIamConfig?: (file: File) => Promise<IamImportPreview>
     groupCreationError?: Error
     groupEditor?: GroupEditor
+    groupPolicyMode?: "legacy" | "conditional"
+    groupPolicyError?: Error
+    groupOperationError?: number
+    groupOperationConflict?: boolean
+    groupDelete?: { etag?: string; unavailable?: boolean; populated?: boolean }
+    policyPage?: "loading" | "failed"
     conditionalUser?: boolean
     conditionalAccess?: "ready" | "unavailable" | "lose-on-refresh"
     createUserV5?: boolean
@@ -127,6 +140,7 @@ async function mount(
   const checks: Check[] = []
   const reads: string[] = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
+  let confirmGroupDelete: (() => Promise<void>) | undefined
   let selectUploadFile: ((file: File | null) => void) | undefined
   let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
@@ -326,6 +340,37 @@ async function mount(
       requests.push({ method: "updateGroupStatus", args })
     },
     listPolicies: async () => (options.initialAccess ? { reader: {} } : {}),
+    prepareIamBatch: async (method: string, items: unknown[]) => async () => {
+      requests.push({ method, args: items })
+      return {
+        name: "operations/group-policy",
+        check: async () => {
+          requests.push({ method: "GetOperation", args: ["operations/group-policy"] })
+          if (options.groupOperationConflict)
+            return { done: true, unconfirmed: false, failedIndices: [1], conflictIndices: [1] }
+          throw Object.assign(new Error("Operation unavailable"), { status: options.groupOperationError })
+        },
+      }
+    },
+    preparePolicyReplacement: async (input: { etag: string }) => {
+      if (options.groupPolicyMode === "legacy") return undefined
+      if (!input.etag) throw new Error("Missing binding revision")
+      return async () => {
+        requests.push({ method: "ReplacePolicyBindings", args: [input] })
+        if (options.groupPolicyError) throw options.groupPolicyError
+      }
+    },
+    prepareGroupDeletion: async (name: string, _signal: AbortSignal, listed?: { etag: string }) => {
+      if (options.groupDelete?.unavailable) return undefined
+      return {
+        empty: undefined,
+        async remove() {
+          requests.push({ method: "DeleteGroup", args: [name, listed?.etag] })
+          if (options.groupDelete?.populated)
+            throw Object.assign(new Error(), { status: 412, reason: "GROUP_NOT_EMPTY" })
+        },
+      }
+    },
     prepareGroupCreation: async () => ({
       createOnly: true,
       submit: async (...args: unknown[]) => {
@@ -338,6 +383,7 @@ async function mount(
     },
     setUserOrGroupPolicy: async (...args: unknown[]) => {
       requests.push({ method: "setUserOrGroupPolicy", args })
+      if (options.groupPolicyError) throw options.groupPolicyError
     },
     createTable: async (...args: unknown[]) => {
       requests.push({ method: "createTable", args })
@@ -407,7 +453,67 @@ async function mount(
         return React.createElement("div", { "data-upload-disabled": String(Boolean(value.disabled)) }, value.children)
       }
       if (name === "UserGroupMembers") return React.createElement(UserGroupMembers, value)
+      if (name === "IamBatchStatus") return React.createElement(IamBatchStatus, value)
+      if (component === UserGroupSetPoliciesMultiple) {
+        if (name === "useDataTable") return { table: value }
+        if (name === "DataTable") {
+          const table = value.table as { columns: { cell: (input: unknown) => React.ReactNode }[]; data: unknown[] }
+          return table.columns[0].cell({ row: { original: table.data[0] } })
+        }
+        if (name === "Checkbox")
+          return React.createElement(
+            "button",
+            {
+              type: "button",
+              disabled: value.disabled,
+              onClick: () => (value.onCheckedChange as (next: boolean) => void)(true),
+            },
+            value["aria-label"] as string,
+          )
+      }
+      if (component === UserGroupsPage) {
+        if (name === "useDialog")
+          return {
+            error({ content, onPositiveClick }: { content: string; onPositiveClick: () => Promise<void> }) {
+              assert.equal(content, "team")
+              confirmGroupDelete = onPositiveClick
+              return { destroy: () => {} }
+            },
+          }
+        if (name === "useDirectoryPage")
+          return {
+            server: true,
+            rows: [{ name: "team", etag: options.groupDelete?.etag }],
+            refresh: () => reads.push("refresh"),
+          }
+        if (name === "useDataTable") return { table: { ...value, resetRowSelection: () => {} }, selectedRows: [] }
+        if (name === "DataTable") {
+          const { data, columns } = value.table as {
+            data: unknown[]
+            columns: { id: string; cell: (cell: { row: { original: unknown } }) => React.ReactNode }[]
+          }
+          return columns.find((column) => column.id === "actions")!.cell({ row: { original: data[0] } })
+        }
+      }
       if (name === "useDataTable") return { table: { getColumn: () => undefined } }
+      if (component === UserGroupPolicies && name === "CommandInput")
+        return React.createElement("input", { ref: value.ref as React.Ref<HTMLInputElement>, type: "search" })
+      if (component === UserGroupPolicies && name === "CursorPagination")
+        return React.createElement("button", { type: "button", onClick: value.next as () => void }, "Next")
+      if (name === "useDirectoryPage")
+        return {
+          next: () => reads.push("next policy page"),
+          server: true,
+          rows: options.policyPage ? [] : [{ name: "reader" }],
+          pending: options.policyPage === "loading",
+          error: options.policyPage === "failed",
+        }
+      if (name === "MultiSelectCommandItem")
+        return React.createElement(
+          "button",
+          { type: "button", onClick: value.onSelect as () => void },
+          value.value as string,
+        )
       if (name === "UserSelector") {
         selectMembers = value.onChange as (members: string[]) => void
         return null
@@ -421,6 +527,7 @@ async function mount(
         return React.createElement(
           "button",
           {
+            type: "button",
             disabled: value.disabled,
             onClick: () => (value.onChange as (ids: string[]) => void)([id]),
           },
@@ -472,6 +579,10 @@ async function mount(
     errors,
     warnings,
     button,
+    confirmGroupDelete: async () => {
+      assert.ok(confirmGroupDelete)
+      await React.act(async () => confirmGroupDelete!())
+    },
     finishPolicyLoad: async () => {
       permissions.hasFetchedPolicy = true
       await React.act(async () => root.render(React.createElement(component, props)))
@@ -870,6 +981,247 @@ test("a status change uses its own permission and refreshes the bound group", as
   assert.deepEqual(ui.reads, ["team:false", "team:true"])
   assert.deepEqual(ui.requests, [])
 })
+
+const groupPolicies = {
+  group: { name: "team", policies: ["off-page"], bindingEtag: '"' + "a".repeat(64) + '"' },
+  onSavingChange: () => {},
+  onSearch: () => {},
+}
+
+for (const status of [403, 404]) {
+  test(
+    "persistent operation lookup " + status + " permits closing and refreshing the groups without replay",
+    async (t) => {
+      const events: string[] = []
+      const ui = await mount(
+        t,
+        UserGroupSetPoliciesMultiple,
+        {
+          groups: [groupPolicies.group, { ...groupPolicies.group, name: "other" }],
+          onClose: () => events.push("close"),
+          onChangePoliciesSuccess: () => events.push("refresh"),
+        },
+        { groupOperationError: status },
+      )
+      await ui.click("Select reader")
+      await ui.click("Submit", true)
+      assert.equal(ui.button("Submit").disabled, true)
+      await ui.click("Refresh Status")
+      assert.equal(ui.button("Submit").disabled, true)
+      assert.equal(ui.button("Cancel").disabled, false)
+      await ui.click("Cancel")
+      assert.deepEqual(events, ["close", "refresh"])
+      assert.deepEqual(
+        ui.requests.map(({ method }) => method),
+        ["BatchReplacePolicyBindings", "GetOperation", "GetOperation"],
+      )
+    },
+  )
+}
+
+for (const status of [409, 412, 10]) {
+  test("group toolbar requires reloading the selected groups after revision conflict " + status, async (t) => {
+    const events: string[] = []
+    const batch = status === 10
+    const ui = await mount(
+      t,
+      UserGroupSetPoliciesMultiple,
+      {
+        groups: batch ? [groupPolicies.group, { ...groupPolicies.group, name: "other" }] : [groupPolicies.group],
+        onClose: () => events.push("close"),
+        onChangePoliciesSuccess: () => events.push("refresh"),
+      },
+      batch
+        ? { groupOperationConflict: true }
+        : { groupPolicyError: Object.assign(new Error("stale binding"), { status }) },
+    )
+    await ui.click("Select reader")
+    await ui.click("Submit", true)
+    assert.match(ui.container.textContent, /Configuration changed. Refresh and try again./)
+    if (batch) {
+      assert.match(ui.container.textContent, /other/)
+      assert.doesNotMatch(ui.container.textContent, /team/)
+    }
+    assert.equal(ui.button("Retry").disabled, true)
+    assert.equal(ui.button("Cancel").disabled, false)
+    await ui.click("Refresh")
+    assert.deepEqual(events, ["close", "refresh"])
+    assert.deepEqual(
+      ui.requests.map(({ method }) => method),
+      batch ? ["BatchReplacePolicyBindings", "GetOperation"] : ["ReplacePolicyBindings"],
+    )
+  })
+}
+
+test("legacy policy rejection retains its explicit retry without a conditional revision", async (t) => {
+  const ui = await mount(
+    t,
+    UserGroupSetPoliciesMultiple,
+    { groups: [groupPolicies.group], onClose: () => {}, onChangePoliciesSuccess: () => {} },
+    { groupPolicyMode: "legacy", groupPolicyError: Object.assign(new Error("rejected"), { status: 409 }) },
+  )
+  await ui.click("Select reader")
+  await ui.click("Submit", true)
+  assert.equal(ui.button("Retry").disabled, false)
+  assert.deepEqual(
+    ui.requests.map(({ method }) => method),
+    ["setUserOrGroupPolicy"],
+  )
+})
+
+for (const populated of [false, true]) {
+  test(
+    "group deletion with a private member count lets the server enforce emptiness, populated=" + populated,
+    async (t) => {
+      const etag = '"' + "b".repeat(64) + '"'
+      const allowed = (action: string) => ["admin:ListGroups", "admin:RemoveUserFromGroup"].includes(action)
+      const ui = await mount(
+        t,
+        UserGroupsPage,
+        {},
+        { groupDelete: { etag, populated }, allowed, freshAllowed: allowed },
+      )
+      assert.equal(ui.button("View").disabled, true)
+      assert.equal(ui.button("Delete").disabled, false)
+      await ui.click("Delete")
+      assert.deepEqual(ui.requests, [])
+      await ui.confirmGroupDelete()
+      assert.deepEqual(
+        ui.checks.map(({ action }) => action),
+        ["admin:RemoveUserFromGroup"],
+      )
+      assert.deepEqual(ui.requests, [{ method: "DeleteGroup", args: ["team", etag] }])
+      assert.deepEqual(ui.errors, populated ? ["Please remove members first"] : [])
+      assert.deepEqual(ui.reads, ["refresh"])
+    },
+  )
+}
+
+test("group deletion without a revision or detail permission cannot submit or fall back to legacy", async (t) => {
+  const ui = await mount(t, UserGroupsPage, {}, { groupDelete: {}, allowed: (action) => action !== "admin:GetGroup" })
+  assert.equal(ui.button("Delete").disabled, true)
+  await ui.click("Delete")
+  assert.deepEqual(ui.requests, [])
+})
+
+test("missing DeleteGroup capability never grants legacy group detail access", async (t) => {
+  const ui = await mount(
+    t,
+    UserGroupsPage,
+    {},
+    {
+      groupDelete: { etag: '"' + "b".repeat(64) + '"', unavailable: true },
+      allowed: (action) => action !== "admin:GetGroup",
+    },
+  )
+  await ui.click("Delete")
+  assert.deepEqual(ui.errors, ["Access Denied"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("paging group policies keeps focus inside the selector when the page button becomes disabled", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies)
+  await ui.click("Edit Policy")
+  await ui.click("reader")
+  ui.button("Next").focus()
+  await ui.click("Next")
+  assert.deepEqual(ui.reads, ["next policy page"])
+  assert.equal(ui.container.ownerDocument.activeElement, ui.container.querySelector('input[type="search"]'))
+  assert.equal(ui.button("Save").disabled, false)
+})
+
+test("a group edit keeps off-page policies, rechecks permissions and sends the binding revision once", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies, { groupPolicyMode: "conditional" })
+  await ui.click("Edit Policy")
+  assert.equal(ui.button("Save").disabled, true)
+  await ui.click("reader")
+  await ui.click("Save", true)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AttachUserOrGroupPolicy", "admin:ListUserPolicies"],
+  )
+  assert.deepEqual(ui.requests, [
+    {
+      method: "ReplacePolicyBindings",
+      args: [
+        {
+          principal: "groups/team",
+          policies: ["policies/off-page", "policies/reader"],
+          etag: groupPolicies.group.bindingEtag,
+        },
+      ],
+    },
+  ])
+})
+
+for (const mode of ["conditional", "legacy"] as const) {
+  test("an explicit last policy removal can clear the " + mode + " assignment", async (t) => {
+    const group =
+      mode === "legacy" ? { name: "team", policy: "reader" } : { ...groupPolicies.group, policies: ["reader"] }
+    const ui = await mount(t, UserGroupPolicies, { ...groupPolicies, group }, { groupPolicyMode: mode })
+    await ui.click("Edit Policy")
+    await ui.click("reader")
+    await ui.click("Save", true)
+    assert.deepEqual(ui.requests, [
+      mode === "legacy"
+        ? { method: "setUserOrGroupPolicy", args: [{ userOrGroup: "team", policyName: [], isGroup: true }] }
+        : {
+            method: "ReplacePolicyBindings",
+            args: [{ principal: "groups/team", policies: [], etag: groupPolicies.group.bindingEtag }],
+          },
+    ])
+  })
+}
+
+for (const policyPage of ["loading", "failed"] as const) {
+  test("a " + policyPage + " group policy page cannot turn existing assignments into an empty write", async (t) => {
+    const ui = await mount(t, UserGroupPolicies, groupPolicies, { policyPage })
+    await ui.click("Edit Policy")
+    assert.equal(ui.button("Save").disabled, true)
+    assert.deepEqual(ui.requests, [])
+  })
+}
+
+test("a revoked group policy listing permission blocks both write protocols", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies, {
+    freshAllowed: (action) => action !== "admin:ListUserPolicies",
+  })
+  await ui.click("Edit Policy")
+  await ui.click("reader")
+  await ui.click("Save")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+for (const [status, message] of [
+  [403, "Access Denied"],
+  [412, "Configuration changed. Refresh and try again."],
+  [503, "Unconfirmed"],
+] as const) {
+  test("group policy error " + status + " preserves the draft and permits only a refresh", async (t) => {
+    let refreshed = 0
+    const ui = await mount(
+      t,
+      UserGroupPolicies,
+      { ...groupPolicies, onSearch: () => refreshed++ },
+      {
+        groupPolicyMode: "conditional",
+        groupPolicyError: Object.assign(new Error("write failed"), { status }),
+      },
+    )
+    await ui.click("Edit Policy")
+    await ui.click("reader")
+    await ui.click("Save")
+    assert.ok(ui.container.textContent?.includes(message))
+    assert.equal(ui.button("Save").disabled, true)
+    await ui.click("Refresh")
+    assert.equal(refreshed, 1)
+    assert.deepEqual(
+      ui.requests.map(({ method }) => method),
+      ["ReplacePolicyBindings"],
+    )
+  })
+}
 
 test("query-only group permissions disable adding a group", async (t) => {
   const ui = await mount(t, UserGroupNewForm, {}, { allowed: (action) => action === "admin:GetGroup" })
@@ -1675,10 +2027,14 @@ test("conditional IAM import confirms the current file once, rechecks permission
       previewIamConfig: async (file) => {
         calls.push("preview " + file.name)
         return {
+          name: "operations/preview-" + file.name,
           counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
           async apply() {
             calls.push("apply " + file.name)
-            return { applied: 0, skipped: 0, failed: 0, unconfirmed: 1 }
+            return {
+              name: "operations/apply-" + file.name,
+              counts: { applied: 0, skipped: 0, failed: 0, unconfirmed: 1 },
+            }
           },
         }
       },
@@ -1715,8 +2071,9 @@ test("a rejected IAM preview or withdrawn permission never applies or switches p
       freshAllowed: () => ++attempts < 3,
       previewIamConfig: async (file) =>
         file.name === "invalid.zip"
-          ? { counts: { applied: 0, skipped: 0, failed: 1, unconfirmed: 0 } }
+          ? { name: "operations/invalid", counts: { applied: 0, skipped: 0, failed: 1, unconfirmed: 0 } }
           : {
+              name: "operations/valid",
               counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
               async apply() {
                 attempts++
@@ -1738,6 +2095,106 @@ test("a rejected IAM preview or withdrawn permission never applies or switches p
     ui.requests.some(({ method }) => method === "importIamConfig"),
     false,
   )
+})
+
+test("IAM results are read only when expanded, recheck permission and clear old rows on denial", async (t) => {
+  const calls: string[] = []
+  let granted = true
+  let forbidden = false
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      freshAllowed: () => granted,
+      previewIamConfig: async () => ({
+        name: "operations/preview",
+        counts: { applied: 0, skipped: 2, failed: 0, unconfirmed: 0 },
+        async apply() {
+          throw new Error("not submitted while reviewing results")
+        },
+        async results() {
+          calls.push("first")
+          return {
+            items: [{ name: "operations/preview/results/0", sequence: "1", kind: "Group policies", state: "skipped" }],
+            async next() {
+              calls.push("second")
+              if (forbidden) throw Object.assign(new Error("undisclosed"), { status: 403 })
+              return {
+                items: [
+                  { name: "operations/preview/results/1", sequence: "2", kind: "User policies", state: "skipped" },
+                ],
+              }
+            },
+          }
+        },
+      }),
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview")
+  assert.deepEqual(calls, [])
+  await ui.click("Details", true)
+  assert.match(ui.container.textContent, /1 Group policies/)
+  await ui.click("Next", true)
+  assert.match(ui.container.textContent, /2 User policies/)
+  await ui.click("Previous")
+  assert.match(ui.container.textContent, /1 Group policies/)
+  assert.deepEqual(calls, ["first", "second"])
+  granted = false
+  await ui.click("Next")
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.button("Import Now").disabled, true)
+  assert.doesNotMatch(ui.container.textContent, /1 Group policies|2 User policies/)
+  granted = true
+  await ui.click("Refresh")
+  assert.equal(ui.button("Import Now").disabled, false)
+  forbidden = true
+  await ui.click("Next")
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.button("Import Now").disabled, true)
+  assert.doesNotMatch(ui.container.textContent, /1 Group policies|undisclosed/)
+  await ui.click("Refresh")
+  assert.equal(ui.button("Import Now").disabled, false)
+  assert.match(ui.container.textContent, /1 Group policies/)
+  assert.deepEqual(calls, ["first", "second", "first", "second", "first"])
+  assert.ok(ui.checks.every(({ action }) => action === "admin:ImportIAM"))
+  assert.equal(ui.requests.length, 0)
+})
+
+test("IAM operation receipt loss exposes only status refresh, even when the first lookup fails", async (t) => {
+  const calls: string[] = []
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      previewIamConfig: async () => ({
+        name: "operations/preview",
+        counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+        async apply() {
+          calls.push("apply")
+          throw new IamImportLookup("operations/apply", async () => {
+            calls.push("read")
+            if (calls.length === 2) throw new Error("not ready")
+            return { name: "operations/apply", counts: { applied: 1, skipped: 0, failed: 0, unconfirmed: 0 } }
+          })
+        },
+      }),
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview")
+  await ui.click("Import Now", true)
+  assert.match(ui.container.textContent, /operations\/apply/)
+  assert.doesNotMatch(ui.container.textContent, /operations\/preview/)
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.click("Refresh Status", true)
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.click("Refresh Status")
+  assert.match(ui.container.textContent, /IAM import results/)
+  assert.deepEqual(calls, ["apply", "read", "read"])
+  assert.equal(ui.requests.length, 0)
 })
 
 test("IAM import synchronously locks permission checks and freezes the selected file", async (t) => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
+import { IamImportLookup } from "@/lib/admin-iam-archive"
 import { createAdminClient } from "@/lib/admin-client"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
@@ -10,6 +11,7 @@ const methods = [
   "CreateUpload",
   "WriteUpload",
   "GetOperation",
+  "ListOperationResults",
   "CreateIamImport",
   "CreateIamExport",
   "DownloadArtifact",
@@ -27,6 +29,8 @@ function fixture(
     advertised?: string[]
     fail?: string
     pending?: boolean
+    lost?: "create" | "poll"
+    results?: (operation: string, query: URLSearchParams) => Response
     invalid?: boolean
     partial?: boolean
     corrupt?: string
@@ -61,6 +65,10 @@ function fixture(
         assert.ok(requestId && !ids.has(requestId))
         ids.add(requestId)
         assert.equal(headers.get("X-Amz-Content-Sha256"), createHash("sha256").update(String(init.body)).digest("hex"))
+      } else if (path.endsWith("/results")) {
+        assert.equal(path, "v5/" + operation + "/results")
+        assert.ok(options.results)
+        return options.results(operation, new URLSearchParams(query))
       } else assert.equal(query, undefined)
       if (options.fail && route.startsWith(options.fail))
         return Response.json({ error: { message: secret } }, { status: 403 })
@@ -121,6 +129,7 @@ function fixture(
               state: options.invalid ? "PARTIAL" : "SUCCEEDED",
               validateOnly: true,
               totalCount: 2,
+              resultsAvailable: true,
             },
             response: {
               applied: "0",
@@ -132,12 +141,16 @@ function fixture(
           })
         }
         assert.deepEqual(body, { upload, validateOnly: false, planId })
+        if (options.lost === "create") return new Response(null, { status: 503 })
         if (options.pending)
           return Response.json(
             { name: operation, done: false, metadata: { target: "iamImports", validateOnly: false, state: "RUNNING" } },
             { status: 202 },
           )
-      } else assert.equal(path, "v5/" + operation)
+      } else {
+        assert.equal(path, "v5/" + operation)
+        if (options.lost === "poll" && requests.length === 5) return new Response(null, { status: 503 })
+      }
       return Response.json({
         name: options.corrupt === "receipt" ? "operations/other" : operation,
         done: true,
@@ -146,6 +159,7 @@ function fixture(
           validateOnly: false,
           state: options.partial ? "PARTIAL" : "SUCCEEDED",
           totalCount: 2,
+          resultsAvailable: true,
         },
         response: {
           applied: options.partial ? "1" : "2",
@@ -179,7 +193,7 @@ test("IAM preview binds the uploaded bytes and only polls the accepted operation
   assert.ok(preview.apply)
   const pending = preview.apply()
   await assert.rejects(preview.apply())
-  assert.deepEqual(await pending, { applied: 2, skipped: 0, failed: 0, unconfirmed: 0 })
+  assert.deepEqual((await pending).counts, { applied: 2, skipped: 0, failed: 0, unconfirmed: 0 })
   assert.deepEqual(
     requests.map((path) => path.replace(/(uploads|operations)\/.+$/, "$1/:id")),
     [
@@ -251,5 +265,125 @@ test("IAM imports preserve unconfirmed counts and reject out-of-range files befo
   assert.equal(requests.length, 0)
   const preview = await prepare(file)
   assert.ok(preview.apply)
-  assert.deepEqual(await preview.apply(), { applied: 1, skipped: 0, failed: 0, unconfirmed: 1 })
+  assert.deepEqual((await preview.apply()).counts, { applied: 1, skipped: 0, failed: 0, unconfirmed: 1 })
 })
+
+function row(operation: string, index: number, state = "SKIPPED") {
+  return {
+    name: operation + "/results/" + index,
+    sequence: String(index + 1),
+    inputIndex: index,
+    target: "groupPolicyBindings",
+    state,
+    retryable: false,
+  }
+}
+
+test("IAM import details are lazy, page by stable result name and retain only safe categories and outcomes", async () => {
+  const { admin, requests } = fixture({
+    partial: true,
+    results: (name, query) => {
+      assert.equal(query.get("pageSize"), "20")
+      if (!query.has("pageToken"))
+        return Response.json({ results: [row(name, 0), row(name, 0)], nextPageToken: "second" })
+      assert.equal(query.get("pageToken"), "second")
+      return Response.json({ results: [row(name, 0), row(name, 1)] })
+    },
+  })
+  const prepare = await admin.getIamImporter()
+  assert.ok(prepare)
+  const preview = await prepare(file)
+  assert.match(preview.name, /^operations\/create-iam-import-/)
+  assert.equal(requests.length, 3)
+  assert.ok(preview.results)
+  const first = await preview.results()
+  assert.deepEqual(first.items, [
+    { name: preview.name + "/results/0", sequence: "1", kind: "Group policies", state: "skipped" },
+  ])
+  assert.equal(requests.length, 4)
+  assert.ok(first.next)
+  const second = await first.next()
+  assert.equal(second.items.length, 1)
+  assert.equal(second.items[0].name, preview.name + "/results/1")
+  assert.equal(second.next, undefined)
+  assert.equal(requests.length, 5)
+  assert.ok(preview.apply)
+  const applied = await preview.apply()
+  assert.notEqual(applied.name, preview.name)
+  assert.equal(requests.length, 6)
+  assert.equal(requests.filter((r) => r === "GET v5/" + preview.name + "/results").length, 2)
+})
+
+test("IAM result pages reject inconsistent, unrelated or retryable rows and never expose server diagnostics", async () => {
+  for (const bad of ["name", "index", "target", "count", "retry", "token", "state", "valid"]) {
+    const { admin, requests } = fixture({
+      partial: true,
+      results: (name) => {
+        const last = { ...row(name, 1, "UNCONFIRMED"), error: { code: 2, message: secret, details: [] } }
+        if (bad === "name") last.name = "operations/wrong/results/1"
+        if (bad === "index") last.inputIndex = 3
+        if (bad === "target") last.target = secret
+        if (bad === "retry") last.retryable = true
+        if (bad === "count") last.state = "SUCCEEDED"
+        if (bad === "state") last.state = "CANCELLED"
+        return Response.json({
+          results: [row(name, 0, "SUCCEEDED"), last],
+          nextPageToken: bad === "token" ? "extra" : undefined,
+        })
+      },
+    })
+    const prepare = await admin.getIamImporter()
+    assert.ok(prepare)
+    const preview = await prepare(file)
+    assert.ok(preview.apply)
+    const applied = await preview.apply()
+    assert.ok(applied.results)
+    if (bad === "valid") {
+      const page = await applied.results()
+      assert.deepEqual(
+        page.items.map((item) => item.state),
+        ["applied", "unconfirmed"],
+      )
+      assert.equal(JSON.stringify(page).includes(secret), false)
+      assert.equal(applied.apply, undefined)
+    } else await assert.rejects(applied.results())
+    assert.equal(requests.length, 5)
+  }
+})
+
+test("IAM summary survives unavailable details and an aborted result reader sends nothing", async () => {
+  for (const disabled of [false, true]) {
+    const { admin, requests } = fixture({
+      advertised: methods.filter((method) => !disabled || method !== "ListOperationResults"),
+    })
+    const prepare = await admin.getIamImporter()
+    assert.ok(prepare)
+    const preview = await prepare(file)
+    assert.equal(preview.counts.skipped, 2)
+    if (disabled) assert.equal(preview.results, undefined)
+    else {
+      assert.ok(preview.results)
+      await assert.rejects(preview.results(AbortSignal.abort()))
+    }
+    assert.equal(requests.length, 3)
+  }
+})
+
+for (const lost of ["create", "poll"] as const) {
+  test("lost IAM " + lost + " response can only read the original operation", async () => {
+    const { admin, requests } = fixture({ lost, pending: true })
+    const prepare = await admin.getIamImporter()
+    assert.ok(prepare)
+    const preview = await prepare(file)
+    assert.ok(preview.apply)
+    const lookup = await preview.apply().catch((error: unknown) => error)
+    assert.ok(lookup instanceof IamImportLookup)
+    assert.notEqual(lookup.operation, preview.name)
+    await assert.rejects(preview.apply())
+    const result = await lookup.read()
+    assert.equal(result.name, lookup.operation)
+    assert.equal(result.counts.applied, 2)
+    assert.equal(result.apply, undefined)
+    assert.deepEqual(requests.slice(4), Array(lost === "poll" ? 2 : 1).fill("GET v5/" + result.name))
+  })
+}

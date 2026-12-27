@@ -11,6 +11,7 @@ import type { OidcConfigProvider } from "@/types/oidc"
 interface ProviderListProps {
   providers: OidcConfigProvider[]
   loading?: boolean
+  paginated?: boolean
   selectedProviderId: string | null
   canAddProvider?: boolean
   onAddProvider: () => void
@@ -24,6 +25,7 @@ function getSourceLabel(source: OidcConfigProvider["source"], t: (key: string) =
 export function ProviderList({
   providers,
   loading = false,
+  paginated = false,
   selectedProviderId,
   canAddProvider = true,
   onAddProvider,
@@ -32,7 +34,12 @@ export function ProviderList({
   const { t } = useTranslation()
 
   return (
-    <div className="flex max-h-80 min-h-0 flex-col overflow-hidden border-t lg:max-h-none">
+    <div
+      className={cn(
+        "flex max-h-80 min-h-0 flex-col overflow-hidden border-t",
+        paginated ? "lg:max-h-[max(20rem,calc(100dvh-16rem))]" : "lg:max-h-none",
+      )}
+    >
       <div className="flex flex-col items-start gap-4 border-b py-4">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold">{t("OIDC Providers")}</h2>

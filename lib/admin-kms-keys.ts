@@ -1,9 +1,16 @@
 import type { KmsKeyDetailResponse, KmsKeyInfo, KmsKeyListResponse, KmsKeyMarker } from "@/types/kms"
-import { kmsKeyId, kmsKeySegment, validKmsRevision } from "./admin-kms"
+import { kmsKeyId, kmsKeySegment, readKms, validKmsRevision } from "./admin-kms"
 import { readTags } from "./admin-values"
 import { randomUUID } from "./functions"
 import {
   adminV5,
+  type ClearKmsCacheRequest,
+  type ClearKmsCacheResponse,
+  type DestroyKmsKeyRequest,
+  type StartKmsRequest,
+  type StartKmsResponse,
+  type StopKmsRequest,
+  type StopKmsResponse,
   type GetKmsKeyResponse,
   type ListKmsKeysResponse,
   type UpdateKmsKeyRequest,
@@ -18,11 +25,15 @@ const actions = {
   enable: "EnableKmsKey",
   disable: "DisableKmsKey",
   scheduleDelete: "ScheduleKmsKeyDeletion",
+  forceDelete: "DestroyKmsKey",
   cancelDeletion: "CancelKmsKeyDeletion",
   rotate: "RotateKmsKey",
 } as const
 
 export const kmsKeyMethods = [
+  "StartKms",
+  "StopKms",
+  "ClearKmsCache",
   "ListKmsKeys",
   "GetKmsKey",
   "UpdateKmsKey",
@@ -39,7 +50,7 @@ type Send = (
 type Revision = { key_id: string; etag: string }
 type Action = keyof typeof actions
 type Outcome = { state: "SUCCEEDED" } | { state: "RUNNING" | "UNKNOWN" | "FAILED"; operation: string }
-export type KmsKeySubmission = () => Promise<Outcome>
+export type KmsKeySubmission = (confirmKeyId?: string) => Promise<Outcome>
 
 const states = {
   ENABLED: "Enabled",
@@ -130,6 +141,35 @@ function checkTagKeys(keys: string[]) {
 export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send) {
   const pendingPages = new Map<string, Promise<unknown>>()
 
+  async function startKms() {
+    if (!(await supports("StartKms"))) return undefined
+    const body = JSON.stringify({ requestId: randomUUID() } satisfies StartKmsRequest)
+    const result = readKms((await send(adminV5.StartKms, { body })) as StartKmsResponse)
+    check(result.status === "Running" && result.service_etag)
+    return { success: true }
+  }
+
+  async function stopKms(etag?: string) {
+    if (!(await supports("StopKms"))) return undefined
+    check(validRevision(etag))
+    const body = JSON.stringify({ etag, requestId: randomUUID() } satisfies StopKmsRequest)
+    const result = readKms((await send(adminV5.StopKms, { body })) as StopKmsResponse)
+    check(result.status === "Configured" && result.service_etag)
+    return { success: true }
+  }
+
+  async function clearKmsCache() {
+    if (!(await supports("ClearKmsCache"))) return undefined
+    const body = JSON.stringify({ requestId: randomUUID() } satisfies ClearKmsCacheRequest)
+    const result = (await send(adminV5.ClearKmsCache, { body })) as ClearKmsCacheResponse
+    check(result?.accepted === true && (result.state === undefined || result.state === "CLEARED"))
+    check(
+      result.warnings === undefined ||
+        (Array.isArray(result.warnings) && result.warnings.every((warning) => typeof warning === "string")),
+    )
+    return { success: !result.warnings?.length }
+  }
+
   async function listKmsKeys({ limit, marker }: { limit?: number; marker?: KmsKeyMarker } = {}): Promise<
     KmsKeyListResponse | undefined
   > {
@@ -197,6 +237,19 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const detail = await getKmsKey(id)
     check(detail?.key_metadata && validRevision(detail.etag))
     check(detail.key_metadata.key_state === (key.status === "Active" ? "Enabled" : key.status))
+    if (action === "forceDelete") {
+      check(detail.key_metadata.key_state === "PendingDeletion")
+      const etag = detail.etag
+      let used = false
+      return async (confirmKeyId) => {
+        check(confirmKeyId === id && !used)
+        used = true
+        const body = JSON.stringify({ etag, confirmKeyId } satisfies DestroyKmsKeyRequest)
+        const result = await send(adminV5.DestroyKmsKey, { id, body })
+        check(result && typeof result === "object" && !Array.isArray(result) && !Object.keys(result).length)
+        return { state: "SUCCEEDED" }
+      }
+    }
     const requestId = randomUUID()
     const base = { etag: detail.etag, requestId } satisfies EnableKmsKeyRequest
     if (action === "scheduleDelete") check(Number.isInteger(days) && days >= 7 && days <= 30)
@@ -253,5 +306,15 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     return receipt(await send(adminV5.RemoveKmsKeyTags, { id, body }), id)
   }
 
-  return { listKmsKeys, getKmsKey, prepareKmsKeyAction, updateKmsKey, addKmsKeyTags, removeKmsKeyTags }
+  return {
+    startKms,
+    stopKms,
+    clearKmsCache,
+    listKmsKeys,
+    getKmsKey,
+    prepareKmsKeyAction,
+    updateKmsKey,
+    addKmsKeyTags,
+    removeKmsKeyTags,
+  }
 }

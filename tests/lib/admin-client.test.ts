@@ -367,6 +367,83 @@ test("object transfer after a lost POST only reads the same job and distinguishe
   }
 })
 const provisionOffer = { ...capabilities, methods: [...capabilities.methods, ...provisionMethods] }
+test("KV deletion binds the exact selection, recovers a lost response by GET only and never falls back after dispatch", async () => {
+  const tag = '"' + "e".repeat(64) + '"'
+  const keys = ["a/中文 +%2F", "last"]
+  const controller = new AbortController()
+  const lost = Promise.withResolvers<Response>()
+  const terminal = Promise.withResolvers<Response>()
+  const { client, requests, options } = fixture(
+    [Response.json(objectOffer), lost.promise, terminal.promise],
+    "auto",
+    baseUrl,
+    objectMethods.join(","),
+  )
+  for (const missing of [undefined, "bad"]) {
+    await assert.rejects(client.getKvEntryDeletion("photos", keys, missing, controller.signal))
+  }
+  await assert.rejects(client.getKvEntryDeletion("photos", ["safe", "dir/"], tag, controller.signal))
+  assert.deepEqual(requests, [probe])
+  const submit = await client.getKvEntryDeletion("photos", keys, tag, controller.signal)
+  assert.ok(submit)
+  const sending = submit()
+  await new Promise((resolve) => setImmediate(resolve))
+  const url = new URL(requests[1])
+  assert.equal(url.pathname, "/proxy/rustfs/admin/v5/buckets/photos/objectDeletions")
+  const name = "operations/object-deletion-" + url.searchParams.get("requestId")
+  assert.deepEqual(JSON.parse(String(options[1]?.body)), {
+    scope: "SELECTION",
+    objects: keys.map((object) => ({ object })),
+    allVersions: false,
+    confirm: true,
+    bindingEtag: tag,
+  })
+  lost.reject(new TypeError("lost response"))
+  const job = await sending
+  assert.equal(job.state, "UNCONFIRMED")
+  assert.ok(job.read)
+  await assert.rejects(submit())
+  terminal.resolve(
+    Response.json({
+      name,
+      done: true,
+      metadata: { target: "buckets/photos", state: "PARTIAL", resultsAvailable: true, cancelable: false },
+      response: {
+        "@type": "type.googleapis.com/rustfs.admin.v5.DeletionResult",
+        state: "PARTIAL",
+        deletedCount: "1",
+        failedCount: "0",
+        skippedCount: "1",
+      },
+    }),
+  )
+  const done = await job.read()
+  assert.equal(done.state, "PARTIAL")
+  assert.equal(requests[2], origin + "/rustfs/admin/v5/" + name)
+  assert.ok(done.results)
+  controller.abort()
+  await assert.rejects(done.results(), { name: "AbortError" })
+  assert.deepEqual(
+    options.map((option) => option?.method),
+    ["GET", "POST", "GET"],
+  )
+})
+
+test("KV deletion selects the legacy engine only before choosing a supported job", async () => {
+  const signal = new AbortController().signal
+  for (const { client, requests } of [
+    fixture([], "legacy", baseUrl, objectMethods.join(",")),
+    fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
+    fixture([Response.json(objectOffer)]),
+  ]) {
+    assert.equal(await client.getKvEntryDeletion("photos", ["one"], undefined, signal), undefined)
+    assert.ok(requests.every((request) => request === probe))
+  }
+  const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, "CreateObjectDeletion")
+  await assert.rejects(client.getKvEntryDeletion("photos", ["one"], undefined, signal), /lookup unavailable/)
+  assert.deepEqual(requests, [probe])
+})
+
 test("ordinary object deletion never dispatches a selection bound to a KV engine", async () => {
   const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, objectMethods.join(","))
   const submit = await client.getObjectDeletion()
@@ -2636,7 +2713,9 @@ test("IAM lists page by opaque cursor, filter by literal name and never expand a
   assert.equal(requests.length, 2)
   const next = await client.listUsers({ ...query, orderBy: "name desc", pageToken: first.nextPageToken })
   assert.deepEqual(next.rows, [])
-  assert.deepEqual((await client.listGroups(query)).rows, [{ name: directoryName, status: "disabled" }])
+  assert.deepEqual((await client.listGroups(query)).rows, [
+    { name: directoryName, status: "disabled", memberCount: "1" },
+  ])
   assert.deepEqual((await client.listPolicies(query)).rows, [
     { name: directoryName, builtIn: true },
     { name: "readonly", builtIn: true },
@@ -3466,7 +3545,7 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["auto", "CreateHealJob,GetHealJob,CancelHealJob"],
     ["auto", "FreezeNode,UnfreezeNode,FlushObjectDataCache,CreateSpeedTest"],
     ["auto", "ListLocks,ForceUnlock"],
-    ["auto", "SearchPolicyBindings,ListTargetSubscriptions"],
+    ["auto", "SearchPolicyBindings"],
     ["auto", "ListHealResponsibilities,ListNodeHealResponsibilities,GetNodeHealResponsibility"],
     ["auto", "RefreshHealResponsibility,RecheckHealResponsibility,AcceptHealUnverifiedRisk"],
     ["auto", "RefreshNodeHealResponsibility,RecheckNodeHealResponsibility,AcceptNodeHealUnverifiedRisk"],
@@ -3478,6 +3557,28 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     assert.deepEqual(await client.getBucketQuota("photos"), legacy)
     assert.deepEqual(requests, [legacyQuota])
   }
+})
+
+test("target subscription opt-in probes capabilities without enabling quota or binding searches", async () => {
+  const methods = "SearchPolicyBindings,ListTargetSubscriptions"
+  const { client, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods: [...capabilities.methods, "ListTargetSubscriptions"] }),
+      Response.json(legacy),
+      Response.json({ subscriptions: [] }),
+    ],
+    "auto",
+    baseUrl,
+    methods,
+  )
+  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  const list = client.listTargetSubscriptions("webhook", "photos")
+  assert.deepEqual((await list({ pageSize: 50 }, new AbortController().signal))?.rows, [])
+  assert.deepEqual(requests, [
+    probe,
+    legacyQuota,
+    directoryBase + "notificationTargets/webhook%3Aphotos/subscriptions?pageSize=50",
+  ])
 })
 
 test("storage preferences share discovery with quota but select their own method and preserve viewer rights", async () => {
@@ -10182,4 +10283,366 @@ test("replication target patches require shared target confirmation support even
     directoryBase + "buckets/photos/replication:saveRule",
     probe,
   ])
+})
+
+const batchEtag = '"' + "d".repeat(64) + '"'
+const usersToDelete = ["anna", "andy"].map((id) => ({ name: "users/" + id, etag: batchEtag }))
+const failure = { code: 7, message: "Permission denied.", details: [] }
+
+function iamFixture(method: string, ...replies: Response[]) {
+  const methods = [method, "GetOperation"]
+  return fixture([Response.json({ ...capabilities, methods }), ...replies], "auto", baseUrl, methods.join(","))
+}
+
+test("IAM batch lookup recovers the scoped request after a lost response and maps only terminal failures", async () => {
+  const responses = [new Response(null, { status: 503 }), Response.json({})]
+  const later = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+  const { client, options, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods: ["BatchDeleteUsers", "GetOperation"] }),
+      ...responses,
+      ...later.map((p) => p.promise),
+    ],
+    "auto",
+    baseUrl,
+    "BatchDeleteUsers,GetOperation",
+  )
+  const selection = structuredClone(usersToDelete)
+  const submit = await client.prepareIamBatch("BatchDeleteUsers", selection)
+  assert.ok(submit)
+  selection.reverse()
+  const receipt = await submit()
+  const body = JSON.parse(String(options[1]?.body))
+  assert.deepEqual(body.requests, usersToDelete)
+  assert.equal(receipt.name, "operations/batch-delete-users-" + body.requestId)
+  await assert.rejects(submit)
+  await assert.rejects(receipt.check)
+  const metadata = { ...pendingBatch.metadata, target: "users", totalCount: 2, succeededCount: 1 }
+  later[0].resolve(Response.json({ name: receipt.name, done: false, metadata }))
+  assert.deepEqual(await receipt.check(), { done: false })
+  later[1].resolve(
+    Response.json({
+      name: receipt.name,
+      done: true,
+      response: {},
+      metadata: { ...metadata, state: "PARTIAL", resultsAvailable: true, failedRequests: { "0": failure } },
+    }),
+  )
+  assert.deepEqual(await receipt.check(), { done: true, failedIndices: [0], unconfirmed: false })
+  assert.deepEqual(requests, [
+    probe,
+    directoryBase + "users:batchDelete",
+    ...Array(3).fill(directoryBase + receipt.name),
+  ])
+  assert.deepEqual(
+    options.map((r) => r?.method),
+    ["GET", "POST", "GET", "GET", "GET"],
+  )
+})
+
+test("IAM batches require discovery, the original revisions and unique targets before sending", async () => {
+  const only = ["BatchDeleteUsers"]
+  const unsupported = fixture([Response.json({ ...capabilities, methods: only })], "auto", baseUrl, only.join(","))
+  assert.equal(await unsupported.client.prepareIamBatch("BatchDeleteUsers", usersToDelete), undefined)
+  assert.deepEqual(unsupported.requests, [probe])
+  const { client, requests } = iamFixture("BatchDeleteUsers", new Response(null, { status: 403 }))
+  for (const invalid of [
+    [],
+    [usersToDelete[0], usersToDelete[0]],
+    [{ name: "users/me", etag: "" }],
+    [{ name: "serviceAccounts/anna", etag: batchEtag }],
+    Array.from({ length: 101 }, (_, i) => ({ name: "users/u" + i, etag: batchEtag })),
+  ]) {
+    await assert.rejects(client.prepareIamBatch("BatchDeleteUsers", invalid))
+  }
+  const submit = await client.prepareIamBatch("BatchDeleteUsers", usersToDelete)
+  assert.ok(submit)
+  await assert.rejects(submit, { status: 403 })
+  await assert.rejects(submit)
+  assert.deepEqual(requests, [probe, directoryBase + "users:batchDelete"])
+})
+
+test("a single group binding replacement verifies the principal, policies and resulting revision", async () => {
+  const input = { principal: "groups/team", policies: ["policies/B", "policies/A"], etag: batchEtag }
+  const { client, requests, options } = iamFixture(
+    "ReplacePolicyBindings",
+    Response.json({ ...input, policies: [...input.policies].reverse() }),
+    Response.json({ ...input, principal: "groups/other" }),
+  )
+  const submit = await client.preparePolicyReplacement(input)
+  assert.ok(submit)
+  await submit()
+  await assert.rejects(submit)
+  const next = await client.preparePolicyReplacement(input)
+  assert.ok(next)
+  await assert.rejects(next)
+  const { requestId, ...body } = JSON.parse(String(options[1]?.body))
+  assert.ok(requestId)
+  assert.deepEqual(body, input)
+  assert.deepEqual(requests, [probe, ...Array(2).fill(directoryBase + "policyBindings:replace")])
+})
+
+test("group deletion pins the empty list generation and never re-reads or retries a conflicting DELETE", async () => {
+  const methods = ["GetGroup", "DeleteGroup"]
+  const { client, options, requests } = fixture(
+    [Response.json({ ...capabilities, methods }), new Response(null, { status: 409 })],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  const name = "group+%"
+  const listed = { etag: batchEtag, memberCount: "0" }
+  assert.equal((await client.prepareGroupDeletion(name, undefined, { ...listed, memberCount: "1" }))?.empty, false)
+  await assert.rejects(client.prepareGroupDeletion(name, undefined, { ...listed, memberCount: "00" }))
+  await assert.rejects(client.prepareGroupDeletion(name, undefined, { ...listed, etag: "invalid" }))
+  const selection = await client.prepareGroupDeletion(name, undefined, listed)
+  assert.ok(selection?.empty)
+  await assert.rejects(selection.remove, { status: 409 })
+  await assert.rejects(selection.remove)
+  assert.equal(requests.length, 2)
+  assert.equal(options[1]?.method, "DELETE")
+  const url = new URL(requests[1])
+  assert.equal(url.pathname, "/proxy/rustfs/admin/v5/groups/group%2B%25")
+  assert.equal(url.searchParams.get("etag"), batchEtag)
+  assert.ok(url.searchParams.get("requestId"))
+})
+
+test("group deletion can use the listed revision without inspecting membership", async () => {
+  const methods = ["DeleteGroup"]
+  const { client, options, requests } = fixture(
+    [Response.json({ ...capabilities, methods }), new Response(null, { status: 412 }), Response.json({})],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  assert.equal(await client.prepareGroupDeletion("team"), undefined)
+  await assert.rejects(client.prepareGroupDeletion("team", undefined, { etag: "invalid" }))
+  const selection = await client.prepareGroupDeletion("team", undefined, { etag: batchEtag })
+  assert.ok(selection && selection.empty === undefined)
+  await assert.rejects(selection.remove, { status: 412 })
+  await assert.rejects(selection.remove)
+  const other = await client.prepareGroupDeletion("empty", undefined, { etag: batchEtag })
+  assert.ok(other && other.empty === undefined)
+  await other.remove()
+  assert.deepEqual(
+    options.map((request) => request?.method),
+    ["GET", "DELETE", "DELETE"],
+  )
+  for (const url of requests.slice(1)) assert.equal(new URL(url).searchParams.get("etag"), batchEtag)
+})
+
+test("group deletion falls back to one authorized detail read only for older directory projections", async () => {
+  const methods = ["GetGroup", "DeleteGroup"]
+  const group = { name: "groups/team", members: [], memberCount: "0", policies: [], status: "ENABLED", etag: batchEtag }
+  const { client, options, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods }),
+      Response.json({ ...group, memberCount: "1", members: ["users/anna"] }),
+      Response.json(group),
+      Response.json({}),
+    ],
+    "auto",
+    baseUrl,
+    methods.join(","),
+  )
+  assert.deepEqual(await client.prepareGroupDeletion("team"), { empty: false })
+  const selection = await client.prepareGroupDeletion("team")
+  assert.ok(selection?.empty)
+  await selection.remove()
+  assert.deepEqual(
+    options.map((r) => r?.method),
+    ["GET", "GET", "GET", "DELETE"],
+  )
+  assert.equal(new URL(requests[3]).searchParams.get("etag"), batchEtag)
+  assert.equal(await fixture([], "legacy").client.prepareGroupDeletion("team"), undefined)
+})
+
+test("IAM receipts reject a different operation, unknown item indices, and mismatched completion counts", async () => {
+  const method = "BatchDeleteServiceAccounts"
+  const replies = Array.from({ length: 6 }, () => Promise.withResolvers<Response>())
+  const { client, requests } = fixture(
+    [
+      Response.json({ ...capabilities, methods: [method, "GetOperation"] }),
+      new Response(null, { status: 503 }),
+      ...replies.map((reply) => reply.promise),
+    ],
+    "auto",
+    baseUrl,
+    method + ",GetOperation",
+  )
+  const submit = await client.prepareIamBatch(method, [{ name: "serviceAccounts/key", etag: batchEtag }])
+  assert.ok(submit)
+  const operation = await submit()
+  const metadata = {
+    ...pendingBatch.metadata,
+    target: "serviceAccounts",
+    state: "FAILED",
+    resultsAvailable: true,
+    failedRequests: { "0": failure },
+  }
+  const done = { name: operation.name, done: true, error: failure, metadata }
+  const wrong = [
+    { ...done, name: batchName },
+    { ...done, metadata: { ...metadata, target: "users" } },
+    { ...done, metadata: { ...metadata, failedRequests: { "01": failure } } },
+    { ...done, metadata: { ...metadata, failedRequests: { "1": failure } } },
+    { ...done, metadata: { ...metadata, succeededCount: 1 } },
+  ]
+  for (const [i, item] of wrong.entries()) {
+    replies[i].resolve(Response.json(item))
+    await assert.rejects(operation.check)
+  }
+  replies[5].resolve(
+    Response.json({ ...done, metadata: { ...metadata, failedRequests: { "0": { ...failure, code: 2 } } } }),
+  )
+  assert.deepEqual(await operation.check(), { done: true, failedIndices: [0], unconfirmed: true })
+  assert.equal(requests[1], directoryBase + "serviceAccounts:batchDelete")
+  assert.deepEqual(requests.slice(2), Array(6).fill(directoryBase + operation.name))
+})
+
+const poolWrites = [
+  "StartRebalance",
+  "GetOperation",
+  "CancelOperation",
+  "CreateDecommission",
+  "CancelDecommission",
+  "ClearDecommission",
+]
+const rebalanceName = "operations/rebalance-3d0c7604-ac7f-493f-ab9b-4a5c92c6176a"
+const startedRun = {
+  name: rebalanceName,
+  done: false,
+  metadata: {
+    target: "rebalance",
+    state: "RUNNING",
+    pendingTerminalReload: false,
+    pools: [],
+    resultsAvailable: false,
+    cancelable: true,
+  },
+}
+
+async function movementFixture(replies: unknown[], methods = poolWrites, withPools = true) {
+  const enabled = [...poolOffer.methods, ...methods]
+  const f = fixture(
+    [
+      Response.json({ ...poolOffer, methods: enabled }),
+      ...replies.map((r) => (r instanceof Response ? r : Response.json(r))),
+    ],
+    "auto",
+    baseUrl,
+    enabled.join(","),
+  )
+  const reads = await f.client.selectPoolReads?.(withPools ? "OPERATIONS" : undefined, true)
+  assert.ok(reads)
+  return { ...f, reads, signal: new AbortController().signal }
+}
+
+test("pool movement requires its whole method group and server offer", async () => {
+  for (const omitted of poolWrites) {
+    const { reads, requests } = await movementFixture(
+      [],
+      poolWrites.filter((op) => op !== omitted),
+    )
+    assert.equal(!!reads.rebalanceControls, omitted.includes("Decommission"))
+    assert.equal(!!reads.decommissionControls, !omitted.includes("Decommission"))
+    assert.deepEqual(requests, [probe])
+  }
+  const { reads } = await movementFixture([], poolWrites, false)
+  assert.equal(reads.decommissionControls, undefined)
+  assert.ok(reads.rebalanceControls)
+})
+
+test("rebalance tracks and cancels the original run only, including an inconclusive stop", async () => {
+  const { reads, signal, requests, options } = await movementFixture(
+    [
+      startedRun,
+      startedRun,
+      new Response(null, { status: 503 }),
+      { ...startedRun, name: rebalanceName.replace("3d0c", "4d0c") },
+    ],
+    poolWrites,
+    false,
+  )
+  const control = reads.rebalanceControls!
+  const name = await control.start(signal)
+  assert.equal(name, rebalanceName)
+  const active = await control.read(name, signal)
+  assert.equal(active.operation, name)
+  assert.equal(active.state, "RUNNING")
+  await assert.rejects(control.cancel({ ...active, operation: undefined }, signal))
+  await assert.rejects(control.cancel({ ...active, state: "STOPPING" }, signal))
+  await assert.rejects(control.cancel(active, signal), { status: 503 })
+  await assert.rejects(control.read(name, signal))
+  assert.deepEqual(requests, [
+    probe,
+    poolBase + "/cluster:startRebalance",
+    poolBase + "/" + name,
+    poolBase + "/" + name + ":cancel",
+    poolBase + "/" + name,
+  ])
+  assert.deepEqual(
+    options.map((o) => o?.method),
+    ["GET", "POST", "GET", "POST", "GET"],
+  )
+  assert.notEqual(JSON.parse(String(options[1]?.body)).requestId, JSON.parse(String(options[3]?.body)).requestId)
+})
+
+test("rebalance shows propagation from the same generation only", async () => {
+  const stopping = {
+    ...startedRun,
+    metadata: { ...startedRun.metadata, state: "STOPPING", cancelable: false, pendingTerminalReload: true },
+  }
+  const view = { ...stopRecord, operation: rebalanceName }
+  const { reads, signal } = await movementFixture([
+    stopping,
+    view,
+    stopping,
+    { ...view, operation: rebalanceName.replace("3d0c", "4d0c") },
+  ])
+  assert.deepEqual(await reads.rebalanceControls!.read(rebalanceName, signal), view)
+  await assert.rejects(reads.rebalanceControls!.read(rebalanceName, signal))
+})
+
+test("decommission binds creation to the displayed inventory and control to each retirement generation", async () => {
+  const second = { ...poolRow, name: "pools/" + "c".repeat(64) }
+  const page = { ...filePage(idle), pools: [poolRow, second] }
+  const withRecord = (record: typeof retirement) => ({ ...page, pools: [{ ...poolRow, decommission: record }, second] })
+  const cancelled = { ...retirement, etag: '"cancelled"', progress: { ...retirement.progress, state: "CANCELLED" } }
+  const { reads, signal, requests, options } = await movementFixture([
+    page,
+    retirement,
+    withRecord(retirement),
+    cancelled,
+    withRecord(cancelled),
+    {},
+  ])
+  const controls = reads.decommissionControls!
+  const list = () => reads.listPools!({ pageSize: 50 }, signal)
+  const first = await list()
+  await assert.rejects(
+    controls.submit("create", { ...first, maintenance: { ...first.maintenance!, active: true } }, poolName, signal),
+  )
+  await assert.rejects(controls.submit("create", { ...first, pools: [first.pools[0]] }, poolName, signal))
+  await controls.submit("create", first, poolName, signal)
+  const running = await list()
+  await assert.rejects(controls.submit("clear", running, poolName, signal))
+  await controls.submit("cancel", running, poolName, signal)
+  const final = await list()
+  await assert.rejects(controls.submit("cancel", final, poolName, signal))
+  await controls.submit("clear", final, poolName, signal)
+  assert.equal(requests.length, 7)
+  const start = new URL(requests[2])
+  assert.equal(start.pathname, "/proxy/rustfs/admin/v5/decommissions")
+  assert.ok(start.searchParams.get("requestId"))
+  assert.deepEqual(JSON.parse(String(options[2]?.body)), { pools: [poolName], etag: page.snapshotEtag })
+  for (const [index, action, etag] of [
+    [4, "cancel", retirement.etag],
+    [6, "clear", cancelled.etag],
+  ] as const) {
+    assert.equal(requests[index], poolBase + "/" + retirement.name + ":" + action)
+    const value = JSON.parse(String(options[index]?.body))
+    assert.ok(value.requestId)
+    assert.equal(value.etag, etag)
+  }
 })

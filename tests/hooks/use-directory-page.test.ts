@@ -166,3 +166,52 @@ test("a target module snapshot follows its page and only unsupported first reads
   await fixture.revoke()
   assert.equal(fixture.page.legacy, false)
 })
+
+test("subscription cursors and retries stay scoped to the expanded notification target", async (t) => {
+  const { targetSubscriptions } = await import("@/lib/admin-targets")
+  const later = Promise.withResolvers<unknown>()
+  const calls: string[] = []
+  let previous: AbortSignal | undefined
+  const list = targetSubscriptions(
+    async () => true,
+    async (_, { id, query, scope }) => {
+      const token = query.get("pageToken")
+      calls.push(id + "/" + (token ?? "first"))
+      if (id === "webhook:one") {
+        if (!token) return { subscriptions: [], nextPageToken: "more" }
+        previous = scope
+        return later.promise
+      }
+      if (calls.length === 3) throw new Error("unavailable")
+      return {
+        subscriptions: [
+          {
+            name: `notificationTargets/${id}/subscriptions/${"d".repeat(64)}`,
+            bucket: "new-target",
+            events: ["s3:ObjectCreated:Put"],
+          },
+        ],
+      }
+    },
+    new AbortController().signal,
+  )
+  function reader(target: string): Reader {
+    const read = list("webhook", target)
+    return async (query, signal) => {
+      const result = await read(query, signal)
+      return result && { ...result, rows: result.rows.map((item) => item.bucket) }
+    }
+  }
+  const fixture = await mount(t, reader("one"), false)
+  assert.deepEqual(fixture.page.rows, [])
+  await fixture.update(fixture.page.next!)
+  await fixture.changeIdentity(reader("two"))
+  assert.equal(previous?.aborted, true)
+  assert.equal(fixture.page.error, true)
+  await fixture.update(fixture.page.refresh)
+  await fixture.update(() => later.resolve({ subscriptions: [] }))
+  assert.deepEqual(fixture.page.rows, ["new-target"])
+  assert.equal(fixture.page.page, 1)
+  assert.equal(fixture.page.previous, undefined)
+  assert.deepEqual(calls, ["webhook:one/first", "webhook:one/more", "webhook:two/first", "webhook:two/first"])
+})

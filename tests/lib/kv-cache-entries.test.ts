@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  canDeleteSelection,
   entryActionChecks,
+  kvDeletionBody,
   removeEntries,
   selectEntryKeys,
   validEntryKey,
@@ -139,4 +141,86 @@ test("multi-selection uses bounded concurrency and reports failures in their ori
     result.retry,
     keys.filter((key) => Number(key) % 2 === 0),
   )
+})
+
+test("KV jobs retain exact unversioned keys, reject an unsafe selection in full and require the binding revision", () => {
+  const tag = '"' + "a".repeat(64) + '"'
+  const keys = ["目录/中文+A%2F: live", "raw/child"]
+  assert.deepEqual(JSON.parse(kvDeletionBody(keys, tag)), {
+    scope: "SELECTION",
+    allVersions: false,
+    confirm: true,
+    bindingEtag: tag,
+    objects: keys.map((object) => ({ object })),
+  })
+  for (const key of [
+    "",
+    "/",
+    "dir/",
+    "/entry",
+    "a//b",
+    "a/../b",
+    "a/./b",
+    "a\0b",
+    "a\tb",
+    "\uD800",
+    "界".repeat(342),
+  ]) {
+    assert.throws(() => kvDeletionBody(["safe", key], tag))
+  }
+  for (const invalid of [undefined, "", "unquoted", '"short"']) {
+    assert.throws(() => kvDeletionBody(keys, invalid))
+  }
+  assert.throws(() => kvDeletionBody(["same", "same"], tag))
+  assert.throws(() => kvDeletionBody([], tag))
+  assert.throws(() =>
+    kvDeletionBody(
+      Array.from({ length: 1001 }, (_, i) => String(i)),
+      tag,
+    ),
+  )
+  assert.throws(() =>
+    kvDeletionBody(
+      Array.from({ length: 1000 }, (_, i) => '"'.repeat(1000) + i),
+      tag,
+    ),
+  )
+})
+
+test("KV job permission checks are batched, fail closed on one denial and never run against a stale binding", async () => {
+  const calls: string[] = []
+  const gate = Promise.withResolvers<void>()
+  const controller = new AbortController()
+  const checks = {
+    confirmBinding: async () => calls.push("binding"),
+    canDelete: async (key: string) => {
+      calls.push(key)
+      await gate.promise
+      return key !== "private"
+    },
+  }
+  const keys = ["first", "private", "last"]
+  const allowed = canDeleteSelection(keys, checks, controller.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls, ["binding", ...keys])
+  gate.resolve()
+  assert.equal(await allowed, false)
+  await assert.rejects(
+    canDeleteSelection(
+      keys,
+      {
+        ...checks,
+        confirmBinding: async () => {
+          throw new Error("Stale KV binding")
+        },
+      },
+      controller.signal,
+    ),
+    /Stale KV binding/,
+  )
+  assert.deepEqual(calls, ["binding", ...keys])
+  const expired = canDeleteSelection(keys, checks, controller.signal)
+  controller.abort()
+  await assert.rejects(expired, { name: "AbortError" })
+  assert.deepEqual(calls, ["binding", ...keys, "binding"])
 })

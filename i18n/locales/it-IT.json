@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Correggi gli errori del modulo prima di salvare",
   "Please fix the form errors before validating": "Correggi gli errori del modulo prima di validare",
   "Please provide credentials": "Fornisci credenziali",
+  "Remove the policy assignments first.": "Rimuovi prima le assegnazioni di questa politica.",
   "Please remove members first": "Rimuovi prima i membri",
   "Please select KMS key": "Seleziona chiave KMS",
   "Please select a KMS key for SSE-KMS encryption": "Seleziona una chiave KMS per la crittografia SSE-KMS",

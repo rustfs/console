@@ -334,6 +334,30 @@ test("extra event destinations are requested on click only, never retried or sha
   assert.equal(view.calls.length, 2)
 })
 
+test("a denied destination page removes cached choices but keeps the authorized subscription", async (t) => {
+  const nextTargets = t.mock.fn(async () => {
+    throw Object.assign(new Error("forbidden"), { status: 403 })
+  })
+  const view = mountSubscriptions(t, async () => ({
+    ...reading,
+    targets: {
+      state: "AVAILABLE",
+      data: { rows: [{ name: "destination-a", arn: "private-arn" }], nextPageToken: "first" },
+    },
+    nextTargets,
+  }))
+  await view.render("photos")
+  assert.match(view.container.textContent, /private-arn/)
+  await view.click("Load more")
+  assert.doesNotMatch(view.container.textContent, /private-arn|Load more/)
+  assert.match(view.container.textContent, /signed-rule/)
+  assert.equal(view.calls.length, 1)
+  assert.equal(nextTargets.mock.callCount(), 1)
+  await view.click("Refresh")
+  assert.match(view.container.textContent, /private-arn/)
+  assert.equal(view.calls.length, 2)
+})
+
 test("EventsEditForm recovers lowercase prefix/suffix from filterRules and preserves additional FilterRules on save", async (t) => {
   const { browser, container, root } = setupDom(t)
   const savedConfigs: Array<Record<string, unknown>> = []

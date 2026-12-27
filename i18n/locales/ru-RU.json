@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Исправьте ошибки формы перед сохранением",
   "Please fix the form errors before validating": "Исправьте ошибки формы перед проверкой",
   "Please provide credentials": "Предоставьте учетные данные",
+  "Remove the policy assignments first.": "Сначала отмените назначения этой политики.",
   "Please remove members first": "Сначала удалите участников",
   "Please select KMS key": "Выберите ключ KMS",
   "Please select a KMS key for SSE-KMS encryption": "Выберите ключ KMS для шифрования SSE-KMS",

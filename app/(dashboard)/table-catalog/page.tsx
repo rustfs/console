@@ -31,6 +31,7 @@ import { CatalogBucketPane, CatalogLayout } from "@/components/table-catalog/buc
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataTable } from "@/components/data-table/data-table"
+import { useCatalogPages } from "@/hooks/use-catalog-pages"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useBucketPage } from "@/hooks/use-bucket-page"
 import { BucketPages } from "@/components/buckets/pages"
@@ -65,10 +66,10 @@ import {
 
 type CatalogTab = "tables" | "views" | "namespaces"
 
-const NAMESPACE_KEY_SEPARATOR = "\u001f"
+const rootNamespace: string[] = []
 
 function namespaceKey(namespace: readonly string[]) {
-  return namespace.join(NAMESPACE_KEY_SEPARATOR)
+  return JSON.stringify(namespace)
 }
 
 type CatalogBinding = Pick<TableBucketInfo, "enabled" | "disableSupported"> & Partial<TableBucketInfo>
@@ -167,16 +168,7 @@ function TableCatalog({
   const [refreshing, setRefreshing] = React.useState(false)
   const [pageError, setPageError] = React.useState("")
   const [configError, setConfigError] = React.useState("")
-  const [namespaceError, setNamespaceError] = React.useState("")
-  const [tableError, setTableError] = React.useState("")
-  const [viewError, setViewError] = React.useState("")
-  const [namespaces, setNamespaces] = React.useState<NamespaceSummary[]>([])
-  const [selectedNamespace, setSelectedNamespace] = React.useState("")
-  const [tables, setTables] = React.useState<TableIdentifier[]>([])
-  const [views, setViews] = React.useState<ViewIdentifier[]>([])
-  const [namespaceLoading, setNamespaceLoading] = React.useState(false)
-  const [tableLoading, setTableLoading] = React.useState(false)
-  const [viewLoading, setViewLoading] = React.useState(false)
+  const [position, setPosition] = React.useState<{ workspace: object; parent: string[]; selected?: string }>()
   const [tableSearch, setTableSearch] = React.useState("")
   const [viewSearch, setViewSearch] = React.useState("")
   const [activeTab, setActiveTab] = React.useState<CatalogTab>("tables")
@@ -192,9 +184,6 @@ function TableCatalog({
   const [workspaceRefreshVersion, setWorkspaceRefreshVersion] = React.useState(0)
 
   const pageRequestId = React.useRef(0)
-  const namespaceRequestId = React.useRef(0)
-  const tableRequestId = React.useRef(0)
-  const viewRequestId = React.useRef(0)
   const workspaceStatusRequestId = React.useRef(0)
   const hasLoadedRef = React.useRef(false)
   const catalogRequestPrefixRef = React.useRef(catalogRequestPrefix)
@@ -208,40 +197,8 @@ function TableCatalog({
   const currentView = viewDialogIdentifier ?? viewDetailIdentifier
   const tableContext = tableCatalogPermissionContext(selectedBucket, currentTable?.namespace, currentTable?.name)
   const viewContext = tableCatalogPermissionContext(selectedBucket, currentView?.namespace, currentView?.name, "views")
-  useActionChecks([
-    ...(projected || listingPending || listingError ? [] : bucketNames).map((bucket) => ({
-      action: "admin:GetTableBucket",
-      context: tableCatalogPermissionContext(bucket),
-    })),
-    ...(selectedBucket
-      ? ["admin:SetTableBucket", "admin:GetTableNamespace", "admin:SetTableNamespace"].map((action) => ({
-          action,
-          context: bucketContext,
-        }))
-      : []),
-    ...namespaces.flatMap(({ namespace }) => [
-      {
-        action: "admin:UpdateTableNamespaceProperties",
-        context: tableCatalogPermissionContext(selectedBucket, namespace),
-      },
-      { action: "admin:DeleteTableNamespace", context: tableCatalogPermissionContext(selectedBucket, namespace) },
-    ]),
-    ...tables.flatMap(({ namespace, name }) => [
-      { action: "admin:GetTableMetadata", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
-      { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
-      { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
-    ]),
-    ...views.flatMap(({ namespace, name }) => [
-      {
-        action: "admin:GetTableMetadata",
-        context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views"),
-      },
-      { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
-      { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
-    ]),
-  ])
   const canReadBucket = Boolean(selectedBucket) && canAction("admin:GetTableBucket", bucketContext)
-  const canReadNamespaces = canReadBucket && canAction("admin:GetTableNamespace", bucketContext)
+  const canReadNamespaces = Boolean(canReadBucket && canAction("admin:GetTableNamespace", bucketContext))
   const canEnableBucket = canReadBucket && canAction("admin:SetTableBucket", bucketContext)
   const canCreateNamespace = canReadBucket && canAction("admin:SetTableNamespace", bucketContext)
   const canUpdateNamespace =
@@ -253,11 +210,52 @@ function TableCatalog({
 
   const selectedInfo = canReadBucket && !listingPending && !listingError ? bucketInfo[selectedBucket] : undefined
   const selectedBucketEnabled = Boolean(selectedInfo?.enabled)
-  const selectedNamespaceSegments = React.useMemo(() => {
-    const match = namespaces.find((item) => displayNamespace(item.namespace) === selectedNamespace)
-    return match?.namespace ?? []
-  }, [namespaces, selectedNamespace])
-
+  const workspace = React.useMemo(
+    () => ({
+      selectedBucket,
+      selectedBucketEnabled,
+      canReadNamespaces,
+      catalogRequestPrefix,
+      listNamespaces,
+      workspaceRefreshVersion,
+    }),
+    [
+      selectedBucket,
+      selectedBucketEnabled,
+      canReadNamespaces,
+      catalogRequestPrefix,
+      listNamespaces,
+      workspaceRefreshVersion,
+    ],
+  )
+  const location = position?.workspace === workspace ? position : undefined
+  const parent = location?.parent ?? rootNamespace
+  const canListChildren =
+    canReadNamespaces &&
+    (!parent.length || canAction("admin:GetTableNamespace", tableCatalogPermissionContext(selectedBucket, parent)))
+  const readNamespaces = React.useCallback(
+    async (token: string | undefined, signal: AbortSignal) => {
+      if (
+        parent.length &&
+        !(await checkAction("admin:GetTableNamespace", tableCatalogPermissionContext(selectedBucket, parent)))
+      )
+        throw new Error(t("Access Denied"))
+      signal.throwIfAborted()
+      return workspace.listNamespaces(workspace.selectedBucket, parent, token, signal)
+    },
+    [workspace, parent, checkAction, selectedBucket, t],
+  )
+  const namespacePage = useCatalogPages(readNamespaces, selectedBucketEnabled && canListChildren)
+  const { items: namespaces, loading: namespaceLoading, refresh: loadWorkspace } = namespacePage
+  const namespaceError = namespacePage.error ? t("Unable to load namespaces.") : ""
+  const selectedNamespaceSegments =
+    namespaces.find((row) => namespaceKey(row.namespace) === location?.selected)?.namespace ??
+    namespaces[0]?.namespace ??
+    rootNamespace
+  const openParent = React.useCallback(
+    (path: string[], selected?: string) => setPosition({ workspace, parent: path, selected }),
+    [workspace],
+  )
   const selectedContext = tableCatalogPermissionContext(selectedBucket, selectedNamespaceSegments)
   const hasNamespace = canReadNamespaces && selectedNamespaceSegments.length > 0
   const canReadTables = hasNamespace && canAction("admin:GetTable", selectedContext)
@@ -272,6 +270,59 @@ function TableCatalog({
         }))
       : [],
   )
+
+  const readTables = React.useCallback(
+    (token: string | undefined, signal: AbortSignal) =>
+      listTables(selectedBucket, selectedNamespaceSegments, token, signal),
+    [listTables, selectedBucket, selectedNamespaceSegments],
+  )
+  const readViews = React.useCallback(
+    (token: string | undefined, signal: AbortSignal) =>
+      listViews(selectedBucket, selectedNamespaceSegments, token, signal),
+    [listViews, selectedBucket, selectedNamespaceSegments],
+  )
+  const tablePage = useCatalogPages(readTables, canReadTables, activeTab === "tables")
+  const viewPage = useCatalogPages(readViews, canReadViews, activeTab === "views")
+  const { items: tables, loading: tableLoading, refresh: loadTables } = tablePage
+  const { items: views, loading: viewLoading, refresh: loadViews } = viewPage
+  const tableError = tablePage.error ? t("Unable to load tables.") : ""
+  const viewError = viewPage.error ? t("Unable to load views.") : ""
+  React.useEffect(() => {
+    setTableSearch("")
+    setViewSearch("")
+  }, [selectedBucket, selectedNamespaceSegments])
+  useActionChecks([
+    ...(projected || listingPending || listingError ? [] : bucketNames).map((bucket) => ({
+      action: "admin:GetTableBucket",
+      context: tableCatalogPermissionContext(bucket),
+    })),
+    ...(selectedBucket
+      ? ["admin:SetTableBucket", "admin:GetTableNamespace", "admin:SetTableNamespace"].map((action) => ({
+          action,
+          context: bucketContext,
+        }))
+      : []),
+    ...(activeTab === "namespaces" ? namespaces : []).flatMap(({ namespace }) => [
+      {
+        action: "admin:UpdateTableNamespaceProperties",
+        context: tableCatalogPermissionContext(selectedBucket, namespace),
+      },
+      { action: "admin:DeleteTableNamespace", context: tableCatalogPermissionContext(selectedBucket, namespace) },
+    ]),
+    ...(activeTab === "tables" ? tables : []).flatMap(({ namespace, name }) => [
+      { action: "admin:GetTableMetadata", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
+      { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
+      { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name) },
+    ]),
+    ...(activeTab === "views" ? views : []).flatMap(({ namespace, name }) => [
+      {
+        action: "admin:GetTableMetadata",
+        context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views"),
+      },
+      { action: "admin:CommitTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
+      { action: "admin:DeleteTable", context: tableCatalogPermissionContext(selectedBucket, namespace, name, "views") },
+    ]),
+  ])
 
   const readBucket = React.useCallback(
     async (bucket: string, prefix?: string) => {
@@ -351,9 +402,6 @@ function TableCatalog({
       }
       const requestId = ++pageRequestId.current
       const isInitial = !hasLoadedRef.current
-      namespaceRequestId.current += 1
-      tableRequestId.current += 1
-      viewRequestId.current += 1
       workspaceStatusRequestId.current += 1
       setInitializing(isInitial)
       setRefreshing(!isInitial)
@@ -432,121 +480,6 @@ function TableCatalog({
       pageRequestId.current += 1
     }
   }, [loadPage])
-
-  const loadWorkspace = React.useCallback(async () => {
-    const requestId = ++namespaceRequestId.current
-    // Invalidate child requests before changing the selected workspace. A
-    // previous bucket/namespace response must never repopulate the new view.
-    tableRequestId.current += 1
-    viewRequestId.current += 1
-    setNamespaceError("")
-    setTableError("")
-    setViewError("")
-    setNamespaces([])
-    setSelectedNamespace("")
-    setTables([])
-    setViews([])
-    setTableLoading(false)
-    setViewLoading(false)
-    setTableSearch("")
-    setViewSearch("")
-
-    if (!selectedBucket || !selectedBucketEnabled) {
-      setNamespaceLoading(false)
-      setTableLoading(false)
-      setViewLoading(false)
-      return
-    }
-
-    if (!canReadNamespaces) {
-      setNamespaceLoading(false)
-      return
-    }
-    setNamespaceLoading(true)
-    try {
-      const result = await listNamespaces(selectedBucket, (parent) =>
-        checkAction("admin:GetTableNamespace", tableCatalogPermissionContext(selectedBucket, parent)),
-      )
-      if (requestId !== namespaceRequestId.current) return
-      const sorted = [...result].sort((a, b) =>
-        displayNamespace(a.namespace).localeCompare(displayNamespace(b.namespace)),
-      )
-      setNamespaces(sorted)
-      setSelectedNamespace((current) => {
-        if (sorted.some((item) => displayNamespace(item.namespace) === current)) return current
-        return sorted[0] ? displayNamespace(sorted[0].namespace) : ""
-      })
-    } catch (error) {
-      if (requestId !== namespaceRequestId.current) return
-      setNamespaceError(errorText(error, t("Unable to load namespaces.")))
-    } finally {
-      if (requestId === namespaceRequestId.current) setNamespaceLoading(false)
-    }
-  }, [checkAction, canReadNamespaces, listNamespaces, selectedBucket, selectedBucketEnabled, t])
-
-  React.useEffect(() => {
-    void loadWorkspace()
-    return () => {
-      namespaceRequestId.current += 1
-    }
-  }, [loadWorkspace, workspaceRefreshVersion])
-
-  const loadTables = React.useCallback(async () => {
-    const requestId = ++tableRequestId.current
-    if (!selectedBucketEnabled || !canReadTables) {
-      setTables([])
-      setTableLoading(false)
-      return
-    }
-
-    setTables([])
-    setTableLoading(true)
-    setTableError("")
-    try {
-      const result = await listTables(selectedBucket, selectedNamespaceSegments)
-      if (requestId !== tableRequestId.current) return
-      setTables(result.sort((a, b) => a.name.localeCompare(b.name)))
-    } catch (error) {
-      if (requestId !== tableRequestId.current) return
-      setTableError(errorText(error, t("Unable to load tables.")))
-    } finally {
-      if (requestId === tableRequestId.current) setTableLoading(false)
-    }
-  }, [canReadTables, listTables, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
-
-  React.useEffect(() => {
-    void loadTables()
-  }, [loadTables])
-
-  const loadViews = React.useCallback(async () => {
-    const requestId = ++viewRequestId.current
-    if (!selectedBucketEnabled || !canReadViews) {
-      setViews([])
-      setViewLoading(false)
-      return
-    }
-
-    setViews([])
-    setViewLoading(true)
-    setViewError("")
-    try {
-      const result = await listViews(selectedBucket, selectedNamespaceSegments)
-      if (requestId !== viewRequestId.current) return
-      setViews(result.sort((a, b) => a.name.localeCompare(b.name)))
-    } catch (error) {
-      if (requestId !== viewRequestId.current) return
-      setViewError(errorText(error, t("Unable to load views.")))
-    } finally {
-      if (requestId === viewRequestId.current) setViewLoading(false)
-    }
-  }, [canReadViews, listViews, selectedBucket, selectedBucketEnabled, selectedNamespaceSegments, t])
-
-  React.useEffect(() => {
-    void loadViews()
-    return () => {
-      viewRequestId.current += 1
-    }
-  }, [loadViews])
 
   const refreshWorkspace = React.useCallback(async () => {
     const bucket = selectedBucket
@@ -654,7 +587,7 @@ function TableCatalog({
               throw new Error(t("Access Denied"))
             await dropNamespace(selectedBucket, row.namespace)
             message.success(t("Namespace dropped"))
-            await loadWorkspace()
+            loadWorkspace()
           } catch (error) {
             const text = errorText(error, t("Unable to drop namespace."))
             message.error(text)
@@ -703,7 +636,7 @@ function TableCatalog({
           await dropTable(selectedBucket, identifier.namespace, identifier.name)
           setDetailIdentifier(null)
           message.success(t("Table dropped"))
-          await loadTables()
+          loadTables()
         } catch (error) {
           const text = errorText(error, t("Unable to drop table."))
           message.error(text)
@@ -746,7 +679,7 @@ function TableCatalog({
             await dropView(selectedBucket, identifier.namespace, identifier.name)
             setViewDetailIdentifier(null)
             message.success(t("View dropped"))
-            await loadViews()
+            loadViews()
           } catch (error) {
             const text = errorText(error, t("Unable to drop view."))
             message.error(text)
@@ -758,12 +691,12 @@ function TableCatalog({
     [canAction, checkAction, dialog, dropView, loadViews, message, selectedBucket, t],
   )
 
-  const openCreateView = React.useCallback(() => {
+  const openCreateView = () => {
     if (!selectedNamespaceSegments.length || !canCreateView) return
     setViewDialogIdentifier(null)
     setViewDialogMode("create")
     setViewDialogOpen(true)
-  }, [canCreateView, selectedNamespaceSegments.length])
+  }
 
   const openEditView = React.useCallback((identifier: ViewIdentifier) => {
     setViewDetailIdentifier(null)
@@ -862,7 +795,24 @@ function TableCatalog({
         id: "namespace",
         header: () => t("Namespace"),
         accessorFn: (row) => displayNamespace(row.namespace),
-        cell: ({ row }) => <span className="break-all font-mono">{displayNamespace(row.original.namespace)}</span>,
+        cell: ({ row }) => (
+          <Button
+            type="button"
+            size="sm"
+            variant="link"
+            className="h-auto max-w-full whitespace-normal px-0 font-mono"
+            disabled={
+              !canAction(
+                "admin:GetTableNamespace",
+                tableCatalogPermissionContext(selectedBucket, row.original.namespace),
+              )
+            }
+            onClick={() => openParent(row.original.namespace)}
+          >
+            <span className="break-all">{displayNamespace(row.original.namespace)}</span>
+            <RiArrowRightSLine aria-hidden className="size-4" />
+          </Button>
+        ),
       },
       {
         id: "properties",
@@ -917,7 +867,7 @@ function TableCatalog({
         ),
       },
     ],
-    [canAction, selectedBucket, handleDeleteNamespace, handleEditNamespace, t],
+    [canAction, selectedBucket, handleDeleteNamespace, handleEditNamespace, openParent, t],
   )
 
   const viewColumns = React.useMemo<ColumnDef<ViewIdentifier>[]>(
@@ -1268,7 +1218,20 @@ function TableCatalog({
                   </Alert>
                 ) : null}
 
-                {!canReadNamespaces && <p role="status">{t("Access Denied")}</p>}
+                {parent.length > 0 && (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openParent(parent.slice(0, -1), namespaceKey(parent))}
+                    >
+                      {t("Back")}
+                    </Button>
+                    <span className="break-all font-mono text-sm">{displayNamespace(parent)}</span>
+                  </div>
+                )}
+                {!canListChildren && <p role="status">{t("Access Denied")}</p>}
                 <Tabs
                   value={activeTab}
                   onValueChange={(value) => setActiveTab((value as CatalogTab) || "tables")}
@@ -1313,8 +1276,8 @@ function TableCatalog({
                       <NativeSelect
                         id="table-catalog-namespace-select"
                         name="namespace"
-                        value={selectedNamespace}
-                        onChange={(event) => setSelectedNamespace(event.target.value)}
+                        value={namespaces.length ? namespaceKey(selectedNamespaceSegments) : ""}
+                        onChange={(event) => openParent(parent, event.target.value)}
                         className="w-full sm:w-52"
                         disabled={namespaceLoading || !namespaces.length}
                         aria-label={t("Select namespace")}
@@ -1323,14 +1286,37 @@ function TableCatalog({
                           <NativeSelectOption value="">{t("No namespaces")}</NativeSelectOption>
                         ) : null}
                         {namespaces.map((item) => {
-                          const label = displayNamespace(item.namespace)
+                          const key = namespaceKey(item.namespace)
                           return (
-                            <NativeSelectOption key={label} value={label}>
-                              {label}
+                            <NativeSelectOption key={key} value={key}>
+                              {displayNamespace(item.namespace)}
                             </NativeSelectOption>
                           )
                         })}
                       </NativeSelect>
+                      {hasNamespace && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!canAction("admin:GetTableNamespace", selectedContext)}
+                          onClick={() => openParent(selectedNamespaceSegments)}
+                        >
+                          {t("Expand")}
+                          <RiArrowRightSLine aria-hidden className="size-4" />
+                        </Button>
+                      )}
+                      {namespacePage.more && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={namespaceLoading}
+                          onClick={namespacePage.more}
+                        >
+                          {t("Load more")}
+                        </Button>
+                      )}
                       <Button variant="ghost" onClick={openCreateNamespace} disabled={!canCreateNamespace}>
                         <RiAddLine className="size-4" aria-hidden />
                         {t("Create namespace")}
@@ -1357,7 +1343,7 @@ function TableCatalog({
                       <p role="status">{t("Access Denied")}</p>
                     ) : (
                       !tableError &&
-                      canReadNamespaces &&
+                      canListChildren &&
                       !namespaceError && (
                         <DataTable
                           table={tableTable}
@@ -1370,16 +1356,32 @@ function TableCatalog({
                               clearable
                             />
                           }
-                          isLoading={tableLoading}
+                          isLoading={tableLoading && !tables.length}
                           caption={t("Iceberg tables")}
-                          emptyTitle={tableSearch ? t("No matching tables") : t("No tables")}
+                          emptyTitle={
+                            tablePage.more ? t("Load more") : tableSearch ? t("No matching tables") : t("No tables")
+                          }
                           emptyDescription={
-                            tableSearch
-                              ? t("Try a different table name.")
-                              : t("Create a table in this namespace to start publishing data.")
+                            tablePage.more
+                              ? ""
+                              : tableSearch
+                                ? t("Try a different table name.")
+                                : t("Create a table in this namespace to start publishing data.")
                           }
                         />
                       )
+                    )}
+                    {tablePage.more && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={tableLoading}
+                        onClick={tablePage.more}
+                      >
+                        {tableLoading && <Spinner className="size-4" />}
+                        {t("Load more")}
+                      </Button>
                     )}
                   </TabsContent>
 
@@ -1401,7 +1403,7 @@ function TableCatalog({
                       <p role="status">{t("Access Denied")}</p>
                     ) : (
                       !viewError &&
-                      canReadNamespaces &&
+                      canListChildren &&
                       !namespaceError && (
                         <DataTable
                           table={viewTable}
@@ -1414,16 +1416,26 @@ function TableCatalog({
                               clearable
                             />
                           }
-                          isLoading={viewLoading}
+                          isLoading={viewLoading && !views.length}
                           caption={t("Iceberg views")}
-                          emptyTitle={viewSearch ? t("No matching views") : t("No views")}
+                          emptyTitle={
+                            viewPage.more ? t("Load more") : viewSearch ? t("No matching views") : t("No views")
+                          }
                           emptyDescription={
-                            viewSearch
-                              ? t("Try a different view name.")
-                              : t("Create a view in this namespace to expose SQL.")
+                            viewPage.more
+                              ? ""
+                              : viewSearch
+                                ? t("Try a different view name.")
+                                : t("Create a view in this namespace to expose SQL.")
                           }
                         />
                       )
+                    )}
+                    {viewPage.more && (
+                      <Button type="button" variant="outline" size="sm" disabled={viewLoading} onClick={viewPage.more}>
+                        {viewLoading && <Spinner className="size-4" />}
+                        {t("Load more")}
+                      </Button>
                     )}
                   </TabsContent>
 
@@ -1431,14 +1443,25 @@ function TableCatalog({
                     <p className="text-sm text-muted-foreground">
                       {t("Namespaces group tables and carry optional catalog properties.")}
                     </p>
-                    {canReadNamespaces && !namespaceError && (
+                    {canListChildren && !namespaceError && (
                       <DataTable
                         table={namespaceTable}
-                        isLoading={namespaceLoading}
+                        isLoading={namespaceLoading && !namespaces.length}
                         caption={t("Iceberg namespaces")}
                         emptyTitle={t("No namespaces")}
                         emptyDescription={t("Create a namespace before creating an Iceberg table.")}
                       />
+                    )}
+                    {namespacePage.more && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={namespaceLoading}
+                        onClick={namespacePage.more}
+                      >
+                        {t("Load more")}
+                      </Button>
                     )}
                   </TabsContent>
                 </Tabs>

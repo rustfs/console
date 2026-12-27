@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Bitte beheben Sie die Formularfehler vor dem Speichern",
   "Please fix the form errors before validating": "Bitte beheben Sie die Formularfehler vor der Validierung",
   "Please provide credentials": "Bitte Anmeldedaten bereitstellen",
+  "Remove the policy assignments first.": "Entfernen Sie zuerst die Richtlinienzuweisungen.",
   "Please remove members first": "Bitte entfernen Sie zuerst die Mitglieder",
   "Please select KMS key": "Bitte KMS-Schlüssel auswählen",
   "Please select a KMS key for SSE-KMS encryption": "Bitte einen KMS-Schlüssel für SSE-KMS-Verschlüsselung auswählen",

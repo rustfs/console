@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "保存する前にフォームのエラーを修正してください",
   "Please fix the form errors before validating": "検証する前にフォームのエラーを修正してください",
   "Please provide credentials": "認証情報を提供してください",
+  "Remove the policy assignments first.": "先にポリシーの割り当てを解除してください。",
   "Please remove members first": "先にメンバーを削除してください",
   "Please select KMS key": "KMSキーを選択してください",
   "Please select a KMS key for SSE-KMS encryption": "SSE-KMS暗号化のKMSキーを選択してください",

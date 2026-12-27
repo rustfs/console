@@ -10,6 +10,7 @@ import { Field, FieldContent, FieldError, FieldLabel } from "@/components/ui/fie
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { isBuiltInPolicy } from "@/lib/user-policy"
+import { policyWriteError, type PolicyWriter } from "@/lib/admin-policy-writes"
 import { usePermissions } from "@/hooks/use-permissions"
 import { usePolicies } from "@/hooks/use-policies"
 
@@ -17,6 +18,7 @@ export interface PolicyItem {
   name: string
   content: string | object
   readOnly?: boolean
+  save?: PolicyWriter
 }
 
 interface PolicyFormProps {
@@ -101,15 +103,15 @@ export function PolicyForm({ show, onShowChange, policy, onSaved }: PolicyFormPr
         message.error(t("Access Denied"))
         return
       }
-      const payload = JSON.parse(content) as Record<string, unknown>
-      await addPolicy(name.trim(), payload)
+      if (policy?.save) await policy.save(name.trim(), content)
+      else await addPolicy(name.trim(), JSON.parse(content))
       message.success(t("Saved"))
       closeModal()
       onSaved()
     } catch (error) {
-      console.error(error)
-      const msg = error instanceof Error ? error.message : String(error)
-      message.error(msg || t("Save Failed"))
+      const msg = t(policyWriteError(error, "Save Failed"))
+      setErrors((current) => ({ ...current, content: msg }))
+      message.error(msg)
     } finally {
       setSubmitting(false)
     }

@@ -21,7 +21,7 @@ import { SearchInput } from "@/components/search-input"
 import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useEventTarget } from "@/hooks/use-event-target"
+import { useEventTarget, useTargetSubscriptions } from "@/hooks/use-event-target"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { EventsTargetNewForm } from "@/components/events-target/new-form"
 import {
@@ -37,14 +37,6 @@ import { targetErrorMessage } from "@/lib/target-form"
 import type { ColumnDef } from "@tanstack/react-table"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { Spinner } from "@/components/ui/spinner"
-
-interface SubscriptionData {
-  bucket: string
-  id?: string
-  events: string[]
-  prefix?: string
-  suffix?: string
-}
 
 function isConfigSource(source: string | undefined) {
   return source === "config"
@@ -62,7 +54,7 @@ function Targets(access: TargetAccess) {
   const message = useMessage()
   const dialog = useDialog()
   const { checkAction } = usePermissions()
-  const { getEventsTargetList, deleteEventTarget, getEventTargetSubscriptions } = useEventTarget()
+  const { getEventsTargetList, deleteEventTarget } = useEventTarget()
   const { getModuleSwitches } = useModuleSwitches()
 
   const [loadState, setLoadState] = useState<EventDestinationsLoadState<RowData>>({
@@ -74,9 +66,6 @@ function Targets(access: TargetAccess) {
   const loading = page.legacy ? legacyLoading : page.pending
   const { changes, openEditor } = page
   const [expandedRowId, setExpandedRowId] = useState<string>()
-  const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionData[]>>({})
-  const [subscriptionLoading, setSubscriptionLoading] = useState<Record<string, boolean>>({})
-  const [subscriptionErrors, setSubscriptionErrors] = useState<Record<string, boolean>>({})
   const loadingRef = React.useRef(false)
   const requestVersionRef = React.useRef(0)
 
@@ -98,9 +87,6 @@ function Targets(access: TargetAccess) {
   const clearSubscriptions = useCallback(() => {
     requestVersionRef.current += 1
     setExpandedRowId(undefined)
-    setSubscriptions({})
-    setSubscriptionLoading({})
-    setSubscriptionErrors({})
   }, [])
 
   useEffect(() => {
@@ -199,41 +185,11 @@ function Targets(access: TargetAccess) {
   )
 
   const toggleSubscriptions = useCallback(
-    async (row: RowData) => {
+    (id: string) => {
       if (!canRead || loading || loadFailed) return
-      const request = requestVersionRef.current
-      const rowId = `${row.service}-${row.account_id}`
-      if (expandedRowId === rowId) {
-        setExpandedRowId(undefined)
-        return
-      }
-      setExpandedRowId(rowId)
-      if (subscriptions[rowId] || subscriptionLoading[rowId]) return
-      setSubscriptionLoading((current) => ({ ...current, [rowId]: true }))
-      setSubscriptionErrors((current) => ({ ...current, [rowId]: false }))
-      try {
-        if (!(await checkAction("admin:GetBucketTarget"))) throw new Error()
-        if (request !== requestVersionRef.current) return
-        const result = await getEventTargetSubscriptions(row.service, row.account_id)
-        if (request !== requestVersionRef.current) return
-        if (!Array.isArray(result)) throw new Error()
-        setSubscriptions((current) => ({ ...current, [rowId]: result }))
-      } catch {
-        if (request === requestVersionRef.current) setSubscriptionErrors((current) => ({ ...current, [rowId]: true }))
-      } finally {
-        if (request === requestVersionRef.current) setSubscriptionLoading((current) => ({ ...current, [rowId]: false }))
-      }
+      setExpandedRowId((current) => (current === id ? undefined : id))
     },
-    [
-      checkAction,
-      canRead,
-      loading,
-      loadFailed,
-      expandedRowId,
-      getEventTargetSubscriptions,
-      subscriptionLoading,
-      subscriptions,
-    ],
+    [canRead, loading, loadFailed],
   )
 
   const columns: ColumnDef<RowData>[] = useMemo(
@@ -249,7 +205,7 @@ function Targets(access: TargetAccess) {
               type="button"
               className="flex max-w-full items-center gap-2 rounded-none text-start font-medium text-sm outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
               aria-expanded={expanded}
-              onClick={() => toggleSubscriptions(row.original)}
+              onClick={() => toggleSubscriptions(rowId)}
             >
               {expanded ? (
                 <RiArrowDownSLine className="size-4 shrink-0" aria-hidden />
@@ -319,55 +275,20 @@ function Targets(access: TargetAccess) {
     columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
     manualPagination: page.server,
     manualSorting: page.server,
-    getRowId: (row) => `${row.service}-${row.account_id}`,
+    getRowId: (row) => `${row.service}:${row.account_id}`,
   })
 
   const renderExpandedRow = useCallback(
-    (row: { id: string }) => {
-      const rowId = row.id
-      const items = subscriptions[rowId] ?? []
-      const loadingSubscriptions = subscriptionLoading[rowId]
-      const failed = subscriptionErrors[rowId]
-      return (
-        <TableRow>
-          <TableCell colSpan={columns.length} className="bg-muted/20 px-6 py-4">
-            {loadingSubscriptions ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner className="size-4" />
-                {t("Loading subscriptions…")}
-              </div>
-            ) : failed ? (
-              <p role="alert" className="text-sm text-destructive">
-                {t("Unable to load subscriptions. Expand again to retry.")}
-              </p>
-            ) : items.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                {t("This destination is not used by any event subscription.")}
-              </p>
-            ) : (
-              <div className="space-y-2">
-                <h3 className="text-sm font-medium">{t("Event subscriptions using this destination")}</h3>
-                <div className="grid gap-2 text-sm sm:grid-cols-[minmax(8rem,1fr)_minmax(10rem,1fr)_minmax(12rem,2fr)]">
-                  {items.map((item) => (
-                    <React.Fragment key={`${item.bucket}-${item.id ?? "subscription"}`}>
-                      <span className="font-mono break-all">{item.bucket}</span>
-                      <span className="break-all">{item.id ?? "-"}</span>
-                      <span className="text-muted-foreground break-words">
-                        {item.events.join(", ") || "-"}
-                        {item.prefix || item.suffix
-                          ? ` · ${item.prefix ? `prefix=${item.prefix}` : ""}${item.suffix ? ` ${item.suffix ? `suffix=${item.suffix}` : ""}` : ""}`
-                          : ""}
-                      </span>
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-            )}
-          </TableCell>
-        </TableRow>
-      )
-    },
-    [columns.length, subscriptionErrors, subscriptionLoading, subscriptions, t],
+    (row: { original: RowData }) => (
+      <TableRow>
+        <TableCell colSpan={columns.length} className="bg-muted/20 py-4 whitespace-normal">
+          <div className="sticky start-4 max-w-[calc(100cqi-2rem-2px)]">
+            <Subscriptions target={row.original} />
+          </div>
+        </TableCell>
+      </TableRow>
+    ),
+    [columns.length],
   )
 
   return (
@@ -427,6 +348,7 @@ function Targets(access: TargetAccess) {
         </p>
       ) : data.length > 0 || !loadFailed ? (
         <DataTable
+          className="@container"
           toolbar={
             <SearchInput
               value={searchTerm}
@@ -463,5 +385,64 @@ function Targets(access: TargetAccess) {
         />
       )}
     </Page>
+  )
+}
+
+function Subscriptions({ target }: { target: RowData }) {
+  const { t } = useTranslation()
+  const page = useTargetSubscriptions(target.service, target.account_id)
+  if (page.pending)
+    return (
+      <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner className="size-4" />
+        {t("Loading subscriptions…")}
+      </div>
+    )
+  if (page.error)
+    return (
+      <div className="flex items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">
+          {t("Load Failed")}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={page.refresh}>
+          {t("Retry")}
+        </Button>
+      </div>
+    )
+  return (
+    <>
+      {page.rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {page.next || page.previous
+            ? t("No results found")
+            : t("This destination is not used by any event subscription.")}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">{t("Event subscriptions using this destination")}</h3>
+          <div
+            className={
+              page.server
+                ? "grid gap-2 text-sm @sm:grid-cols-[minmax(8rem,1fr)_minmax(12rem,2fr)]"
+                : "grid gap-2 text-sm @xl:grid-cols-[minmax(8rem,1fr)_minmax(10rem,1fr)_minmax(12rem,2fr)]"
+            }
+          >
+            {page.rows.map((item, index) => (
+              <React.Fragment key={item.name ?? index}>
+                <span className="font-mono break-all">{item.bucket}</span>
+                {!page.server && <span className="break-all">{item.id ?? "-"}</span>}
+                <span className="text-muted-foreground break-words">
+                  {item.events.join(", ") || "-"}
+                  {!page.server && (item.prefix || item.suffix)
+                    ? ` · ${item.prefix ? `prefix=${item.prefix}` : ""}${item.suffix ? ` suffix=${item.suffix}` : ""}`
+                    : ""}
+                </span>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      )}
+      <CursorPagination {...page} />
+    </>
   )
 }

@@ -1,10 +1,13 @@
 import type {
   ListAuditTargetsResponse,
   ListNotificationTargetsResponse,
+  ListTargetSubscriptionsResponse,
   CreateAuditTargetRequest,
   UpdateAuditTargetRequest,
 } from "./admin-v5-contract"
-import type { TargetSummary } from "./event-target-api"
+import { adminV5 } from "./admin-v5-contract"
+import { checkPage, pageQuery, type PageRequest } from "./admin-listings"
+import { subscriptionRows, type TargetSummary } from "./event-target-api"
 import { validEtag } from "./admin-values"
 import { randomUUID } from "./functions"
 import { isTargetSecret } from "./target-form"
@@ -65,6 +68,10 @@ export function targetPage(
 type Item =
   | ListAuditTargetsResponse["auditTargets"][number]
   | ListNotificationTargetsResponse["notificationTargets"][number]
+function checkTargetId(id: string) {
+  if (!id.trim() || id === "." || id === ".." || /[:\\/\p{Cc}]/u.test(id)) throw new Error("Invalid target ID")
+}
+
 function targetSummary(audit: boolean, item: Item): TargetSummary {
   const { name, kind, state, source, enabled, settings, lastError } = item
   const prefix = (audit ? "auditTargets/" : "notificationTargets/") + kind + ":"
@@ -86,7 +93,7 @@ function targetSummary(audit: boolean, item: Item): TargetSummary {
   )
     throw new Error("Invalid target summary")
   const id = name.slice(prefix.length)
-  if (!id.trim() || id === "." || id === ".." || /[:\\/\p{Cc}]/u.test(id)) throw new Error("Invalid target ID")
+  checkTargetId(id)
   if (!audit) {
     const arn = "arn" in item && item.arn
     if (
@@ -188,4 +195,40 @@ function targetChanges(
         throw new Error("Unexpected target deletion response")
     }
   return changes
+}
+
+export function targetSubscriptions(
+  supports: (method: "ListTargetSubscriptions") => Promise<boolean>,
+  send: (
+    route: typeof adminV5.ListTargetSubscriptions,
+    options: { id: string; query: URLSearchParams; scope: AbortSignal },
+  ) => Promise<unknown>,
+  session: AbortSignal,
+) {
+  return (service: string, target: string) => {
+    // A cursor, including a return to page one, belongs to this target and protocol.
+    let started = false
+    return async (query: PageRequest, request: AbortSignal) => {
+      const scope = AbortSignal.any([session, request])
+      scope.throwIfAborted()
+      const available = await supports("ListTargetSubscriptions")
+      scope.throwIfAborted()
+      if (!available) {
+        if (started || query.pageToken !== undefined) throw new Error("Subscription capability changed")
+        return undefined
+      }
+      if (!/^[a-z][a-z0-9_-]*$/.test(service)) throw new Error("Invalid target service")
+      checkTargetId(target)
+      const id = service + ":" + target
+      started = true
+      const value = (await send(adminV5.ListTargetSubscriptions, {
+        id,
+        query: pageQuery(query),
+        scope,
+      })) as ListTargetSubscriptionsResponse
+      const rows = subscriptionRows(value?.subscriptions, id)
+      checkPage(query, rows.length, value.nextPageToken)
+      return { server: true, rows, nextPageToken: value.nextPageToken }
+    }
+  }
 }

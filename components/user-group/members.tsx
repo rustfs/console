@@ -270,7 +270,7 @@ export function UserGroupMembers({
           <UserSelector
             value={members}
             onChange={setMembers}
-            knownUsers={canAdd ? undefined : group.members}
+            knownUsers={canAdd ? undefined : (group.members ?? [])}
             isDisabled={(name) => (group.members?.includes(name) ? !canRemove : !canAdd)}
             label={t("Select user group members")}
             placeholder={t("Select user group members")}

@@ -945,6 +945,7 @@
   "Please fix the form errors before saving": "請先修正表單錯誤再儲存",
   "Please fix the form errors before validating": "請先修正表單錯誤再驗證",
   "Please provide credentials": "請提供認證資訊",
+  "Remove the policy assignments first.": "請先解除此政策的指派。",
   "Please remove members first": "請先移除成員",
   "Please select KMS key": "請選擇 KMS 金鑰",
   "Please select a KMS key for SSE-KMS encryption": "請選擇用於 SSE-KMS 加密的 KMS 金鑰",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createAdminClient } from "@/lib/admin-client"
+import { serviceAccountDeletionBatch, serviceAccountDirectory } from "@/lib/admin-directory"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
 import { ApiErrorHandler } from "@/lib/api-error-handler"
 import { serviceAccountPatch } from "@/lib/service-account"
@@ -256,4 +257,64 @@ test("metadata editing does not widen an explicit policy or clear fields the ope
   assert.deepEqual(serviceAccountPatch(before, before, '{"Statement":[{"Effect":"Deny"}]}'), {
     policy: { Statement: [{ Effect: "Deny" }] },
   })
+})
+
+test("service account batches bind selection order, owner and revisions to the listed page", () => {
+  const second = { ...changed, name: "serviceAccounts/second", accessKey: "second" }
+  const { rows } = serviceAccountDirectory.page({ serviceAccounts: [record, second] })
+  const [firstRow, secondRow] = rows
+  const request = serviceAccountDeletionBatch(rows, [secondRow, firstRow], "alice")
+  assert.deepEqual(request, [
+    { name: second.name, etag: second.etag },
+    { name: record.name, etag: record.etag },
+  ])
+  assert.throws(() => serviceAccountDeletionBatch(rows, [secondRow, firstRow], "bob"))
+  assert.throws(() => serviceAccountDeletionBatch(rows, rows, undefined))
+  assert.throws(() => serviceAccountDeletionBatch(rows, [secondRow, secondRow], "alice"))
+  assert.throws(() => serviceAccountDeletionBatch(rows, [firstRow, { ...secondRow }], "alice"))
+  assert.deepEqual(serviceAccountDeletionBatch(rows, [firstRow], "alice"), [{ name: record.name, etag: record.etag }])
+  assert.throws(() => serviceAccountDeletionBatch(rows, [], "alice"))
+  for (const etag of [undefined, '"old"']) {
+    const outdated = serviceAccountDirectory.page({ serviceAccounts: [record, { ...second, etag }] }).rows
+    assert.throws(() => serviceAccountDeletionBatch(outdated, outdated, "alice"))
+  }
+  const mixed = serviceAccountDirectory.page({ serviceAccounts: [record, { ...second, parent: "users/bob" }] }).rows
+  assert.throws(() => serviceAccountDeletionBatch(mixed, mixed, "alice"))
+})
+
+test("service account batch recovers its own mixed result by ID without another delete", async () => {
+  const enabled = ["BatchDeleteServiceAccounts", "GetOperation"]
+  const replies: unknown[] = [new Error("lost receipt")]
+  const { api, calls } = client(replies, enabled, enabled)
+  const requests = [
+    { name: "serviceAccounts/second", etag: changed.etag },
+    { name: record.name, etag: record.etag },
+  ]
+  const submit = await api.prepareIamBatch("BatchDeleteServiceAccounts", requests)
+  assert.ok(submit)
+  const receipt = await submit()
+  const requestId = calls[0].body?.requestId
+  assert.match(String(requestId), /^[a-f0-9-]{36}$/)
+  assert.equal(receipt.name, "operations/batch-delete-service-accounts-" + requestId)
+  assert.deepEqual(calls, [
+    { route: "serviceAccounts:batchDelete", verb: "POST", query: {}, body: { requestId, requests } },
+  ])
+  replies.push({
+    name: receipt.name,
+    done: true,
+    metadata: {
+      target: "serviceAccounts",
+      totalCount: 2,
+      succeededCount: 1,
+      cancelable: false,
+      resultsAvailable: true,
+      state: "PARTIAL",
+      failedRequests: { "1": { code: 10, message: "Stale revision" } },
+    },
+    response: {},
+  })
+  assert.deepEqual(await receipt.check(), { done: true, failedIndices: [1], conflictIndices: [1], unconfirmed: false })
+  await assert.rejects(submit())
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1], { route: receipt.name, verb: "GET", query: {}, body: undefined })
 })

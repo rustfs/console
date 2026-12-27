@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Kaydetmeden önce form hatalarını düzeltin",
   "Please fix the form errors before validating": "Doğrulamadan önce form hatalarını düzeltin",
   "Please provide credentials": "Lütfen kimlik bilgilerini sağlayın",
+  "Remove the policy assignments first.": "Önce politika atamalarını kaldırın.",
   "Please remove members first": "Lütfen önce üyeleri kaldırın",
   "Please select KMS key": "Lütfen KMS anahtarını seçin",
   "Please select a KMS key for SSE-KMS encryption": "Lütfen SSE-KMS şifrelemesi için bir KMS anahtarı seçin",

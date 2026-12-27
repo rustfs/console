@@ -182,6 +182,33 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     [adminLifecycle, canEditLifecycle, standardAvailable, hourlyAvailable, mutatingRuleId, newFormOpen],
   )
 
+  const loadMoreTiers = async () => {
+    if (!adminLifecycle?.nextTiers || !adminLifecycle.nextTierPageToken) return
+    try {
+      const page = await adminLifecycle.nextTiers(adminLifecycle.nextTierPageToken)
+      setAdminLifecycle((current) =>
+        current === adminLifecycle
+          ? { ...current, tiers: [...current.tiers, ...page.tiers], nextTierPageToken: page.nextPageToken }
+          : current,
+      )
+    } catch (error) {
+      if ((error as { status?: number })?.status === 403) {
+        setAdminLifecycle((current) =>
+          current === adminLifecycle
+            ? {
+                ...current,
+                sections: { ...current.sections, tiers: { state: "PERMISSION_DENIED" } },
+                tiers: [],
+                referencedTiers: [],
+                nextTierPageToken: undefined,
+              }
+            : current,
+        )
+      }
+      throw error
+    }
+  }
+
   const saveRule = async (body: SaveBucketLifecycleRuleRequest) => {
     if (!adminLifecycle?.canSaveRule)
       throw new Error(t("Unable to load lifecycle rules. Refresh before making changes."))
@@ -539,6 +566,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         standardAvailable={standardAvailable}
         hourlyConfig={hourlyAvailable ? hourlyConfig : null}
         adminLifecycle={adminLifecycle}
+        loadMoreTiers={adminLifecycle?.nextTiers && adminLifecycle.nextTierPageToken ? loadMoreTiers : undefined}
         saveRule={adminLifecycle?.canSaveRule ? saveRule : undefined}
         onSuccess={() => loadData(adminLifecycle?.canSaveRule)}
       />

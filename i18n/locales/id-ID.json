@@ -946,6 +946,7 @@
   "Please fix the form errors before saving": "Perbaiki error pada formulir sebelum menyimpan",
   "Please fix the form errors before validating": "Perbaiki error pada formulir sebelum memvalidasi",
   "Please provide credentials": "Silakan berikan kredensial",
+  "Remove the policy assignments first.": "Hapus penetapan kebijakan ini terlebih dahulu.",
   "Please remove members first": "Hapus anggota terlebih dahulu",
   "Please select KMS key": "Silakan pilih KMS key",
   "Please select a KMS key for SSE-KMS encryption": "Silakan pilih KMS key untuk enkripsi SSE-KMS",

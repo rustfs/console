@@ -8,6 +8,9 @@ import { accountChanges, accountWriteMethods } from "./admin-account-changes"
 import { serviceAccountClient, serviceAccountWrites } from "./admin-service-accounts"
 import { oidcClient, oidcMethods } from "./admin-oidc"
 import { iamArchiveClient, iamArchiveMethods } from "./admin-iam-archive"
+import { iamBatchClient, iamBatchMethods } from "./admin-iam-batches"
+import { policyWriteMethods, policyWrites } from "./admin-policy-writes"
+import { poolMovement, poolMovementMethods } from "./admin-pool-movement"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
@@ -115,7 +118,7 @@ import {
 import { normalizeVersionCheckSnapshot, readReleaseInfo } from "./version-check"
 import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import type { KvClient } from "./kv-cache/client"
-import { validEntryKey } from "./kv-cache/entries"
+import { kvDeletionBody, validEntryKey } from "./kv-cache/entries"
 import type { StorageUnitSystem } from "./storage-units"
 import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
@@ -150,7 +153,7 @@ import {
   providerQuery,
   type ProviderQuery,
 } from "./admin-identity-providers"
-import { targetPage, targetMethods, type TargetMethod } from "./admin-targets"
+import { targetPage, targetMethods, targetSubscriptions, type TargetMethod } from "./admin-targets"
 import { bucketNotifications, notificationTargets } from "./admin-notifications"
 import { tierInventory, tierStatsPage } from "./tier-stats"
 import {
@@ -318,8 +321,11 @@ const optInMethods = [
   "GetIdentityProvider",
   ...oidcMethods,
   ...iamArchiveMethods,
+  ...iamBatchMethods,
+  ...policyWriteMethods,
   "ListGroups",
   "CreateGroup",
+  "DeleteGroup",
   "AddGroupMembers",
   "RemoveGroupMembers",
   "BatchModifyGroupMembers",
@@ -330,6 +336,7 @@ const optInMethods = [
   "GetPolicy",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "ListTargetSubscriptions",
   ...targetMethods.ListAuditTargets,
   ...targetMethods.ListNotificationTargets,
   "GetBucketNotifications",
@@ -385,7 +392,11 @@ const optInMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
-type AdminMethod = (typeof autoMethods)[number] | (typeof optInMethods)[number] | (typeof fileActions)[number]
+type AdminMethod =
+  | (typeof autoMethods)[number]
+  | (typeof optInMethods)[number]
+  | (typeof fileActions)[number]
+  | ReturnType<typeof poolMovementMethods>[number]
 
 interface AdminOptions {
   mode: "legacy" | "auto"
@@ -499,7 +510,7 @@ export function createAdminClient(
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace("/kmsKeys/{key}", () => "/kmsKeys/" + kmsKeySegment(id ?? ""))
       .replace(
-        /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|resync|site|setup|job)\}/,
+        /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|decommission|resync|site|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -590,7 +601,9 @@ export function createAdminClient(
     mode !== "auto"
       ? []
       : configured
-        ? [...autoMethods, ...optInMethods, ...fileOptIn].filter((method) => configured.includes(method))
+        ? [...autoMethods, ...optInMethods, ...fileOptIn, ...poolMovementMethods(configured)].filter((method) =>
+            configured.includes(method),
+          )
         : autoMethods
   // Vector controls still need the original identity flow for scoped ARN hints.
   // Select it before bootstrap, even if the vector calls later use native reads.
@@ -1072,12 +1085,15 @@ export function createAdminClient(
     }
   }
 
-  async function listIdentityProviders(query: ProviderQuery) {
+  async function listIdentityProviders(query: ProviderQuery, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
     if (!(await supports("ListIdentityProviders"))) {
+      scope.throwIfAborted()
       if (query.pageToken !== undefined) throw new Error("Identity provider capability changed")
       return undefined
     }
-    return providerPage(query, await sendV5(adminV5.ListIdentityProviders, { query: providerQuery(query) }))
+    return providerPage(query, await sendV5(adminV5.ListIdentityProviders, { query: providerQuery(query), scope }))
   }
 
   async function getIdentityProvider(id: string) {
@@ -1094,6 +1110,45 @@ export function createAdminClient(
   async function getGroupForView(name: string) {
     if (!(await supports("GetGroup"))) return undefined
     return groupDetails(name, await sendV5(adminV5.GetGroup, { id: groupId(name) }))
+  }
+
+  async function prepareGroupDeletion(
+    name: string,
+    request?: AbortSignal,
+    listed?: { etag: string; memberCount?: string },
+  ) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const available = (await supports("DeleteGroup")) && (listed !== undefined || (await supports("GetGroup")))
+    scope.throwIfAborted()
+    if (!available) return undefined
+    const id = groupId(name)
+    let etag: string | undefined
+    if (listed) {
+      if (listed.memberCount !== undefined) {
+        if (!/^(0|[1-9][0-9]{0,19})$/.test(listed.memberCount)) throw new Error("Invalid group member count")
+        if (listed.memberCount !== "0") return { empty: false as const }
+      }
+      etag = listed.etag
+    } else {
+      const value = await sendV5(adminV5.GetGroup, { id, scope })
+      if (groupDetails(name, value).members.length) return { empty: false as const }
+      etag = value.etag
+    }
+    if (!userRevision(etag)) throw new Error("Missing group revision")
+    const query = new URLSearchParams({ etag, requestId: randomUUID() })
+    let used = false
+    return {
+      // Membership may be private. The conditional DELETE always checks for an empty group.
+      empty: listed && listed.memberCount === undefined ? undefined : (true as const),
+      async remove() {
+        if (!(await supports("DeleteGroup")) || used) throw new Error("Group deletion unavailable")
+        used = true
+        const value = await sendV5(adminV5.DeleteGroup, { id, query, scope })
+        if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length)
+          throw new Error("Invalid group deletion receipt")
+      },
+    }
   }
 
   function groupMember(member: string) {
@@ -1304,19 +1359,21 @@ export function createAdminClient(
       return true
     }
     if (!(await available())) return
-    return async (bucket: string, body: string) => {
+    return async (bucket: string, body: string, scope?: AbortSignal) => {
+      scope?.throwIfAborted()
       if (!(await available())) throw new Error("Object operation capability changed")
+      scope?.throwIfAborted()
       const requestId = randomUUID()
       const id = (deletion ? "object-deletion-" : "object-transfer-") + requestId
       return objectJob("operations/" + id, bucket, JSON.parse(body), {
-        write: () => sendV5(adminV5[method], { bucket, body, query: new URLSearchParams({ requestId }) }),
+        write: () => sendV5(adminV5[method], { bucket, body, query: new URLSearchParams({ requestId }), scope }),
         read: async () => {
           if (!(await supports("GetOperation"))) throw new Error("Object operation lookup unavailable")
-          return sendV5(adminV5.GetOperation, { id })
+          return sendV5(adminV5.GetOperation, { id, scope })
         },
         results: async (query) => {
           if (!(await supports("ListOperationResults"))) throw new Error("Object operation results unavailable")
-          return sendV5(adminV5.ListOperationResults, { id, query })
+          return sendV5(adminV5.ListOperationResults, { id, query, scope })
         },
       })
     }
@@ -1332,6 +1389,27 @@ export function createAdminClient(
     const submit = await objectSubmitter("CreateObjectDeletion")
     if (submit)
       return async (bucket: string, input: CreateObjectDeletionRequest) => submit(bucket, deletionBody(bucket, input))
+  }
+
+  async function getKvEntryDeletion(
+    bucket: string,
+    keys: string[],
+    bindingEtag: string | undefined,
+    request: AbortSignal,
+  ) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const submit = await objectSubmitter("CreateObjectDeletion")
+    scope.throwIfAborted()
+    if (!submit) return undefined
+    if (!validCacheBucket(bucket)) throw new Error("Invalid KV bucket")
+    const body = kvDeletionBody(keys, bindingEtag)
+    let used = false
+    return async () => {
+      if (used) throw new Error("KV selection already submitted")
+      used = true
+      return submit(bucket, body, scope)
+    }
   }
 
   const supportsZip = (hasPrefixes: boolean) =>
@@ -1372,7 +1450,9 @@ export function createAdminClient(
       return scope
     }
     const reads: PoolReads = {}
+    const movement = poolMovement(available, supports, sendV5, signal)
     if (rebalance && available("GetRebalance")) {
+      if (movement.rebalanceControls) reads.rebalanceControls = movement.rebalanceControls
       reads.getRebalance = async (request) =>
         readRebalance(await sendV5(adminV5.GetRebalance, { scope: await scopeFor(request, "GetRebalance") }))
     }
@@ -1382,7 +1462,10 @@ export function createAdminClient(
         const scope = await scopeFor(request, "ListPools")
         return readPoolPage(view, page, await sendV5(adminV5.ListPools, { scope, query }))
       }
-      if (view === "OPERATIONS") reads.supportsPoolReload = advertised(offer, "ReloadPools")
+      if (view === "OPERATIONS") {
+        reads.supportsPoolReload = advertised(offer, "ReloadPools")
+        if (movement.decommissionControls) reads.decommissionControls = movement.decommissionControls
+      }
       const complete = (current: GetApiCapabilitiesResponse) =>
         view === "OPERATIONS" &&
         advertised(current, "ListPools", view) &&
@@ -2701,6 +2784,7 @@ export function createAdminClient(
     queryVectorsByKey,
     listAuditTargets: targetReader("ListAuditTargets"),
     listNotificationTargets: targetReader("ListNotificationTargets"),
+    listTargetSubscriptions: targetSubscriptions(supports, sendV5, signal),
     listUsers,
     getUserCreator,
     getUserForEdit,
@@ -2715,11 +2799,14 @@ export function createAdminClient(
     getUserPolicyPreview,
     listGroups: directoryReader(groupDirectory),
     prepareGroupCreation,
+    prepareGroupDeletion,
     listPolicies: directoryReader(policyDirectory),
     getUserForView,
     listIdentityProviders,
     getIdentityProvider,
     ...oidcClient(supports, sendV5, getIdentityProvider),
+    ...iamBatchClient(supports, sendV5, signal),
+    ...policyWrites(supports, sendV5, signal),
     ...iamArchiveClient(supports, sendV5, legacy, transport, signal, (url) => errorHandler.handle401(url)),
     getGroupForView,
     getGroupForEdit,
@@ -2728,6 +2815,7 @@ export function createAdminClient(
     getObjectZipDownload,
     getObjectTransfer,
     getObjectDeletion,
+    getKvEntryDeletion,
     selectObjectEntries,
     getBucketSettings,
     getBucketTagSettings,

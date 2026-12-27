@@ -121,6 +121,8 @@ export function useAccessKeys() {
 
   return {
     listServiceAccounts: admin.listServiceAccounts,
+    hasIamBatch: admin.hasIamBatch,
+    prepareIamBatch: admin.prepareIamBatch,
     prepareServiceAccountDeletion: admin.prepareServiceAccountDeletion,
     listUserServiceAccounts: admin.listUserServiceAccounts,
     createServiceAccount,

@@ -21,6 +21,7 @@ interface GroupInfo {
   status: string
   policy?: string
   policies?: string[]
+  bindingEtag?: string
 }
 
 interface UserGroupEditFormProps {
@@ -35,11 +36,11 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:EnableGroup" }, { action: "admin:DisableGroup" }])
-  const { getGroup, viewGroup, getGroupForEdit, updateGroupStatus } = useGroups()
+  const { viewGroup, getGroupForEdit, updateGroupStatus } = useGroups()
   const readOnly = !!row?.readOnly
-  const loadGroup = readOnly ? viewGroup : getGroup
   const [editor, setEditor] = React.useState<GroupEditor>()
   const [editingMembers, setEditingMembers] = React.useState(false)
+  const [savingPolicies, setSavingPolicies] = React.useState(false)
   const [editError, setEditError] = React.useState("")
   const conditionalGroup = React.useRef("")
 
@@ -50,6 +51,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   })
   const canChangeStatus =
     !readOnly &&
+    !savingPolicies &&
     (!editor || (editor.canToggle && !editingMembers && !editError)) &&
     canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
   const [activeTab, setActiveTab] = React.useState("users")
@@ -72,6 +74,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     setEditor(undefined)
     setEditError("")
     setEditingMembers(false)
+    setSavingPolicies(false)
     setGroup({ name: targetName, members: [], status: "enabled" })
     setLoadedName("")
     setStatusBoolean(false)
@@ -92,7 +95,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
         }
       }
       if (cancelled) return
-      return { group: await loadGroup(targetName), editor: undefined }
+      return { group: await viewGroup(targetName), editor: undefined }
     }
     load()
       .then((snapshot) => {
@@ -115,7 +118,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     return () => {
       cancelled = true
     }
-  }, [getGroupForEdit, loadGroup, loadVersion, open, readOnly, row?.name, t])
+  }, [getGroupForEdit, viewGroup, loadVersion, open, readOnly, row?.name, t])
 
   const reportEditError = (error: unknown) => {
     const rejected = error as { status?: number; reason?: string }
@@ -161,15 +164,19 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
 
   const closeModal = () => onOpenChange(false)
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!statusUpdating || nextOpen) onOpenChange(nextOpen)
+    if ((!statusUpdating && !savingPolicies) || nextOpen) onOpenChange(nextOpen)
   }
   const refreshGroup = () => setLoadVersion((current) => current + 1)
+  const refreshAfterChange = () => {
+    refreshGroup()
+    onSuccess()
+  }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal>
       <DialogContent
         className="max-h-[min(90dvh,52rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
-        aria-busy={loading || statusUpdating}
+        aria-busy={loading || statusUpdating || savingPolicies}
       >
         <DialogHeader>
           <DialogTitle>{row?.name || t("Members")}</DialogTitle>
@@ -220,7 +227,9 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
               ) : null}
               <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col gap-4">
                 <TabsList className="justify-start overflow-x-auto overflow-y-hidden">
-                  <TabsTrigger value="users">{t("Members")}</TabsTrigger>
+                  <TabsTrigger value="users" disabled={savingPolicies}>
+                    {t("Members")}
+                  </TabsTrigger>
                   <TabsTrigger value="policy" disabled={!!editor && editingMembers}>
                     {t("Policies")}
                   </TabsTrigger>
@@ -230,14 +239,19 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
                   <UserGroupMembers
                     group={group}
                     readOnly={readOnly || (!!editor && (statusUpdating || !!editError))}
-                    onSearch={refreshGroup}
+                    onSearch={refreshAfterChange}
                     editor={editor}
                     onEditingChange={setEditingMembers}
                     onEditError={reportEditError}
                   />
                 </TabsContent>
                 <TabsContent value="policy" className="mt-0">
-                  <UserGroupPolicies group={group} readOnly={readOnly} onSearch={refreshGroup} />
+                  <UserGroupPolicies
+                    group={group}
+                    readOnly={readOnly || statusUpdating || !!editError}
+                    onSearch={refreshAfterChange}
+                    onSavingChange={setSavingPolicies}
+                  />
                 </TabsContent>
               </Tabs>
             </div>
@@ -245,7 +259,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
         </DialogBody>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={closeModal} disabled={statusUpdating}>
+          <Button type="button" variant="outline" onClick={closeModal} disabled={statusUpdating || savingPolicies}>
             {t("Close")}
           </Button>
         </DialogFooter>

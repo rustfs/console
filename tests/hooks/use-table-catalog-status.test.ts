@@ -99,11 +99,18 @@ test("the catalog hook signs bootstrap and every operation for the data listener
     namespace = ["team", "sales"]
   await reader.getTableBucket(bucket)
   await reader.enableTableBucket(bucket)
-  await reader.listNamespaces(bucket, async () => false)
+  await reader.listNamespaces(bucket, [])
+  await reader.listNamespaces(bucket, ["team.sales", "east"])
+  const children = new URL(requests.at(-1)!.url)
+  assert.equal(children.searchParams.get("parent"), "team.sales\u001feast")
+  assert.equal(children.searchParams.get("pageSize"), "50")
   await reader.createNamespace(bucket, namespace)
   await reader.getNamespace(bucket, namespace)
   await reader.updateNamespaceProperties(bucket, namespace, {})
-  await reader.listTables(bucket, namespace)
+  const first = await reader.listTables(bucket, namespace)
+  assert.equal(first.nextPageToken, "next +%/")
+  assert.equal(requests.filter(({ url }) => url.includes("pageToken=")).length, 0)
+  await reader.listTables(bucket, namespace, first.nextPageToken)
   await reader.createTable(bucket, namespace, { name: "events", schema: {} })
   await reader.loadTable(bucket, namespace, "events")
   await reader.commitTable(bucket, namespace, "events", { updates: [] })
@@ -116,7 +123,7 @@ test("the catalog hook signs bootstrap and every operation for the data listener
   await reader.dropTable(bucket, namespace, "events")
   await reader.dropNamespace(bucket, namespace)
   await reader.disableTableBucket(bucket)
-  assert.equal(requests.length, 21)
+  assert.equal(requests.length, 22)
   assert.equal(requests[0].url, data + "iceberg/v1/config")
   assert.ok(requests.slice(1).every(({ url }) => url.startsWith(data + "_iceberg/v1/")))
   assert.deepEqual(new Set(requests.map(({ method }) => method)), new Set(["GET", "POST", "PUT", "DELETE"]))
@@ -246,4 +253,30 @@ test("runtime catalog mounts use their complete signed path even when it overlap
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
+})
+
+test("catalog pages only admit children of the requested parent and never consume an unseen cursor", async () => {
+  const seen: URL[] = []
+  const api = new ApiClient(
+    {
+      async fetch(input) {
+        const url = new URL(String(input))
+        seen.push(url)
+        if (url.pathname.endsWith("/namespaces"))
+          return Response.json({ namespaces: [["team", "sales", "bad"]], "next-page-token": "hidden" })
+        if (url.pathname.endsWith("/tables"))
+          return Response.json({ identifiers: [{ namespace: ["team.sales"], name: "sibling" }] })
+        return Response.json({
+          identifiers: Array.from({ length: 51 }, (_, i) => ({ namespace: ["team", "sales"], name: String(i) })),
+        })
+      },
+    },
+    { baseUrl: "https://same.test/rustfs/admin/v3" },
+  )
+  const reader = catalog(api, "https://same.test")
+  await assert.rejects(reader.listNamespaces("warehouse", ["team.sales"]), /Mismatched catalog namespace/)
+  await assert.rejects(reader.listTables("warehouse", ["team", "sales"]), /Mismatched catalog namespace/)
+  await assert.rejects(reader.listViews("warehouse", ["team", "sales"]), /Invalid catalog page size/)
+  assert.equal(seen.length, 3)
+  assert.ok(seen.every((url) => url.searchParams.get("pageSize") === "50" && !url.searchParams.has("pageToken")))
 })

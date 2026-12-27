@@ -49,20 +49,32 @@ export function useSSE() {
 
   const startKMS = useCallback(
     async (data: KmsStartRequest = {}): Promise<KmsMutationResponse> => {
+      // The start endpoint only accepts a stopped service. A forced restart is a distinct legacy operation.
+      if (!data.force) {
+        const result = await admin.startKms()
+        if (result) return result
+      }
       return (await api.post("/kms/start", data, { suppress403Redirect: true })) as KmsMutationResponse
     },
-    [api],
+    [admin, api],
   )
 
-  const stopKMS = useCallback(async (): Promise<KmsMutationResponse> => {
-    return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+  const stopKMS = useCallback(
+    async (etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.stopKms(etag)
+      if (result) return result
+      return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
+    },
+    [admin, api],
+  )
 
   const getConfiguration = useCallback(() => admin.getKmsConfig(), [admin])
 
   const clearCache = useCallback(async (): Promise<KmsMutationResponse> => {
+    const result = await admin.clearKmsCache()
+    if (result) return result
     return (await api.post("/kms/clear-cache", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+  }, [admin, api])
 
   const getDetailedStatus = useCallback(() => admin.getKmsStatus(), [admin])
 

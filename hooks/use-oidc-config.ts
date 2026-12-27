@@ -2,6 +2,7 @@
 
 import { useCallback } from "react"
 import { useAdmin, useApi } from "@/contexts/api-context"
+import { readOidcDirectory } from "@/lib/oidc-directory"
 import type {
   DeleteOidcConfigResponse,
   OidcConfigProvider,
@@ -16,11 +17,20 @@ export function useOidcConfig() {
   const api = useApi()
   const admin = useAdmin()
 
-  // Runtime activation, restart status and environment-only providers aren't
-  // part of the persisted ConfigSection projection.
-  const getOidcConfig = useCallback(async () => {
-    return (await api.get("/oidc/config", { redirect: "error", suppress403Redirect: true })) as OidcConfigResponse
-  }, [api])
+  const getOidcConfig = useCallback(
+    (signal: AbortSignal) =>
+      readOidcDirectory(
+        admin.listIdentityProviders,
+        () =>
+          api.get("/oidc/config", {
+            signal,
+            redirect: "error",
+            suppress403Redirect: true,
+          }) as Promise<OidcConfigResponse>,
+        signal,
+      ),
+    [api, admin],
+  )
 
   const saveOidcConfig = useCallback(
     async (providerId: string, payload: SaveOidcConfigPayload, current: OidcConfigProvider | null) => {

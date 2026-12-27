@@ -3,13 +3,18 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
+import { Window, type HTMLButtonElement as TestButton, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import { StsEndpointUnavailableError } from "../../lib/sts-error"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
+import {
+  getReplicationDestinationBucket,
+  normalizeReplicationRulesForRolelessConfig,
+} from "../../lib/bucket-configuration"
+import { replicationTargetChoices } from "../../lib/bucket-replication-rules"
 import { buildSiteReplicationTlsPayload, isHttpsSiteReplicationEndpoint } from "../../lib/site-replication-tls"
 
 const key = Symbol.for("console-login-interaction")
@@ -114,6 +119,261 @@ async function mount(
 }
 
 const { useVerification } = await load("../../components/kv-cache/verification.tsx")
+
+type DeletionTable = {
+  data: unknown[]
+  columns: { id?: string; cell: (props: { row: { original: unknown } }) => React.ReactNode }[]
+}
+
+async function mountDeletion(
+  t: TestContext,
+  kind: "users" | "policies",
+  failure: { status: number; reason?: string },
+  allowed = true,
+) {
+  const { default: Page } = await load("../../app/(dashboard)/" + kind + "/page.tsx")
+  const events: string[] = []
+  let confirm: () => Promise<void>
+  const resetRowSelection = t.mock.fn()
+  const remove = (etag: string) => async () => {
+    events.push("delete " + etag)
+    if (etag === "first") throw failure
+  }
+  const admin = {
+    preparePolicyDeletion: async (_name: string, _canRead: boolean, etag: string) => remove(etag),
+  }
+  const table = { resetRowSelection }
+  let actions: React.ReactNode
+  const { container } = await mount(t, React.createElement(Page), {
+    ...(await import("@/lib/admin-policy-writes")),
+    useAdmin: () => admin,
+    usePermissions: () => ({
+      canAction: () => true,
+      canCapability: (name: string) => name.endsWith(".delete"),
+      checkAction: async () => allowed,
+    }),
+    useUsers: () => ({ deleteUser: assert.fail }),
+    usePolicies: () => ({ removePolicy: assert.fail }),
+    useIamBatch: () => ({}),
+    useMessage: () => ({ error: (text: string) => events.push(text), success: () => {} }),
+    useDialog: () => ({
+      error: ({ onPositiveClick }: { onPositiveClick: typeof confirm }) => {
+        events.push("confirm")
+        confirm = onPositiveClick
+      },
+    }),
+    useDirectoryPage() {
+      const [etag, setEtag] = React.useState("first")
+      const rows = React.useMemo(() => [{ accessKey: "alice", name: "reports", etag, remove: remove(etag) }], [etag])
+      return {
+        rows,
+        server: true,
+        refresh() {
+          events.push("read")
+          setEtag("second")
+        },
+      }
+    },
+    useDataTable: ({ data, columns }: DeletionTable) => {
+      actions = columns.find((column) => column.id === "actions")!.cell({ row: { original: data[0] } })
+      return { table, selectedRows: [], selectedRowIds: [] }
+    },
+    DataTable: () => actions,
+    Button: ({ children, onClick, disabled }: React.ComponentProps<"button">) =>
+      React.createElement("button", { onClick, disabled }, children),
+  })
+  resetRowSelection.mock.resetCalls()
+  const click = async () =>
+    React.act(async () => {
+      const button = Array.from(container.querySelectorAll<TestButton>("button")).find(
+        (item) => item.textContent === "Delete",
+      )
+      assert.ok(button && !button.disabled)
+      button.click()
+    })
+  return {
+    events,
+    click,
+    accept: async () =>
+      React.act(async () => {
+        await confirm()
+      }),
+    resetRowSelection,
+  }
+}
+
+test("a stale policy delete reloads only the list and waits for fresh confirmation", async (t) => {
+  const ui = await mountDeletion(t, "policies", { status: 409, reason: "ETAG_MISMATCH" })
+  await ui.click()
+  await ui.accept()
+  assert.deepEqual(ui.events, ["confirm", "delete first", "Configuration changed. Refresh and try again.", "read"])
+  await ui.accept()
+  assert.equal(ui.events.length, 4)
+  await ui.click()
+  assert.equal(ui.events.at(-1), "confirm")
+  await ui.accept()
+  assert.deepEqual(ui.events.slice(4), ["confirm", "delete second", "read"])
+})
+
+test("an assigned policy is not retried and asks the operator to detach it first", async (t) => {
+  const ui = await mountDeletion(t, "policies", { status: 412, reason: "POLICY_IN_USE" })
+  await ui.click()
+  await ui.accept()
+  assert.deepEqual(ui.events, ["confirm", "delete first", "Remove the policy assignments first."])
+})
+
+test("an unrelated policy conflict does not acquire a new revision", async (t) => {
+  const ui = await mountDeletion(t, "policies", { status: 409, reason: "OTHER" })
+  await ui.click()
+  await ui.accept()
+  assert.deepEqual(ui.events, ["confirm", "delete first", "Delete Failed"])
+})
+
+test("a denied user preflight does not send a delete or consume its action", async (t) => {
+  const ui = await mountDeletion(t, "users", { status: 403 }, false)
+  await ui.click()
+  await ui.accept()
+  assert.deepEqual(ui.events, ["confirm", "Access Denied"])
+  assert.equal(ui.resetRowSelection.mock.callCount(), 0)
+})
+
+for (const status of [409, 412, 503]) {
+  test("a failed single user delete (" + status + ") clears the selection and retires the used action", async (t) => {
+    const ui = await mountDeletion(t, "users", { status })
+    await ui.click()
+    await ui.accept()
+    assert.deepEqual(ui.events, ["confirm", "delete first", "Delete Failed", "read"])
+    assert.ok(ui.resetRowSelection.mock.callCount() > 0)
+    await ui.click()
+    assert.equal(ui.events.at(-1), "confirm")
+    await ui.accept()
+    assert.deepEqual(ui.events.slice(4), ["confirm", "delete second", "read"])
+  })
+}
+
+async function mountBucketPicker(t: TestContext, kind: "lifecycle" | "replication", admin: object) {
+  const tab = await load("../../components/buckets/" + kind + "-tab.tsx")
+  const form = await load("../../components/" + kind + "/new-form.tsx")
+  let setTab: (value: string) => void
+  const { container } = await mount(
+    t,
+    React.createElement(tab.BucketLifecycleTab ?? tab.BucketReplicationTab, { bucketName: "archive" }),
+    {
+      ...form,
+      useAdmin: () => admin,
+      useMessage: () => ({}),
+      useDialog: () => ({}),
+      useActionChecks: () => {},
+      usePermissions: () => ({ canAction: () => true, canCapability: () => true, hasFetchedPolicy: true }),
+      useRuntimeCapabilities: () => ({ discoveryDenied: true }),
+      useBucket: () => ({}),
+      useTiers: () => ({}),
+      useDataTable: () => ({ table: {} }),
+      getBucketVersioningMode: () => "unversioned",
+      getReplicationDestinationBucket,
+      normalizeReplicationRulesForRolelessConfig,
+      replicationTargetChoices,
+      randomUUID: () => "rule-id",
+      Dialog: ({ open, children }: Props) => (open ? React.createElement("div", { role: "dialog" }, children) : null),
+      Tabs: ({ onValueChange, children }: Props) => {
+        setTab = onValueChange as typeof setTab
+        return children
+      },
+      Button: ({ children, onClick, disabled }: React.ComponentProps<"button">) =>
+        React.createElement("button", { onClick, disabled }, children),
+    },
+  )
+  const click = async (name: string, dialog = false) =>
+    React.act(async () => {
+      const selector = dialog ? '[role="dialog"] button' : "button"
+      const button = Array.from(container.querySelectorAll<TestButton>(selector)).find(
+        (item) => item.textContent === name,
+      )
+      assert.ok(button && !button.hasAttribute("disabled"), name)
+      button.click()
+    })
+  return { container, click, tab: (value: string) => React.act(() => setTab(value)) }
+}
+
+test("lifecycle tiers page on demand and a denied continuation evicts the first page and referenced tiers", async (t) => {
+  const nextTiers = t.mock.fn(async (token: string) => {
+    if (token === "first") return { tiers: [{ name: "SECOND", provider: "s3" }], nextPageToken: "second" }
+    throw Object.assign(new Error("forbidden"), { status: 403 })
+  })
+  const getBucketLifecycle = t.mock.fn(async () => ({
+    sections: {
+      standard: { state: "NOT_CONFIGURED" },
+      hourly: { state: "NOT_CONFIGURED" },
+      tiers: { state: "AVAILABLE" },
+      versioning: { state: "NOT_CONFIGURED" },
+    },
+    tiers: [{ name: "WARM", provider: "s3" }],
+    referencedTiers: [{ name: "REFERENCED", provider: "s3" }],
+    standardRules: [],
+    nextTierPageToken: "first",
+    nextTiers,
+  }))
+  const view = await mountBucketPicker(t, "lifecycle", { getBucketLifecycle })
+  await view.click("Add Lifecycle Rule")
+  await view.tab("transition")
+  assert.match(view.container.textContent, /WARM.*REFERENCED/)
+  assert.equal(nextTiers.mock.callCount(), 0)
+  await view.click("Load more", true)
+  assert.match(view.container.textContent, /SECOND/)
+  await view.click("Load more", true)
+  assert.doesNotMatch(view.container.textContent, /WARM|SECOND|REFERENCED|Load more/)
+  await view.tab("expire")
+  await view.tab("transition")
+  assert.doesNotMatch(view.container.textContent, /WARM|SECOND|REFERENCED|Load more/)
+  assert.deepEqual(
+    nextTiers.mock.calls.map((call) => call.arguments[0]),
+    ["first", "second"],
+  )
+  assert.equal(getBucketLifecycle.mock.callCount(), 1)
+  await view.click("Refresh", true)
+  assert.match(view.container.textContent, /WARM.*REFERENCED/)
+  assert.equal(getBucketLifecycle.mock.callCount(), 2)
+})
+
+test("the open replication picker pages in place, retries transient errors and drops targets on denial", async (t) => {
+  const target = (id: string) => ({ arn: "arn:rustfs:replication::peer:" + id, endpoint: id + ".example" })
+  let retry = true
+  const nextTargets = t.mock.fn(async (token: string) => {
+    if (retry) {
+      retry = false
+      throw Object.assign(new Error("offline"), { status: 503 })
+    }
+    if (token === "first") return { targets: [target("second")], nextPageToken: "second" }
+    throw Object.assign(new Error("forbidden"), { status: 403 })
+  })
+  const getBucketReplicationSnapshot = t.mock.fn(async () => ({
+    ruleState: "NOT_CONFIGURED",
+    rules: [],
+    role: "",
+    targetState: "AVAILABLE",
+    targets: [target("first")],
+    nextPageToken: "first",
+    nextTargets,
+    saveRule: () => assert.fail("paging must not submit the rule"),
+  }))
+  const view = await mountBucketPicker(t, "replication", { getBucketReplicationSnapshot })
+  await view.click("Reuse a target")
+  const dialog = () => view.container.querySelector('[role="dialog"]')?.textContent ?? ""
+  assert.match(dialog(), /first\.example/)
+  assert.equal(nextTargets.mock.callCount(), 0)
+  await view.click("Load more", true)
+  assert.match(dialog(), /first\.example/)
+  await view.click("Retry", true)
+  assert.match(dialog(), /first\.example.*second\.example/)
+  await view.click("Load more", true)
+  assert.doesNotMatch(view.container.textContent, /first\.example|second\.example|Load more|Retry/)
+  assert.deepEqual(
+    nextTargets.mock.calls.map((call) => call.arguments[0]),
+    ["first", "first", "second"],
+  )
+  assert.equal(getBucketReplicationSnapshot.mock.callCount(), 1)
+})
+
 const { EntryReadStatus } = await load("../../components/kv-cache/entry-dialogs.tsx")
 const cacheKey = "nested/entry +%"
 const cacheBinding = '"verified"'

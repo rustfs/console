@@ -110,11 +110,12 @@ export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
   const backend_type = providers[value.provider]
   const status = states[value.state]
   const healthy = value.healthy ?? null
+  const revision = validKmsRevision(value.etag) ? { service_etag: value.etag } : {}
   const config = value.configuration
   if (status === "NotConfigured") expect(backend_type === null && config === undefined)
   if (config === undefined) {
     expect(value.configEtag === undefined && value.defaultKey === undefined)
-    return { status, backend_type, healthy, config_summary: null }
+    return { status, backend_type, healthy, ...revision, config_summary: null }
   }
   expect(backend_type && config?.backendSummary?.backendType === value.provider && validEtag(value.configEtag))
   expect(value.defaultKey === undefined || text(value.defaultKey))
@@ -125,6 +126,7 @@ export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
     status,
     backend_type,
     healthy,
+    ...revision,
     config_etag: value.configEtag,
     config_summary: {
       backend_type,

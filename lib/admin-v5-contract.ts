@@ -1177,6 +1177,7 @@ export type CancelOperationResponse = Record<string, never>
 export type CreateUploadRequest = {
   purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
   target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
+  bucket?: string
   sizeBytes: string
   sha256: string
 }
@@ -1185,6 +1186,7 @@ export type CreateUploadResponse = {
   name: string
   purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
   target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
+  bucket?: string
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"
@@ -1196,6 +1198,7 @@ export type GetUploadResponse = {
   name: string
   purpose: "IAM_IMPORT" | "BUCKET_METADATA_IMPORT" | "KMS_RESTORE" | "TLS_CERTIFICATE_PUBLISH" | "INSPECTION_PUBLIC_KEY"
   target: "iamImports" | "bucketMetadataImports" | "kmsRestores" | "tlsCertificate" | "inspectionArchives"
+  bucket?: string
   sizeBytes: string
   sha256: string
   state: "PENDING" | "READY" | "INVALID" | "CONSUMED"

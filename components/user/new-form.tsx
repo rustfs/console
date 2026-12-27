@@ -44,10 +44,10 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
   const { createUser, getUserCreator } = useUsers()
   const { canAction, checkAction } = usePermissions()
   const [creator, setCreator] = React.useState<UserCreator | "legacy" | "failed">()
-  const canChooseGroups =
-    open && creator === "legacy" && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
+  const canAssign = creator === "legacy" || (typeof creator === "object" && creator.initialAccess)
+  const canChooseGroups = open && canAssign && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
   const canChoosePolicies =
-    open && creator === "legacy" && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+    open && canAssign && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const [pending, setPending] = React.useState<UserAssignments | null>(null)
   const [groupUnavailable, setGroupUnavailable] = React.useState(false)
   const [policyUnavailable, setPolicyUnavailable] = React.useState(false)
@@ -105,8 +105,9 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
     if (!open) return
     let cancelled = false
 
-    if (!canChooseGroups) setGroups([])
-    if (!canChoosePolicies) setPolicies([])
+    // Preserve a native selection if access changes before submit. Never silently create an unassigned user.
+    if (creator === "legacy" && !canChooseGroups) setGroups([])
+    if (creator === "legacy" && !canChoosePolicies) setPolicies([])
     setGroupsList([])
     setPoliciesList([])
     setLoadError("")
@@ -134,7 +135,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
     return () => {
       cancelled = true
     }
-  }, [canChooseGroups, canChoosePolicies, listGroup, listPolicies, loadVersion, open, t])
+  }, [canChooseGroups, canChoosePolicies, creator, listGroup, listPolicies, loadVersion, open, t])
 
   const toggleGroup = (value: string) => {
     setGroups((prev) => (prev.includes(value) ? prev.filter((g) => g !== value) : [...prev, value]))
@@ -181,7 +182,14 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
           return
         }
         if (creator !== "legacy") {
-          await creator.create(name, secretKey)
+          if (
+            (groups.length && (!canChooseGroups || !(await checkAction("admin:AddUserToGroup")))) ||
+            (policies.length && (!canChoosePolicies || !(await checkAction("admin:AttachUserOrGroupPolicy"))))
+          ) {
+            message.error(t("Access Denied"))
+            return
+          }
+          await creator.create(name, secretKey, groups.length || policies.length ? { groups, policies } : undefined)
           setSecretKey("")
           message.success(t("Add Success"))
           closeModal()
@@ -306,7 +314,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
                     {t("Add Failed")}
                   </p>
                 )}
-                {typeof creator === "object" && (
+                {typeof creator === "object" && !creator.initialAccess && (
                   <p className="text-sm text-muted-foreground">
                     {t("Assign groups and policies after creating this user.")}
                   </p>

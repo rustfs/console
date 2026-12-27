@@ -92,6 +92,7 @@ async function mount(
     groupEditor?: GroupEditor
     conditionalUser?: boolean
     createUserV5?: boolean
+    initialAccess?: boolean
     userDiscoveryError?: Error
     revokeSessions?: boolean
     loseResetOnRefresh?: boolean
@@ -221,8 +222,9 @@ async function mount(
       if (options.userDiscoveryError) throw options.userDiscoveryError
       if (!options.createUserV5) return undefined
       return {
-        create: async (name: string) => {
-          requests.push({ method: "CreateUser", args: [name] })
+        initialAccess: options.initialAccess,
+        create: async (name: string, _secret: string, access?: unknown) => {
+          requests.push({ method: "CreateUser", args: access ? [name, access] : [name] })
           if (options.userWriteError) throw options.userWriteError
         },
       }
@@ -261,7 +263,7 @@ async function mount(
     changeUserStatus: async (...args: unknown[]) => {
       requests.push({ method: "changeUserStatus", args })
     },
-    listGroup: async () => [],
+    listGroup: async () => (options.initialAccess ? ["operators"] : []),
     getGroupForEdit: async (name: string, pinned: boolean) => {
       reads.push(`${name}:${pinned}`)
       if (options.firstGroupReadError) {
@@ -274,7 +276,7 @@ async function mount(
     updateGroupStatus: async (...args: unknown[]) => {
       requests.push({ method: "updateGroupStatus", args })
     },
-    listPolicies: async () => ({}),
+    listPolicies: async () => (options.initialAccess ? { reader: {} } : {}),
     prepareGroupCreation: async () => ({
       createOnly: true,
       submit: async (...args: unknown[]) => {
@@ -311,6 +313,12 @@ async function mount(
       )
         return api
       const value = (args[0] ?? {}) as Props
+      if (name === "CommandItem" && options.initialAccess)
+        return React.createElement(
+          "button",
+          { type: "button", onClick: value.onSelect as () => void },
+          value.value as string,
+        )
       if (name === "Button" || name === "AlertDialogAction" || name === "AlertDialogCancel")
         return React.createElement(
           "button",
@@ -901,6 +909,45 @@ test("the native creation form allows no partial initial assignment and no legac
   assert.deepEqual(ui.errors, ["Add Failed"])
   assert.equal(ui.button("Submit").disabled, true)
   assert.doesNotMatch(ui.container.textContent ?? "", /private value/)
+})
+
+test("initial access restores authorized choices and submits them in a single creation", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { createUserV5: true, initialAccess: true })
+  assert.doesNotMatch(ui.container.textContent ?? "", /Assign groups and policies after creating this user/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "test secret")
+  await ui.click("operators")
+  await ui.click("reader")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [
+    { method: "CreateUser", args: ["alice", { groups: ["operators"], policies: ["reader"] }] },
+  ])
+  assert.deepEqual(
+    ui.checks.map((row) => row.action),
+    ["admin:CreateUser", "admin:AddUserToGroup", "admin:AttachUserOrGroupPolicy"],
+  )
+})
+
+test("initial access only offers authorized lookups and refuses a revoked selection before creating the user", async (t) => {
+  const ui = await mount(
+    t,
+    UserNewForm,
+    {},
+    {
+      createUserV5: true,
+      initialAccess: true,
+      allowed: (action) =>
+        ["admin:CreateUser", "admin:ListGroups", "admin:AddUserToGroup", "admin:ListUserPolicies"].includes(action),
+      freshAllowed: (action) => action !== "admin:AddUserToGroup",
+    },
+  )
+  assert.doesNotMatch(ui.container.textContent ?? "", /reader/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "test secret")
+  await ui.click("operators")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
 test("user creation discovery failure does not fall back to legacy creation", async (t) => {

@@ -6106,6 +6106,81 @@ test("user creation signs only the write-only body and binds the receipt to the 
   )
 })
 
+const initialAccessOffer = { ...credentialOffer, features: ["CREATE_USER_INITIAL_ACCESS"] }
+
+test("user creation signs initial assignments once only with the advertised feature", async () => {
+  for (const [groups, policies] of [
+    [[], []],
+    [[directoryName], []],
+    [[], [directoryName]],
+    [["ops", "backup"], ["reader"]],
+  ]) {
+    const { client, requests, options } = fixture(
+      [Response.json(initialAccessOffer), Response.json(userRow)],
+      "auto",
+      baseUrl,
+      "CreateUser",
+    )
+    const creator = await client.getUserCreator()
+    assert.ok(creator?.initialAccess)
+    await creator.create(directoryName, "test secret", { groups, policies })
+    const expected = {
+      ...(groups.length && { groups: groups.map((id) => "groups/" + id) }),
+      ...(policies.length && { policies: policies.map((id) => "policies/" + id) }),
+    }
+    const body = String(options[1]?.body)
+    assert.deepEqual(JSON.parse(body), {
+      secretKey: "test secret",
+      ...(Object.keys(expected).length && { initialAccess: expected }),
+    })
+    assert.equal(
+      new Headers(options[1]?.headers).get("X-Amz-Content-Sha256"),
+      createHash("sha256").update(body).digest("hex"),
+    )
+    assert.equal(requests.length, 2)
+  }
+})
+
+test("user creation refuses to discard assignments or send malformed references", async () => {
+  for (const offer of [credentialOffer, initialAccessOffer]) {
+    const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, "CreateUser")
+    const creator = await client.getUserCreator()
+    assert.ok(creator)
+    const submit = (groups: string[], policies: string[] = []) =>
+      creator.create(directoryName, "test secret", { groups, policies })
+    if (offer === credentialOffer) await assert.rejects(submit(["ops"]))
+    for (const list of [
+      ["a/b"],
+      ["a", "a"],
+      ["a__XLDIR__"],
+      ["é".repeat(128)],
+      Array.from({ length: 101 }, (_, n) => String(n)),
+    ]) {
+      await assert.rejects(submit(list))
+      await assert.rejects(submit([], list))
+    }
+    await assert.rejects(submit([], ["a,b"]))
+    await assert.rejects(submit(Array.from({ length: 100 }, (_, n) => "x".repeat(168) + n)))
+    assert.deepEqual(requests, [probe])
+  }
+})
+
+test("denied or stale initial assignments never trigger a second creation or a legacy step", async () => {
+  for (const status of [403, 404, 409]) {
+    const { client, requests } = fixture(
+      [Response.json(initialAccessOffer), new Response(null, { status })],
+      "auto",
+      baseUrl,
+      "CreateUser",
+    )
+    const creator = await client.getUserCreator()
+    assert.ok(creator?.initialAccess)
+    await assert.rejects(creator.create(directoryName, "test secret", { groups: ["ops"], policies: ["reader"] }))
+    await assert.rejects(creator.create(directoryName, "test secret"))
+    assert.equal(requests.length, 2)
+  }
+})
+
 test("invalid UTF-8 lengths and identifiers cannot dispatch credential writes", async () => {
   const { client, requests } = fixture(
     [Response.json(credentialOffer), Response.json({ ...userDetail, etag: userRevision })],

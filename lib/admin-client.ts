@@ -2,6 +2,7 @@ import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
+import type { UserAssignments } from "./user-assignments"
 import {
   KmsDefaultUnavailable,
   readCreatedKmsKey,
@@ -862,19 +863,43 @@ export function createAdminClient(
     return page
   }
 
+  function initialUserAccess(selection?: UserAssignments) {
+    if (!selection || (!selection.groups.length && !selection.policies.length)) return undefined
+    function references(kind: "groups" | "policies", ids: string[]) {
+      if (ids.length > 100 || new Set(ids).size !== ids.length) throw new Error("Invalid user assignments")
+      return ids.map((id) => {
+        if (groupId(id).endsWith("__XLDIR__") || (kind === "policies" && id.includes(",")))
+          throw new Error("Invalid user assignment")
+        return kind + "/" + id
+      })
+    }
+    return {
+      ...(selection.groups.length && { groups: references("groups", selection.groups) }),
+      ...(selection.policies.length && { policies: references("policies", selection.policies) }),
+    }
+  }
+
   async function getUserCreator() {
     if (!(await supports("CreateUser"))) return undefined
+    const feature = "CREATE_USER_INITIAL_ACCESS"
+    const initialAccess = await supports("CreateUser", undefined, feature)
     let used = false
     return {
-      async create(name: string, secretKey: string) {
+      initialAccess,
+      async create(name: string, secretKey: string, selection?: UserAssignments) {
         const size = new TextEncoder().encode(directoryId(name)).length
         if (size < 3 || size > 250 || /\p{Cs}/u.test(name) || !isSecretKeyValid(secretKey) || /\p{Cs}/u.test(secretKey))
           throw new Error("Invalid user credentials")
+        const access = initialUserAccess(selection)
+        if (access && !initialAccess) throw new Error("Initial access is unavailable")
         const query = new URLSearchParams({ userId: name, requestId: randomUUID() })
-        const input: CreateUserRequest = { secretKey }
-        if (!(await supports("CreateUser")) || used) throw new Error("User creation is unavailable")
+        const input: CreateUserRequest = { secretKey, ...(access && { initialAccess: access }) }
+        const body = JSON.stringify(input)
+        if (new TextEncoder().encode(body).length > 16 * 1024) throw new Error("Invalid user creation request size")
+        if (!(await supports("CreateUser", undefined, access ? feature : undefined)) || used)
+          throw new Error("User creation is unavailable")
         used = true
-        const result: CreateUserResponse = await sendV5(adminV5.CreateUser, { query, body: JSON.stringify(input) })
+        const result: CreateUserResponse = await sendV5(adminV5.CreateUser, { query, body })
         if (
           result?.name !== "users/" + name ||
           result.accessKey !== name ||

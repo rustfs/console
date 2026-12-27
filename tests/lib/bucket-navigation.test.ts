@@ -9,6 +9,7 @@ import {
   getBucketEntryRoute,
   getBucketNavigationItems,
   isBucketNavigationItemActive,
+  settingsRouteVisible,
 } from "../../lib/bucket-navigation"
 
 const allowAll = () => true
@@ -74,6 +75,7 @@ test("current navigation recognizes trailing slashes and gives migration a separ
 const moduleUrl = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`
 const mocksKey = Symbol.for("bucket-navigation-test")
 const imports: Record<string, string> = {
+  react: import.meta.resolve("react"),
   "react/jsx-runtime": import.meta.resolve("react/jsx-runtime"),
   "next/link": moduleUrl(`import React from "${import.meta.resolve("react")}";
     export default props => React.createElement("a", props);`),
@@ -84,6 +86,7 @@ const imports: Record<string, string> = {
   "@/hooks/use-permissions": moduleUrl(
     'export const usePermissions = () => globalThis[Symbol.for("bucket-navigation-test")].permissions;',
   ),
+  "@/hooks/use-bucket-settings-route": new URL("../../hooks/use-bucket-settings-route.ts", import.meta.url).href,
   "@/lib/bucket-navigation": new URL("../../lib/bucket-navigation.ts", import.meta.url).href,
   "@/lib/utils": moduleUrl("export const cn = (...values) => values.filter(Boolean).join(' ');"),
 }
@@ -203,4 +206,20 @@ test("bucket headers retain the bucket identity and rule actions with an accessi
       assert.equal(document.querySelectorAll('nav[aria-label="Bucket navigation"]').length, 1)
     })
   }
+})
+
+test("the navigation view explicitly selects adjacent pages and never implies object access", () => {
+  const visible = (navigation: string[], allowedActions: string[] = []) =>
+    getBucketNavigationItems("photos", (href) => settingsRouteVisible({ navigation, allowedActions }, href)).map(
+      (item) => item.route,
+    )
+  assert.deepEqual(visible([]), ["/buckets"])
+  assert.deepEqual(visible(["REPLICATION", "EVENTS"]), ["/buckets", "/events", "/replication"])
+  assert.deepEqual(visible(["OBJECTS", "LIFECYCLE"], ["admin:GetBucketOnDemandMigration"]), [
+    "/browser",
+    "/buckets",
+    "/lifecycle",
+    "/on-demand-migration",
+  ])
+  assert.deepEqual(visible(["UNKNOWN"], ["admin:SetBucketQuota"]), ["/buckets"])
 })

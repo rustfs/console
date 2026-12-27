@@ -16,6 +16,22 @@ export function getBucketEntryRoute(canAccessPath: (path: string) => boolean): s
   )
 }
 
+type NavigationHints = { navigation?: readonly string[]; allowedActions?: readonly string[] }
+
+export function settingsRouteVisible(hints: NavigationHints, href: string) {
+  const route = href.split("?", 1)[0]
+  if (route === "/buckets") return true
+  if (route === "/on-demand-migration")
+    return hints.allowedActions?.includes("admin:GetBucketOnDemandMigration") === true
+  const entry = {
+    "/browser": "OBJECTS",
+    "/events": "EVENTS",
+    "/lifecycle": "LIFECYCLE",
+    "/replication": "REPLICATION",
+  }[route]
+  return Boolean(entry && hints.navigation?.includes(entry))
+}
+
 export function getBucketNavigationItems(bucketName: string, canAccessPath: (path: string) => boolean) {
   if (!bucketName) return []
 

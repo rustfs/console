@@ -9,6 +9,7 @@ import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import { UnconfirmedQuotaWrite, type AdminClient } from "../../lib/admin-client"
 import { bucketSettings } from "../../lib/admin-bucket-settings"
+import { BucketSettingsRouteContext } from "../../hooks/use-bucket-settings-route"
 
 const mocksKey = Symbol.for("bucket-versioning-confirmation")
 const mockExports: Record<string, string[]> = {
@@ -117,6 +118,7 @@ async function mountBucket(
     canViewMigration?: boolean
     pendingRead?: Promise<unknown>
     readSettings?: AdminClient["getBucketSettings"]
+    projection?: Extract<Awaited<ReturnType<AdminClient["getBucketSettings"]>>, { view: "all" }>
     writeQuota?: AdminClient["saveBucketQuota"]
     readQuotaConfig?: AdminClient["getBucketQuotaConfig"]
     readVersioning?: AdminClient["getBucketVersioningSettings"]
@@ -248,11 +250,22 @@ async function mountBucket(
     },
   })
 
+  const projection = options.projection
+    ? { bucket: "test-bucket", reader: api.getBucketSettings, settings: options.projection, retry: t.mock.fn() }
+    : undefined
   let unmounted = false
   const render = async (changes: { canEdit?: boolean; bucketName?: string } = {}) => {
     canEdit = changes.canEdit ?? canEdit
     bucketName = changes.bucketName ?? bucketName
-    await act(async () => root.render(createElement(BucketInfo, { bucketName, key: bucketName })))
+    await act(async () =>
+      root.render(
+        createElement(
+          BucketSettingsRouteContext.Provider,
+          { value: projection },
+          createElement(BucketInfo, { bucketName, key: bucketName }),
+        ),
+      ),
+    )
   }
   const unmount = async () => {
     await act(async () => root.unmount())
@@ -835,4 +848,55 @@ test("a failed settings response cannot turn a previously granted quota edit int
       } else assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
       assert.equal(view.versionSwitch(), null)
     })
+})
+
+test("the settings panel consumes the route snapshot only for its original bucket and client", async (t) => {
+  const projection = bucketSettings("test-bucket", "navigation", {
+    name: "buckets/test-bucket/settings",
+    sections: {
+      policy: { state: "PERMISSION_DENIED" },
+      tags: { state: "NOT_CONFIGURED", etag: '"tags"' },
+      cors: { state: "PERMISSION_DENIED" },
+      encryption: { state: "PERMISSION_DENIED" },
+      versioning: { state: "AVAILABLE", etag: '"v"' },
+      objectLock: { state: "NOT_CONFIGURED", etag: '"unlocked"' },
+      quota: { state: "PERMISSION_DENIED" },
+    },
+    navigation: ["EVENTS"],
+    allowedActions: ["s3:PutBucketVersioning"],
+    versioning: "ENABLED",
+  })
+  assert.ok(projection.view === "all")
+  const writeVersioning = t.mock.fn<AdminClient["saveBucketVersioning"]>(async () => ({
+    state: "AVAILABLE",
+    etag: '"updated"',
+    versioning: { Status: "Suspended" },
+  }))
+  const view = await mountBucket(t, {
+    projection,
+    writeVersioning,
+    readSettings: async (bucket) => snapshotWithActions(bucket, []),
+  })
+  assert.ok(view.versionSwitch())
+  assert.match(view.container.textContent, /Open Events/)
+  assert.doesNotMatch(view.container.textContent, /Open Lifecycle|Open Bucket Replication|On-demand migration/)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  assert.equal(view.canCapability.mock.callCount(), 0)
+  await view.click(view.versionSwitch())
+  await view.click(view.button("Suspend Versioning"))
+  assert.equal(writeVersioning.mock.callCount(), 1)
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
+  view.api.getBucketPolicy = t.mock.fn(async () => null)
+  await view.render()
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  await view.render({ bucketName: "other" })
+  assert.equal(view.versionSwitch(), null)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async (bucket) =>
+    snapshotWithActions(bucket, []),
+  )
+  await view.render({ bucketName: "test-bucket" })
+  assert.equal(view.versionSwitch(), null)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
 })

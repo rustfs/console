@@ -23,6 +23,8 @@ import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiEdit2Line } from "@remixicon/react"
 import { useBucket } from "@/hooks/use-bucket"
+import { BucketSettingsRouteContext } from "@/hooks/use-bucket-settings-route"
+import { settingsRouteVisible } from "@/lib/bucket-navigation"
 import { usePermissions } from "@/hooks/use-permissions"
 import { capabilityCheckGroups, capabilityDecision, type ConsoleCapability } from "@/lib/permission-capabilities"
 import { useSSE } from "@/hooks/use-sse"
@@ -140,6 +142,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     quotaEditMode,
   } = usePermissions()
   const { getKeyList } = useSSE()
+  const route = React.useContext(BucketSettingsRouteContext)
+  const page = route?.bucket === bucketName && route.reader === getBucketSettings ? route : undefined
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const [legacy, setLegacy] = React.useState<boolean>()
   const [loaded, setLoaded] = React.useState<{
@@ -368,7 +372,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
     setLoading(true)
     try {
-      const settings = await getBucketSettings(bucketName, "all", controller.signal)
+      const settings = page?.settings ?? (await getBucketSettings(bucketName, "all", controller.signal))
       if (requestVersion !== requestVersionRef.current) return
       setLegacy(settings === undefined)
       if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
@@ -489,6 +493,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
   }, [
     applyObjectLock,
+    page,
     bucketName,
     supportsChecks,
     checkAction,
@@ -503,6 +508,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     t,
   ])
 
+  // Consume the route response once. Reapplying it when an unrelated reader
+  // changes would roll a successful edit back to the initial revision.
+  const source = page ?? fetchData
+  const initialize = React.useEffectEvent(() => void fetchData())
   React.useEffect(() => {
     setShowPolicyModal(false)
     setPolicyEdit(undefined)
@@ -528,12 +537,12 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setVersioningError("")
     mutationRef.current = null
     setMutation(null)
-    fetchData()
+    initialize()
     return () => {
       requestVersionRef.current += 1
       requestRef.current?.abort()
     }
-  }, [fetchData])
+  }, [source])
 
   const openPolicyModal = () => {
     if (!canEditBucketPolicy || readErrors.policy || loading || mutation) return
@@ -1323,14 +1332,19 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
           error: readErrors[key],
           errorTitle: t("Configuration unavailable"),
           retryLabel: t("Refresh"),
-          onRetry: loading ? undefined : fetchData,
+          onRetry: loading ? undefined : (page?.retry ?? fetchData),
         }
       : {}
+  const showAutomation =
+    !page ||
+    ["/events", "/lifecycle", "/replication", "/on-demand-migration"].some((route) =>
+      settingsRouteVisible(page.settings, route),
+    )
   const settingsNav = [
     { href: "#access-sharing", label: t("Access & Sharing") },
     { href: "#data-protection", label: t("Data Protection") },
     { href: "#capacity-metadata", label: t("Capacity & Metadata") },
-    { href: "#automation", label: t("Automation") },
+    ...(showAutomation ? [{ href: "#automation", label: t("Automation") }] : []),
   ]
 
   const policyLabels: Partial<Record<BucketPolicyType | "custom", string>> = {
@@ -1654,45 +1668,49 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
           </BucketSettingRow>
         </BucketSettingsSection>
 
-        <BucketSettingsSection
-          id="automation"
-          title={t("Automation")}
-          description={t("Configure event delivery, object lifecycle, and replication rules.")}
-        >
-          {[
-            {
-              label: t("Events"),
-              description: t("Send notifications when objects change."),
-              href: buildModuleBucketPath("/events", bucketName),
-            },
-            {
-              label: t("Lifecycle"),
-              description: t("Transition or expire objects automatically."),
-              href: buildModuleBucketPath("/lifecycle", bucketName),
-            },
-            {
-              label: t("Bucket Replication"),
-              description: t("Copy objects to another bucket or site."),
-              href: buildModuleBucketPath("/replication", bucketName),
-            },
-          ].map((item) => (
-            <BucketSettingRow
-              key={item.href}
-              title={item.label}
-              description={item.description}
-              action={
-                <Button variant="outline" size="sm" nativeButton={false} render={<Link href={item.href} />}>
-                  <span>{`${t("Open")} ${item.label}`}</span>
-                  <RiArrowRightSLine className="size-4" aria-hidden />
-                </Button>
-              }
+        {showAutomation && (
+          <BucketSettingsSection
+            id="automation"
+            title={t("Automation")}
+            description={t("Configure event delivery, object lifecycle, and replication rules.")}
+          >
+            {[
+              {
+                label: t("Events"),
+                description: t("Send notifications when objects change."),
+                href: buildModuleBucketPath("/events", bucketName),
+              },
+              {
+                label: t("Lifecycle"),
+                description: t("Transition or expire objects automatically."),
+                href: buildModuleBucketPath("/lifecycle", bucketName),
+              },
+              {
+                label: t("Bucket Replication"),
+                description: t("Copy objects to another bucket or site."),
+                href: buildModuleBucketPath("/replication", bucketName),
+              },
+            ]
+              .filter((item) => !page || settingsRouteVisible(page.settings, item.href))
+              .map((item) => (
+                <BucketSettingRow
+                  key={item.href}
+                  title={item.label}
+                  description={item.description}
+                  action={
+                    <Button variant="outline" size="sm" nativeButton={false} render={<Link href={item.href} />}>
+                      <span>{`${t("Open")} ${item.label}`}</span>
+                      <RiArrowRightSLine className="size-4" aria-hidden />
+                    </Button>
+                  }
+                />
+              ))}
+            <OnDemandMigrationSettingsRow
+              bucketName={bucketName}
+              allowed={actions?.includes("admin:GetBucketOnDemandMigration")}
             />
-          ))}
-          <OnDemandMigrationSettingsRow
-            bucketName={bucketName}
-            allowed={actions?.includes("admin:GetBucketOnDemandMigration")}
-          />
-        </BucketSettingsSection>
+          </BucketSettingsSection>
+        )}
       </div>
 
       {/* Policy Modal */}

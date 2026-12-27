@@ -341,9 +341,13 @@ export function readQuota(bucket: string, value: GetBucketQuotaResponse): Bucket
   }
 }
 
+function uniqueStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string") && new Set(value).size === value.length
+}
+
 // Adapt an authorized projection to the same per-setting results as the legacy reads.
 // A missing or malformed section cannot erase its siblings or supply an empty edit draft.
-export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBucketSettingsResponse) {
+export function bucketSettings(bucket: string, view: "kv" | "all" | "navigation", value: GetBucketSettingsResponse) {
   if (value?.name !== "buckets/" + bucket + "/settings" || !value.sections) throw new Error("Invalid settings bucket")
 
   function setting<K extends keyof GetBucketSettingsResponse["sections"], T>(
@@ -409,16 +413,26 @@ export function bucketSettings(bucket: string, view: "kv" | "all", value: GetBuc
     return readQuota(bucket, raw)
   })
   const actions = value.allowedActions
+  const navigation = view === "navigation" ? value.navigation : undefined
+  let writeOnly = false
+  if (view === "navigation") {
+    if (!uniqueStrings(actions) || !uniqueStrings(navigation)) throw new Error("Invalid bucket settings navigation")
+    const sections = ["policy", "encryption", "cors", "tags", "objectLock", "versioning", "quota"] as const
+    const states = sections.map((key) => {
+      const section = value.sections[key]
+      if (!section) throw new Error("Missing setting")
+      return sectionState(section)
+    })
+    writeOnly = states.every((state) => state === "PERMISSION_DENIED")
+    if (writeOnly && !actions.includes("admin:SetBucketQuota"))
+      throw Object.assign(new Error("Access denied"), { status: 403 })
+  }
   return {
-    view,
+    view: "all" as const,
     // Only absence means an older server. Malformed hints cannot grant controls.
-    allowedActions:
-      actions === undefined ||
-      (Array.isArray(actions) &&
-        actions.every((action) => typeof action === "string") &&
-        new Set(actions).size === actions.length)
-        ? actions
-        : [],
+    allowedActions: actions === undefined || uniqueStrings(actions) ? actions : [],
+    navigation,
+    writeOnly,
     policy,
     policyRevision,
     encryption,

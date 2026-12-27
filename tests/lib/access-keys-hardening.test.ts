@@ -34,7 +34,9 @@ function moduleUrl(path: string) {
     .replace(/import\s+dayjs\s+from "dayjs"/g, `import dayjs from "${import.meta.resolve("dayjs")}"`)
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
-      if (path === "components/user/edit/access-keys.tsx" && specifier === "@/hooks/use-directory-page") {
+      if (specifier === "@/hooks/use-bucket-settings-route") {
+        url = new URL("../../hooks/use-bucket-settings-route.ts", import.meta.url).href
+      } else if (path === "components/user/edit/access-keys.tsx" && specifier === "@/hooks/use-directory-page") {
         url = moduleUrl("hooks/use-directory-page.ts")
       } else if (
         specifier.startsWith("@/components/") ||
@@ -454,6 +456,7 @@ test("DashboardAuthGuard allows /access-keys for authenticated regular IAM user 
       if (name === "usePathname") return "/access-keys"
       if (name === "useSearchParams") return searchParams
       if (name === "useAuth") return auth
+      if (name === "useAdminOptional") return null
       if (name === "useApiReady" || name === "useS3Ready") return ready
       if (name === "usePermissions") return permissions
       const props = (args[0] ?? {}) as Props
@@ -500,6 +503,7 @@ test("DashboardAuthGuard still blocks /access-keys for service account identitie
       if (name === "usePathname") return "/access-keys"
       if (name === "useSearchParams") return searchParams
       if (name === "useAuth") return auth
+      if (name === "useAdminOptional") return null
       if (name === "useApiReady" || name === "useS3Ready") return ready
       if (name === "usePermissions") return permissions
       const props = (args[0] ?? {}) as Props

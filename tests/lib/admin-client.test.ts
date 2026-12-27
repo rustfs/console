@@ -8743,3 +8743,71 @@ test("replication forms choose legacy before reading rules when either save meth
     assert.deepEqual(requests, [probe])
   }
 })
+
+const navigationOffer = {
+  ...quotaEditCapabilities,
+  methods: [...quotaEditCapabilities.methods, "GetBucketSettings"],
+  features: ["BUCKET_SETTINGS_NAVIGATION"],
+}
+const navigationMethods = "GetBucketSettings," + quotaEditMethods
+const deniedSections = Object.fromEntries(
+  ["policy", "encryption", "cors", "tags", "versioning", "objectLock", "quota"].map((key) => [
+    key,
+    { state: "PERMISSION_DENIED" },
+  ]),
+)
+const writerSettings = {
+  name: "buckets/photos/settings",
+  sections: deniedSections,
+  allowedActions: ["admin:SetBucketQuota"],
+  navigation: [],
+}
+test("the named bucket route requests only the negotiated navigation view, including quota-only access", async () => {
+  const { client, requests, options } = fixture(
+    [Response.json(navigationOffer), Response.json(writerSettings)],
+    "auto",
+    baseUrl,
+    navigationMethods,
+  )
+  const result = await client.getBucketSettings("photos", "navigation")
+  assert.ok(result?.view === "all")
+  assert.deepEqual(result.navigation, [])
+  assert.deepEqual(result.allowedActions, ["admin:SetBucketQuota"])
+  assert.equal(result.quota.status, "rejected")
+  assert.equal(result.versioningEtag, undefined)
+  assert.deepEqual(requests, [probe, tagSettingsUrl + "?view=NAVIGATION"])
+  assert.equal(options[1]?.method, "GET")
+  assert.equal(options[1]?.aws?.signAllQueryValues, true)
+})
+
+test("no feature or disabled settings reader leaves the legacy route guard in charge without probing a bucket", async () => {
+  for (const [methods, offer] of [
+    [navigationMethods, { ...navigationOffer, features: [] }],
+    [quotaEditMethods, navigationOffer],
+    [navigationMethods, quotaEditCapabilities],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(offer)], "auto", baseUrl, methods)
+    assert.equal(await client.getBucketSettings("photos", "navigation"), undefined)
+    assert.deepEqual(requests, [probe])
+  }
+  const { client, requests } = fixture([], "legacy")
+  assert.equal(await client.getBucketSettings("photos", "navigation"), undefined)
+  assert.deepEqual(requests, [])
+})
+
+test("a confirmed navigation read cannot retry, grant disabled quota edits or accept malformed controls", async () => {
+  for (const [methods, reply] of [
+    [navigationMethods, new Response(null, { status: 403 })],
+    [navigationMethods, new Response(null, { status: 503 })],
+    ["GetBucketSettings", Response.json(writerSettings)],
+    [navigationMethods, Response.json({ ...writerSettings, allowedActions: [] })],
+    [navigationMethods, Response.json({ ...writerSettings, navigation: undefined })],
+    [navigationMethods, Response.json({ ...writerSettings, navigation: "OBJECTS" })],
+    [navigationMethods, Response.json({ ...writerSettings, sections: {} })],
+    [navigationMethods, Response.json({ ...writerSettings, name: "buckets/other/settings" })],
+  ] as const) {
+    const { client, requests } = fixture([Response.json(navigationOffer), reply], "auto", baseUrl, methods)
+    await assert.rejects(client.getBucketSettings("photos", "navigation"))
+    assert.deepEqual(requests, [probe, tagSettingsUrl + "?view=NAVIGATION"])
+  }
+})

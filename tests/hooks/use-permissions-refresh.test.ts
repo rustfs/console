@@ -12,6 +12,7 @@ import { ApiClient, type ApiTransport } from "../../lib/api-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
 import { vectorAccess } from "../../lib/vectors/access"
 import { accountSnapshot } from "../../lib/admin-account"
+import { bucketSettings } from "../../lib/admin-bucket-settings"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
 
@@ -106,7 +107,7 @@ const temporaryFailures = [
 ] as const
 type Credentials = { AccessKeyId: string; SecretAccessKey: string; SessionToken: string }
 type IdentityClient = Pick<AdminClient, "getAccountSession" | "checkAccountPermissions"> &
-  Partial<Pick<AdminClient, "getAccountInfo" | "getAccountAdminStatus">>
+  Partial<Pick<AdminClient, "getAccountInfo" | "getAccountAdminStatus" | "getBucketSettings">>
 type Api = {
   get: (path: string) => Promise<unknown>
   post?: (path: string, body: unknown) => Promise<unknown>
@@ -1615,3 +1616,109 @@ for (const protocol of ["v4", "v5"]) {
     assert.equal(next.requests.length + next.ownerRequests.length, 0)
   })
 }
+
+function allowedSettings(bucket: string) {
+  return bucketSettings(bucket, "navigation", {
+    name: `buckets/${bucket}/settings`,
+    sections: {
+      policy: { state: "PERMISSION_DENIED" },
+      tags: { state: "NOT_CONFIGURED", etag: '"current"' },
+      cors: { state: "PERMISSION_DENIED" },
+      encryption: { state: "PERMISSION_DENIED" },
+      objectLock: { state: "PERMISSION_DENIED" },
+      versioning: { state: "PERMISSION_DENIED" },
+      quota: { state: "PERMISSION_DENIED" },
+    },
+    navigation: ["EVENTS"],
+    allowedActions: [],
+  })
+}
+
+function navigationClient(t: TestContext, read: AdminClient["getBucketSettings"], key = "first") {
+  const getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(read)
+  const scoped: PermissionRequest[] = []
+  const admin: IdentityClient = {
+    getAccountSession: async () => accountSession(key),
+    getBucketSettings,
+    async checkAccountPermissions(checks) {
+      scoped.push(...checks.filter((check) => check.bucket))
+      return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" as const })) }
+    },
+  }
+  return { admin, scoped, getBucketSettings }
+}
+
+test("the selected bucket route reads one navigation view and never preflights a successful or denied projection", async (t) => {
+  const { admin, scoped, getBucketSettings } = navigationClient(t, async (bucket) => {
+    if (bucket === "denied") throw Object.assign(new Error("denied"), { status: 403 })
+    return allowedSettings(bucket)
+  })
+  const mounted = await mountBrowser(t, { admin, effective: () => ({ decision: "denied" }) })
+  scoped.length = 0 // Start at the click after the browser list has loaded.
+  await mounted.navigate("/buckets/?bucket=photos")
+  assert.match(mounted.container.textContent, /Other page/)
+  assert.equal(getBucketSettings.mock.callCount(), 1)
+  await mounted.navigate("/buckets/?bucket=denied")
+  assert.doesNotMatch(mounted.container.textContent, /Other page/)
+  assert.deepEqual(
+    getBucketSettings.mock.calls.map(({ arguments: args }) => args.slice(0, 2)),
+    [
+      ["photos", "navigation"],
+      ["denied", "navigation"],
+    ],
+  )
+  assert.equal(mounted.router.replace.mock.calls.at(-1)?.arguments[0], "/403/")
+  assert.equal(scoped.length, 0)
+})
+
+test("a navigation read failure stays unavailable until manual retry and an old service keeps its named-bucket guard", async (t) => {
+  let attempts = 0
+  const { admin, scoped, getBucketSettings } = navigationClient(t, async (bucket) => {
+    if (bucket === "legacy") return undefined
+    if (++attempts === 1) throw Object.assign(new Error("unavailable"), { status: 503 })
+    return allowedSettings(bucket)
+  })
+  const mounted = await mountBrowser(t, { admin, effective: () => ({ decision: "denied" }) })
+  scoped.length = 0
+  await mounted.navigate("/buckets?bucket=photos")
+  assert.equal(getBucketSettings.mock.callCount(), 1)
+  assert.match(mounted.container.textContent, /Unable to check permissions/)
+  assert.equal(scoped.length, 0)
+  await mounted.refresh()
+  assert.equal(getBucketSettings.mock.callCount(), 2)
+  assert.match(mounted.container.textContent, /Other page/)
+  await mounted.navigate("/buckets?bucket=legacy")
+  assert.ok(scoped.some((check) => check.bucket === "legacy" && check.action === "s3:GetBucketPolicy"))
+  assert.ok(scoped.every((check) => check.bucket === "legacy"))
+})
+
+test("a delayed settings projection cannot authorize another identity or another bucket", async (t) => {
+  const pending = Promise.withResolvers<ReturnType<typeof allowedSettings>>()
+  const first = navigationClient(t, async () => pending.promise)
+  const mounted = await mountBrowser(t, { admin: first.admin, effective: () => ({ decision: "denied" }) })
+  await mounted.navigate("/buckets?bucket=photos")
+  assert.equal(first.getBucketSettings.mock.callCount(), 1)
+  const second = navigationClient(
+    t,
+    async (bucket) => {
+      if (bucket === "photos") throw Object.assign(new Error("denied"), { status: 403 })
+      return allowedSettings(bucket)
+    },
+    "other",
+  )
+  await mounted.changeIdentity(
+    { AccessKeyId: "other", SecretAccessKey: "other", SessionToken: "new" },
+    makeApi(false, () => ({ decision: "denied" })).api,
+    second.admin,
+  )
+  assert.equal(first.getBucketSettings.mock.calls[0].arguments[2]?.aborted, true)
+  await act(async () => pending.resolve(allowedSettings("photos")))
+  assert.doesNotMatch(mounted.container.textContent, /Other page/)
+  await mounted.navigate("/buckets/?bucket=other")
+  assert.match(mounted.container.textContent, /Other page/)
+  assert.deepEqual(
+    second.getBucketSettings.mock.calls.map(({ arguments: args }) => args[0]),
+    ["photos", "other"],
+  )
+  assert.equal(second.scoped.length, 0)
+})

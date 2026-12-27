@@ -1538,12 +1538,13 @@ export function createAdminClient(
     )
   }
 
-  async function getBucketSettings(bucket: string, view: "all" | "kv", request?: AbortSignal) {
+  async function getBucketSettings(bucket: string, view: "all" | "kv" | "navigation", request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     if (!enabled.includes("GetBucketSettings")) return undefined
     const offer = await capabilities()
     if (!advertised(offer, "GetBucketSettings")) return undefined
+    if (view === "navigation" && !offer.features?.includes("BUCKET_SETTINGS_NAVIGATION")) return undefined
     if (!validBucket(bucket)) throw new Error("Invalid settings bucket")
     const query =
       view === "kv"
@@ -1551,8 +1552,12 @@ export function createAdminClient(
             ["sections", "policy"],
             ["sections", "tags"],
           ])
-        : undefined
+        : view === "navigation"
+          ? new URLSearchParams({ view: "NAVIGATION" })
+          : undefined
     const settings = bucketSettings(bucket, view, await sendV5(adminV5.GetBucketSettings, { bucket, query, scope }))
+    if (view === "navigation" && settings.view === "all" && settings.writeOnly && !(await quotaEditOffer(offer)))
+      throw Object.assign(new Error("Access denied"), { status: 403 })
     const writable = canWriteBucketSettings(offer)
     const tagRevision = writable ? settings.tagRevision : undefined
     const policyRevision =
@@ -2267,14 +2272,14 @@ export function createAdminClient(
     )
   }
 
-  async function quotaEditOffer() {
+  async function quotaEditOffer(current?: GetApiCapabilitiesResponse) {
     if (
       !enabled.includes("GetBucketQuota") ||
       !enabled.includes("UpdateBucketQuota") ||
       !enabled.includes("ClearBucketQuota")
     )
       return
-    const offer = await capabilities()
+    const offer = current ?? (await capabilities())
     if (
       advertised(offer, "GetBucketQuota", "CONFIG") &&
       advertised(offer, "UpdateBucketQuota") &&

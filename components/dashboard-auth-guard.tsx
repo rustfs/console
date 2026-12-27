@@ -6,9 +6,10 @@ import { Spinner } from "@/components/ui/spinner"
 import { Button } from "@/components/ui/button"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
-import { useApiReady } from "@/contexts/api-context"
+import { useAdminOptional, useApiReady } from "@/contexts/api-context"
 import { useS3Ready } from "@/contexts/s3-context"
 import { usePermissions } from "@/hooks/use-permissions"
+import { BucketSettingsRouteContext, useBucketSettingsRoute } from "@/hooks/use-bucket-settings-route"
 import { canAccessDashboardRoute } from "@/lib/dashboard-route-meta"
 import { getLoginRoute } from "@/lib/routes"
 import { isRegularIamSelfAccount } from "@/lib/service-account"
@@ -59,7 +60,14 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
 
   const allowSelfAccessKeys = isAuthenticated && isRegularIamSelfAccount(userInfo)
   const isReady = apiReady && s3Ready
-  const unavailable = hasUnavailableChecks(accessPath)
+  const ready = isReady && isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
+  const bucket = ready && /^\/buckets\/?$/.test(pathname) ? searchParams.get("bucket") : null
+  const settings = useBucketSettingsRoute(bucket, useAdminOptional()?.getBucketSettings)
+  const unavailable = settings ? settings.unavailable : hasUnavailableChecks(accessPath)
+  const routeAllowed = settings
+    ? Boolean(settings.page)
+    : canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys })
+  const routePending = settings ? settings.pending : !routeAllowed && hasPendingChecks(accessPath)
 
   useEffect(() => {
     if (isReady && !isAuthenticated && !getIsLoggingOut()) {
@@ -68,36 +76,14 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   }, [isAuthenticated, isReady, getIsLoggingOut, router])
 
   useEffect(() => {
-    if (!isReady || !isAuthenticated || !hasResolvedAdmin || getIsLoggingOut()) return
-    if (!isAdmin && !hasFetchedPolicy) return
-    if (
-      !canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys }) &&
-      !hasPendingChecks(accessPath) &&
-      !unavailable
-    ) {
+    if (ready && !getIsLoggingOut() && !routeAllowed && !routePending && !unavailable) {
       router.replace("/403/")
     }
-  }, [
-    isReady,
-    isAuthenticated,
-    hasResolvedAdmin,
-    isAdmin,
-    hasFetchedPolicy,
-    canAccessPath,
-    allowSelfAccessKeys,
-    hasPendingChecks,
-    permissionVersion,
-    unavailable,
-    accessPath,
-    getIsLoggingOut,
-    router,
-  ])
+  }, [ready, getIsLoggingOut, routeAllowed, routePending, unavailable, router, permissionVersion, accessPath])
 
   // Background refreshes must not unmount the page that requested them.
-  const routeAllowed = canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys })
-  const routePending = !routeAllowed && hasPendingChecks(accessPath)
-  const ready = isReady && isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
   const preservePage =
+    !settings &&
     ready &&
     !routeAllowed &&
     (routePending || unavailable) &&
@@ -114,22 +100,14 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   ) {
     setAllowedPage(null)
   }
-  if (
-    isReady &&
-    isAuthenticated &&
-    hasResolvedAdmin &&
-    hasFetchedPolicy &&
-    !routeAllowed &&
-    !preservePage &&
-    unavailable
-  ) {
+  if (ready && !routeAllowed && !preservePage && unavailable) {
     return (
       <div
         role="alert"
         className="flex min-h-64 flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
       >
         <p>{t("Unable to check permissions. Refresh and try again.")}</p>
-        <Button variant="outline" onClick={retryPermissions}>
+        <Button variant="outline" onClick={settings?.retry ?? retryPermissions}>
           {t("Refresh")}
         </Button>
       </div>
@@ -168,7 +146,7 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   }
 
   return (
-    <>
+    <BucketSettingsRouteContext.Provider value={settings?.page}>
       {preservePage && unavailable && (
         <div role="alert" className="flex items-center justify-between gap-3 p-4 text-sm text-muted-foreground">
           <p>{t("Unable to check permissions. Refresh and try again.")}</p>
@@ -178,6 +156,6 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
         </div>
       )}
       {children}
-    </>
+    </BucketSettingsRouteContext.Provider>
   )
 }

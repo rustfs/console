@@ -211,8 +211,10 @@ const operationNames = [
   "DisableGroup",
   "ListPolicies",
   "GetPolicy",
+  "SearchPolicyBindings",
   "ListAuditTargets",
   "ListNotificationTargets",
+  "ListTargetSubscriptions",
   "GetBucketMigration",
   "UpdateBucketMigration",
   "ResetBucketMigration",
@@ -398,6 +400,7 @@ for (const name of operationNames) {
     vectorPost ||
     kvPost ||
     accessKeySearch ||
+    name === "SearchPolicyBindings" ||
     mfaChallenge ||
     quotaClear ||
     settingsClear ||
@@ -476,6 +479,7 @@ for (const name of operationNames) {
       "GetBucketLifecycle",
     ].includes(name)
   const resource = {
+    ListTargetSubscriptions: "target",
     GetOperation: "operation",
     ResumeBucketProvisioning: "setup",
     ListOperationResults: "operation",
@@ -736,6 +740,7 @@ for (const name of operationNames) {
       "ListPolicies",
       "ListAuditTargets",
       "ListNotificationTargets",
+      "ListTargetSubscriptions",
       "ListServiceAccounts",
       "ListReplicationTargets",
     ].includes(name)
@@ -744,6 +749,14 @@ for (const name of operationNames) {
     for (const key of ["filter", "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)
+    if (name === "ListTargetSubscriptions") {
+      assert.equal(path, "/notificationTargets/{target}/subscriptions")
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/ListTargetSubscriptionsResponse",
+      )
+      assert.deepEqual(spec.components.schemas.Subscription.required, ["name", "bucket", "events"])
+    }
     if (name === "ListServiceAccounts") assert.equal(parameters.get("parent")?.type, "string")
     if (name === "ListUsers") assert.deepEqual(parameters.get("orderBy")?.enum, ["name", "name asc", "name desc"])
     else assert.equal(parameters.has("orderBy"), false)
@@ -1281,6 +1294,22 @@ for (const name of operationNames) {
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/BucketNotifications",
       )
+    } else if (name === "SearchPolicyBindings") {
+      assert.equal(path, "/policyBindings:search")
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.properties.provider.enum, ["builtin", "ldap"])
+      assert.equal(schema.properties.provider.default, "builtin")
+      assert.equal(schema.properties.pageToken.type, "string")
+      assert.equal(schema.properties.pageSize.type, "integer")
+      for (const key of ["principals", "policies"]) {
+        assert.equal(schema.properties[key].minItems, 1)
+        assert.equal(schema.properties[key].maxItems, 100)
+      }
+      assert.deepEqual(spec.components.schemas.PolicyBinding.required, ["principal", "policies", "etag"])
+      assert.equal(
+        operation.responses["200"].content["application/json"].schema.$ref,
+        "#/components/schemas/SearchPolicyBindingsResponse",
+      )
     } else if (accessKeySearch) {
       assert.equal(path, "/accessKeys:search")
       assert.deepEqual(schema.required, ["provider", "principals"])
@@ -1483,6 +1512,13 @@ for (const name of operationNames) {
   }
   if (name === "GetBucketSettings") {
     const settings = spec.components.schemas.BucketSettings
+    const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
+    assert.equal(view.required, false)
+    assert.deepEqual(view.schema.enum, ["NAVIGATION"])
+    const navigation = settings.properties.navigation
+    assert.ok(!settings.required.includes("navigation"))
+    assert.equal(navigation.uniqueItems, true)
+    assert.deepEqual(navigation.items.enum, ["OBJECTS", "EVENTS", "LIFECYCLE", "REPLICATION"])
     const actions = settings.properties.allowedActions
     assert.ok(!settings.required.includes("allowedActions"))
     assert.equal(actions.type, "array")

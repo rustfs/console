@@ -132,8 +132,10 @@ export const adminV5 = {
   DisableGroup: { method: "POST", path: "/rustfs/admin/v5/groups/{group}:disable" },
   ListPolicies: { method: "GET", path: "/rustfs/admin/v5/policies" },
   GetPolicy: { method: "GET", path: "/rustfs/admin/v5/policies/{policy}" },
+  SearchPolicyBindings: { method: "POST", path: "/rustfs/admin/v5/policyBindings:search" },
   ListAuditTargets: { method: "GET", path: "/rustfs/admin/v5/auditTargets" },
   ListNotificationTargets: { method: "GET", path: "/rustfs/admin/v5/notificationTargets" },
+  ListTargetSubscriptions: { method: "GET", path: "/rustfs/admin/v5/notificationTargets/{target}/subscriptions" },
   GetBucketMigration: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
   UpdateBucketMigration: { method: "PATCH", path: "/rustfs/admin/v5/buckets/{bucket}/migration" },
   ResetBucketMigration: { method: "POST", path: "/rustfs/admin/v5/buckets/{bucket}/migration:reset" },
@@ -2536,6 +2538,19 @@ export type ListPoliciesResponse = {
 
 export type GetPolicyResponse = { name: string; builtIn: boolean; document?: Record<string, unknown> }
 
+export type SearchPolicyBindingsRequest = {
+  provider?: "builtin" | "ldap"
+  principals?: Array<string>
+  policies?: Array<string>
+  pageSize?: number
+  pageToken?: string
+}
+
+export type SearchPolicyBindingsResponse = {
+  policyBindings: Array<{ principal: string; policies: Array<string>; etag: string }>
+  nextPageToken?: string
+}
+
 export type ListAuditTargetsResponse = {
   auditTargets: Array<{
     name: string
@@ -2579,6 +2594,11 @@ export type ListNotificationTargetsResponse = {
     canEdit?: boolean
   }
   moduleEnabled?: boolean
+}
+
+export type ListTargetSubscriptionsResponse = {
+  subscriptions: Array<{ name: string; bucket: string; events: Array<string> }>
+  nextPageToken?: string
 }
 
 export type GetBucketMigrationResponse = {
@@ -4621,6 +4641,7 @@ export type GetBucketSettingsResponse = {
       canEdit?: boolean
     }
   }
+  navigation?: Array<"OBJECTS" | "EVENTS" | "LIFECYCLE" | "REPLICATION">
   allowedActions?: Array<string>
   policy?: Record<string, unknown>
   encryption?: {

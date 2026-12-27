@@ -105,16 +105,28 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
   const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
   const inputs = new Map<string, (value: unknown) => void>()
   let capturedExpiryValue: unknown = "unset"
+  let native = false
+  const patches: unknown[] = []
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
 
   const translation = { t: (key: string) => key }
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const permissions = {
     userInfo: { account_name: "alice" },
-    checkAction: async () => false,
+    canCapability: () => native,
+    checkAction: async () => native,
   }
   const accessKeysApi = {
     getServiceAccount: async () => ({
+      ...(native && {
+        changes: {
+          update: async (patch: unknown) => {
+            patches.push(patch)
+            throw Object.assign(new Error("stale"), { status: 409 })
+          },
+          rotate: async () => {},
+        },
+      }),
       impliedPolicy: true,
       policy: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3:GetObject"] }] },
       expiration: "1970-01-01T00:00:00Z",
@@ -216,6 +228,27 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
   })
   assert.equal(updates.length, 2)
   assert.equal(updates[1].payload.newPolicy, customPolicy)
+
+  // A different account binds the fresh detail result. A rejected conditional edit must not call the legacy API.
+  native = true
+  await React.act(async () =>
+    root.render(
+      React.createElement(AccessKeysEditItem, {
+        open: true,
+        onOpenChange: () => {},
+        row: { accessKey: "AKIA_SVC_2" },
+        onSuccess: () => {},
+      }),
+    ),
+  )
+  assert.match(container.textContent ?? "", /Change Secret Key/)
+  await React.act(async () => inputs.get("edit-access-key-description")!({ target: { value: "native edit" } }))
+  await React.act(async () => {
+    container.querySelector("form")!.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
+  })
+  assert.deepEqual(patches, [{ description: "native edit" }])
+  assert.equal(updates.length, 2)
+  assert.match(container.textContent ?? "", /Refresh/)
 })
 
 test("UserEditAccessKeys preserves legacy edits and discards list requests when switching users", async (t) => {
@@ -285,6 +318,7 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
     updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
       updates.push({ accessKey, payload })
     },
+    prepareServiceAccountDeletion: async () => undefined,
     deleteServiceAccount: async (key: string) => {
       deletes.push(key)
     },
@@ -296,6 +330,13 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
       if (name === "useMessage") return feedback
       if (name === "useDialog") return dialog
       if (name === "usePermissions") return permissions
+      if (name === "useKeyCreation")
+        return {
+          issue: false,
+          canIssue: false,
+          disabled: false,
+          submit: (_: unknown, legacy: () => unknown) => legacy(),
+        }
       if (name === "useUsers") return usersApi
       if (name === "usePolicies") return policiesApi
       if (name === "useAccessKeys") return accessKeysApi
@@ -548,6 +589,7 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
   }
   const accessKeysApi = {
     listServiceAccounts: async () => ({ rows: accounts, server: false }),
+    prepareServiceAccountDeletion: async () => undefined,
     deleteServiceAccount: async (key: string) => {
       deleted.push(key)
     },

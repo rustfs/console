@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Den aktuella platsen identifieras automatiskt av servern. Lägg till en eller flera fjärrplatser för att ansluta till replikeringsgruppen.",
   "The directory must be an absolute path on the server.": "Katalogen måste vara en absolut sökväg på servern.",
   "The exported file contains sensitive information. Please keep it secure.": "Den exporterade filen innehåller känslig information. Förvara den säkert.",
+  "Generate credentials on the server": "Skapa inloggningsuppgifter på servern",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Kontrollera nyckellistan innan du försöker igen. Byt den hemliga nyckeln om du har förlorat den.",
   "The secret key is shown only once. Copy or export it before closing.": "Den hemliga nyckeln visas endast en gång. Kopiera eller exportera den innan du stänger.",
   "The server detects the local site identity from the active RustFS deployment.": "Servern hämtar den lokala platsens identitet från den aktiva driftsättningen av RustFS.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Flera motparter delar det lokala platsnamnet, så den aktuella platsen kan inte identifieras.",

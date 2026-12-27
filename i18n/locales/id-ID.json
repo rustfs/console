@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Situs saat ini terdeteksi otomatis oleh server. Tambahkan satu atau beberapa situs jarak jauh untuk bergabung ke grup replikasi.",
   "The directory must be an absolute path on the server.": "Direktori harus berupa path absolut di server.",
   "The exported file contains sensitive information. Please keep it secure.": "File yang diekspor berisi informasi sensitif. Harap jaga keamanannya.",
+  "Generate credentials on the server": "Buat kredensial di server",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Periksa daftar kunci sebelum mencoba lagi. Jika kunci rahasia hilang, ganti kunci tersebut.",
   "The secret key is shown only once. Copy or export it before closing.": "Kunci rahasia hanya ditampilkan sekali. Salin atau ekspor sebelum menutup.",
   "The server detects the local site identity from the active RustFS deployment.": "Server mendeteksi identitas situs lokal dari deployment RustFS yang aktif.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Beberapa peer menggunakan nama situs lokal yang sama, sehingga situs saat ini tidak dapat diidentifikasi.",

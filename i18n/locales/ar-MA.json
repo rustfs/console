@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "يكتشف الخادم الموقع الحالي تلقائيًا. أضف موقعًا بعيدًا واحدًا أو أكثر للانضمام إلى مجموعة النسخ.",
   "The directory must be an absolute path on the server.": "يجب أن يكون الدليل مسارًا مطلقًا على الخادم.",
   "The exported file contains sensitive information. Please keep it secure.": "يحتوي الملف المُصدَّر على معلومات حساسة. يرجى الحفاظ عليه بأمان.",
+  "Generate credentials on the server": "إنشاء بيانات الاعتماد على الخادم",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "تحقق من قائمة المفاتيح قبل المحاولة مجددًا. إذا فقدت المفتاح السري، فاستبدله.",
   "The secret key is shown only once. Copy or export it before closing.": "يتم عرض المفتاح السري مرة واحدة فقط. انسخه أو صدّره قبل الإغلاق.",
   "The server detects the local site identity from the active RustFS deployment.": "يكتشف الخادم هوية الموقع المحلي من نشر RustFS النشط.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "تشترك عدة مواقع نظيرة في اسم الموقع المحلي نفسه، لذا يتعذر تحديد الموقع الحالي.",

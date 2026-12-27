@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Site hiện tại được máy chủ tự động phát hiện. Thêm một hoặc nhiều site từ xa để tham gia nhóm sao chép.",
   "The directory must be an absolute path on the server.": "Thư mục phải là đường dẫn tuyệt đối trên máy chủ.",
   "The exported file contains sensitive information. Please keep it secure.": "Tệp được xuất chứa thông tin nhạy cảm. Vui lòng bảo mật tệp này.",
+  "Generate credentials on the server": "Tạo thông tin xác thực trên máy chủ",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Kiểm tra danh sách khóa trước khi thử lại. Nếu đã mất khóa bí mật, hãy thay khóa đó.",
   "The secret key is shown only once. Copy or export it before closing.": "Khóa bí mật chỉ được hiển thị một lần. Hãy sao chép hoặc xuất khóa trước khi đóng.",
   "The server detects the local site identity from the active RustFS deployment.": "Máy chủ phát hiện danh tính site cục bộ từ bản triển khai RustFS đang hoạt động.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Nhiều peer dùng chung tên site cục bộ nên không thể xác định site hiện tại.",

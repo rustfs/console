@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Текущий сайт определяется сервером автоматически. Добавьте один или несколько удаленных сайтов, чтобы присоединиться к группе репликации.",
   "The directory must be an absolute path on the server.": "Каталог должен быть абсолютным путём на сервере.",
   "The exported file contains sensitive information. Please keep it secure.": "Экспортированный файл содержит конфиденциальную информацию. Храните его в безопасности.",
+  "Generate credentials on the server": "Создать данные доступа на сервере",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Перед повторной попыткой проверьте список ключей. Если секретный ключ утерян, замените его.",
   "The secret key is shown only once. Copy or export it before closing.": "Секретный ключ показывается только один раз. Скопируйте или экспортируйте его перед закрытием.",
   "The server detects the local site identity from the active RustFS deployment.": "Сервер определяет идентификатор локального сайта из активного развертывания RustFS.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Несколько узлов используют одно и то же имя локального сайта, поэтому текущий сайт определить невозможно.",

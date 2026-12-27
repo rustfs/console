@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from "react"
+import type { AccountChanges } from "@/lib/admin-service-accounts"
+import { RotateSecret } from "@/components/access-keys/rotate-secret"
 import { useTranslation } from "react-i18next"
 import dayjs from "dayjs"
 import { RiRefreshLine } from "@remixicon/react"
@@ -18,6 +20,8 @@ import { useAccessKeys } from "@/hooks/use-access-keys"
 import {
   isRegularIamSelfAccount,
   parseServiceAccountExpiration,
+  serviceAccountPatch,
+  type KeyMetadata,
   serializeServiceAccountExpiration,
 } from "@/lib/service-account"
 
@@ -39,7 +43,7 @@ interface AccessKeysEditItemProps {
 export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: AccessKeysEditItemProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { checkAction, userInfo } = usePermissions()
+  const { checkAction, canCapability, userInfo } = usePermissions()
   const { getServiceAccount, updateServiceAccount } = useAccessKeys()
 
   const [accesskey, setAccesskey] = React.useState("")
@@ -55,12 +59,16 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
   const [loadError, setLoadError] = React.useState("")
   const [policyError, setPolicyError] = React.useState("")
   const [loadVersion, setLoadVersion] = React.useState(0)
+  const [editor, setEditor] = React.useState<{ changes: AccountChanges; initial: KeyMetadata }>()
+  const [rotating, setRotating] = React.useState(false)
   const [initialName, setInitialName] = React.useState("")
   const [initialDescription, setInitialDescription] = React.useState("")
 
   const minExpiry = React.useMemo(() => dayjs().toISOString(), [])
 
   React.useEffect(() => {
+    setEditor(undefined)
+    setRotating(false)
     if (!open || !row?.accessKey) return
 
     let cancelled = false
@@ -80,7 +88,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     setLoadError("")
     setLoading(true)
 
-    getServiceAccount(currentAccessKey)
+    getServiceAccount(currentAccessKey, typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined)
       .then(
         (res: {
           impliedPolicy?: boolean
@@ -88,6 +96,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
           expiration?: string
           name?: string
           description?: string
+          changes?: AccountChanges
           accountStatus?: string
         }) => {
           if (cancelled) return
@@ -106,6 +115,16 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
           setInitialPolicy(policyValue)
           setInitialImpliedPolicy(isImpliedPolicy)
           setExpiry(parseServiceAccountExpiration(res.expiration))
+          if (res.changes)
+            setEditor({
+              changes: res.changes,
+              initial: {
+                expiry: parseServiceAccountExpiration(res.expiration),
+                name: res.name ?? "",
+                description: res.description ?? "",
+                status: res.accountStatus ?? "on",
+              },
+            })
           const initialNameValue = res.name ?? ""
           const initialDescriptionValue = res.description ?? ""
           setName(initialNameValue)
@@ -128,7 +147,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     return () => {
       cancelled = true
     }
-  }, [open, row?.accessKey, getServiceAccount, loadVersion, message, t])
+  }, [open, row?.accessKey, getServiceAccount, loadVersion, message, t, userInfo?.account_name])
 
   const closeModal = () => {
     onOpenChange(false)
@@ -138,6 +157,12 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     if (!submitting || nextOpen) {
       onOpenChange(nextOpen)
     }
+  }
+
+  const authorizeEdit = async () => {
+    const own = isRegularIamSelfAccount(userInfo)
+    if ((!own || editor) && !(await checkAction("admin:UpdateServiceAccount")))
+      throw Object.assign(new Error(t("Access Denied")), { status: 403 })
   }
 
   const submitForm = async () => {
@@ -183,20 +208,40 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
       if (description !== initialDescription) {
         payload.newDescription = description
       }
-      const canManageOwnAccessKeys = isRegularIamSelfAccount(userInfo)
-      if (!canManageOwnAccessKeys && !(await checkAction("admin:UpdateServiceAccount")))
-        throw new Error(t("Access Denied"))
-      await updateServiceAccount(accesskey, payload)
+      await authorizeEdit()
+      if (editor?.changes.update) {
+        const patch = serviceAccountPatch(
+          editor.initial,
+          { name, description, status, expiry },
+          policy !== initialPolicy ? policy : undefined,
+        )
+        if (Object.keys(patch).length) await editor.changes.update(patch)
+      } else await updateServiceAccount(accesskey, payload)
       message.success(t("Updated successfully"))
       closeModal()
       onSuccess()
     } catch (error) {
-      console.error(error)
+      if (editor?.changes.update) setLoadError(t("Update failed"))
       message.error((error as Error)?.message || t("Update failed"))
     } finally {
       setSubmitting(false)
     }
   }
+
+  const canChange = !editor || canCapability("accessKeys.edit")
+  const rotate = canChange ? editor?.changes.rotate : undefined
+  if (open && rotating && rotate && accesskey === row?.accessKey)
+    return (
+      <RotateSecret
+        accessKey={accesskey}
+        rotate={async (key) => {
+          await authorizeEdit()
+          await rotate(key)
+        }}
+        onClose={closeModal}
+        onSuccess={onSuccess}
+      />
+    )
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal={submitting}>
@@ -329,6 +374,16 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
           </DialogBody>
 
           <DialogFooter>
+            {rotate && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading || submitting || !!loadError}
+                onClick={() => setRotating(true)}
+              >
+                {t("Change Secret Key")}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -342,7 +397,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
               type="submit"
               variant="default"
               className="w-full sm:w-auto"
-              disabled={loading || submitting || Boolean(loadError)}
+              disabled={!canChange || loading || submitting || Boolean(loadError)}
             >
               {submitting ? (
                 <span className="flex items-center gap-2">

@@ -19,6 +19,7 @@ import { AccessKeysNewItem } from "@/components/access-keys/new-item"
 import { AccessKeysEditItem } from "@/components/access-keys/edit-item"
 import { UserNotice } from "@/components/user/notice"
 import { useAccessKeys } from "@/hooks/use-access-keys"
+import { removeServiceAccounts } from "@/lib/user-service-account-api"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatServiceAccountExpiration, isRegularIamSelfAccount } from "@/lib/service-account"
@@ -30,7 +31,7 @@ export default function AccessKeysPage() {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
-  const { listServiceAccounts, deleteServiceAccount } = useAccessKeys()
+  const { listServiceAccounts, deleteServiceAccount, prepareServiceAccountDeletion } = useAccessKeys()
   const { canCapability, mayCapability, checkAction, userInfo } = usePermissions()
 
   const [searchTerm, setSearchTerm] = useState("")
@@ -104,7 +105,7 @@ export default function AccessKeysPage() {
             </Button>
           ) : null}
           {canDeleteAccessKey ? (
-            <Button variant="outline" size="sm" onClick={() => confirmDeleteSingle(row.original)}>
+            <Button variant="outline" size="sm" onClick={() => void confirmDelete([row.original.accessKey])}>
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -133,61 +134,47 @@ export default function AccessKeysPage() {
     setEditItemOpen(true)
   }
 
-  const confirmDeleteSingle = (row: RowData) => {
-    dialog.error({
-      title: t("Warning"),
-      content: `${row.accessKey}: ${t("Are you sure you want to delete this key?")}`,
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: () => deleteItem(row.accessKey),
-    })
-  }
+  const deletion = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => deletion.current?.abort(), [data])
 
-  const deleteItem = async (accessKey: string) => {
+  const confirmDelete = async (keys: string[], bulk = false) => {
+    if (!keys.length) return
+    deletion.current?.abort()
+    const controller = new AbortController()
+    deletion.current = controller
+    const { signal } = controller
     try {
-      if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount")))
-        throw new Error(t("Access Denied"))
-      await deleteServiceAccount(accessKey)
-      message.success(t("Delete Success"))
-      listUserAccounts()
-    } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+      const owner = typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined
+      const remove = await prepareServiceAccountDeletion(keys, owner, signal)
+      if (signal.aborted) return
+      dialog.error({
+        title: t("Warning"),
+        content: bulk
+          ? t("Are you sure you want to delete all selected keys?")
+          : keys[0] + ": " + t("Are you sure you want to delete this key?"),
+        positiveText: t("Confirm"),
+        negativeText: t("Cancel"),
+        onPositiveClick: async () => {
+          if (signal.aborted) return
+          try {
+            if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount")))
+              throw new Error(t("Access Denied"))
+            if (signal.aborted) return
+            if (remove) await remove()
+            else await removeServiceAccounts(keys, deleteServiceAccount, signal)
+            if (signal.aborted) return
+            message.success(t("Delete Success"))
+            if (bulk) table.resetRowSelection()
+          } catch (error) {
+            if (!signal.aborted) message.error((error as Error)?.message || t("Delete Failed"))
+          } finally {
+            if (!signal.aborted) listUserAccounts()
+          }
+        },
+      })
+    } catch {
+      if (!signal.aborted) message.error(t("Failed to get data"))
     }
-  }
-
-  const deleteSelected = () => {
-    if (!selectedKeys.length) {
-      message.error(t("Please select at least one item"))
-      return
-    }
-
-    dialog.error({
-      title: t("Warning"),
-      content: t("Are you sure you want to delete all selected keys?"),
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: async () => {
-        if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount"))) {
-          message.error(t("Access Denied"))
-          return
-        }
-        const results = await Promise.allSettled(selectedKeys.map((key) => deleteServiceAccount(key)))
-        const failures = results.filter((result) => result.status === "rejected")
-
-        if (failures.length === 0) {
-          message.success(t("Delete Success"))
-          table.resetRowSelection()
-        } else {
-          const firstFailure = failures[0]
-          const error = firstFailure?.status === "rejected" ? firstFailure.reason : undefined
-          console.error(error)
-          message.error((error as Error)?.message || t("Delete Failed"))
-        }
-        listUserAccounts()
-      },
-    })
   }
 
   const handleNotice = (data: unknown) => {
@@ -236,7 +223,11 @@ export default function AccessKeysPage() {
               />
               <div className="flex flex-wrap items-center gap-2">
                 {selectedKeys.length > 0 && canBulkDeleteAccessKeys && (
-                  <Button variant="outline" disabled={!selectedKeys.length} onClick={deleteSelected}>
+                  <Button
+                    variant="outline"
+                    disabled={!selectedKeys.length}
+                    onClick={() => void confirmDelete(selectedKeys, true)}
+                  >
                     <RiDeleteBin5Line className="size-4" aria-hidden />
                     <span>{t("Delete Selected")}</span>
                   </Button>

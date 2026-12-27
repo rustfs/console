@@ -1,5 +1,30 @@
 import dayjs from "dayjs"
 import { formatDateTime } from "@/lib/functions"
+import type { AccountPatch } from "./admin-service-accounts"
+
+export interface KeyMetadata {
+  name: string
+  description: string
+  expiry: string | null
+  status: string
+}
+
+// Only an explicit switch back to inheritance may remove a policy restriction.
+export function serviceAccountPatch(initial: KeyMetadata, next: KeyMetadata, policy?: string | null) {
+  const patch: AccountPatch = {}
+  if (initial.name !== next.name) patch.displayName = next.name
+  if (initial.description !== next.description) patch.description = next.description
+  if (initial.status !== next.status) patch.enabled = next.status === "on"
+  if (initial.expiry !== next.expiry) patch.expireTime = serializeServiceAccountExpiration(next.expiry)
+  if (policy === null) patch.policy = {}
+  else if (policy !== undefined) {
+    const parsed = JSON.parse(policy) as Record<string, unknown>
+    if (!parsed || Array.isArray(parsed) || !Array.isArray(parsed.Statement) || !parsed.Statement.length)
+      throw new Error("Policy format invalid")
+    patch.policy = parsed
+  }
+  return patch
+}
 
 /** Backend-normalized sentinel that clears an existing service account expiration. */
 export const SERVICE_ACCOUNT_NO_EXPIRATION_SENTINEL = "1970-01-01T00:00:00Z"

@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from "react"
+import type { AccountChanges } from "@/lib/admin-service-accounts"
+import { RotateSecret } from "@/components/access-keys/rotate-secret"
 import dayjs from "dayjs"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line, RiRefreshLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -20,7 +22,7 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { useDirectoryPage } from "@/hooks/use-directory-page"
 import type { DirectoryQuery } from "@/lib/admin-directory"
 import { useUsers } from "@/hooks/use-users"
-import { useAccessKeys } from "@/hooks/use-access-keys"
+import { useAccessKeys, useKeyCreation } from "@/hooks/use-access-keys"
 import { userKeyCreationCapability } from "@/lib/user-service-account-api"
 import { usePermissions } from "@/hooks/use-permissions"
 import { usePolicies } from "@/hooks/use-policies"
@@ -31,6 +33,8 @@ import {
   formatServiceAccountExpiration,
   isRegularIamSelfAccount,
   parseServiceAccountExpiration,
+  serviceAccountPatch,
+  type KeyMetadata,
   serializeServiceAccountExpiration,
 } from "@/lib/service-account"
 import { cn } from "@/lib/utils"
@@ -85,6 +89,7 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
   const message = useMessage()
   const { checkCapability, userInfo } = usePermissions()
   const { createAUserServiceAccount } = useUsers()
+  const creation = useKeyCreation(open, userName)
   const { getUserPolicyPreview } = usePolicies()
 
   const [accessKey, setAccessKey] = React.useState("")
@@ -111,6 +116,8 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
   React.useEffect(() => {
     if (!open) {
       setFormOwner("")
+      setAccessKey("")
+      setSecretKey("")
       return
     }
     const targetUser = userName
@@ -170,15 +177,15 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
   const validate = () => {
     const nextErrors = { accessKey: "", secretKey: "", name: "" }
 
-    if (!accessKey) {
+    if (!creation.issue && !accessKey) {
       nextErrors.accessKey = t("Please enter Access Key")
-    } else if (accessKey.length < 3 || accessKey.length > 20) {
+    } else if (!creation.issue && (accessKey.length < 3 || accessKey.length > 20)) {
       nextErrors.accessKey = t("Access Key length must be between 3 and 20 characters")
     }
 
-    if (!secretKey) {
+    if (!creation.issue && !secretKey) {
       nextErrors.secretKey = t("Please enter Secret Key")
-    } else if (!isSecretKeyValid(secretKey)) {
+    } else if (!creation.issue && !isSecretKeyValid(secretKey)) {
       nextErrors.secretKey = t("Secret Key must be at least 8 bytes")
     }
 
@@ -191,7 +198,13 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
   }
 
   const submitForm = async () => {
-    if (ownerMismatch || submitting || (!impliedPolicy && (parentPolicyLoading || parentPolicyError))) return
+    if (
+      ownerMismatch ||
+      creation.disabled ||
+      submitting ||
+      (!impliedPolicy && (parentPolicyLoading || parentPolicyError))
+    )
+      return
     if (!validate()) {
       message.error(t("Please fill in the correct format"))
       return
@@ -224,7 +237,9 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
         message.error(t("Access Denied"))
         return
       }
-      const result = (await createAUserServiceAccount(userName, payload)) as CredentialsData
+      const result = (await creation.submit(payload, () =>
+        createAUserServiceAccount(userName, payload),
+      )) as CredentialsData
       message.success(t("Added successfully"))
       onNotice?.(result)
       closeModal()
@@ -272,45 +287,72 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
                     impliedPolicy ? "flex flex-1 flex-col gap-4" : "flex w-full flex-col gap-4 lg:w-72 lg:shrink-0",
                   )}
                 >
-                  <Field>
-                    <FieldLabel htmlFor="create-user-access-key">{t("Access Key")}</FieldLabel>
-                    <FieldContent>
-                      <Input
-                        id="create-user-access-key"
-                        name="create-user-access-key"
-                        value={accessKey}
-                        onChange={(event) => setAccessKey(event.target.value)}
-                        autoComplete="off"
-                        spellCheck={false}
-                        required
-                        disabled={submitting}
-                        aria-invalid={Boolean(errors.accessKey)}
-                        aria-describedby={errors.accessKey ? "create-user-access-key-error" : undefined}
+                  {creation.failed && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {t("Failed to get data")}
+                    </p>
+                  )}
+                  {creation.canIssue && (
+                    <Field orientation="horizontal">
+                      <Switch
+                        id="create-user-generate"
+                        checked={creation.issue}
+                        disabled={submitting || creation.disabled}
+                        onCheckedChange={creation.setIssue}
                       />
-                    </FieldContent>
-                    <FieldError id="create-user-access-key-error">{errors.accessKey}</FieldError>
-                  </Field>
+                      <FieldLabel htmlFor="create-user-generate">{t("Generate credentials on the server")}</FieldLabel>
+                    </Field>
+                  )}
+                  {creation.issue ? (
+                    <p className="text-sm text-muted-foreground" role="note">
+                      {t(
+                        creation.submitted && !submitting
+                          ? "Check the key list before trying again. If the secret was lost, rotate it."
+                          : "The secret key is shown only once. Copy or export it before closing.",
+                      )}
+                    </p>
+                  ) : (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="create-user-access-key">{t("Access Key")}</FieldLabel>
+                        <FieldContent>
+                          <Input
+                            id="create-user-access-key"
+                            name="create-user-access-key"
+                            value={accessKey}
+                            onChange={(event) => setAccessKey(event.target.value)}
+                            autoComplete="off"
+                            spellCheck={false}
+                            required
+                            disabled={submitting}
+                            aria-invalid={Boolean(errors.accessKey)}
+                            aria-describedby={errors.accessKey ? "create-user-access-key-error" : undefined}
+                          />
+                        </FieldContent>
+                        <FieldError id="create-user-access-key-error">{errors.accessKey}</FieldError>
+                      </Field>
 
-                  <Field>
-                    <FieldLabel htmlFor="create-user-secret-key">{t("Secret Key")}</FieldLabel>
-                    <FieldContent>
-                      <Input
-                        id="create-user-secret-key"
-                        name="create-user-secret-key"
-                        type="password"
-                        value={secretKey}
-                        onChange={(event) => setSecretKey(event.target.value)}
-                        autoComplete="off"
-                        spellCheck={false}
-                        required
-                        disabled={submitting}
-                        aria-invalid={Boolean(errors.secretKey)}
-                        aria-describedby={errors.secretKey ? "create-user-secret-key-error" : undefined}
-                      />
-                    </FieldContent>
-                    <FieldError id="create-user-secret-key-error">{errors.secretKey}</FieldError>
-                  </Field>
-
+                      <Field>
+                        <FieldLabel htmlFor="create-user-secret-key">{t("Secret Key")}</FieldLabel>
+                        <FieldContent>
+                          <Input
+                            id="create-user-secret-key"
+                            name="create-user-secret-key"
+                            type="password"
+                            value={secretKey}
+                            onChange={(event) => setSecretKey(event.target.value)}
+                            autoComplete="off"
+                            spellCheck={false}
+                            required
+                            disabled={submitting}
+                            aria-invalid={Boolean(errors.secretKey)}
+                            aria-describedby={errors.secretKey ? "create-user-secret-key-error" : undefined}
+                          />
+                        </FieldContent>
+                        <FieldError id="create-user-secret-key-error">{errors.secretKey}</FieldError>
+                      </Field>
+                    </>
+                  )}
                   <Field>
                     <FieldLabel htmlFor="create-user-expiry">{t("Expiry")}</FieldLabel>
                     <FieldContent>
@@ -429,7 +471,10 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
               type="submit"
               variant="default"
               disabled={
-                ownerMismatch || submitting || (!impliedPolicy && (parentPolicyLoading || Boolean(parentPolicyError)))
+                ownerMismatch ||
+                creation.disabled ||
+                submitting ||
+                (!impliedPolicy && (parentPolicyLoading || Boolean(parentPolicyError)))
               }
             >
               {submitting ? (
@@ -451,7 +496,7 @@ function UserAccessKeysNewDialog({ open, onOpenChange, userName, onSuccess, onNo
 function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess }: EditDialogProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { checkAction, userInfo } = usePermissions()
+  const { checkAction, canCapability, userInfo } = usePermissions()
   const { getServiceAccount, getManagedServiceAccount, updateServiceAccount } = useAccessKeys()
   const { getPolicyByUserName } = usePolicies()
 
@@ -468,11 +513,15 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState("")
   const [loadVersion, setLoadVersion] = React.useState(0)
+  const [editor, setEditor] = React.useState<{ changes: AccountChanges; initial: KeyMetadata }>()
+  const [rotating, setRotating] = React.useState(false)
   const [policyError, setPolicyError] = React.useState("")
 
   const minExpiry = React.useMemo(() => dayjs().toISOString(), [])
 
   React.useEffect(() => {
+    setEditor(undefined)
+    setRotating(false)
     if (!open || !row?.accessKey) return
     const controller = new AbortController()
     const targetAccessKey = row.accessKey
@@ -494,7 +543,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
       const managed = await getManagedServiceAccount(targetAccessKey, userName, controller.signal)
       if (managed) return [managed.account, managed.parentPolicy] as const
       controller.signal.throwIfAborted()
-      return Promise.all([getServiceAccount(targetAccessKey), getPolicyByUserName(userName)])
+      return Promise.all([getServiceAccount(targetAccessKey, userName), getPolicyByUserName(userName)])
     }
     load()
       .then(([result, parentUserPolicy]) => {
@@ -505,6 +554,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
           expiration?: string
           name?: string
           description?: string
+          changes?: AccountChanges
           accountStatus?: string
         }
 
@@ -518,6 +568,16 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
         setPolicy(nextPolicyValue)
         setInitialPolicy(nextPolicyValue)
         setExpiry(parseServiceAccountExpiration(response.expiration))
+        if (response.changes)
+          setEditor({
+            changes: response.changes,
+            initial: {
+              expiry: parseServiceAccountExpiration(response.expiration),
+              name: response.name ?? "",
+              description: response.description ?? "",
+              status: response.accountStatus ?? "on",
+            },
+          })
         setName(response.name ?? "")
         setDescription(response.description ?? "")
         setStatus((response.accountStatus as "on" | "off") ?? "on")
@@ -555,6 +615,12 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
     if (!submitting || nextOpen) onOpenChange(nextOpen)
   }
 
+  const authorizeEdit = async () => {
+    const own = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
+    if ((!own || editor) && !(await checkAction("admin:UpdateServiceAccount")))
+      throw Object.assign(new Error(t("Access Denied")), { status: 403 })
+  }
+
   const submitForm = async () => {
     if (!accessKey || accessKey !== row?.accessKey || loading || loadError || submitting) return
     setPolicyError("")
@@ -577,8 +643,7 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
 
     setSubmitting(true)
     try {
-      const isSelf = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
-      if (!isSelf && !(await checkAction("admin:UpdateServiceAccount"))) throw new Error(t("Access Denied"))
+      await authorizeEdit()
       const payload: Record<string, unknown> = {
         newStatus: status,
         newName: name,
@@ -588,17 +653,45 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
       if (!preserveImpliedPolicy && !impliedPolicy) {
         payload.newPolicy = customPolicy
       }
-      await updateServiceAccount(accessKey, payload)
+      if (editor?.changes.update) {
+        const patch = serviceAccountPatch(
+          editor.initial,
+          { name, description, status, expiry },
+          impliedPolicy
+            ? initialImpliedPolicy
+              ? undefined
+              : null
+            : initialImpliedPolicy || policy !== initialPolicy
+              ? policy
+              : undefined,
+        )
+        if (Object.keys(patch).length) await editor.changes.update(patch)
+      } else await updateServiceAccount(accessKey, payload)
       message.success(t("Updated successfully"))
       closeModal()
       onSuccess()
     } catch (error) {
-      console.error(error)
+      if (editor?.changes.update) setLoadError(t("Update failed"))
       message.error((error as Error)?.message || t("Update failed"))
     } finally {
       setSubmitting(false)
     }
   }
+
+  const canChange = !editor || canCapability("accessKeys.edit")
+  const rotate = canChange ? editor?.changes.rotate : undefined
+  if (open && rotating && rotate && accessKey === row?.accessKey)
+    return (
+      <RotateSecret
+        accessKey={accessKey}
+        rotate={async (key) => {
+          await authorizeEdit()
+          await rotate(key)
+        }}
+        onClose={closeModal}
+        onSuccess={onSuccess}
+      />
+    )
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal={submitting}>
@@ -757,13 +850,23 @@ function UserAccessKeysEditDialog({ open, onOpenChange, userName, row, onSuccess
           </DialogBody>
 
           <DialogFooter>
+            {rotate && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={loading || submitting || !!loadError}
+                onClick={() => setRotating(true)}
+              >
+                {t("Change Secret Key")}
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={closeModal} disabled={submitting}>
               {t("Cancel")}
             </Button>
             <Button
               type="submit"
               variant="default"
-              disabled={loading || submitting || Boolean(loadError) || accessKey !== row?.accessKey}
+              disabled={!canChange || loading || submitting || Boolean(loadError) || accessKey !== row?.accessKey}
             >
               {submitting ? (
                 <span className="flex items-center gap-2">
@@ -785,13 +888,15 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, mayCapability, canAction, userInfo, checkAction } = usePermissions()
-  const { listUserServiceAccounts, deleteServiceAccount } = useAccessKeys()
+  const { canCapability, mayCapability, canAction, userInfo, checkAction, isOwner } = usePermissions()
+  const { listUserServiceAccounts, deleteServiceAccount, prepareServiceAccountDeletion } = useAccessKeys()
 
   const isSelf = Boolean(userName) && userName === userInfo?.account_name && isRegularIamSelfAccount(userInfo)
   const canList = userName === userInfo?.account_name || canAction("admin:ListServiceAccounts")
   const canCreateAccessKey = mayCapability(userKeyCreationCapability(userName, userInfo?.account_name))
-  const canEditAccessKey = isSelf || canCapability("accessKeys.edit")
+  // A grant to create on behalf of another user does not allow editing their credentials.
+  const canEditAccessKey =
+    isSelf || ((isOwner || userInfo?.account_name === userName) && canCapability("accessKeys.edit"))
   const canDeleteAccessKey = isSelf || canCapability("accessKeys.delete")
 
   const [searchTerm, setSearchTerm] = React.useState("")
@@ -827,12 +932,20 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
   }, [rows, searchTerm, server])
 
   const handleDelete = React.useCallback(
-    (row: AccessKeyRow) => {
+    async (row: AccessKeyRow) => {
       const scope = deleteScopeRef.current
       if (!scope) return
+      let remove
+      try {
+        remove = await prepareServiceAccountDeletion([row.accessKey], userName, scope)
+      } catch {
+        if (!scope.aborted) message.error(t("Failed to get data"))
+        return
+      }
+      if (scope.aborted) return
       dialog.error({
         title: t("Warning"),
-        content: t("Are you sure you want to delete this key?"),
+        content: row.accessKey + ": " + t("Are you sure you want to delete this key?"),
         positiveText: t("Confirm"),
         negativeText: t("Cancel"),
         onPositiveClick: async () => {
@@ -841,19 +954,19 @@ export function UserEditAccessKeys({ userName }: UserEditAccessKeysProps) {
             const allowed = isSelf || (await checkAction("admin:RemoveServiceAccount"))
             if (scope.aborted) return
             if (!allowed) throw new Error(t("Access Denied"))
-            await deleteServiceAccount(row.accessKey)
+            if (remove) await remove()
+            else await deleteServiceAccount(row.accessKey)
             if (scope.aborted) return
             message.success(t("Delete Success"))
             refresh()
           } catch (error) {
             if (scope.aborted) return
-            console.error(error)
             message.error((error as Error)?.message || t("Delete Failed"))
           }
         },
       })
     },
-    [checkAction, deleteServiceAccount, dialog, isSelf, message, refresh, t],
+    [checkAction, deleteServiceAccount, prepareServiceAccountDeletion, dialog, isSelf, message, refresh, t, userName],
   )
 
   const columns = React.useMemo<ColumnDef<AccessKeyRow>[]>(

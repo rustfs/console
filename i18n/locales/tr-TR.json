@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Geçerli site sunucu tarafından otomatik olarak algılanır. Çoğaltma grubuna katılmak için bir veya daha fazla uzak site ekleyin.",
   "The directory must be an absolute path on the server.": "Dizin sunucuda mutlak yol olmalıdır.",
   "The exported file contains sensitive information. Please keep it secure.": "Dışa aktarılan dosya hassas bilgiler içerir. Lütfen güvende tutun.",
+  "Generate credentials on the server": "Kimlik bilgilerini sunucuda oluştur",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Tekrar denemeden önce anahtar listesini kontrol edin. Gizli anahtarı kaybettiyseniz değiştirin.",
   "The secret key is shown only once. Copy or export it before closing.": "Gizli anahtar yalnızca bir kez gösterilir. Kapatmadan önce kopyalayın veya dışa aktarın.",
   "The server detects the local site identity from the active RustFS deployment.": "Sunucu, yerel site kimliğini etkin RustFS dağıtımından algılar.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Birden fazla eş aynı yerel site adını paylaştığından geçerli site belirlenemiyor.",

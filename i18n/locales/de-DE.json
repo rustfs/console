@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "Der aktuelle Standort wird automatisch vom Server erkannt. Fügen Sie einen oder mehrere Remote-Standorte hinzu, um der Replikationsgruppe beizutreten.",
   "The directory must be an absolute path on the server.": "Das Verzeichnis muss ein absoluter Pfad auf dem Server sein.",
   "The exported file contains sensitive information. Please keep it secure.": "Die exportierte Datei enthält sensible Informationen. Bitte bewahren Sie sie sicher auf.",
+  "Generate credentials on the server": "Zugangsdaten auf dem Server erstellen",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "Prüfe vor einem erneuten Versuch die Schlüsselliste. Ersetze den geheimen Schlüssel, falls er verloren ging.",
   "The secret key is shown only once. Copy or export it before closing.": "Der geheime Schlüssel wird nur einmal angezeigt. Kopieren oder exportieren Sie ihn vor dem Schließen.",
   "The server detects the local site identity from the active RustFS deployment.": "Der Server erkennt die lokale Site-Identität aus der aktiven RustFS-Bereitstellung.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "Mehrere Peers verwenden denselben lokalen Site-Namen, daher kann die aktuelle Site nicht ermittelt werden.",

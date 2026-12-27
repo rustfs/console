@@ -38,7 +38,7 @@ test("access key editing clears stale state and blocks submission until loading 
   assert.match(source, /let cancelled = false/)
   assert.match(source, /if \(!accesskey \|\| loading \|\| loadError\) return/)
   assert.match(source, /disabled=\{loading \|\| submitting\}/)
-  assert.match(source, /disabled=\{loading \|\| submitting \|\| Boolean\(loadError\)\}/)
+  assert.match(source, /disabled=\{!canChange \|\| loading \|\| submitting \|\| Boolean\(loadError\)\}/)
   assert.match(source, /aria-busy=\{loading \|\| submitting\}/)
 })
 

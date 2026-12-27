@@ -4,6 +4,7 @@ import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
+import { serviceAccountClient, serviceAccountWrites } from "./admin-service-accounts"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import {
@@ -200,14 +201,12 @@ import {
   userRevision,
   type DirectoryUser,
   userPolicyPreview,
-  managedServiceAccount,
   groupDetails,
   groupMemberOperation,
   policyDetails,
   userDirectory,
   groupDirectory,
   serviceAccountDirectory,
-  serviceAccountDetails,
   policyDirectory,
   type DirectoryPage,
   type DirectoryQuery,
@@ -304,6 +303,7 @@ const optInMethods = [
   "DeleteUser",
   "ListServiceAccounts",
   "GetServiceAccount",
+  ...serviceAccountWrites,
   "ListAccessKeys",
   "GetAccessKey",
   "SearchAccessKeys",
@@ -539,6 +539,11 @@ export function createAdminClient(
         route === adminV5.CreateTransitionJob)
     if (
       (response.status !== expectedStatus && !acceptedJob) ||
+      (route === adminV5.IssueServiceAccount &&
+        !response.headers
+          .get("Cache-Control")
+          ?.split(",")
+          .some((value) => value.trim().toLowerCase() === "no-store")) ||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")
     ) {
       throw new Error("Expected an Admin API JSON response")
@@ -822,12 +827,6 @@ export function createAdminClient(
     return temporaryAccount(await sendV5(adminV5.GetTemporaryAccount, { id, scope }), id)
   }
 
-  async function getServiceAccountForEdit(name: string) {
-    if (!(await supports("GetServiceAccount", "BASIC"))) return undefined
-    const query = new URLSearchParams({ view: "BASIC" })
-    return serviceAccountDetails(name, await sendV5(adminV5.GetServiceAccount, { id: name, query }))
-  }
-
   async function getUserPolicyPreview(name: string, request: AbortSignal) {
     const scope = AbortSignal.any([signal, request])
     scope.throwIfAborted()
@@ -836,16 +835,6 @@ export function createAdminClient(
     if (!supported) return undefined
     const query = new URLSearchParams({ view: "ACCESS" })
     return userPolicyPreview(name, await sendV5(adminV5.GetUser, { id: name, query, scope }))
-  }
-
-  async function getManagedServiceAccount(name: string, user: string, request: AbortSignal) {
-    const scope = AbortSignal.any([signal, request])
-    scope.throwIfAborted()
-    const supported = await supports("GetServiceAccount", "WITH_PARENT_POLICY")
-    scope.throwIfAborted()
-    if (!supported) return undefined
-    const query = new URLSearchParams({ view: "WITH_PARENT_POLICY" })
-    return managedServiceAccount(name, user, await sendV5(adminV5.GetServiceAccount, { id: name, query, scope }))
   }
 
   // These projections have no binding revision. Editors keep their complete legacy reads.
@@ -2660,12 +2649,11 @@ export function createAdminClient(
     hasUserDisable: async () => (await supports("DisableUser")) && (await supports("GetUser", "DETAIL")),
     listServiceAccounts: directoryReader(serviceAccountDirectory),
     listUserServiceAccounts,
-    getServiceAccountForEdit,
+    ...serviceAccountClient(supports, sendV5, signal, accessKeyId),
     listAccessKeys,
     getAccessKey,
     searchAccessKeys,
     getTemporaryAccount,
-    getManagedServiceAccount,
     getUserPolicyPreview,
     listGroups: directoryReader(groupDirectory),
     prepareGroupCreation,

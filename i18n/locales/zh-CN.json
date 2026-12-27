@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "当前站点由服务器自动检测。请添加一个或多个远程站点以加入复制组。",
   "The directory must be an absolute path on the server.": "该目录必须是服务端的绝对路径。",
   "The exported file contains sensitive information. Please keep it secure.": "导出的文件包含敏感信息，请妥善保管。",
+  "Generate credentials on the server": "由服务器生成密钥",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "请先查看访问密钥列表。如果密钥已创建但未保存，请更换密钥。",
   "The secret key is shown only once. Copy or export it before closing.": "Secret Key 只会显示一次，请在关闭前复制或导出。",
   "The server detects the local site identity from the active RustFS deployment.": "服务器会根据当前 RustFS 部署自动识别本地站点。",
   "Multiple peers share the local site name, so the current site cannot be identified.": "多个站点使用了相同的本地站点名称，无法识别当前站点。",

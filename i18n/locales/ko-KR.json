@@ -1272,6 +1272,8 @@
   "The current site is detected automatically by the server. Add one or more remote sites to join the replication group.": "현재 사이트는 서버에서 자동으로 감지됩니다. 복제 그룹에 참여하려면 하나 이상의 원격 사이트를 추가하세요.",
   "The directory must be an absolute path on the server.": "디렉터리는 서버의 절대 경로여야 합니다.",
   "The exported file contains sensitive information. Please keep it secure.": "내보낸 파일에 민감한 정보가 포함되어 있습니다. 안전하게 보관하세요.",
+  "Generate credentials on the server": "서버에서 자격 증명 생성",
+  "Check the key list before trying again. If the secret was lost, rotate it.": "다시 시도하기 전에 키 목록을 확인하세요. 보안 키를 분실했다면 교체하세요.",
   "The secret key is shown only once. Copy or export it before closing.": "비밀 키는 한 번만 표시됩니다. 닫기 전에 복사하거나 내보내세요.",
   "The server detects the local site identity from the active RustFS deployment.": "서버는 활성 RustFS 배포에서 로컬 사이트 식별 정보를 감지합니다.",
   "Multiple peers share the local site name, so the current site cannot be identified.": "여러 피어가 동일한 로컬 사이트 이름을 사용하고 있어 현재 사이트를 식별할 수 없습니다.",

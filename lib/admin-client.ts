@@ -233,7 +233,7 @@ import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
 import { deletionBody, objectJob, transferBody } from "./admin-object-jobs"
 import type { CreateObjectDeletionRequest, CreateObjectTransferRequest } from "./admin-v5-contract"
-import forge from "node-forge"
+import { adminRequestHeaders } from "./admin-request-headers"
 import { randomUUID } from "./functions"
 import { healJobId, healStatus } from "./admin-heal"
 import { fileActions, fileExpansion } from "./admin-pool-expansion"
@@ -540,13 +540,7 @@ export function createAdminClient(
       redirect: "error",
       signal: requestSignal,
       ...(body !== undefined && { body }),
-      headers: {
-        Accept: "application/json",
-        ...(body !== undefined && {
-          "Content-Type": "application/json",
-          "X-Amz-Content-Sha256": forge.md.sha256.create().update(body, "utf8").digest().toHex(),
-        }),
-      },
+      headers: adminRequestHeaders(route.method, body),
     })
     requestSignal.throwIfAborted()
     if (!response.ok) {

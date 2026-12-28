@@ -4546,6 +4546,7 @@ test("bucket deletion uses the listed generation once and does not probe objects
   ])
   assert.equal(f.options[2]?.method, "DELETE")
   assert.equal(f.options[2]?.body, undefined)
+  assert.equal(new Headers(f.options[2]?.headers).get("X-Amz-Content-Sha256"), createHash("sha256").digest("hex"))
 })
 
 test("bucket deletion selects native only when the listed action was never enabled", async () => {

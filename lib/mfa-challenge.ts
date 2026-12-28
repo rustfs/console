@@ -2,6 +2,7 @@ import { readCapabilities } from "@/lib/admin-capabilities"
 import { adminV5, type BeginMfaChallengeResponse } from "@/lib/admin-v5-contract"
 import { AwsClient } from "@/lib/aws4fetch"
 import type { MfaChallenge } from "@/lib/mfa"
+import { adminRequestHeaders } from "@/lib/admin-request-headers"
 import { adminEndpoint } from "@/lib/admin-endpoint"
 import type { SiteConfig } from "@/types/config"
 
@@ -23,7 +24,7 @@ export async function fetchMfaChallenge(
   const authRequest = (url: string, method: string) =>
     client.fetch(url, {
       method,
-      headers: { Accept: "application/json" },
+      headers: adminRequestHeaders(method),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",

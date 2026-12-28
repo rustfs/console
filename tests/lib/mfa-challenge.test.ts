@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test, { type TestContext } from "node:test"
 import { fetchMfaChallenge } from "@/lib/mfa-challenge"
 import type { SiteConfig } from "@/types/config"
@@ -23,6 +24,9 @@ function fixture(t: TestContext, replies: Response[]) {
       assert.equal(request.headers.has("X-Amz-Security-Token"), false)
       assert.equal(request.redirect, "error")
       assert.equal(request.body, null)
+      if (request.method === "POST") {
+        assert.equal(request.headers.get("X-Amz-Content-Sha256"), createHash("sha256").digest("hex"))
+      }
     }
   })
   t.mock.method(globalThis, "fetch", async (request: Request) => {

@@ -6963,6 +6963,7 @@ test("IAM controls respect both configured methods and advertised read views", a
         ...detailCapabilities,
         methods: ["ListGroups", "AddGroupMembers", "GetUser", "GetServiceAccount", "UpdateServiceAccount"],
         supportedViews: [...detailCapabilities.supportedViews, { method: "GetServiceAccount", views: ["BASIC"] }],
+        features: ["USER_ACCESS_POLICIES_ONLY"],
       }),
     ],
     "auto",
@@ -6976,9 +6977,13 @@ test("IAM controls respect both configured methods and advertised read views", a
   assert.equal(has("GetServiceAccount", "WITH_PARENT_POLICY"), false)
   assert.equal(has("AddGroupMembers"), false)
   assert.equal(has("DeleteServiceAccount"), false)
+  assert.equal(has.hasFeature("USER_ACCESS_POLICIES_ONLY"), true)
+  assert.equal(has.hasFeature("UNKNOWN_FEATURE"), false)
   assert.deepEqual(tx.requests, [probe])
   const unavailable = fixture([], "legacy")
-  assert.equal((await unavailable.client.getIamActions())("ListGroups"), false)
+  const legacyActions = await unavailable.client.getIamActions()
+  assert.equal(legacyActions("ListGroups"), false)
+  assert.equal(legacyActions.hasFeature("USER_ACCESS_POLICIES_ONLY"), false)
   assert.deepEqual(unavailable.requests, [])
 })
 

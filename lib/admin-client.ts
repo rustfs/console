@@ -394,6 +394,10 @@ type AdminMethod =
   | (typeof fileActions)[number]
   | ReturnType<typeof poolMovementMethods>[number]
 
+type IamActions = ((method: AdminMethod, view?: string) => boolean) & {
+  hasFeature: (feature: string) => boolean
+}
+
 interface AdminOptions {
   methods?: string
   accessKeyId?: string
@@ -2785,10 +2789,13 @@ export function createAdminClient(
     listUsers,
     getUserCreator,
     getUserForEdit,
-    async getIamActions() {
-      if (!enabled.length) return () => false
+    async getIamActions(): Promise<IamActions> {
+      if (!enabled.length) return Object.assign(() => false, { hasFeature: () => false })
       const offer = await capabilities()
-      return (method: AdminMethod, view?: string) => enabled.includes(method) && advertised(offer, method, view)
+      return Object.assign(
+        (method: AdminMethod, view?: string) => enabled.includes(method) && advertised(offer, method, view),
+        { hasFeature: (feature: string) => offer.features?.includes(feature) === true },
+      )
     },
     hasUserDisable: async () => (await supports("DisableUser")) && (await supports("GetUser", "DETAIL")),
     listServiceAccounts: directoryReader(serviceAccountDirectory),

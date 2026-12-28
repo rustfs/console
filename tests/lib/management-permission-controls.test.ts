@@ -109,9 +109,11 @@ async function mount(
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
     previewIamConfig?: (file: File) => Promise<IamImportPreview>
+    canCapability?: (capability: string) => boolean
     iamMethods?: string[]
+    iamFeatures?: string[]
     account?: { password: boolean; mfa: boolean; enrollment: boolean; loadError?: string }
-    getIamActions?: () => Promise<(method: string) => boolean>
+    getIamActions?: () => Promise<((method: string) => boolean) & { hasFeature?: (feature: string) => boolean }>
     groupCreationError?: Error
     groupEditor?: GroupEditor
     groupPolicyMode?: "legacy" | "conditional"
@@ -167,7 +169,7 @@ async function mount(
     loadAction: async () => {},
     hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
-    canCapability: () => true,
+    canCapability: (capability: string) => options.canCapability?.(capability) ?? true,
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
       checks.push({ action, context })
@@ -176,7 +178,11 @@ async function mount(
   }
   const api = {
     getIamActions:
-      options.getIamActions ?? (async () => (method: string) => options.iamMethods?.includes(method) ?? true),
+      options.getIamActions ??
+      (async () =>
+        Object.assign((method: string) => options.iamMethods?.includes(method) ?? true, {
+          hasFeature: (feature: string) => options.iamFeatures?.includes(feature) ?? false,
+        })),
     isLoading: false,
     previewIamConfig:
       options.previewIamConfig ??
@@ -414,11 +420,23 @@ async function mount(
           return { server: true, rows: [{ accessKey: "alice", status: "enabled" }], refresh: () => {} }
         if (name === "useDataTable")
           return {
-            table: { resetRowSelection: () => {} },
+            table: { ...(args[0] as Props), resetRowSelection: () => {} },
             selectedRows: [{ accessKey: "alice", etag: "listed", remove: assert.fail }],
             selectedRowIds: ["alice"],
           }
-        if (name === "DataTable") return (args[0] as Props).toolbar
+        if (name === "DataTable") {
+          const tableProps = args[0] as Props
+          const { data, columns } = tableProps.table as {
+            data: unknown[]
+            columns: { id?: string; cell: (cell: { row: { original: unknown } }) => React.ReactNode }[]
+          }
+          return React.createElement(
+            "div",
+            null,
+            tableProps.toolbar as React.ReactNode,
+            columns.find((column) => column.id === "actions")!.cell({ row: { original: data[0] } }),
+          )
+        }
       }
       if (name === "Spinner") return null
       if (name === "useAccountProfile" && options.account) {
@@ -576,6 +594,24 @@ async function mount(
           onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
             (value.onCheckedChange as ((checked: boolean) => void) | undefined)?.(event.target.checked),
         })
+      if (name === "Select")
+        return React.createElement(
+          "div",
+          {
+            "data-select-value": String(value.value ?? ""),
+            "data-disabled": value.disabled ? "true" : undefined,
+          },
+          value.children,
+        )
+      if (name === "SelectItem")
+        return React.createElement(
+          "div",
+          {
+            "data-select-item": String(value.value ?? ""),
+            "data-disabled": value.disabled ? "true" : undefined,
+          },
+          value.children,
+        )
       if (specifier.startsWith(".")) return null
       if (specifier.startsWith("@/components/")) return passthrough(value)
       throw new Error(`Unexpected mock ${specifier}:${name}`)
@@ -2561,4 +2597,126 @@ test("a selected user with a conditional delete cannot be removed until IAM disc
   assert.doesNotMatch(ui.container.textContent ?? "", /Failed to get data|Retry/)
   assert.deepEqual(ui.requests, [])
   assert.deepEqual(ui.checks, [])
+})
+
+test("UsersPage hides Edit for group-only admins when USER_ACCESS_POLICIES_ONLY is advertised", async (t) => {
+  const iamMethods = ["ListUsers", "GetUser", "SetUserAccess", "ListGroups", "ListPolicies"]
+  const hasEdit = (ui: Awaited<ReturnType<typeof mount>>) =>
+    Array.from(ui.container.querySelectorAll("button")).some((node) => node.textContent?.trim() === "Edit")
+
+  for (const groupAction of ["admin:AddUserToGroup", "admin:RemoveUserFromGroup"] as const) {
+    const groupOnly = {
+      iamMethods,
+      allowed: (action: string) =>
+        ["admin:ListUsers", "admin:GetUser", "admin:ListGroups", groupAction].includes(action),
+      canCapability: (capability: string) =>
+        groupAction === "admin:AddUserToGroup" && capability === "users.assignGroups",
+    }
+
+    await t.test(`${groupAction} is hidden under USER_ACCESS_POLICIES_ONLY`, async (subtest) => {
+      const ui = await mount(subtest, UsersPage, {}, { ...groupOnly, iamFeatures: ["USER_ACCESS_POLICIES_ONLY"] })
+      assert.equal(hasEdit(ui), false)
+    })
+
+    await t.test(`${groupAction} stays editable without USER_ACCESS_POLICIES_ONLY`, async (subtest) => {
+      const ui = await mount(subtest, UsersPage, {}, { ...groupOnly, iamFeatures: [] })
+      assert.equal(hasEdit(ui), true)
+    })
+  }
+
+  await t.test("policy editors stay editable under USER_ACCESS_POLICIES_ONLY", async (subtest) => {
+    const ui = await mount(
+      subtest,
+      UsersPage,
+      {},
+      {
+        iamMethods,
+        iamFeatures: ["USER_ACCESS_POLICIES_ONLY"],
+        allowed: (action) =>
+          ["admin:ListUsers", "admin:GetUser", "admin:ListUserPolicies", "admin:AttachUserOrGroupPolicy"].includes(
+            action,
+          ),
+        canCapability: (capability) => capability === "users.policy.edit",
+      },
+    )
+    assert.equal(hasEdit(ui), true)
+  })
+})
+
+test("UserEditForm skips loading user details for group-plus-key-only admins under USER_ACCESS_POLICIES_ONLY", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      iamMethods: ["GetUser", "SetUserAccess", "ListGroups", "ListServiceAccounts"],
+      iamFeatures: ["USER_ACCESS_POLICIES_ONLY"],
+      allowed: (action) =>
+        ["admin:GetUser", "admin:ListGroups", "admin:AddUserToGroup", "admin:ListServiceAccounts"].includes(action),
+      conditionalUser: true,
+      conditionalAccess: "policies-only",
+    },
+  )
+  assert.deepEqual(ui.reads, [])
+  assert.match(ui.container.textContent ?? "", /Access Keys/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Groups/)
+})
+
+test("SSE KMS backend picker omits Static when configurable and keeps pre-existing Static read-only", async (t) => {
+  await t.test("not configured omits Static and defaults to a supported backend", async (subtest) => {
+    const ui = await mount(
+      subtest,
+      SsePage,
+      {},
+      {
+        kmsStatus: {
+          status: "NotConfigured",
+          backend_type: null,
+          healthy: null,
+          config_summary: null,
+        },
+      },
+    )
+    assert.equal(ui.container.querySelector('[data-select-item="static"]'), null)
+    for (const backend of ["local", "vault-kv2", "vault-transit", "aws"]) {
+      const item = ui.container.querySelector(`[data-select-item="${backend}"]`)
+      assert.ok(item, `expected selectable KMS backend ${backend}`)
+      assert.equal(item.getAttribute("data-disabled"), null)
+    }
+    const select = ui.container.querySelector("[data-select-value]")
+    assert.equal(select?.getAttribute("data-select-value"), "vault-transit")
+    assert.equal(select?.getAttribute("data-disabled"), null)
+  })
+
+  await t.test("pre-existing Static status stays read-only and non-selectable", async (subtest) => {
+    const ui = await mount(
+      subtest,
+      SsePage,
+      {},
+      {
+        kmsStatus: {
+          status: "Running",
+          backend_type: "Static",
+          healthy: true,
+          config_summary: {
+            backend_type: "Static",
+            default_key_id: "static-key",
+            backend_summary: { backend_type: "static", key_id: "static-key" },
+          },
+        },
+        kmsDetailedStatus: {
+          backend_type: "Static",
+          capabilities: { enable_disable: false, rotate: false },
+        },
+      },
+    )
+    assert.match(ui.container.textContent ?? "", /Backend: Static/)
+    assert.match(ui.container.textContent ?? "", /Static single-key \(built-in, dev\/testing only\)/)
+    const select = ui.container.querySelector("[data-select-value]")
+    assert.equal(select?.getAttribute("data-select-value"), "static")
+    assert.equal(select?.getAttribute("data-disabled"), "true")
+    const staticItem = ui.container.querySelector('[data-select-item="static"]')
+    assert.equal(staticItem?.getAttribute("data-disabled"), "true")
+    assert.equal(ui.button("Reconfigure KMS").disabled, true)
+  })
 })

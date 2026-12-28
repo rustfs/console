@@ -9,5 +9,10 @@ const unavailable = () => false
 export function useIamActions(enabled = true) {
   const admin = useAdmin()
   const { data, error, loading, reload } = useResource(enabled ? admin.getIamActions : null)
-  return { has: data ?? unavailable, retry: error ? reload : undefined, loading }
+  return {
+    has: data ?? unavailable,
+    hasFeature: data?.hasFeature ?? unavailable,
+    retry: error ? reload : undefined,
+    loading,
+  }
 }

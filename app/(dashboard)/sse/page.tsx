@@ -678,24 +678,9 @@ export default function SSEPage() {
     }
 
     if (values.backendType === "static") {
-      if (!values.secretKey.trim()) {
-        return {
-          error: t("Please enter the static KMS secret key (base64-encoded 32-byte AES-256 key)."),
-          field: "secretKey",
-        }
-      }
       return {
-        payload: {
-          backend_type: "Static",
-          key_id: values.defaultKeyId.trim() || values.staticKeyId || "static-key",
-          secret_key: values.secretKey.trim(),
-          default_key_id: defaultKeyId || undefined,
-          timeout_seconds: timeoutSeconds ?? 30,
-          retry_attempts: retryAttempts ?? 3,
-          enable_cache: values.enableCache,
-          max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
-          cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
-        },
+        error: t("Unsupported KMS backend"),
+        field: "kmsBackend",
       }
     }
 
@@ -1178,7 +1163,7 @@ export default function SSEPage() {
   const mutationLocked = Boolean(activeMutation || statusError || loadingStatus)
   const unsupportedKmsReadOnly = formState.backendType === "unsupported"
   const staticKmsReadOnly =
-    hasConfiguration && (status?.backend_type === "Static" || formState.backendType === "static")
+    (hasConfiguration && status?.backend_type === "Static") || formState.backendType === "static"
   const plaintextAwsEndpoint = formState.awsEndpointUrl.trim().toLowerCase().startsWith("http://")
   const formDisabled =
     !canConfigureKms ||
@@ -1946,9 +1931,10 @@ export default function SSEPage() {
                         <FieldContent>
                           <Select
                             value={formState.backendType}
-                            onValueChange={(value) =>
+                            onValueChange={(value) => {
+                              if (value === "static" || value === "unsupported") return
                               updateFormState("backendType", value as ConfigFormState["backendType"])
-                            }
+                            }}
                             disabled={formDisabled || localKmsConfigured}
                           >
                             <SelectTrigger id="kmsBackend" className="w-full" aria-label={t("KMS Backend")}>
@@ -1963,12 +1949,14 @@ export default function SSEPage() {
                                     {t("Unsupported KMS backend")}
                                   </SelectItem>
                                 ) : null}
+                                {formState.backendType === "static" ? (
+                                  <SelectItem value="static" disabled>
+                                    {t("Static single-key (built-in, dev/testing only)")}
+                                  </SelectItem>
+                                ) : null}
                                 <SelectItem value="local">{t("Local filesystem (dev/testing only)")}</SelectItem>
                                 <SelectItem value="vault-kv2">{t("HashiCorp Vault KV2")}</SelectItem>
                                 <SelectItem value="vault-transit">{t("HashiCorp Vault Transit Engine")}</SelectItem>
-                                <SelectItem value="static">
-                                  {t("Static single-key (built-in, dev/testing only)")}
-                                </SelectItem>
                                 <SelectItem value="aws">{t("AWS KMS")}</SelectItem>
                               </SelectGroup>
                             </SelectContent>

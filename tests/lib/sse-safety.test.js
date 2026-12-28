@@ -95,6 +95,9 @@ test("KMS backend select renders translated labels before its popup opens", () =
     /<SelectValue placeholder=\{t\("Select backend type"\)\}>\s*\{backendTypeLabels\[formState\.backendType\] \?\? null\}\s*<\/SelectValue>/,
   )
   assert.match(source, /<SelectContent>\s*<SelectGroup>[\s\S]*<SelectItem value="vault-transit">/)
+  assert.doesNotMatch(source, /<SelectItem value="static">/)
+  assert.match(source, /formState\.backendType === "static" \? \(\s*<SelectItem value="static" disabled>/)
+  assert.doesNotMatch(source, /backend_type:\s*"Static"/)
 })
 
 test("SSE form and dialogs stay reachable on narrow screens", () => {

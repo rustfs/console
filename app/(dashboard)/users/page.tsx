@@ -54,7 +54,7 @@ export default function UsersPage() {
   const message = useMessage()
   const dialog = useDialog()
   const { canCapability, mayCapability, canAction, checkAction, userInfo } = usePermissions()
-  const { has, retry: retryActions } = useIamActions()
+  const { has, hasFeature, retry: retryActions } = useIamActions()
   const canList = canAction("admin:ListUsers")
   const canView = has("GetUser", "DETAIL") && canAction("admin:GetUser")
   const admin = useAdmin()
@@ -69,7 +69,8 @@ export default function UsersPage() {
         (has("EnableUser") && canAction("admin:EnableUser")) ||
         canDisable ||
         (has("SetUserAccess") &&
-          ((has("ListGroups") &&
+          ((!hasFeature?.("USER_ACCESS_POLICIES_ONLY") &&
+            has("ListGroups") &&
             (canAction("admin:RemoveUserFromGroup") ||
               (canCapability("users.assignGroups") && canAction("admin:ListGroups")))) ||
             (has("ListPolicies") && canCapability("users.policy.edit") && canAction("admin:ListUserPolicies")))))) ||

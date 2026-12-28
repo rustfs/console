@@ -53,7 +53,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const message = useMessage()
   const admin = useAdmin()
   const { getUserForEdit } = admin
-  const { has, retry: retryActions, loading: discovering } = useIamActions(open)
+  const { has, hasFeature, retry: retryActions, loading: discovering } = useIamActions(open)
   const { canAction, checkAction, mayCapability, userInfo } = usePermissions()
   useActionChecks([
     { action: "admin:GetUser" },
@@ -79,7 +79,11 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const canAddGroup = canListGroups && canAction("admin:AddUserToGroup")
   const canRemoveGroup = canAction("admin:RemoveUserFromGroup")
   const hasGroupPermission =
-    has("SetUserAccess") && has("GetUser", "DETAIL") && canAction("admin:GetUser") && (canAddGroup || canRemoveGroup)
+    has("SetUserAccess") &&
+    !hasFeature?.("USER_ACCESS_POLICIES_ONLY") &&
+    has("GetUser", "DETAIL") &&
+    canAction("admin:GetUser") &&
+    (canAddGroup || canRemoveGroup)
   const canEditPolicies =
     has("SetUserAccess") &&
     has("GetUser", "DETAIL") &&

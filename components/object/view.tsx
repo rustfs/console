@@ -1,11 +1,12 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
-import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
+import { isMissingObject, isUrlAddressableKey } from "@/lib/s3-location"
+import { ObjectSummary } from "@/components/object/summary"
+import { ObjectShareDialog } from "@/components/object/share-dialog"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
@@ -13,8 +14,6 @@ import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
-import { normalizeDateToIso } from "@/lib/safe-date"
-import { formatDateTimeWithOffset } from "@/lib/functions"
 
 interface ObjectViewProps {
   bucketName: string
@@ -23,7 +22,6 @@ interface ObjectViewProps {
 
 export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
-  const formatBytes = useFormatBytes()
   const message = useMessage()
   const { headObject, getSignedUrl } = useObject(bucketName)
   const { inspectObject } = useAdmin()
@@ -31,11 +29,13 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const context = { bucket: bucketName, objectKey }
   const canRead = canCapability("objects.view", context)
   const canDownload = canCapability("objects.download", context)
+  const shareAllowed = isUrlAddressableKey(objectKey) && canCapability("objects.share", context)
   useCapabilityChecks(
     objectKey
       ? [
           { capability: "objects.view", context },
           { capability: "objects.download", context },
+          { capability: "objects.share", context },
         ]
       : [],
   )
@@ -43,6 +43,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     scope: object
     data: Record<string, unknown> | null
     denied?: boolean
+    missing?: boolean
   }>()
   const [attempt, setAttempt] = React.useState(0)
   const scope = React.useMemo(
@@ -50,6 +51,8 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     [bucketName, objectKey, inspectObject, canRead, attempt],
   )
   const object = canRead && result?.scope === scope ? result.data : undefined
+
+  const canShare = shareAllowed && !(result?.scope === scope && result.missing)
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -62,7 +65,8 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         if (!signal.aborted) setResult({ scope, data: { ...meta, Key: objectKey } })
       }
       void read().catch((error) => {
-        if (!signal.aborted) setResult({ scope, data: null, denied: error?.status === 403 })
+        if (!signal.aborted)
+          setResult({ scope, data: null, denied: error?.status === 403, missing: isMissingObject(error) })
       })
     }
     return () => controller.abort()
@@ -84,22 +88,20 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
     }
   }
 
-  const objectSize =
-    typeof object?.ContentLength === "number" || typeof object?.ContentLength === "bigint"
-      ? object.ContentLength
-      : undefined
-  const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
-  const identifiers = objectKey ? <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} /> : null
+  const identifiers = objectKey ? (
+    <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} etag={object?.ETag} canShare={canShare} />
+  ) : null
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         {canDownload ? (
-          <Button variant="outline" size="sm" onClick={download}>
+          <Button variant="outline" size="sm" className="max-sm:min-h-11" onClick={download}>
             <RiDownloadLine className="size-4" aria-hidden />
             {t("Download")}
           </Button>
         ) : null}
+        {canShare && <ObjectShareDialog bucketName={bucketName} objectKey={objectKey} />}
       </div>
 
       {!canRead ? (
@@ -130,43 +132,10 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
           </div>
         </div>
       ) : (
-        <Item variant="outline" className="flex-col items-stretch gap-4">
-          <ItemHeader className="items-center">
-            <ItemTitle>{t("Info")}</ItemTitle>
-          </ItemHeader>
-          <ItemContent className="space-y-3 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
-              <span className="max-w-[60%] truncate" title={String(object?.Key ?? "")}>
-                {String(object?.Key ?? "")}
-              </span>
-            </div>
-            {identifiers}
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-              <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
-              <span className="max-w-[60%] truncate">{String(object?.ContentType ?? "-")}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">ETag</span>
-              <span>{String(object?.ETag ?? "-")}</span>
-            </div>
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
-              <time
-                className="max-w-[60%] min-w-0 text-end"
-                dateTime={lastModified || undefined}
-                title={lastModified || undefined}
-                dir="ltr"
-              >
-                {formatDateTimeWithOffset(lastModified, "-")}
-              </time>
-            </div>
-          </ItemContent>
-        </Item>
+        <div className="grid min-w-0 gap-6 border p-5 lg:grid-cols-2 lg:gap-8">
+          <ObjectSummary objectKey={objectKey} object={object} />
+          <div className="min-w-0 border-t pt-5 lg:border-s lg:border-t-0 lg:ps-8 lg:pt-0">{identifiers}</div>
+        </div>
       )}
     </div>
   )

@@ -3324,5 +3324,21 @@
   "Bucket URL": "버킷 URL",
   "Bucket Identifiers": "버킷 식별자",
   "Direct URL access follows the bucket policy.": "직접 URL 액세스는 버킷 정책을 따릅니다.",
-  "Copy {label}": "{label} 복사"
+  "Copy {label}": "{label} 복사",
+  "View info": "정보 보기",
+  "Copy address": "주소 복사",
+  "Bucket API URL": "버킷 API URL",
+  "Bucket information": "버킷 정보",
+  "This S3 API address does not grant access or open the Console.": "이 S3 API 주소는 액세스 권한을 부여하거나 콘솔을 열지 않습니다.",
+  "Access addresses": "액세스 주소",
+  "Object protection": "객체 보호",
+  "Copying the address does not grant access.": "주소를 복사해도 액세스 권한은 부여되지 않습니다.",
+  "Use Share to create a temporary link for private files.": "비공개 파일은 ‘공유’에서 임시 링크를 생성하세요.",
+  "Copy object URL": "객체 URL 복사",
+  "Share": "공유",
+  "Share file": "파일 공유",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "링크가 있는 누구나 이 파일을 다운로드할 수 있습니다. 자격 증명이 만료되면 링크가 예정보다 일찍 만료될 수 있습니다.",
+  "Generate and copy link": "링크 생성 및 복사",
+  "Link copied": "링크를 복사했습니다",
+  "Copy failed. Select the link and copy it manually.": "복사하지 못했습니다. 링크를 선택한 후 직접 복사하세요."
 }

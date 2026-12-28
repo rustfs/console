@@ -3324,5 +3324,21 @@
   "Bucket URL": "Bucket-URL",
   "Bucket Identifiers": "Bucketidentifierare",
   "Direct URL access follows the bucket policy.": "Direkt URL-åtkomst följer bucketpolicyn.",
-  "Copy {label}": "Kopiera {label}"
+  "Copy {label}": "Kopiera {label}",
+  "View info": "Visa info",
+  "Copy address": "Kopiera adress",
+  "Bucket API URL": "Bucketens API-URL",
+  "Bucket information": "Bucketinformation",
+  "This S3 API address does not grant access or open the Console.": "Den här S3-API-adressen ger ingen åtkomst och öppnar inte konsolen.",
+  "Access addresses": "Åtkomstadresser",
+  "Object protection": "Objektskydd",
+  "Copying the address does not grant access.": "Att kopiera adressen ger ingen åtkomst.",
+  "Use Share to create a temporary link for private files.": "Använd ”Dela” för att skapa en tillfällig länk till privata filer.",
+  "Copy object URL": "Kopiera objektets URL",
+  "Share": "Dela",
+  "Share file": "Dela fil",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Alla som har länken kan ladda ner filen. Länken kan sluta gälla tidigare om dina inloggningsuppgifter upphör att gälla.",
+  "Generate and copy link": "Skapa och kopiera länk",
+  "Link copied": "Länken har kopierats",
+  "Copy failed. Select the link and copy it manually.": "Kopieringen misslyckades. Markera länken och kopiera den manuellt."
 }

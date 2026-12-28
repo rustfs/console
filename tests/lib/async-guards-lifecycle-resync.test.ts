@@ -123,7 +123,7 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
   const permissions = { canCapability: () => true, mayCapability: () => true, checkCapability: async () => true }
   const objectApi = {
     inspectObject: async () => undefined,
-    getObjectInfo: (key: string) => {
+    headObject: (key: string) => {
       const d = Promise.withResolvers<Record<string, unknown>>()
       pendingInfo.set(key, d)
       return d.promise
@@ -144,6 +144,7 @@ test("P2-5a: ObjectInfo ignores stale responses from an earlier object selection
       if (name === "usePermissions") return permissions
       if (name === "useObject" || name === "useAdmin") return objectApi
       const props = (args[0] ?? {}) as Props
+      if (name === "ObjectSummary") return String((props.object as { Key: string }).Key)
       if (name === "Drawer") return props.open ? passthrough(props) : null
       if (name === "Dialog") return props.open ? passthrough(props) : null
       if (

@@ -3324,5 +3324,21 @@
   "Bucket URL": "バケットURL",
   "Bucket Identifiers": "バケット識別子",
   "Direct URL access follows the bucket policy.": "直接 URL へのアクセスはバケットポリシーに従います。",
-  "Copy {label}": "{label} をコピー"
+  "Copy {label}": "{label} をコピー",
+  "View info": "情報を表示",
+  "Copy address": "アドレスをコピー",
+  "Bucket API URL": "バケットのAPI URL",
+  "Bucket information": "バケット情報",
+  "This S3 API address does not grant access or open the Console.": "このS3 APIアドレスではアクセス権は付与されず、コンソールも開きません。",
+  "Access addresses": "アクセス先",
+  "Object protection": "オブジェクトの保護",
+  "Copying the address does not grant access.": "アドレスをコピーしてもアクセス権は付与されません。",
+  "Use Share to create a temporary link for private files.": "非公開ファイルには「共有」で一時リンクを作成してください。",
+  "Copy object URL": "オブジェクトURLをコピー",
+  "Share": "共有",
+  "Share file": "ファイルを共有",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "リンクを知っている人は誰でもこのファイルをダウンロードできます。認証情報の期限が切れると、リンクも予定より早く無効になる場合があります。",
+  "Generate and copy link": "リンクを作成してコピー",
+  "Link copied": "リンクをコピーしました",
+  "Copy failed. Select the link and copy it manually.": "コピーできませんでした。リンクを選択して手動でコピーしてください。"
 }

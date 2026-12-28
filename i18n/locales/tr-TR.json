@@ -3324,5 +3324,21 @@
   "Bucket URL": "Kova URL'si",
   "Bucket Identifiers": "Kova tanımlayıcıları",
   "Direct URL access follows the bucket policy.": "Doğrudan URL erişimi kova ilkesine tabidir.",
-  "Copy {label}": "{label} kopyala"
+  "Copy {label}": "{label} kopyala",
+  "View info": "Bilgileri göster",
+  "Copy address": "Adresi kopyala",
+  "Bucket API URL": "Kova API URL’si",
+  "Bucket information": "Kova bilgileri",
+  "This S3 API address does not grant access or open the Console.": "Bu S3 API adresi erişim izni vermez ve konsolu açmaz.",
+  "Access addresses": "Erişim adresleri",
+  "Object protection": "Nesne koruması",
+  "Copying the address does not grant access.": "Adresi kopyalamak erişim izni vermez.",
+  "Use Share to create a temporary link for private files.": "Özel dosyalar için geçici bağlantı oluşturmak üzere “Paylaş”ı kullanın.",
+  "Copy object URL": "Nesne URL’sini kopyala",
+  "Share": "Paylaş",
+  "Share file": "Dosya paylaş",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Bağlantıya sahip herkes bu dosyayı indirebilir. Kimlik bilgilerinizin süresi dolarsa bağlantı daha erken geçersiz olabilir.",
+  "Generate and copy link": "Bağlantı oluştur ve kopyala",
+  "Link copied": "Bağlantı kopyalandı",
+  "Copy failed. Select the link and copy it manually.": "Kopyalama başarısız oldu. Bağlantıyı seçip elle kopyalayın."
 }

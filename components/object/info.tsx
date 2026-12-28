@@ -1,9 +1,18 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
-import { RiDownloadLine, RiEyeLine, RiPriceTag3Line, RiFileList2Line, RiLockLine, RiCloseLine } from "@remixicon/react"
+import {
+  RiDownloadLine,
+  RiEyeLine,
+  RiPriceTag3Line,
+  RiFileList2Line,
+  RiLockLine,
+  RiCloseLine,
+  RiMoreLine,
+  RiArrowDownSLine,
+} from "@remixicon/react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -26,11 +35,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/dialog"
-import { ItemContent } from "@/components/ui/item"
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { CopyInput } from "@/components/copy-input"
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
@@ -41,8 +47,6 @@ import { useDialog } from "@/lib/feedback/dialog"
 import { downloadUrl } from "@/lib/export-file"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { createObjectPreviewInfo } from "@/lib/object-preview"
-import { normalizeDateToIso } from "@/lib/safe-date"
-import { formatDateTimeWithOffset } from "@/lib/functions"
 import {
   getDefaultObjectRetentionDate,
   getMinimumObjectRetentionDate,
@@ -52,14 +56,14 @@ import {
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
+import { isMissingObject, isUrlAddressableKey } from "@/lib/s3-location"
+import { ObjectSummary } from "@/components/object/summary"
+import { ObjectShareDialog } from "@/components/object/share-dialog"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
 import { useS3 } from "@/contexts/s3-context"
-import { CopyButton } from "@/components/copy-button"
-
-const ONE_WEEK_SECONDS = 7 * 24 * 60 * 60
 
 interface ObjectInfoProps {
   bucketName: string
@@ -72,7 +76,6 @@ interface ObjectInfoProps {
 
 export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPreview }: ObjectInfoProps) {
   const { t } = useTranslation()
-  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const objectApi = useObject(bucketName)
@@ -81,7 +84,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const client = useS3()
 
   const [inspection, setInspection] = React.useState<Inspection | null>()
-  const [inspectError, setInspectError] = React.useState("")
+  const [inspectError, setInspectError] = React.useState<{ message: string; missing: boolean }>()
   const [showActions, setShowActions] = React.useState(false)
   const [object, setObject] = React.useState<Record<string, unknown> | null>(null)
   const [tags, setTags] = React.useState<Array<{ Key: string; Value: string }>>([])
@@ -90,7 +93,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const [retainUntilDate, setRetainUntilDate] = React.useState("")
   const [retentionMode, setRetentionMode] = React.useState<"COMPLIANCE" | "GOVERNANCE">("GOVERNANCE")
   const [minRetentionDate, setMinRetentionDate] = React.useState(() => getMinimumObjectRetentionDate())
-  const [signedUrl, setSignedUrl] = React.useState("")
   const [showTagView, setShowTagView] = React.useState(false)
   const [showRetentionView, setShowRetentionView] = React.useState(false)
   const [showVersions, setShowVersions] = React.useState(false)
@@ -98,13 +100,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     Key: "",
     Value: "",
   })
-  const [expirationDays, setExpirationDays] = React.useState(0)
-  const [expirationHours, setExpirationHours] = React.useState(2)
-  const [expirationMinutes, setExpirationMinutes] = React.useState(0)
-  const [expirationError, setExpirationError] = React.useState("")
-  const [totalExpirationSeconds, setTotalExpirationSeconds] = React.useState(0)
-  const [isExpirationValid, setIsExpirationValid] = React.useState(false)
-  const [isGeneratingUrl, setIsGeneratingUrl] = React.useState(false)
   const [isUpdatingRetention, setIsUpdatingRetention] = React.useState(false)
   const updatingRetentionRef = React.useRef(false)
   const [isUpdatingTags, setIsUpdatingTags] = React.useState(false)
@@ -144,7 +139,11 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     active &&
     (legacy || readable(inspection?.retention.state)) &&
     mayCapability("objects.retention.edit", objectPermissionContext)
-  const canShareObject = active && canCapability("objects.share", objectPermissionContext)
+  const canShareObject =
+    active &&
+    !inspectError?.missing &&
+    isUrlAddressableKey(resolvedObjectKey) &&
+    canCapability("objects.share", objectPermissionContext)
   useCapabilityChecks(
     active && legacy
       ? [
@@ -163,76 +162,13 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     canEditRetention,
   })
 
-  const formatDuration = (seconds: number) => {
-    if (seconds === 0) return ""
-    const days = Math.floor(seconds / (24 * 60 * 60))
-    const hours = Math.floor((seconds % (24 * 60 * 60)) / (60 * 60))
-    const minutes = Math.floor((seconds % (60 * 60)) / 60)
-    const parts: string[] = []
-    if (days > 0) parts.push(`${days} ${t("Days")}`)
-    if (hours > 0) parts.push(`${hours} ${t("Hours")}`)
-    if (minutes > 0) parts.push(`${minutes} ${t("Minutes")}`)
-    return parts.join(" ")
-  }
-
-  const validateExpiration = React.useCallback((): boolean => {
-    setExpirationError("")
-    const days = Number(expirationDays) || 0
-    const hours = Number(expirationHours) || 0
-    const minutes = Number(expirationMinutes) || 0
-
-    if (isNaN(days) || isNaN(hours) || isNaN(minutes)) return false
-    if (minutes < 0 || minutes > 59) {
-      setExpirationError(t("Minutes must be between 0 and 59"))
-      return false
-    }
-    if (hours < 0) {
-      setExpirationError(t("Hours must be between 0 and 23"))
-      return false
-    }
-    if (days > 0 && hours > 23) {
-      setExpirationError(t("Hours must be between 0 and 23"))
-      return false
-    }
-    if (days === 0 && hours > 24) {
-      setExpirationError(t("Hours must be between 0 and 24 when days is 0"))
-      return false
-    }
-    if (days < 0 || days > 7) {
-      setExpirationError(t("Days must be between 0 and 7"))
-      return false
-    }
-
-    let finalDays = days
-    let finalHours = hours
-    if (hours === 24 && days === 0) {
-      finalDays = 1
-      finalHours = 0
-    }
-    const totalSeconds = finalDays * 24 * 60 * 60 + finalHours * 60 * 60 + minutes * 60
-    if (totalSeconds > ONE_WEEK_SECONDS) {
-      setExpirationError(t("Total duration cannot exceed 7 days"))
-      return false
-    }
-    if (totalSeconds === 0) {
-      setTotalExpirationSeconds(0)
-      return false
-    }
-
-    setTotalExpirationSeconds(totalSeconds)
-    return true
-  }, [expirationDays, expirationHours, expirationMinutes, t])
-
-  React.useEffect(() => {
-    setIsExpirationValid(validateExpiration())
-  }, [expirationDays, expirationHours, expirationMinutes, validateExpiration])
-
   const loadObjectInfo = React.useCallback(
     async (key: string, requestId: number, signal?: AbortSignal) => {
       const projection = await inspectObject(bucketName, { object: key }, signal)
       if (requestId !== requestIdRef.current) return false
+      setInspectError(undefined)
       setInspection(projection ?? null)
-      const info = projection ? projection.metadata : await objectApi.getObjectInfo(key)
+      const info = projection ? projection.metadata : await objectApi.headObject(key)
       if (requestId !== requestIdRef.current) return false
       setObject(info as Record<string, unknown>)
       if (projection) {
@@ -243,14 +179,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         setRetainUntilDate(rule?.retainUntilTime ?? "")
         setRetentionMode(rule?.mode ?? "GOVERNANCE")
       } else setLockStatus(isObjectLegalHoldEnabled(info))
-      setExpirationDays(0)
-      setExpirationHours(2)
-      setExpirationMinutes(0)
-      setSignedUrl("")
-      setExpirationError("")
-      setTotalExpirationSeconds(2 * 60 * 60)
-      setIsExpirationValid(true)
-      setIsGeneratingUrl(false)
       return !projection
     },
     [objectApi, bucketName, inspectObject],
@@ -323,7 +251,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     setShowRetentionView(false)
     setShowVersions(false)
     setInspection(undefined)
-    setInspectError("")
+    setInspectError(undefined)
     if (open && objectKey) {
       const key = objectKey
       setObject(null)
@@ -331,7 +259,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       setLockStatus(false)
       setRetention("")
       setRetainUntilDate("")
-      setSignedUrl("")
       loadObjectInfoRef
         .current(key, requestId, controller.signal)
         .then((current) => {
@@ -344,7 +271,10 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         })
         .catch((error) => {
           if (requestId !== requestIdRef.current) return
-          setInspectError(error?.status === 403 ? t("Access Denied") : t("Object details unavailable"))
+          setInspectError({
+            message: error?.status === 403 ? t("Access Denied") : t("Object details unavailable"),
+            missing: isMissingObject(error),
+          })
           message.error(t("Failed to fetch object info"))
           setObject(null)
         })
@@ -354,7 +284,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       setLockStatus(false)
       setRetention("")
       setRetainUntilDate("")
-      setSignedUrl("")
     }
     return () => {
       requestIdRef.current += 1
@@ -433,31 +362,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     } catch (err) {
       if (requestId !== requestIdRef.current) return
       message.error((err as Error)?.message ?? t("Update Failed"))
-    }
-  }
-
-  const generateTemporaryUrl = async () => {
-    if (!canShareObject || !resolvedObjectKey || isGeneratingUrl) return
-    if (!validateExpiration()) {
-      message.error(expirationError || t("Please enter a valid expiration time"))
-      return
-    }
-    const requestId = requestIdRef.current
-    setIsGeneratingUrl(true)
-    try {
-      if (!(await checkCapability("objects.share", objectPermissionContext))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      const url = await objectApi.getSignedUrl(resolvedObjectKey, totalExpirationSeconds)
-      if (requestId !== requestIdRef.current) return
-      setSignedUrl(url)
-      message.success(t("URL generated successfully"))
-    } catch (err) {
-      if (requestId !== requestIdRef.current) return
-      message.error((err as Error)?.message ?? t("Failed to generate URL"))
-    } finally {
-      if (requestId === requestIdRef.current) setIsGeneratingUrl(false)
     }
   }
 
@@ -606,8 +510,8 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     }
   }
 
-  const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
-
+  const hasMoreActions = canViewObjectTags || canEditObjectTags || canViewVersions || showRetentionAction
+  const metadata = Object.entries(object?.Metadata ?? {})
   return (
     <>
       <Drawer
@@ -618,23 +522,25 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         }}
         swipeDirection="right"
       >
-        <DrawerContent className="data-[swipe-axis=x]:[--drawer-content-width:92vw] data-[swipe-axis=x]:sm:[--drawer-content-width:30rem]">
+        <DrawerContent className="data-[swipe-axis=x]:[--drawer-content-width:92vw] data-[swipe-axis=x]:sm:[--drawer-content-width:32rem]">
           <DrawerHeader className="relative gap-2 border-b p-5 pe-14">
             <DrawerTitle className="text-xl font-semibold">{t("Object Details")}</DrawerTitle>
-            <DrawerDescription className="break-all">{resolvedObjectKey || bucketName}</DrawerDescription>
+            <DrawerDescription className="break-all" dir="ltr">
+              {bucketName}
+            </DrawerDescription>
             <DrawerClose
               render={<Button variant="ghost" size="icon" className="absolute top-4 end-4" aria-label={t("Close")} />}
             >
               <RiCloseLine aria-hidden />
             </DrawerClose>
           </DrawerHeader>
-          <div className="min-h-0 min-w-0 space-y-6 overflow-y-auto p-5">
+          <div className="min-h-0 min-w-0 space-y-5 overflow-y-auto p-5 text-sm">
             {inspectError && (
               <p role="alert" className="text-sm text-destructive">
-                {inspectError}
+                {inspectError.message}
               </p>
             )}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11">
               {!legacy && (inspection || inspectError) && (
                 <Button
                   variant="outline"
@@ -665,260 +571,151 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                 </Button>
               ) : null}
               {canPreviewObject ? (
-                <Button variant="outline" size="sm" onClick={() => onPreview({ key: String(object?.Key ?? "") })}>
+                <Button variant="outline" size="sm" onClick={() => onPreview({ key: resolvedObjectKey })}>
                   <RiEyeLine className="size-4" aria-hidden />
                   {t("Preview")}
                 </Button>
               ) : null}
-              {canViewObjectTags || canEditObjectTags ? (
-                <Button variant="outline" size="sm" onClick={() => setShowTagView(true)}>
-                  <RiPriceTag3Line className="size-4" aria-hidden />
-                  {t("Set Tags")}
-                </Button>
-              ) : null}
-              {canViewVersions ? (
-                <Button variant="outline" size="sm" onClick={() => setShowVersions(true)}>
-                  <RiFileList2Line className="size-4" aria-hidden />
-                  {t("Versions")}
-                </Button>
-              ) : null}
-              {showRetentionAction ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setMinRetentionDate(getMinimumObjectRetentionDate())
-                    if (!retainUntilDate || !isObjectRetentionDateInFuture(retainUntilDate)) {
-                      setRetainUntilDate(getDefaultObjectRetentionDate())
+              {canShareObject && <ObjectShareDialog inDrawer bucketName={bucketName} objectKey={resolvedObjectKey} />}
+              {hasMoreActions && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button variant="outline" size="sm" aria-label={t("More actions")} className="max-sm:min-w-11" />
                     }
-                    setShowRetentionView(true)
-                  }}
-                >
-                  <RiLockLine className="size-4" aria-hidden />
-                  {t("Retention")}
-                </Button>
-              ) : null}
-            </div>
-
-            <div className="space-y-6">
-              <Tabs defaultValue="info" className="w-full">
-                <TabsList className="mb-2 inline-flex h-9 items-center justify-center rounded-none bg-muted p-1 text-muted-foreground">
-                  <TabsTrigger value="info" className="px-4">
-                    {t("Info")}
-                  </TabsTrigger>
-                  <TabsTrigger value="metadata" className="px-4">
-                    {t("Metadata")}
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent
-                  value="info"
-                  className="space-y-4 outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                >
-                  <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
-                      <span className="flex-1 truncate text-end" title={String(object?.Key ?? "")}>
-                        {String(object?.Key ?? "")}
-                      </span>
-                      <CopyButton value={String(object?.Key ?? "")} iconOnly />
-                    </div>
-                    <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} />
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentLength ?? "-")}>
-                        {formatBytes(
-                          typeof object?.ContentLength === "number" || typeof object?.ContentLength === "bigint"
-                            ? object.ContentLength
-                            : undefined,
-                          "-",
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentType ?? "")}>
-                        {String(object?.ContentType ?? "-")}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">ETag</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ETag ?? "-")}>
-                        {String(object?.ETag ?? "-")}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
-                      <time
-                        className="max-w-[60%] min-w-0 text-end"
-                        dateTime={lastModified || undefined}
-                        title={lastModified || undefined}
-                        dir="ltr"
+                  >
+                    <RiMoreLine aria-hidden />
+                    <span className="max-sm:sr-only">{t("More actions")}</span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-max min-w-36 max-sm:[&_[role=menuitem]]:min-h-11">
+                    {(canViewObjectTags || canEditObjectTags) && (
+                      <DropdownMenuItem onClick={() => setShowTagView(true)}>
+                        <RiPriceTag3Line aria-hidden />
+                        {t("Set Tags")}
+                      </DropdownMenuItem>
+                    )}
+                    {canViewVersions && (
+                      <DropdownMenuItem onClick={() => setShowVersions(true)}>
+                        <RiFileList2Line aria-hidden />
+                        {t("Versions")}
+                      </DropdownMenuItem>
+                    )}
+                    {showRetentionAction && (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMinRetentionDate(getMinimumObjectRetentionDate())
+                          if (!retainUntilDate || !isObjectRetentionDateInFuture(retainUntilDate)) {
+                            setRetainUntilDate(getDefaultObjectRetentionDate())
+                          }
+                          setShowRetentionView(true)
+                        }}
                       >
-                        {formatDateTimeWithOffset(lastModified, "-")}
-                      </time>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
-                        {t("Legal Hold")}
-                      </label>
-                      {!legacy &&
-                      (!readable(inspection?.legalHold.state) ||
-                        (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold)) ? (
-                        <span>{sectionLabel(inspection?.legalHold.state)}</span>
-                      ) : (
-                        <Switch
-                          id="object-legal-hold"
-                          checked={lockStatus}
-                          onCheckedChange={toggleLegalHold}
-                          disabled={!canEditLegalHold}
-                        />
-                      )}
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <span className="font-medium text-muted-foreground">
+                        <RiLockLine aria-hidden />
                         {t("Retention")}
-                        {t("Policy")}
-                      </span>
-                      <div className="flex flex-col gap-1">
-                        <span className="truncate" title={retention}>
-                          {retention || (inspection ? sectionLabel(inspection.retention.state) : "")}
-                        </span>
-                        {retainUntilDate && (
-                          <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
-                            {retainUntilDate}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {inspection && (
-                      <div className="flex min-w-0 flex-col gap-2">
-                        <span className="font-medium text-muted-foreground">
-                          {t("Tags")}
-                          {!modifyTags && <> · {t("Read-only")}</>}
-                        </span>
-                        {inspection.tags.data ? (
-                          tags.length ? (
-                            <ul className="flex flex-wrap gap-2">
-                              {tags.map((tag) => (
-                                <li key={tag.Key} className="break-all">
-                                  {tag.Key}:{tag.Value}
-                                </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <span>{t("No tags")}</span>
-                          )
-                        ) : (
-                          <span>{sectionLabel(inspection.tags.state)}</span>
-                        )}
-                      </div>
+                      </DropdownMenuItem>
                     )}
-                  </ItemContent>
-                </TabsContent>
-                <TabsContent
-                  value="metadata"
-                  className="space-y-4 outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                >
-                  <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Content Type")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentType ?? "")}>
-                        {String(object?.ContentType ?? "")}
-                      </span>
-                    </div>
-                    {object &&
-                      Object.entries(object?.Metadata ?? {}).map(([key, value]) => (
-                        <React.Fragment key={key}>
-                          <div className="flex items-center justify-between gap-3 min-w-0">
-                            <span className="font-medium text-muted-foreground">{t(key)}</span>
-                            <span className="max-w-[60%] truncate text-end" title={String(key)}>
-                              {String(value)}
-                            </span>
-                          </div>
-                        </React.Fragment>
-                      ))}
-                  </ItemContent>
-                </TabsContent>
-              </Tabs>
-              {(legacy || canShareObject) && (
-                <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                  <div className="border-t pt-3 flex flex-col gap-3 min-w-0">
-                    <span className="font-medium text-muted-foreground">{t("Temporary URL Expiration")}</span>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Input
-                          name="temporary-url-expiration-days"
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={7}
-                          aria-label={t("Days")}
-                          placeholder={t("Days")}
-                          className="w-14 shrink-0"
-                          value={expirationDays}
-                          onChange={(e) => setExpirationDays(Number(e.target.value) || 0)}
-                        />
-                        <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Days")}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Input
-                          name="temporary-url-expiration-hours"
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={expirationDays > 0 ? 23 : 24}
-                          aria-label={t("Hours")}
-                          placeholder={t("Hours")}
-                          className="w-14 shrink-0"
-                          value={expirationHours}
-                          onChange={(e) => setExpirationHours(Number(e.target.value) || 0)}
-                        />
-                        <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Hours")}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Input
-                          name="temporary-url-expiration-minutes"
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={59}
-                          aria-label={t("Minutes")}
-                          placeholder={t("Minutes")}
-                          className="w-14 shrink-0"
-                          value={expirationMinutes}
-                          onChange={(e) => setExpirationMinutes(Number(e.target.value) || 0)}
-                        />
-                        <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Minutes")}</span>
-                      </div>
-                      <Button
-                        variant="default"
-                        size="sm"
-                        className="shrink-0"
-                        disabled={!canShareObject || !resolvedObjectKey || !isExpirationValid || isGeneratingUrl}
-                        onClick={generateTemporaryUrl}
-                      >
-                        {isGeneratingUrl ? <Spinner className="size-4" /> : null}
-                        <span>{t("Generate URL")}</span>
-                      </Button>
-                    </div>
-                    {expirationError && <div className="text-xs text-destructive">{expirationError}</div>}
-                    {totalExpirationSeconds > 0 && (
-                      <div className="text-xs text-muted-foreground">
-                        {t("Total Duration")}: {formatDuration(totalExpirationSeconds)}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2 min-w-0 w-full">
-                    <CopyInput value={signedUrl} readonly copyIcon className="min-w-0 flex-1" />
-                    {signedUrl && (
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        {t("This link will expire when your session ends or at the specified time.")}
-                      </div>
-                    )}
-                  </div>
-                </ItemContent>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
             </div>
+            {object ? (
+              <ObjectSummary objectKey={resolvedObjectKey} object={object} />
+            ) : (
+              <p className="break-all" dir="ltr">
+                {resolvedObjectKey}
+              </p>
+            )}
+            <div className="border-t pt-5">
+              <ObjectIdentifiers
+                bucketName={bucketName}
+                objectKey={resolvedObjectKey}
+                etag={object?.ETag}
+                canShare={canShareObject}
+              />
+            </div>
+            <details className="group border-t pt-3">
+              <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
+                {t("Object protection")}
+                <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
+              </summary>
+              <div className="space-y-4 pt-3">
+                <div className="flex items-center justify-between gap-3 min-w-0">
+                  <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
+                    {t("Legal Hold")}
+                  </label>
+                  {!legacy &&
+                  (!readable(inspection?.legalHold.state) ||
+                    (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold)) ? (
+                    <span>{sectionLabel(inspection?.legalHold.state)}</span>
+                  ) : (
+                    <Switch
+                      id="object-legal-hold"
+                      checked={lockStatus}
+                      onCheckedChange={toggleLegalHold}
+                      disabled={!canEditLegalHold}
+                    />
+                  )}
+                </div>
+                <div className="flex items-start justify-between gap-3">
+                  <span className="font-medium text-muted-foreground">
+                    {t("Retention")} {t("Policy")}
+                  </span>
+                  <div className="flex flex-col gap-1">
+                    <span className="truncate" title={retention}>
+                      {retention || (inspection ? sectionLabel(inspection.retention.state) : "-")}
+                    </span>
+                    {retainUntilDate && (
+                      <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
+                        {retainUntilDate}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </details>
+            <details className="group border-t pt-3">
+              <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
+                {t("Metadata")}
+                <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
+              </summary>
+              <div className="space-y-3 pt-3">
+                {inspection && (
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <span className="font-medium text-muted-foreground">
+                      {t("Tags")}
+                      {!modifyTags && <> · {t("Read-only")}</>}
+                    </span>
+                    {inspection.tags.data ? (
+                      tags.length ? (
+                        <ul className="flex flex-wrap gap-2">
+                          {tags.map((tag) => (
+                            <li key={tag.Key} className="break-all">
+                              {tag.Key}:{tag.Value}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span>{t("No tags")}</span>
+                      )
+                    ) : (
+                      <span>{sectionLabel(inspection.tags.state)}</span>
+                    )}
+                  </div>
+                )}
+                <dl className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="shrink-0 text-muted-foreground">{t("Content Type")}</dt>
+                    <dd className="break-all text-end">{String(object?.ContentType ?? "-")}</dd>
+                  </div>
+                  {metadata.map(([key, value]) => (
+                    <div key={key} className="flex justify-between gap-3">
+                      <dt className="break-all text-muted-foreground">{key}</dt>
+                      <dd className="break-all text-end">{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </details>
           </div>
         </DrawerContent>
       </Drawer>
@@ -1114,11 +911,11 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         onRefreshParent={() => {
           if (!objectKey) return
           const requestId = ++requestIdRef.current
-          void loadObjectInfo(objectKey, requestId).catch(() => {
+          void loadObjectInfo(objectKey, requestId).catch((error) => {
             if (requestId !== requestIdRef.current) return
             setObject(null)
             setInspection(undefined)
-            setInspectError(t("Object details unavailable"))
+            setInspectError({ message: t("Object details unavailable"), missing: isMissingObject(error) })
           })
         }}
       />

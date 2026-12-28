@@ -3324,5 +3324,21 @@
   "Bucket URL": "URL الحاوية",
   "Bucket Identifiers": "معرّفات الحاوية",
   "Direct URL access follows the bucket policy.": "يتبع الوصول المباشر عبر URL سياسة الحاوية.",
-  "Copy {label}": "نسخ {label}"
+  "Copy {label}": "نسخ {label}",
+  "View info": "عرض المعلومات",
+  "Copy address": "نسخ العنوان",
+  "Bucket API URL": "عنوان API للحاوية",
+  "Bucket information": "معلومات الحاوية",
+  "This S3 API address does not grant access or open the Console.": "لا يمنح عنوان S3 API هذا إذن الوصول ولا يفتح وحدة التحكم.",
+  "Access addresses": "عناوين الوصول",
+  "Object protection": "حماية الكائن",
+  "Copying the address does not grant access.": "نسخ العنوان لا يمنح إذن الوصول.",
+  "Use Share to create a temporary link for private files.": "استخدم «مشاركة» لإنشاء رابط مؤقت للملفات الخاصة.",
+  "Copy object URL": "نسخ URL الكائن",
+  "Share": "مشاركة",
+  "Share file": "مشاركة الملف",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "يمكن لأي شخص لديه الرابط تنزيل هذا الملف. قد تنتهي صلاحية الرابط مبكرًا إذا انتهت صلاحية بيانات اعتمادك.",
+  "Generate and copy link": "إنشاء الرابط ونسخه",
+  "Link copied": "تم نسخ الرابط",
+  "Copy failed. Select the link and copy it manually.": "تعذّر النسخ. حدّد الرابط وانسخه يدويًا."
 }

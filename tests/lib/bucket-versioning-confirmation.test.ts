@@ -21,7 +21,6 @@ const mockExports: Record<string, string[]> = {
   "@/hooks/use-bucket": ["useBucket"],
   "@/hooks/use-permissions": ["usePermissions"],
   "@/hooks/use-sse": ["useSSE"],
-  "@/components/buckets/identifiers": ["BucketIdentifiers"],
   "@/components/buckets/settings-layout": ["BucketSettingRow", "BucketSettingsSection"],
   "@/hooks/use-on-demand-migration": ["useOnDemandMigration"],
   "@/components/ui/skeleton": ["Skeleton"],

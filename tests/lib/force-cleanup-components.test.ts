@@ -303,6 +303,7 @@ async function mount(
     useAdmin: () => admin,
     useKvDirectory: () => ({ names: new Set(options.kv ? [bucket] : []) }),
     useObject: () => objectApi,
+    useS3Location: () => ({ url: "https://objects.example.test/test-bucket" }),
     useBucket: () => versioningApi,
     usePermissions: () => ({
       canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
@@ -645,6 +646,13 @@ test("losing all-version permission blocks a selected all-version deletion", asy
   await ui.click(ui.findButton("Delete", dialog))
   assert.deepEqual(ui.objectTasks, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("the copy object URL action is only offered for live, addressable object rows", async (t) => {
+  const ui = await mount(t, props, "Enabled", { extraFiles: ["./unsafe.txt"] })
+  assert.ok(ui.findButton("Copy object URL", await ui.openMenu("file.txt")))
+  assert.equal(ui.findButton("Copy object URL", await ui.openMenu(fullKey)), null)
+  assert.equal(ui.findButton("Copy object URL", await ui.openMenu("./unsafe.txt")), null)
 })
 
 test("renaming rechecks the real destination and creates no copy when that key is denied", async (t) => {

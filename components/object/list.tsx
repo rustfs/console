@@ -16,6 +16,7 @@ import {
   RiEyeLine,
   RiEdit2Line,
   RiFileCopyLine,
+  RiLink,
   RiFolderTransferLine,
   RiArrowUpSLine,
   RiArrowDownSLine,
@@ -58,6 +59,9 @@ import { DataTable } from "@/components/data-table/data-table"
 import { DANGER_BUTTON_CLASS } from "@/components/danger-button"
 import { Spinner } from "@/components/ui/spinner"
 import { useDataTable } from "@/hooks/use-data-table"
+import { buildObjectUrl } from "@/lib/s3-location"
+import { useS3Location } from "@/hooks/use-s3-location"
+import { copyToClipboard } from "@/lib/clipboard"
 import { useObject } from "@/hooks/use-object"
 import type { ObjectReader } from "@/lib/admin-listings"
 import { useObjectListPagination } from "@/hooks/use-object-list-pagination"
@@ -192,6 +196,7 @@ export function ObjectList({
   const api = useApi()
   const { getObjectDeletion, getObjectTransfer } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
+  const bucketUrl = useS3Location(bucket)?.url
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning, getObjectZipDownload } = useBucket()
   const {
@@ -813,6 +818,7 @@ export function ObjectList({
             {(active, onOpenChange, pending) => {
               const key = row.original.Key
               const isObject = row.original.type === "object"
+              const objectUrl = isObject && !row.original.deleted ? buildObjectUrl(bucketUrl, key) : ""
               const canPreview = active && isObject && canCapability("objects.preview", { bucket, objectKey: key })
               const canDownload = active && isObject && canCapability("objects.download", { bucket, objectKey: key })
               const canRename =
@@ -831,7 +837,7 @@ export function ObjectList({
 
               const noActions =
                 !canPreview && !canDownload && !canRename && !canCopy && !canMove && !canDelete && !canForceCleanup
-              if (!admin && noActions) {
+              if (!admin && noActions && !objectUrl) {
                 return null
               }
 
@@ -851,7 +857,23 @@ export function ObjectList({
                     }
                   />
                   <DropdownMenuContent align="end" className="w-max min-w-40 max-w-[calc(100vw-2rem)]">
-                    {admin && noActions && (
+                    {objectUrl && (
+                      <DropdownMenuItem
+                        className={OBJECT_ACTION_MENU_ITEM_CLASS}
+                        onClick={async () => {
+                          try {
+                            await copyToClipboard(objectUrl)
+                            message.success(t("Copy Success"))
+                          } catch {
+                            message.error(t("Copy Failed"))
+                          }
+                        }}
+                      >
+                        <RiLink className="size-4" aria-hidden />
+                        {t("Copy object URL")}
+                      </DropdownMenuItem>
+                    )}
+                    {admin && noActions && (!objectUrl || !active || pending) && (
                       <DropdownMenuItem disabled>
                         {!active || pending ? t("Loading") : t("Access Denied")}
                       </DropdownMenuItem>
@@ -886,7 +908,7 @@ export function ObjectList({
                         }}
                       >
                         <RiFileCopyLine className="size-4" aria-hidden />
-                        {t("Copy")}
+                        {t("Copy Object")}
                       </DropdownMenuItem>
                     ) : null}
                     {canMove ? (
@@ -901,7 +923,7 @@ export function ObjectList({
                         {t("Move")}
                       </DropdownMenuItem>
                     ) : null}
-                    {canDelete && (canPreview || canDownload || canRename || canCopy || canMove) ? (
+                    {canDelete && (objectUrl || canPreview || canDownload || canRename || canCopy || canMove) ? (
                       <DropdownMenuSeparator />
                     ) : null}
                     {canDelete ? (
@@ -941,6 +963,8 @@ export function ObjectList({
       t,
       displayKey,
       bucketPath,
+      bucketUrl,
+      message,
       onOpenInfo,
       bucket,
       downloadFile,

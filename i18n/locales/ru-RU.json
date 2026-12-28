@@ -3324,5 +3324,21 @@
   "Bucket URL": "URL бакета",
   "Bucket Identifiers": "Идентификаторы бакета",
   "Direct URL access follows the bucket policy.": "Прямой доступ по URL регулируется политикой бакета.",
-  "Copy {label}": "Копировать {label}"
+  "Copy {label}": "Копировать {label}",
+  "View info": "Сведения",
+  "Copy address": "Копировать адрес",
+  "Bucket API URL": "URL API бакета",
+  "Bucket information": "Сведения о бакете",
+  "This S3 API address does not grant access or open the Console.": "Этот адрес API S3 не даёт доступа и не открывает консоль.",
+  "Access addresses": "Адреса доступа",
+  "Object protection": "Защита объекта",
+  "Copying the address does not grant access.": "Копирование адреса не даёт права доступа.",
+  "Use Share to create a temporary link for private files.": "Чтобы создать временную ссылку на закрытый файл, нажмите «Поделиться».",
+  "Copy object URL": "Копировать URL объекта",
+  "Share": "Поделиться",
+  "Share file": "Поделиться файлом",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Любой, у кого есть ссылка, может скачать этот файл. Если срок действия ваших учётных данных истечёт, ссылка может перестать работать раньше.",
+  "Generate and copy link": "Создать и скопировать ссылку",
+  "Link copied": "Ссылка скопирована",
+  "Copy failed. Select the link and copy it manually.": "Не удалось скопировать. Выделите ссылку и скопируйте её вручную."
 }

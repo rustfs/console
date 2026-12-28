@@ -3324,5 +3324,21 @@
   "Bucket URL": "儲存貯體 URL",
   "Bucket Identifiers": "儲存貯體識別碼",
   "Direct URL access follows the bucket policy.": "直接 URL 存取受儲存貯體策略控制。",
-  "Copy {label}": "複製 {label}"
+  "Copy {label}": "複製 {label}",
+  "View info": "查看資訊",
+  "Copy address": "複製位址",
+  "Bucket API URL": "儲存貯體 API 位址",
+  "Bucket information": "儲存貯體資訊",
+  "This S3 API address does not grant access or open the Console.": "此位址用於呼叫 S3 API，不會授予存取權限，也不會開啟主控台。",
+  "Access addresses": "存取位址",
+  "Object protection": "物件保護",
+  "Copying the address does not grant access.": "複製位址不會授予存取權限。",
+  "Use Share to create a temporary link for private files.": "如要分享私人檔案，請使用「分享」產生臨時連結。",
+  "Copy object URL": "複製物件 URL",
+  "Share": "分享",
+  "Share file": "分享檔案",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "任何持有連結的人都能下載此檔案。如果您的憑證提前到期，連結也可能提前失效。",
+  "Generate and copy link": "產生並複製連結",
+  "Link copied": "已複製連結",
+  "Copy failed. Select the link and copy it manually.": "複製失敗。請選取連結並手動複製。"
 }

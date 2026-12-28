@@ -3324,5 +3324,21 @@
   "Bucket URL": "URL thùng chứa",
   "Bucket Identifiers": "Mã định danh thùng chứa",
   "Direct URL access follows the bucket policy.": "Truy cập trực tiếp qua URL tuân theo chính sách thùng chứa.",
-  "Copy {label}": "Sao chép {label}"
+  "Copy {label}": "Sao chép {label}",
+  "View info": "Xem thông tin",
+  "Copy address": "Sao chép địa chỉ",
+  "Bucket API URL": "URL API của thùng chứa",
+  "Bucket information": "Thông tin thùng chứa",
+  "This S3 API address does not grant access or open the Console.": "Địa chỉ API S3 này không cấp quyền truy cập hoặc mở bảng điều khiển.",
+  "Access addresses": "Địa chỉ truy cập",
+  "Object protection": "Bảo vệ đối tượng",
+  "Copying the address does not grant access.": "Sao chép địa chỉ không cấp quyền truy cập.",
+  "Use Share to create a temporary link for private files.": "Dùng “Chia sẻ” để tạo liên kết tạm thời cho tệp riêng tư.",
+  "Copy object URL": "Sao chép URL đối tượng",
+  "Share": "Chia sẻ",
+  "Share file": "Chia sẻ tệp",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Bất kỳ ai có liên kết đều có thể tải tệp này xuống. Liên kết có thể hết hạn sớm hơn nếu thông tin xác thực của bạn hết hạn.",
+  "Generate and copy link": "Tạo và sao chép liên kết",
+  "Link copied": "Đã sao chép liên kết",
+  "Copy failed. Select the link and copy it manually.": "Sao chép thất bại. Chọn liên kết và sao chép thủ công."
 }

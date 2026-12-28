@@ -72,6 +72,8 @@ async function importComponent(path: string) {
   return import(`data:text/javascript,${encodeURIComponent(rewritten)}`)
 }
 
+const { ObjectSummary } = await importComponent("../../components/object/summary.tsx")
+const { ObjectShareDialog } = await importComponent("../../components/object/share-dialog.tsx")
 const { ObjectVersions } = await importComponent("../../components/object/versions.tsx")
 const { BucketNewForm } = await importComponent("../../components/buckets/new-form.tsx")
 const { ObjectInfo } = await importComponent("../../components/object/info.tsx")
@@ -89,6 +91,7 @@ async function mount(
     legalHold?: "ON" | "OFF"
     retentionDate?: string
     infoReadFailure?: boolean
+    missing?: boolean
     inspect?: AdminClient["inspectObject"]
     history?: AdminClient["searchObjectVersions"]
     deletion?: AdminClient["getObjectDeletion"]
@@ -120,7 +123,11 @@ async function mount(
     inspectObject: t.mock.fn<AdminClient["inspectObject"]>(options.inspect ?? (async () => undefined)),
     searchObjectVersions: t.mock.fn<AdminClient["searchObjectVersions"]>(options.history ?? (async () => undefined)),
     listObjectVersions: t.mock.fn(async () => ({ Versions: versions })),
-    headObject: t.mock.fn(async () => ({ ContentLength: 1 })),
+    headObject: t.mock.fn(async () => {
+      if (options.missing) throw Object.assign(new Error("Missing"), { $metadata: { httpStatusCode: 404 } })
+      if (options.infoReadFailure) throw new Error("Metadata unavailable")
+      return { ContentLength: 1, ObjectLockLegalHoldStatus: options.legalHold ?? "ON" }
+    }),
     deleteObject: async (...args: unknown[]) => mutations.push(args),
     restoreObjectVersion: async (...args: unknown[]) => mutations.push(args),
     createBucket: async (...args: unknown[]) => mutations.push(args),
@@ -206,10 +213,28 @@ async function mount(
     "Page",
     "PageHeader",
   ]
+  const dialogContext = React.createContext<{ open: boolean; onOpenChange: (next: boolean) => void }>({
+    open: false,
+    onOpenChange: () => {},
+  })
   const mocks = {
+    ObjectSummary,
+    ObjectShareDialog,
+    DropdownMenu: passthrough,
+    DropdownMenuContent: passthrough,
+    DropdownMenuItem: button,
+
     ...Object.fromEntries(controls.map((name) => [name, passthrough])),
     Button: button,
-    Dialog: ({ open, children }: Props) => (open ? passthrough({ children }) : null),
+    Dialog: ({ open = false, onOpenChange, children }: Props & { onOpenChange: (next: boolean) => void }) =>
+      React.createElement(dialogContext.Provider, { value: { open, onOpenChange } }, children),
+    DialogContent: function Content({ children }: Props) {
+      return React.useContext(dialogContext).open ? passthrough({ children }) : null
+    },
+    DialogTrigger: function Trigger({ children }: Props) {
+      const { onOpenChange } = React.useContext(dialogContext)
+      return button({ children, onClick: () => onOpenChange(true) })
+    },
     Drawer: ({ open, children }: Props) => (open ? passthrough({ children }) : null),
     Input: (attributes: React.InputHTMLAttributes<HTMLInputElement>) =>
       React.createElement("input", {
@@ -238,7 +263,7 @@ async function mount(
         onChange() {},
         onInput: (event) => onChange(event.currentTarget.value),
       }),
-    useTranslation: () => ({ t: tKey }),
+    useTranslation: () => ({ t: tKey, i18n: { resolvedLanguage: "en-US" } }),
     useMessage: () => feedback,
     useDialog: () => dialog,
     usePermissions: () => permissions,
@@ -382,7 +407,8 @@ test("query-only object access can download and share when the metadata HEAD fai
   const ui = await mount(t, ObjectInfo, infoProps, readPermissions(["REST-QUERY-STRING"]), { infoReadFailure: true })
   assert.equal(ui.findButton("Preview"), undefined)
   await ui.click(ui.findButton("Download"))
-  await ui.click(ui.findButton("Generate URL"))
+  await ui.click(ui.findButton("Share"))
+  await ui.click(ui.findButton("Generate and copy link"))
   assert.deepEqual(ui.urlRequests, [
     ["file.txt", 3600, getAttachmentContentDisposition("file.txt")],
     ["file.txt", 7200],
@@ -398,9 +424,47 @@ test("header-only object access exposes no signed download, share or preview con
   const ui = await mount(t, ObjectInfo, infoProps, readPermissions(["REST-HEADER"]))
   assert.equal(ui.findButton("Download"), undefined)
   assert.equal(ui.findButton("Preview"), undefined)
-  assert.equal(ui.findButton("Generate URL")?.disabled, true)
-  await ui.click(ui.findButton("Generate URL"))
+  assert.equal(ui.findButton("Share"), undefined)
+  assert.equal(ui.findButton("Generate and copy link"), undefined)
   assert.deepEqual(ui.urlRequests, [])
+})
+
+for (const [name, component] of [
+  ["drawer", ObjectInfo],
+  ["page", ObjectView],
+] as const) {
+  test(`the ${name} hides sharing after a confirmed missing object`, async (t) => {
+    const ui = await mount(t, component, infoProps, () => true, { missing: true })
+    assert.equal(ui.api.headObject.mock.callCount(), 1)
+    assert.equal(ui.findButton("Share"), undefined)
+    assert.deepEqual(ui.urlRequests, [])
+  })
+  test(`the ${name} does not offer browser-normalized share links or presign on inspection`, async (t) => {
+    const ui = await mount(t, component, { ...infoProps, objectKey: "a/./b.txt" }, () => true)
+    assert.equal(ui.findButton("Share"), undefined)
+    assert.equal(ui.api.headObject.mock.callCount(), 1)
+    assert.equal(ui.api.getObjectInfo.mock.callCount(), 0)
+    assert.deepEqual(ui.urlRequests, [])
+  })
+}
+
+test("the direct object page can share without metadata access and rechecks before signing", async (t) => {
+  const ui = await mount(
+    t,
+    ObjectView,
+    { bucketName: "bucket", objectKey: "file.txt" },
+    (cap) => cap === "objects.share",
+  )
+  assert.equal(ui.findButton("Download"), undefined)
+  await ui.click(ui.findButton("Share"))
+  await ui.click(ui.findButton("Generate and copy link"))
+  assert.deepEqual(ui.checks, [{ capability: "objects.share", context: { bucket: "bucket", objectKey: "file.txt" } }])
+  assert.deepEqual(ui.urlRequests, [["file.txt", 7200]])
+  ui.denySubmission()
+  await ui.click(ui.findButton("Share"))
+  await ui.click(ui.findButton("Generate and copy link"))
+  assert.deepEqual(ui.urlRequests, [["file.txt", 7200]])
+  assert.match(ui.container.textContent, /Access Denied/)
 })
 
 test("the object details page offers a signed download independently of metadata access", async (t) => {
@@ -830,7 +894,13 @@ test("the detail drawer consumes one projection, defers permissions, and keeps p
   const ui = await mount(t, ObjectInfo, infoProps, permits, { inspect: readOnlyInspection })
   assert.equal(ui.api.inspectObject.mock.callCount(), 1)
   assert.equal(permits.mock.callCount(), 0)
-  for (const read of [ui.api.getObjectInfo, ui.api.getObjectTags, ui.api.getObjectRetention, ui.api.getObjectLegalHold])
+  for (const read of [
+    ui.api.headObject,
+    ui.api.getObjectInfo,
+    ui.api.getObjectTags,
+    ui.api.getObjectRetention,
+    ui.api.getObjectLegalHold,
+  ])
     assert.equal(read.mock.callCount(), 0)
   assert.match(ui.container.textContent, /9007199254740993/)
   assert.match(ui.container.textContent, /fixture:visible/)
@@ -941,6 +1011,7 @@ test("a denied inspection cannot disclose native tags or unlock legacy controls"
   })
   assert.equal(ui.api.inspectObject.mock.callCount(), 1)
   assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.api.headObject.mock.callCount(), 0)
   assert.equal(ui.api.getObjectInfo.mock.callCount(), 0)
   assert.equal(ui.api.getObjectTags.mock.callCount(), 0)
   await ui.click(ui.findButton("Actions"))

@@ -1117,7 +1117,7 @@ for (const name of operationNames) {
     assert.deepEqual(queries[0].schema, { type: "boolean", default: false })
   }
   if (name === "GetOidcRuntime") {
-    assert.equal(path, "/identityProviders/oidcRuntime")
+    assert.equal(path, "/oidcRuntime")
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/OidcRuntime")
   }
   if (name === "GetKmsConfig") {

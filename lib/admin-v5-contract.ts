@@ -178,7 +178,7 @@ export const adminV5 = {
   GetAccessKey: { method: "GET", path: "/rustfs/admin/v5/accessKeys/{key}" },
   SearchAccessKeys: { method: "POST", path: "/rustfs/admin/v5/accessKeys:search" },
   GetTemporaryAccount: { method: "GET", path: "/rustfs/admin/v5/temporaryAccounts/{temporaryAccount}" },
-  GetOidcRuntime: { method: "GET", path: "/rustfs/admin/v5/identityProviders/oidcRuntime" },
+  GetOidcRuntime: { method: "GET", path: "/rustfs/admin/v5/oidcRuntime" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   DeleteIdentityProvider: { method: "DELETE", path: "/rustfs/admin/v5/identityProviders/{provider}" },

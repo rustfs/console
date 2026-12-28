@@ -9,7 +9,7 @@ import type { OidcConfigProvider } from "@/types/oidc"
 const base = "https://admin.example.test:9043/proxy/rustfs/admin/"
 const path = base + "v5/identityProviders"
 const probe = base + "v5/apiCapabilities"
-const runtime = base + "v5/identityProviders/oidcRuntime"
+const runtime = base + "v5/oidcRuntime"
 const method = "ListIdentityProviders"
 const offered = () => Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: [method, "GetOidcRuntime"] })
 const signal = new AbortController().signal

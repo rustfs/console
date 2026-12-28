@@ -1394,7 +1394,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetAccessKey: "/accessKeys/{key}",
     SearchAccessKeys: "/accessKeys:search",
     GetTemporaryAccount: "/temporaryAccounts/{temporaryAccount}",
-    GetOidcRuntime: "/identityProviders/oidcRuntime",
+    GetOidcRuntime: "/oidcRuntime",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     CreateIdentityProvider: "/identityProviders",

@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "السماح بإعدادات التطوير الافتراضية غير الآمنة",
   "Backend reference": "مرجع الواجهة الخلفية",
   "Restore unavailable": "الاستعادة غير متاحة",
-  "Stop the KMS service before restoring a backup bundle.": "أوقف خدمة KMS قبل استعادة حزمة النسخ الاحتياطي."
+  "Stop the KMS service before restoring a backup bundle.": "أوقف خدمة KMS قبل استعادة حزمة النسخ الاحتياطي.",
+  "Unreadable": "غير قابل للقراءة",
+  "Unreadable KMS keys ({count})": "مفاتيح KMS غير قابلة للقراءة ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "تعذّرت قراءة سجلات هذه المفاتيح ولا توجد إجراءات متاحة لها. انسخ معرّف المفتاح للتحقيق فيه في سجلات الخادم أو في خلفية KMS."
 }

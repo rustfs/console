@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "Izinkan default pengembangan yang tidak aman",
   "Backend reference": "Referensi backend",
   "Restore unavailable": "Pemulihan tidak tersedia",
-  "Stop the KMS service before restoring a backup bundle.": "Hentikan layanan KMS sebelum memulihkan bundel pencadangan."
+  "Stop the KMS service before restoring a backup bundle.": "Hentikan layanan KMS sebelum memulihkan bundel pencadangan.",
+  "Unreadable": "Tidak dapat dibaca",
+  "Unreadable KMS keys ({count})": "Kunci KMS tidak dapat dibaca ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Catatan kunci ini tidak dapat dibaca dan tidak memiliki tindakan yang tersedia. Salin ID kunci untuk memeriksanya di log server atau backend KMS."
 }

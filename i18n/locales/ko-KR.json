@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "안전하지 않은 개발 기본값 허용",
   "Backend reference": "백엔드 참조",
   "Restore unavailable": "복원을 사용할 수 없습니다",
-  "Stop the KMS service before restoring a backup bundle.": "백업 번들을 복원하기 전에 KMS 서비스를 중지하세요."
+  "Stop the KMS service before restoring a backup bundle.": "백업 번들을 복원하기 전에 KMS 서비스를 중지하세요.",
+  "Unreadable": "읽을 수 없음",
+  "Unreadable KMS keys ({count})": "읽을 수 없는 KMS 키 ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "이 키 레코드는 읽을 수 없으며 사용할 수 있는 작업이 없습니다. 서버 로그 또는 KMS 백엔드에서 조사하려면 키 ID를 복사하세요."
 }

@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "Autoriser les valeurs par défaut non sécurisées pour le développement",
   "Backend reference": "Référence du backend",
   "Restore unavailable": "Restauration indisponible",
-  "Stop the KMS service before restoring a backup bundle.": "Arrêtez le service KMS avant de restaurer un bundle de sauvegarde."
+  "Stop the KMS service before restoring a backup bundle.": "Arrêtez le service KMS avant de restaurer un bundle de sauvegarde.",
+  "Unreadable": "Illisible",
+  "Unreadable KMS keys ({count})": "Clés KMS illisibles ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Ces enregistrements de clés n’ont pas pu être lus et aucune action n’est disponible. Copiez un ID de clé pour l’analyser dans les journaux du serveur ou le backend KMS."
 }

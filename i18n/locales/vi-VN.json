@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "Cho phép mặc định phát triển không an toàn",
   "Backend reference": "Tham chiếu backend",
   "Restore unavailable": "Khôi phục không khả dụng",
-  "Stop the KMS service before restoring a backup bundle.": "Dừng dịch vụ KMS trước khi khôi phục gói sao lưu."
+  "Stop the KMS service before restoring a backup bundle.": "Dừng dịch vụ KMS trước khi khôi phục gói sao lưu.",
+  "Unreadable": "Không thể đọc",
+  "Unreadable KMS keys ({count})": "Khóa KMS không thể đọc ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Không thể đọc các bản ghi khóa này và không có thao tác khả dụng. Sao chép ID khóa để kiểm tra trong nhật ký máy chủ hoặc backend KMS."
 }

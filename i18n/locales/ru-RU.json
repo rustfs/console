@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "Разрешить небезопасные значения по умолчанию для разработки",
   "Backend reference": "Ссылка на бэкенд",
   "Restore unavailable": "Восстановление недоступно",
-  "Stop the KMS service before restoring a backup bundle.": "Остановите службу KMS перед восстановлением пакета резервной копии."
+  "Stop the KMS service before restoring a backup bundle.": "Остановите службу KMS перед восстановлением пакета резервной копии.",
+  "Unreadable": "Нечитаемо",
+  "Unreadable KMS keys ({count})": "Нечитаемые ключи KMS ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Не удалось прочитать эти записи ключей, и для них нет доступных действий. Скопируйте ID ключа для проверки в журналах сервера или бэкенде KMS."
 }

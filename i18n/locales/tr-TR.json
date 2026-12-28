@@ -3470,5 +3470,8 @@
   "Allow insecure development defaults": "Güvenli olmayan geliştirme varsayılanlarına izin ver",
   "Backend reference": "Arka uç referansı",
   "Restore unavailable": "Geri yükleme kullanılamıyor",
-  "Stop the KMS service before restoring a backup bundle.": "Bir yedek paketini geri yüklemeden önce KMS hizmetini durdurun."
+  "Stop the KMS service before restoring a backup bundle.": "Bir yedek paketini geri yüklemeden önce KMS hizmetini durdurun.",
+  "Unreadable": "Okunamıyor",
+  "Unreadable KMS keys ({count})": "Okunamayan KMS anahtarları ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Bu anahtar kayıtları okunamadı ve kullanılabilir işlem yok. Sunucu günlüklerinde veya KMS arka ucunda incelemek için bir anahtar kimliğini kopyalayın."
 }

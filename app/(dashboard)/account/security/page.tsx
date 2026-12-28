@@ -10,11 +10,13 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { ChangePasswordDialog } from "@/components/account/change-password-dialog"
 import { MfaDisableDialog } from "@/components/account/mfa-disable-dialog"
 import { MfaRecoveryCodesDialog } from "@/components/account/mfa-recovery-codes-dialog"
 import { MfaSetupDialog } from "@/components/account/mfa-setup-dialog"
 import { useAccountProfile } from "@/hooks/use-account"
+import { useIamActions } from "@/hooks/use-iam-actions"
 import { recoveryCodesRunningLow } from "@/lib/mfa"
 import { buildRoute } from "@/lib/routes"
 import { formatDateTime } from "@/lib/functions"
@@ -22,6 +24,7 @@ import { formatDateTime } from "@/lib/functions"
 export default function AccountSecurityPage() {
   const { t } = useTranslation()
   const { info, loading, loadError, load } = useAccountProfile()
+  const { has, retry } = useIamActions(!!info && !loading && !loadError)
 
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
@@ -30,9 +33,8 @@ export default function AccountSecurityPage() {
 
   const mfa = info?.mfa
   const canManagePassword = info?.mutable.password ?? false
-  // Enrollment needs both a mutable credential and server-side at-rest
-  // protection for the shared secret; the server reports why when it refuses.
   const canManageMfa = mfa?.enrollment_available ?? false
+  const canSetUpMfa = canManageMfa && has("EnrollAccountMfa") && has("ActivateAccountMfa")
 
   return (
     <Page>
@@ -70,6 +72,8 @@ export default function AccountSecurityPage() {
         </Alert>
       )}
 
+      {retry && <IamActionsError onRetry={retry} />}
+
       {loading && !info ? (
         <div className="space-y-6" aria-live="polite">
           <Skeleton className="h-20 w-full" />
@@ -94,7 +98,9 @@ export default function AccountSecurityPage() {
             </div>
             <div className="space-y-4">
               {canManagePassword ? (
-                <Button onClick={() => setPasswordOpen(true)}>{t("Change Password")}</Button>
+                <Button onClick={() => setPasswordOpen(true)} disabled={!has("ChangeAccountPassword")}>
+                  {t("Change Password")}
+                </Button>
               ) : (
                 <Alert>
                   <AlertDescription>
@@ -161,13 +167,21 @@ export default function AccountSecurityPage() {
                     )}
 
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" onClick={() => setRecoveryOpen(true)} disabled={!canManageMfa}>
+                    <Button
+                      variant="outline"
+                      onClick={() => setRecoveryOpen(true)}
+                      disabled={!canManageMfa || !has("RegenerateMfaRecoveryCodes")}
+                    >
                       {t("Generate new recovery codes")}
                     </Button>
-                    <Button variant="outline" onClick={() => setSetupOpen(true)} disabled={!canManageMfa}>
+                    <Button variant="outline" onClick={() => setSetupOpen(true)} disabled={!canSetUpMfa}>
                       {t("Reconfigure authenticator")}
                     </Button>
-                    <Button variant="destructive" onClick={() => setDisableOpen(true)} disabled={!canManageMfa}>
+                    <Button
+                      variant="destructive"
+                      onClick={() => setDisableOpen(true)}
+                      disabled={!canManageMfa || !has("DisableAccountMfa")}
+                    >
                       {t("Turn off")}
                     </Button>
                   </div>
@@ -186,7 +200,7 @@ export default function AccountSecurityPage() {
                       <AlertDescription>{mfa.enrollment_blocked_reason}</AlertDescription>
                     </Alert>
                   )}
-                  <Button onClick={() => setSetupOpen(true)} disabled={!canManageMfa}>
+                  <Button onClick={() => setSetupOpen(true)} disabled={!canSetUpMfa}>
                     {t("Enable 2FA")}
                   </Button>
                 </>

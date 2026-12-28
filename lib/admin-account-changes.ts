@@ -57,6 +57,8 @@ export function accountChanges(supports: (method: Method) => Promise<boolean>, s
   async function post<T>(method: Method, input: object, valid: boolean): Promise<T | undefined> {
     try {
       if (!(await supports(method))) return undefined
+      // Starting enrollment issues a one-time secret that only activation can finish.
+      if (method === "EnrollAccountMfa" && !(await supports("ActivateAccountMfa"))) return undefined
       const body = JSON.stringify(input)
       check(valid && new TextEncoder().encode(body).length <= 16 * 1024)
       const value = await send(adminV5[method], { body })

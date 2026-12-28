@@ -89,6 +89,7 @@ const { UserEditForm } = await import(moduleUrl("components/user/edit-form.tsx")
 const { UserDetails } = await import(moduleUrl("components/user/details.tsx"))
 const { UserNewForm } = await import(moduleUrl("components/user/new-form.tsx"))
 const { MfaSetupDialog } = await import(moduleUrl("components/account/mfa-setup-dialog.tsx"))
+const { default: AccountSecurityPage } = await import(moduleUrl("app/(dashboard)/account/security/page.tsx"))
 const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.tsx"))
 const { TableCommitDialog } = await import(moduleUrl("components/table-catalog/table-commit-dialog.tsx"))
 const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dialog.tsx"))
@@ -109,6 +110,7 @@ async function mount(
     importWait?: Promise<unknown>
     previewIamConfig?: (file: File) => Promise<IamImportPreview>
     iamMethods?: string[]
+    account?: { password: boolean; mfa: boolean; enrollment: boolean; loadError?: string }
     getIamActions?: () => Promise<(method: string) => boolean>
     groupCreationError?: Error
     groupEditor?: GroupEditor
@@ -419,6 +421,17 @@ async function mount(
         if (name === "DataTable") return (args[0] as Props).toolbar
       }
       if (name === "Spinner") return null
+      if (name === "useAccountProfile" && options.account) {
+        const { password, mfa, enrollment, loadError } = options.account
+        return {
+          info: {
+            mutable: { password },
+            mfa: { enabled: mfa, enrollment_available: enrollment },
+          },
+          loadError,
+          loading: false,
+        }
+      }
       if (name === "useAccount")
         return {
           enrollMfa: async () => {
@@ -632,6 +645,53 @@ async function mount(
     },
   }
 }
+
+const setupMethods = ["EnrollAccountMfa", "ActivateAccountMfa"]
+const mutableAccount = { password: true, mfa: false, enrollment: true }
+for (const [scenario, account, methods, expected] of [
+  ["read-only cluster", mutableAccount, ["GetAccount", "BeginMfaChallenge", "CheckAccountPermissions"], []],
+  ["enroll without activation", mutableAccount, ["ChangeAccountPassword", "EnrollAccountMfa"], ["Change Password"]],
+  [
+    "root enrollment",
+    { ...mutableAccount, password: false },
+    ["ChangeAccountPassword", ...setupMethods],
+    ["Enable 2FA"],
+  ],
+  ["blocked enrollment", { ...mutableAccount, enrollment: false }, setupMethods, []],
+  ["disable only", { ...mutableAccount, mfa: true }, ["DisableAccountMfa"], ["Turn off"]],
+  ["recovery only", { ...mutableAccount, mfa: true }, ["RegenerateMfaRecoveryCodes"], ["Generate new recovery codes"]],
+  ["replace authenticator", { ...mutableAccount, mfa: true }, setupMethods, ["Reconfigure authenticator"]],
+  ["stale profile", { ...mutableAccount, loadError: "Refresh failed" }, ["ChangeAccountPassword", ...setupMethods], []],
+] as const) {
+  test("account security actions reflect the current account and advertised methods: " + scenario, async (t) => {
+    const ui = await mount(t, AccountSecurityPage, {}, { account, iamMethods: [...methods] })
+    const enabled = Array.from(ui.container.querySelectorAll("button"))
+      .filter((button) => button.closest("section") && !button.disabled)
+      .map((button) => button.textContent)
+    assert.deepEqual(enabled, expected)
+  })
+}
+
+test("account security actions stay disabled until discovery succeeds on retry", async (t) => {
+  let attempts = 0
+  const ui = await mount(
+    t,
+    AccountSecurityPage,
+    {},
+    {
+      account: mutableAccount,
+      getIamActions: async () => {
+        if (++attempts === 1) throw new Error("Discovery failed")
+        return (method) => method === "ChangeAccountPassword"
+      },
+    },
+  )
+  assert.equal(ui.button("Change Password").disabled, true)
+  assert.equal(ui.button("Enable 2FA").disabled, true)
+  await ui.click("Retry")
+  assert.equal(ui.button("Change Password").disabled, false)
+  assert.equal(ui.button("Enable 2FA").disabled, true)
+})
 
 test("MFA reset requires both the name and a valid V5 reason, cleared on cancel and success", async (t) => {
   const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "reset" })

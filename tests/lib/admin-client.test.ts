@@ -5513,6 +5513,17 @@ test("self-service uses one signed no-store request per action and never sends a
   }
 })
 
+test("self-service enrollment never starts when activation is unavailable", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...ownOffer, methods: ["EnrollAccountMfa"] }), Response.json(enrollment)],
+    "auto",
+    baseUrl,
+    ownMethods.join(","),
+  )
+  assert.equal(await client.accountChanges.enrollMfa(), undefined)
+  assert.deepEqual(requests, [probe])
+})
+
 test("self-service legacy eligibility is per method and never follows a failed write", async () => {
   const legacy = fixture([], "legacy", baseUrl, ownMethods.join(","))
   assert.equal(await legacy.client.accountChanges.enrollMfa(), undefined)

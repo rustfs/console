@@ -1309,6 +1309,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListTraceEntries: "/traceEntries",
     ListMetricSamples: "/metricSamples",
     GetHealSummary: "/healSummary",
+    GetConfigurationDirectives: "/configuration/directives",
+    UpdateConfigurationDirectives: "/configuration/directives",
+    InspectDeleteResidue: "/deleteResidueInspection",
+    CreateIntegrityJobFromManifest: "/buckets/{bucket}/integrityJobs:createFromManifest",
     GetReplacementRecovery: "/replacementRecovery",
     GetObjectDataCache: "/objectDataCache",
     GetProfilingStatus: "/profilingStatus",
@@ -1586,7 +1590,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
-      if (name === "RegisterSiteAdminEndpoint") {
+      if (name === "RegisterSiteAdminEndpoint" || name === "UpdateConfigurationDirectives") {
         assert.equal(method, "PUT")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -1655,6 +1659,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CheckBucketQuota",
           "MigrateQuotaProtocol",
           "CreateIntegrityJob",
+          "CreateIntegrityJobFromManifest",
           "PauseIntegrityJob",
           "ResumeIntegrityJob",
           "CancelIntegrityJob",
@@ -7650,6 +7655,27 @@ test("only a confirmed, unexpired and unchanged file plan can issue one reload",
     poolBase + "/pools:checkConfig",
     poolBase + "/pools:reload",
     poolBase + "/" + reloadName,
+  ])
+})
+
+test("INLINE checks, preflight and recheck use the same pool geometry and volumes", async () => {
+  const page = filePage(lock)
+  const f = await fileFlow(page, checkedFile, filePlan, page, checkedFile)
+  const volumes = ["first", "new"]
+  const config = {
+    source: "INLINE",
+    pools: volumes.map((entry) => ({ endpoints: [entry], stripeWidth: 4, standardParity: 2, rrsParity: 1 })),
+  }
+  await assert.rejects(f.file.check(f.page, f.signal, []))
+  const report = await f.file.check(f.page, f.signal, volumes)
+  volumes[1] = "changed"
+  await assert.rejects(f.file.preflight(f.page, { ...report }, f.signal))
+  const plan = await f.file.preflight(f.page, report, f.signal)
+  await f.file.prepare(f.page, plan, f.signal)
+  assert.deepEqual(f.posts(), [
+    { config },
+    { config, etag: page.snapshotEtag, maintenanceId: lock.maintenanceId },
+    { config },
   ])
 })
 

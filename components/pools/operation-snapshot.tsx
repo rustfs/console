@@ -52,32 +52,26 @@ function Problem({ error, retry }: { error: unknown; retry?: () => void }) {
 export function PoolReadBoundary({ mode, children }: BoundaryProps) {
   const { selectPoolReads } = useAdmin()
   if (!selectPoolReads) return children
-  return (
-    <SelectReads mode={mode} select={selectPoolReads}>
-      {children}
-    </SelectReads>
-  )
+  return <SelectReads mode={mode} select={selectPoolReads} />
 }
 
 function SelectReads({
   mode,
-  children,
   select,
-}: BoundaryProps & { select: NonNullable<AdminClient["selectPoolReads"]> }) {
+}: Pick<BoundaryProps, "mode"> & { select: NonNullable<AdminClient["selectPoolReads"]> }) {
   const { t } = useTranslation()
   const { canAccessPath, hasPendingChecks } = usePermissions()
   const pools = mode !== "rebalance" || canAccessPath("/pool-expand")
   const pending = !pools && hasPendingChecks("/pool-expand")
   const load = useCallback(() => select(pools ? "OPERATIONS" : undefined, mode === "rebalance"), [select, pools, mode])
   const { data, error, loading, reload } = useResource(pending ? null : load)
-  const [management, setManagement] = useState<PoolReads>()
   if (pending || loading) return <p role="status">{t("Loading…")}</p>
   if (error) return <Problem error={error} retry={reload} />
-  if (!data || management === data) return children
-  return <Snapshot reads={data} mode={mode} manage={() => setManagement(data)} />
+  if (!data) return <Problem error={new Error("Pool operations unavailable")} retry={reload} />
+  return <Snapshot reads={data} mode={mode} />
 }
 
-type SnapshotProps = { reads: PoolReads; mode: Mode; manage: () => void }
+type SnapshotProps = { reads: PoolReads; mode: Mode }
 
 function Snapshot(props: SnapshotProps) {
   const { t } = useTranslation()
@@ -141,7 +135,6 @@ type DrillDown = { pool: string } | { records: true; pageToken?: string }
 function SnapshotContent({
   reads,
   mode,
-  manage,
   page,
   movementPage,
   refresh,
@@ -229,12 +222,6 @@ function SnapshotContent({
   const file = mode === "expand" ? reads.fileExpansion : undefined
   const managedFile = !!(file && lock && file.owns(lock))
   const showFile = managedFile || (fileOpen && !lock?.active)
-  // Do not hand a v5 plan, or a window of unknown origin on a dual-protocol server, to the native wizard.
-  const allowNative =
-    mode !== "expand" ||
-    !lock?.active ||
-    lock.controlProtocol === "V3" ||
-    (!reads.supportsPoolReload && !lock.controlProtocol)
   const showControls = canManage && editing && !movement.error
   const rebalance = showControls && mode === "rebalance" ? movement.rebalance() : undefined
   function refetch() {
@@ -248,7 +235,6 @@ function SnapshotContent({
     if (!canManage || checking) return
     setChecking(true)
     if (await checkAction(action).catch(() => false)) {
-      if (!controls) return manage()
       setEditing(true)
       if (mode === "rebalance") setTracking(true)
       setChecking(false)
@@ -267,7 +253,7 @@ function SnapshotContent({
             </Button>
             {canManage && file && !showFile && !lock?.active && (
               <Button variant="outline" disabled={checking} onClick={() => setFileOpen(true)}>
-                {t("Read config file")}
+                {t("Configure pools")}
               </Button>
             )}
             {rebalance && (
@@ -275,7 +261,7 @@ function SnapshotContent({
                 {rebalance.label}
               </Button>
             )}
-            {canManage && !editing && allowNative && !showFile && (
+            {canManage && !editing && controls && !showFile && (
               <Button disabled={checking} onClick={() => void enter()}>
                 {t("Manage")}
               </Button>
@@ -289,7 +275,7 @@ function SnapshotContent({
             {canManage && showFile
               ? lock?.pendingCommit
                 ? t("Commit pending")
-                : t("Server Config File")
+                : t("Expansion configuration")
               : t("Read only")}
           </Badge>
         )}
@@ -301,7 +287,13 @@ function SnapshotContent({
       )}
       {denied && <p role="alert">{t("Access Denied")}</p>}
       {canManage && page && file && showFile && (
-        <FileExpansionPanel page={page} client={file} refresh={refresh} close={() => setFileOpen(false)} />
+        <FileExpansionPanel
+          key={page.maintenance?.maintenanceId}
+          page={page}
+          client={file}
+          refresh={refresh}
+          close={() => setFileOpen(false)}
+        />
       )}
       <dl className="grid gap-4 border-y py-4 text-sm sm:grid-cols-3">
         {page && (

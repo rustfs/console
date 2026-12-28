@@ -218,6 +218,10 @@ const identityAndRecoveryWrites = {
   ],
 }
 const operationNames = [
+  "GetConfigurationDirectives",
+  "UpdateConfigurationDirectives",
+  "InspectDeleteResidue",
+  "CreateIntegrityJobFromManifest",
   "GetApiCapabilities",
   "GetOperation",
   "ListOperations",
@@ -461,6 +465,58 @@ assert.deepEqual(
   "Admin v5 operation inventory differs from OpenAPI",
 )
 
+// The Console uses the default projection. DETAIL is a separate wire representation,
+// not a union that permits unpaged fields in a paginated response.
+const detailViews = {
+  ListExtensions: ["ListExtensionsResponse", "ExtensionsDetail"],
+  ListHealResponsibilities: ["ListHealResponsibilitiesResponse", "HealObservation", "limit", "cursor", "active"],
+  GetNodeHealResponsibility: ["HealResponsibility", "HealObservation", "requestId"],
+  ListDeleteResidues: ["ListDeleteResiduesResponse", "DeleteResidueInventoryPage", "bucket", "cursor", "limit"],
+  DiscardDeleteResidue: [null, "DeleteResidueInspection"],
+  GetHealSummary: ["HealSummary", "HealSummaryDetail"],
+  GetScanner: ["Scanner", "ScannerDetail"],
+  GetCluster: ["Cluster", "ClusterDetail"],
+  GetStorage: ["Storage", "StorageDetail"],
+  GetClusterSnapshot: ["ClusterSnapshot", "ClusterSnapshotDetail"],
+  GetDataUsage: ["DataUsage", "DataUsageDetail"],
+  GetHealthReport: ["HealthReport", "HealthReportDetail"],
+  GetIntegrityReadiness: ["IntegrityReadiness", "IntegrityReadinessDetail"],
+  GetBucketIntegrityInventory: [
+    "IntegrityInventory",
+    "IntegrityInventoryDetail",
+    "keyMarker",
+    "versionMarker",
+    "limit",
+  ],
+  GetIntegrityJob: ["IntegrityJob", "IntegrityJobDetail"],
+  GetTransitionJob: ["TransitionJob", "TransitionJobDetail"],
+  GetReplicationMetrics: ["ReplicationMetrics", "ReplicationMetricsDetail"],
+  ListReplicationFailures: ["ListReplicationFailuresResponse", "ReplicationFailuresDetail"],
+}
+
+function defaultOperation(operation) {
+  const name = operation.operationId
+  if (!detailViews[name]) return operation
+  const [summary, detail, ...fields] = detailViews[name]
+  const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
+  assert.ok(view?.schema.enum.includes("DETAIL") && !view.required && view.schema.default !== "DETAIL")
+  const selectors = ["view", ...fields]
+  const extra = operation.parameters.filter((p) => p.in === "query" && selectors.includes(p.name))
+  assert.deepEqual(
+    extra.map((p) => p.name),
+    selectors,
+  )
+  assert.ok(extra.every((p) => !p.required))
+  const parameters = operation.parameters.filter((p) => !extra.includes(p))
+  const choices = operation.responses["200"].content["application/json"].schema.oneOf
+  assert.deepEqual(choices, [
+    summary ? { $ref: "#/components/schemas/" + summary } : { type: "object", additionalProperties: false },
+    { $ref: "#/components/schemas/" + detail },
+  ])
+  types.push(`export type ${name}DetailResponse = ${typeOf(choices[1])}`)
+  return { ...operation, parameters }
+}
+
 const routes = {}
 const types = []
 const bucketConfigPaths = {
@@ -556,6 +612,7 @@ for (const name of operationNames) {
     reportOperation ||
     recoverBucket ||
     integrityCreate ||
+    name === "CreateIntegrityJobFromManifest" ||
     integrityControl ||
     verifyTier ||
     configReset ||
@@ -595,7 +652,7 @@ for (const name of operationNames) {
     name === "CreatePolicy" ||
     name === "CheckAccountPermissions"
   const verb =
-    writeUpload || name === "RegisterSiteAdminEndpoint"
+    writeUpload || name === "RegisterSiteAdminEndpoint" || name === "UpdateConfigurationDirectives"
       ? "put"
       : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
         ? "delete"
@@ -622,12 +679,13 @@ for (const name of operationNames) {
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
-  const operation = entry[verb]
+  const operation = defaultOperation(entry[verb])
   const bucket =
     !!configPath ||
     quotaCheck ||
     recoverBucket ||
     integrityCreate ||
+    name === "CreateIntegrityJobFromManifest" ||
     integrityControl ||
     name === "GetBucketIntegrityInventory" ||
     name === "GetBucketUsage" ||
@@ -904,7 +962,7 @@ for (const name of operationNames) {
     ListKmsKeys: ["filter", "pageSize", "pageToken"],
     GetTierStats: ["tier"],
     GetTransitionState: ["bucket", "object", "versionId"],
-    ListRecoveryRecords: ["filter", "pageSize", "pageToken"],
+    ListRecoveryRecords: ["protocol", "filter", "pageSize", "pageToken"],
     GetReplicationMetrics: ["bucket", "target"],
     ListReplicationFailures: ["bucket", "filter", "pageSize", "pageToken"],
     GetLegacyReplicaMetadata: ["bucket", "prefix"],
@@ -948,6 +1006,12 @@ for (const name of operationNames) {
         "#/components/schemas/RegisterSiteAdminEndpointRequest",
       )
     }
+  }
+  if (name === "GetHealthReport") {
+    const scope = operation.parameters.find((p) => p.in === "query" && p.name === "scope")
+    assert.deepEqual(scope?.schema.enum, ["NODE", "STORAGE"])
+    assert.equal(scope.schema.default, "NODE")
+    assert.ok(!scope.required)
   }
   if (name === "GetIntegrityReadiness") {
     assert.equal(path, "/integrityReadiness")
@@ -1273,7 +1337,13 @@ for (const name of operationNames) {
   } else if (name === "GetGatewayKeyInventory") {
     assert.equal(path, "/gatewayKeyInventory")
     assert.equal(operation.requestBody, undefined)
-    assert.deepEqual(operation.parameters ?? [], [])
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.in, !!p.required, p.schema]),
+      [
+        ["bucket", "query", false, { type: "string", minLength: 3, maxLength: 63 }],
+        ["maxFindings", "query", false, { type: "integer", minimum: 1, maximum: 10000, default: 1000 }],
+      ],
+    )
     assert.equal(
       operation.responses["200"].content["application/json"].schema.$ref,
       "#/components/schemas/GatewayKeyInventory",
@@ -1437,6 +1507,7 @@ for (const name of operationNames) {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
     const sharedRequest = {
+      CreateIntegrityJobFromManifest: "IntegrityManifest",
       EnableUser: "UserStatusRequest",
       DisableUser: "UserStatusRequest",
       EnableKmsKey: "ChangeKmsKeyStateRequest",
@@ -1471,7 +1542,13 @@ for (const name of operationNames) {
       )
       if (!settingsClear) assertOptionalBodyId(schema)
     }
-    if (maintenanceName in maintenancePosts) {
+    if (name === "CreateIntegrityJobFromManifest") {
+      assert.equal(path, "/buckets/{bucket}/integrityJobs:createFromManifest")
+      assert.deepEqual(schema.required, ["mode", "items", "bytes_per_second", "max_object_bytes"])
+    } else if (name === "UpdateConfigurationDirectives") {
+      assert.equal(path, "/configuration/directives")
+      assert.deepEqual(schema.required, ["mode", "directives", "etag"])
+    } else if (maintenanceName in maintenancePosts) {
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(schema.required ?? [], maintenancePosts[maintenanceName])
       const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
@@ -1510,6 +1587,9 @@ for (const name of operationNames) {
           assertRequestId(schema.properties.requestId)
           const maintenance = spec.components.schemas.PoolMaintenance
           assert.ok(!maintenance.required.includes("controlProtocol"))
+          assert.ok(!maintenance.required.includes("activeVolumes"))
+          assert.equal(maintenance.properties.activeVolumes.type, "array")
+          assert.equal(maintenance.properties.activeVolumes.items.type, "string")
           assert.deepEqual(maintenance.properties.controlProtocol.enum, ["V3", "V5"])
           assert.equal(
             operation.responses["202"].content["application/json"].schema.$ref,
@@ -2340,8 +2420,9 @@ for (const name of operationNames) {
   const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
   if (!writeUpload) assert.equal(operation.servers, undefined)
   routes[name] = { method: verb.toUpperCase(), path: base + path }
-  const schema =
-    operation.responses[replicationSave || startBackfill ? "202" : "200"].content["application/json"].schema
+  const status = name === "CreateIntegrityJobFromManifest" ? "201" : replicationSave || startBackfill ? "202" : "200"
+  const response = operation.responses[status].content["application/json"].schema
+  const schema = detailViews[name] ? response.oneOf[0] : response
   const responseType =
     setup ||
     replicationSave ||

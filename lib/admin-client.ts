@@ -493,8 +493,7 @@ export function createAdminClient(
     } = {},
   ) {
     scope.throwIfAborted()
-    const expectsBody =
-      route.method === "POST" || route.method === "PATCH" || route === adminV5.RegisterSiteAdminEndpoint
+    const expectsBody = route.method === "POST" || route.method === "PATCH" || route.method === "PUT"
     if (expectsBody !== (body !== undefined)) throw new Error("Invalid Admin request body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
@@ -552,7 +551,11 @@ export function createAdminClient(
       throw await adminError(response)
     }
     const expectedStatus =
-      route === adminV5.SaveBucketReplicationRule || route === adminV5.StartBucketBackfill ? 202 : 200
+      route === adminV5.CreateIntegrityJobFromManifest
+        ? 201
+        : route === adminV5.SaveBucketReplicationRule || route === adminV5.StartBucketBackfill
+          ? 202
+          : 200
     const acceptedJob =
       response.status === 202 &&
       (route === adminV5.CreateObjectDeletion ||
@@ -1474,7 +1477,7 @@ export function createAdminClient(
         }
         reads.fileExpansion = fileExpansion({
           list: reads.listPools,
-          check: (request) => post("CheckPoolConfig", { config: { source: "FILE" } }, request),
+          check: (config, request) => post("CheckPoolConfig", { config }, request),
           enter: (body, request) => post("EnterPoolMaintenance", body, request),
           exit: (body, request) => post("ExitPoolMaintenance", body, request),
           preflight: (body, request) => post("PreflightPoolReload", body, request),

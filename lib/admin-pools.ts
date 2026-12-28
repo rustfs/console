@@ -58,6 +58,10 @@ export function readMaintenance(value: GetPoolMaintenanceResponse) {
   expect(value.controlProtocol === undefined || (value.active && ["V3", "V5"].includes(value.controlProtocol)))
   expect(value.mode === undefined || value.mode === "EXPAND" || value.mode === "DECOMMISSION")
   expect(value.owner === undefined || (typeof value.owner === "string" && value.owner.length > 0))
+  if (value.activeVolumes !== undefined) {
+    unique(value.activeVolumes)
+    expect(value.activeVolumes.every((volume) => typeof volume === "string" && volume.trim() && !/\s/.test(volume)))
+  }
   unique(value.pools)
   value.pools.forEach(poolId)
   return value

@@ -3,6 +3,7 @@ import { sameVolumes } from "./pool-expansion"
 import { readMaintenance, type PoolPage } from "./admin-pools"
 import { listingTimestamp, validEtag } from "./admin-values"
 import type {
+  CheckPoolConfigRequest,
   CheckPoolConfigResponse as Report,
   EnterPoolMaintenanceRequest,
   ExitPoolMaintenanceRequest,
@@ -25,7 +26,7 @@ interface Actions {
   list(page: PoolPage, signal: AbortSignal): Promise<Page>
   enter(request: EnterPoolMaintenanceRequest, signal: AbortSignal): Promise<Window>
   exit(request: ExitPoolMaintenanceRequest, signal: AbortSignal): Promise<Window>
-  check(signal: AbortSignal): Promise<Report>
+  check(config: CheckPoolConfigRequest["config"], signal: AbortSignal): Promise<Report>
   preflight(request: PreflightPoolReloadRequest, signal: AbortSignal): Promise<Report>
   reload(request: ReloadPoolsRequest, signal: AbortSignal): Promise<Operation>
   read(id: string, signal: AbortSignal): Promise<Operation>
@@ -128,7 +129,18 @@ function reloadState(requestId: string, result: Operation) {
 export function fileExpansion(actions: Actions) {
   let enteredId: string | undefined
   // Only this client may use a plan it obtained for this exact lock and candidate.
-  const plans = new WeakMap<Report, string>()
+  type Config = CheckPoolConfigRequest["config"]
+  const candidates = new WeakMap<Report, { binding: string; config: Config }>()
+  function remember(page: Page, report: Report, config: Config) {
+    candidates.set(report, { binding: binding(page, report), config })
+    return report
+  }
+  function consume(page: Page, report: Report) {
+    const candidate = candidates.get(report)
+    expect(candidate && candidate.binding === binding(page, report))
+    candidates.delete(report)
+    return candidate.config
+  }
   function owns(window: Window): window is Window & { maintenanceId: string } {
     return (
       window.active &&
@@ -205,9 +217,20 @@ export function fileExpansion(actions: Actions) {
     }
   }
 
-  async function check(page: Page, signal: AbortSignal) {
+  async function check(page: Page, signal: AbortSignal, volumes?: string[]) {
     active(page)
-    return validation(page, await actions.check(signal))
+    let config: Config = { source: "FILE" }
+    if (volumes !== undefined) {
+      const geometry = page.pools[0]
+      expect(geometry && volumes.length > 0 && volumes.every((entry) => entry && !/\s/.test(entry)))
+      const { stripeWidth, standardParity, rrsParity } = geometry
+      config = {
+        source: "INLINE",
+        pools: volumes.map((volume) => ({ endpoints: [volume], stripeWidth, standardParity, rrsParity })),
+      }
+    }
+    const report = validation(page, await actions.check(config, signal))
+    return remember(page, report, config)
   }
 
   return {
@@ -238,11 +261,12 @@ export function fileExpansion(actions: Actions) {
     async preflight(page: Page, checked: Report, signal: AbortSignal) {
       const maintenanceId = active(page)
       expect(expandsPools(checked) && checked.etag === page.snapshotEtag)
+      const config = consume(page, checked)
       const result = validation(
         page,
         await actions.preflight(
           {
-            config: { source: "FILE" },
+            config,
             etag: page.snapshotEtag!,
             maintenanceId,
           },
@@ -252,17 +276,16 @@ export function fileExpansion(actions: Actions) {
       )
       if (result.valid) {
         expect(expandsPools(result) && sameVolumes(result.candidateVolumes!, checked.candidateVolumes!))
-        plans.set(result, binding(page, result))
+        remember(page, result, config)
       }
       return result
     },
     async prepare(page: Page, plan: Report, signal: AbortSignal) {
       const maintenanceId = active(page)
       expect(expandsPools(validation(page, plan, true)))
-      expect(plans.get(plan) === binding(page, plan))
-      plans.delete(plan)
+      const config = consume(page, plan)
       await verify(page, signal, true)
-      const candidate = await check(page, signal)
+      const candidate = validation(page, await actions.check(config, signal))
       expect(expandsPools(candidate) && sameVolumes(candidate.candidateVolumes!, plan.candidateVolumes!))
       expect(Date.parse(plan.expireTime!) > Date.now())
       return operation(

@@ -1,10 +1,12 @@
 "use client"
 
 import Link from "next/link"
+import { useContext } from "react"
+import { BucketSettingsRouteContext } from "@/hooks/use-bucket-settings-route"
 import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
-import { getBucketNavigationItems, isBucketNavigationItemActive } from "@/lib/bucket-navigation"
+import { getBucketNavigationItems, isBucketNavigationItemActive, settingsRouteVisible } from "@/lib/bucket-navigation"
 import { cn } from "@/lib/utils"
 
 function revealCurrentItem(link: HTMLAnchorElement | null) {
@@ -15,9 +17,13 @@ export function BucketNavigation({ bucketName }: { bucketName: string }) {
   const pathname = usePathname()
   const { t } = useTranslation()
   const { canAccessPath, isAdmin, hasResolvedAdmin, hasFetchedPolicy } = usePermissions()
+  const page = useContext(BucketSettingsRouteContext)
   if (!hasResolvedAdmin || (!isAdmin && !hasFetchedPolicy)) return null
 
-  const items = getBucketNavigationItems(bucketName, canAccessPath)
+  const items = getBucketNavigationItems(
+    bucketName,
+    page?.bucket === bucketName ? (href) => settingsRouteVisible(page.settings, href) : canAccessPath,
+  )
   if (!items.length) return null
 
   return (

@@ -1,6 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { resyncActivity, removalProblem, sitePermissions } from "../../lib/site-replication-operations"
+import { dashboardActions } from "../../lib/console-permissions"
+import {
+  normalizeResyncResponse,
+  resyncActivity,
+  removalProblem,
+  sitePermissions,
+} from "../../lib/site-replication-operations"
 
 const fixture = {
   opType: "status",
@@ -21,11 +27,42 @@ const fixture = {
   errorDetail: "",
 }
 
+test("resync retains v3 continuation and historical markers, and rounds native progress without number coercion", () => {
+  const page = normalizeResyncResponse({ truncated: true, nextContinuationToken: "token" })
+  assert.equal(page.hasMoreBuckets, true)
+  assert.equal(page.nextContinuationToken, "token")
+  assert.equal(page.nextCursor, undefined)
+  const historical = normalizeResyncResponse({ isTruncated: true, nextMarker: "older" })
+  assert.equal(historical.hasMoreBuckets, true)
+  assert.equal(historical.nextCursor, "older")
+  assert.equal(
+    resyncActivity({ ...fixture, totalBuckets: 18446744073709551615n, completedBuckets: 18446744073709551614n })
+      .percent,
+    99,
+  )
+})
+
+test("a repair operator has a route to their status without access to the topology or mutations", () => {
+  const action = "admin:SiteReplicationOperation"
+  assert.ok(dashboardActions("/site-replication")?.includes(action))
+  assert.deepEqual(
+    sitePermissions((name) => name === action),
+    {
+      canReadRepairs: true,
+      canReadSites: false,
+      canManageSites: false,
+      canRemoveSites: false,
+      canResyncSites: false,
+    },
+  )
+})
+
 test("read and resync permissions do not include add or remove", () => {
   const grants = ["admin:SiteReplicationInfo", "admin:SiteReplicationResync"]
   assert.deepEqual(
     sitePermissions((action) => grants.includes(action)),
     {
+      canReadRepairs: false,
       canReadSites: true,
       canResyncSites: true,
       canManageSites: false,
@@ -38,6 +75,7 @@ test("a site add operator without info access can only submit the blank form", (
   assert.deepEqual(
     sitePermissions((action) => action === "admin:SiteReplicationAdd"),
     {
+      canReadRepairs: false,
       canReadSites: false,
       canResyncSites: false,
       canManageSites: true,
@@ -52,6 +90,7 @@ test("remove is scoped to a readable group and never implies add or resync", () 
   assert.deepEqual(
     sitePermissions((action) => grants.includes(action)),
     {
+      canReadRepairs: false,
       canReadSites: true,
       canResyncSites: false,
       canManageSites: false,

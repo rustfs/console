@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import { Window } from "happy-dom"
+import { Window, type HTMLInputElement } from "happy-dom"
 import ts from "typescript"
 
 type Props = {
@@ -31,7 +31,8 @@ function moduleUrl(path: string) {
     .replace(/import\s+\*\s+as\s+React\s+from "react"/g, `import * as React from "${import.meta.resolve("react")}"`)
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
-      if (
+      if (specifier === "@/components/events-target/new-form") url = moduleUrl("components/events-target/new-form.tsx")
+      else if (
         specifier.startsWith("@/components/") ||
         specifier.startsWith("@/hooks/") ||
         specifier === "react-i18next" ||
@@ -63,7 +64,11 @@ function moduleUrl(path: string) {
 const { EventsTargetNewForm } = await import(moduleUrl("components/events-target/new-form.tsx"))
 const { AuditTargetNewForm } = await import(moduleUrl("components/audit-target/new-form.tsx"))
 
-async function mountTargetForm(t: TestContext, Component: React.ComponentType<Record<string, unknown>>) {
+async function mountTargetForm(
+  t: TestContext,
+  Component: React.ComponentType<Record<string, unknown>>,
+  properties: Record<string, unknown> = {},
+) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const descriptors = Object.keys(globals).map(
@@ -130,7 +135,13 @@ async function mountTargetForm(t: TestContext, Component: React.ComponentType<Re
       if (name === "Input") {
         const key = String(props.id ?? props.name)
         if (props.onChange) inputs.set(key, props.onChange)
-        return React.createElement("input", { id: key, value: String(props.value ?? ""), onChange: () => {} })
+        return React.createElement("input", {
+          id: key,
+          type: props.type,
+          disabled: props.disabled,
+          value: String(props.value ?? ""),
+          onChange: () => {},
+        })
       }
       if (specifier.startsWith("@/components/")) return passthrough(props)
       throw new Error(`Unexpected mock ${specifier}:${name}`)
@@ -153,7 +164,9 @@ async function mountTargetForm(t: TestContext, Component: React.ComponentType<Re
   })
 
   await React.act(async () => {
-    root.render(React.createElement(Component, { open: true, onOpenChange: () => {}, onSuccess: () => {} }))
+    root.render(
+      React.createElement(Component, { open: true, onOpenChange: () => {}, onSuccess: () => {}, ...properties }),
+    )
   })
 
   const clickButton = async (labelIncludes: string) => {
@@ -174,7 +187,12 @@ async function mountTargetForm(t: TestContext, Component: React.ComponentType<Re
     })
   }
 
-  return { submissions, errors, clickButton, changeInput }
+  const check = async (name: string) => {
+    const element = container.querySelector<HTMLInputElement>('input[name="' + name + '"]')
+    assert.ok(element)
+    await React.act(async () => element.click())
+  }
+  return { submissions, errors, clickButton, changeInput, check, container }
 }
 
 test("EventsTargetNewForm validates empty name synchronously before submitting", async (t) => {
@@ -248,3 +266,87 @@ test("AuditTargetNewForm omits blank optional key_values for Kafka", async (t) =
     { key: "topic", value: "audit-logs" },
   ])
 })
+
+for (const [Form, prefix] of [
+  [EventsTargetNewForm, ""],
+  [AuditTargetNewForm, "audit-"],
+] as const) {
+  const scope = prefix ? "AuditTarget" : "NotificationTarget"
+  test(scope + " keeps the chosen provider and sends only selected changes", async (t) => {
+    const editing = { service: "webhook", account_id: "existing", status: "enable", source: "config", etag: '"saved"' }
+    const calls: unknown[][] = []
+    const ui = await mountTargetForm(t, Form, {
+      editing,
+      changes: {
+        update: async (...args: unknown[]) => {
+          calls.push(args)
+        },
+      },
+    })
+    assert.ok(ui.container.querySelector("#" + prefix + "target-name")?.hasAttribute("disabled"))
+    assert.equal(ui.container.querySelector("#" + prefix + "config-auth_token")?.getAttribute("type"), "password")
+    assert.equal(ui.container.querySelector("#" + prefix + "config-client_key")?.getAttribute("type"), "password")
+    await ui.changeInput(prefix + "config-endpoint", "https://destination.test")
+    await ui.changeInput(prefix + "config-auth_token", "transient")
+    await ui.check(prefix + "remove-auth_token")
+    await ui.check(prefix + "enabled")
+    await ui.clickButton("Save")
+    assert.deepEqual(calls, [
+      [
+        editing,
+        [
+          { key: "endpoint", value: "https://destination.test" },
+          { key: "auth_token", value: "" },
+        ],
+        false,
+      ],
+    ])
+    assert.deepEqual(ui.submissions, [])
+  })
+  test(scope + " does not submit a literal mask through the legacy overwrite path", async (t) => {
+    const ui = await mountTargetForm(t, Form)
+    await ui.clickButton("Webhook")
+    await ui.changeInput(prefix + "target-name", "existing")
+    await ui.changeInput(prefix + "config-endpoint", "https://destination.test")
+    await ui.changeInput(prefix + "config-auth_token", "***redacted***")
+    await ui.clickButton("Save")
+    assert.equal(ui.submissions.length, 0)
+    assert.equal(ui.errors.length, 1)
+  })
+  test(
+    scope + " failed native save retains fields without echoing transport details or retrying through v3",
+    async (t) => {
+      const calls: unknown[][] = []
+      const ui = await mountTargetForm(t, Form, {
+        changes: {
+          create: async (...params: unknown[]) => {
+            calls.push(params)
+            throw new Error("private-fixture")
+          },
+        },
+      })
+      await ui.clickButton("Webhook")
+      await ui.changeInput(prefix + "target-name", "primary")
+      await ui.changeInput(prefix + "config-endpoint", "https://destination.test")
+      await ui.changeInput(prefix + "config-auth_token", "private-fixture")
+      await ui.clickButton("Save")
+      assert.deepEqual(calls, [
+        [
+          "webhook",
+          "primary",
+          [
+            { key: "endpoint", value: "https://destination.test" },
+            { key: "auth_token", value: "private-fixture" },
+          ],
+        ],
+      ])
+      assert.equal(ui.submissions.length, 0)
+      assert.doesNotMatch(ui.container.textContent, /private-fixture/)
+      assert.ok(ui.container.querySelector("[role=alert]"))
+      assert.equal(
+        ui.container.querySelector<HTMLInputElement>("#" + prefix + "config-auth_token")?.value,
+        "private-fixture",
+      )
+    },
+  )
+}

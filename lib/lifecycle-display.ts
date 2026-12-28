@@ -1,4 +1,5 @@
 export interface LifecycleRule {
+  ruleHandle?: string
   ID?: string
   Status?: string
   hourlyHours?: number
@@ -113,5 +114,5 @@ export function getLifecycleActions(rule: LifecycleRule): LifecycleAction[] {
 }
 
 export function lifecycleRowKey(rule: LifecycleRule) {
-  return `${rule.hourlyHours === undefined ? "standard" : "hourly"}:${rule.ID ?? JSON.stringify(rule)}`
+  return `${rule.hourlyHours === undefined ? "standard" : "hourly"}:${rule.ID || rule.ruleHandle || JSON.stringify(rule)}`
 }

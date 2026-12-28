@@ -10,13 +10,13 @@ import { configManager } from "@/lib/config"
 import { getStoredS3Endpoint } from "@/lib/config-helpers"
 import { addS3ErrorMiddleware } from "@/lib/s3-error-middleware"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
-import type { SiteConfig } from "@/types/config"
 import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface S3ContextValue {
   client: S3Client | null
   serverHost: string | null
   endpoint: string | null
+  runtimeEndpoint: boolean
   isReady: boolean
   usesDefaultEndpoint: boolean
 }
@@ -25,17 +25,19 @@ const S3Context = createContext<S3ContextValue>({
   client: null,
   serverHost: null,
   endpoint: null,
+  runtimeEndpoint: false,
   isReady: false,
   usesDefaultEndpoint: false,
 })
 
 export function S3Provider({ children }: { children: React.ReactNode }) {
-  const { credentials, isAuthenticated, expireSession } = useAuth()
+  const { credentials, isAuthenticated, expireSession, isCurrentSession } = useAuth()
   const [s3Client, setS3Client] = useState<{
     client: S3Client
     credentials: SessionCredentials
     serverHost: string
     endpoint: string
+    runtimeEndpoint: boolean
     usesDefaultEndpoint: boolean
   } | null>(null)
   const [isReady, setIsReady] = useState(false)
@@ -52,10 +54,10 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     scheduleMicrotask(() => setIsReady(false))
     let cancelled = false
 
-    configManager.loadConfig().then((siteConfig: SiteConfig) => {
-      if (cancelled) return
+    configManager.loadSessionConfig().then((siteConfig) => {
+      if (cancelled || !siteConfig || !isCurrentSession(credentials, siteConfig)) return
 
-      const route = resolveAwsEndpoint(siteConfig.serverHost, siteConfig.s3.endpoint)
+      const route = resolveAwsEndpoint(siteConfig.serverHost, siteConfig.s3.endpoint, siteConfig.s3.runtimeEndpoint)
       const client = new S3Client({
         endpoint: route.endpoint,
         region: siteConfig.s3.region || "us-east-1",
@@ -76,6 +78,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
       addS3ErrorMiddleware(client, () => expireSession(credentials))
 
       const usesDefaultEndpoint =
+        !siteConfig.s3.runtimeEndpoint &&
         siteConfig.s3.endpoint === siteConfig.serverHost &&
         !process.env.NEXT_PUBLIC_S3_ENDPOINT &&
         !getStoredS3Endpoint(siteConfig.serverHost)
@@ -84,6 +87,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         credentials,
         serverHost: siteConfig.serverHost,
         endpoint: siteConfig.s3.endpoint,
+        runtimeEndpoint: !!siteConfig.s3.runtimeEndpoint,
         usesDefaultEndpoint,
       })
       setIsReady(true)
@@ -92,7 +96,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [isAuthenticated, credentials, expireSession])
+  }, [isAuthenticated, credentials, expireSession, isCurrentSession])
 
   const currentClient =
     isAuthenticated && s3Client && isSameSession(credentials, s3Client.credentials) ? s3Client : null
@@ -102,6 +106,7 @@ export function S3Provider({ children }: { children: React.ReactNode }) {
         client: currentClient?.client ?? null,
         serverHost: currentClient?.serverHost ?? null,
         endpoint: currentClient?.endpoint ?? null,
+        runtimeEndpoint: currentClient?.runtimeEndpoint ?? false,
         isReady: isReady && (!isAuthenticated || !!currentClient),
         usesDefaultEndpoint: currentClient?.usesDefaultEndpoint ?? false,
       }}

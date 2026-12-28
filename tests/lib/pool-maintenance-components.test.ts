@@ -7,8 +7,22 @@ import { Window } from "happy-dom"
 import i18next from "i18next"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
-import { ApiClient } from "../../lib/api-client"
+import { ApiClient, type ApiTransport } from "../../lib/api-client"
+import { createAdminClient, type AdminClient } from "../../lib/admin-client"
 import { ApiErrorHandler } from "../../lib/api-error-handler"
+import {
+  fileMethods,
+  fileOffer,
+  filePage,
+  poolRow,
+  checkedFile,
+  filePlan,
+  idle,
+  lock,
+  completedReload,
+  reloadId,
+} from "./pool-file-fixture"
+
 type UiProps = React.HTMLAttributes<HTMLElement> & {
   children?: React.ReactNode
   ref?: React.Ref<HTMLButtonElement>
@@ -52,13 +66,13 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/native-select": ["NativeSelect", "NativeSelectOption"],
   "@/hooks/use-data-table": ["useDataTable"],
   "@/components/data-table/data-table": ["DataTable"],
-  "@/contexts/api-context": ["useApi"],
+  "@/contexts/api-context": ["useApi", "useAdmin"],
   "@/hooks/use-permissions": ["usePermissions", "useActionChecks"],
   "react-i18next": ["useTranslation"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "next/link": ["default"],
   "@/lib/feedback/message": ["useMessage"],
-  "@/lib/feedback/dialog": ["useDialog"],
+  "@/lib/feedback/dialog": ["useDialog", "useDialogController"],
   "@/components/ui/button": ["Button", "buttonVariants"],
   "@/components/ui/alert": ["Alert", "AlertDescription", "AlertTitle"],
   "@/components/ui/badge": ["Badge"],
@@ -121,16 +135,24 @@ const wizardUrl = moduleUrl("components/pools/expansion-wizard.tsx", {
   "@/components/pools/expansion-report": moduleUrl("components/pools/expansion-report.tsx", guideModules),
   "@/components/pools/expansion-topology": moduleUrl("components/pools/expansion-topology.tsx"),
 })
+const snapshotUrl = moduleUrl("components/pools/operation-snapshot.tsx", {
+  "@/hooks/use-pool-movement": moduleUrl("hooks/use-pool-movement.ts"),
+  "./file-expansion": moduleUrl("components/pools/file-expansion.tsx"),
+  "./operation-details": moduleUrl("components/pools/operation-details.tsx"),
+})
 const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-expansion": expansionHookUrl,
   ...guideModules,
   "@/components/pools/expansion-wizard": wizardUrl,
 })
 const rebalancePageUrl = moduleUrl("app/(dashboard)/rebalance/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-operations": hookUrl,
   "@/components/pools/overview": overviewUrl,
 })
 const decommissionPageUrl = moduleUrl("app/(dashboard)/pool-decommission/page.tsx", {
+  "@/components/pools/operation-snapshot": snapshotUrl,
   "@/hooks/use-pool-operations": hookUrl,
 })
 
@@ -260,6 +282,7 @@ async function mountTest(
   t: TestContext,
   options: {
     page?: boolean | "expand" | "rebalance" | "decommission"
+    admin?: AdminClient
     statusResponse?: unknown
     statusCode?: number
     poolsListResponse?: unknown
@@ -423,6 +446,7 @@ async function mountTest(
   const translate = (key: string, opts?: Record<string, unknown>) => String(i18nInstance.t(key, opts))
   const permissions = {
     canAction: (action: string) => !options.deniedActions?.includes(action),
+    hasPendingChecks: () => false,
     checkAction: async (action: string) => !options.freshDeniedActions?.includes(action),
     canAccessPath: (path: string) => (options.allowedPaths ? options.allowedPaths.includes(path) : true),
   }
@@ -447,8 +471,28 @@ async function mountTest(
   })
   const tabContext = React.createContext<(value: string) => void>(() => {})
   const mocks = {
-    useDataTable: () => ({ table: {} }),
-    DataTable: ({ caption }: { caption: string }) => React.createElement("div", null, caption),
+    useDataTable: (table: unknown) => ({ table }),
+    DataTable: ({
+      caption,
+      table,
+    }: {
+      caption: string
+      table: {
+        data: Array<{ name: string }>
+        columns: Array<{ id?: string; cell?: (context: { row: { original: { name: string } } }) => React.ReactNode }>
+      }
+    }) => {
+      const renderName = table.columns.find((column) => column.id === "name")?.cell
+      return React.createElement(
+        "div",
+        null,
+        caption,
+        renderName &&
+          table.data.map((original) =>
+            React.createElement("div", { key: original.name }, renderName({ row: { original } })),
+          ),
+      )
+    },
     CardFooter: passthrough("footer"),
     Dialog: ({ children, open, onOpenChange }: UiProps & { open?: boolean; onOpenChange?: (v: boolean) => void }) => {
       const [local, setLocal] = React.useState(false)
@@ -485,11 +529,13 @@ async function mountTest(
     NativeSelectOption: passthrough("option"),
     useApi: () => api,
     usePermissions: () => permissions,
+    useAdmin: () => options.admin ?? {},
     useActionChecks: () => {},
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => messageApi,
     useDialog: () => dialogApi,
+    useDialogController: () => ({ dialogs: lastWarningDialog ? [{ open: true }] : [] }),
     Link: ({ href, className, children }: UiProps) => React.createElement("a", { href, className }, children),
     Button: ({ children, disabled, onClick, type = "button", ref }: UiProps) =>
       React.createElement("button", { disabled, onClick, type, ref }, children),
@@ -506,7 +552,7 @@ async function mountTest(
     CardDescription: passthrough("p"),
     CardContent: passthrough("div"),
     Input: ({ id, value, onChange, placeholder, disabled, className }: UiProps) =>
-      React.createElement("input", { id, value, onChange, placeholder, disabled, className }),
+      React.createElement("input", { id, value, onChange, onInput: onChange, placeholder, disabled, className }),
     Label: ({ htmlFor, children }: UiProps) => React.createElement("label", { htmlFor }, children),
     Progress: ({ "aria-label": ariaLabel }: UiProps) => React.createElement("progress", { "aria-label": ariaLabel }),
     Spinner: () => React.createElement("span", { "data-spinner": "true" }),
@@ -559,14 +605,14 @@ async function mountTest(
     })
   }
 
-  const changeTextarea = async (value: string) => {
-    const textarea = container.querySelector("textarea") as
-      | (HTMLTextAreaElement & { _valueTracker?: { setValue: (v: string) => void } })
+  const changeTextarea = async (value: string, selector = "textarea") => {
+    const textarea = container.querySelector(selector) as
+      | ((HTMLTextAreaElement | HTMLInputElement) & { _valueTracker?: { setValue: (v: string) => void } })
       | null
-    assert.ok(textarea, "expected textarea")
+    assert.ok(textarea, "expected " + selector)
     await React.act(async () => {
       const previous = textarea.value
-      const descriptor = Object.getOwnPropertyDescriptor(browser.HTMLTextAreaElement.prototype, "value")
+      const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), "value")
       descriptor?.set?.call(textarea, value)
       textarea._valueTracker?.setValue(previous)
       textarea.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event)
@@ -1580,4 +1626,459 @@ test("topology readers cannot submit a decommission and do not fetch another ope
   assert.ok(ui.calls.some((call) => call.path.endsWith("/pools/list")))
   assert.ok(!ui.calls.some((call) => call.path.endsWith("/rebalance/status")))
   assert.ok(!ui.container.textContent?.includes("Start Decommission"))
+})
+
+async function mountFile(
+  t: TestContext,
+  responses: unknown[],
+  denied = false,
+  methods = fileMethods,
+  options: Parameters<typeof mountTest>[1] = {},
+) {
+  const paths: string[] = []
+  const transport: ApiTransport = {
+    async fetch(input, init) {
+      const url = new URL(String(input))
+      assert.ok(url.pathname.startsWith("/rustfs/admin/v5/"))
+      paths.push((init?.method ?? "GET") + " " + url.pathname.slice("/rustfs/admin/v5/".length))
+      assert.ok(responses.length, "Unexpected request")
+      const next = responses.shift()
+      if (next instanceof Error) throw next
+      return next instanceof Response ? next : Response.json(next)
+    },
+  }
+  const errorHandler = new ApiErrorHandler({})
+  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v3", errorHandler })
+  const admin = createAdminClient(api, transport, {
+    mode: "auto",
+    methods: methods.join(","),
+    errorHandler,
+    signal: new AbortController().signal,
+    accessKeyId: "maintainer",
+  })
+  const ui = await mountTest(t, {
+    page: "expand",
+    ...options,
+    admin,
+    freshDeniedActions: denied ? ["admin:Decommission"] : [],
+  })
+  return { ...ui, paths }
+}
+
+test("FILE expansion rechecks before commit and only reads the original operation after a lost response", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => reloadId)
+  const page = filePage(lock)
+  const ui = await mountFile(t, [
+    fileOffer,
+    page,
+    checkedFile,
+    filePlan,
+    page,
+    checkedFile,
+    new TypeError("connection lost"),
+    new Response(null, { status: 503 }),
+    completedReload,
+    filePage(idle),
+  ])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  await ui.clickButton("Apply expansion")
+  assert.equal(ui.paths.includes("POST pools:reload"), false)
+  await ui.confirmDialog()
+  assert.equal(ui.buttonsByLabel("Apply expansion").length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.equal(ui.toasts.success.length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:preflightReload",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:reload",
+    ...Array(2).fill("GET " + completedReload.name),
+    "GET pools",
+  ])
+  assert.deepEqual(ui.toasts.success, ["Expansion complete"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE enter cannot be replayed or handed to the native wizard after an uncertain response", async (t) => {
+  const page = filePage(idle)
+  const ui = await mountFile(t, [fileOffer, page, page, new TypeError("connection lost"), filePage(lock)])
+  await ui.clickButton("Read config file")
+  assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), true)
+  await ui.changeTextarea("  new pool  ", "#pool-file-reason")
+  await ui.clickButton("Enter Maintenance Mode")
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Enter Maintenance Mode").length, 0)
+  await ui.clickButton("Refresh Status")
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 1)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "GET pools",
+    "POST pools:enterMaintenance",
+    "GET pools",
+  ])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE controls recheck permission before checking or aborting maintenance", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage(lock)], true)
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Abort Maintenance Mode")
+  await ui.confirmDialog()
+  assert.match(ui.container.textContent!, /Access Denied/)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("FILE-capable servers keep v3 windows on v3", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: "V3" })])
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+  await ui.clickButton("Manage")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.deepEqual(ui.calls.map((call) => call.path.split("/pools/")[1]).sort(), ["list", "maintenance/status"])
+})
+
+test("FILE-capable servers keep active windows of unknown origin read-only", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: undefined })])
+  for (const label of ["Manage", "Read config file", "Check Configuration", "Abort Maintenance Mode"])
+    assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("a partial client rollout cannot hand an unmarked active window on a v5 server to native controls", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: undefined })], false, ["ListPools"])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+  assert.equal(ui.calls.length, 0)
+})
+
+test("servers without ReloadPools keep native controls for legacy windows", async (t) => {
+  const ui = await mountFile(t, [
+    { ...fileOffer, methods: fileMethods.filter((name) => name !== "ReloadPools") },
+    filePage({ ...lock, controlProtocol: undefined }),
+  ])
+  assert.equal(ui.buttonsByLabel("Manage").length, 1)
+  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+  assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
+})
+
+test("a pending reload without the caller's recovery fields cannot expose commit or exit", async (t) => {
+  const ui = await mountFile(t, [fileOffer, filePage({ ...lock, pendingCommit: true })])
+  for (const label of [
+    "Manage",
+    "Check Configuration",
+    "Apply expansion",
+    "Abort Maintenance Mode",
+    "Refresh Status",
+    "Retry Unacknowledged Peers",
+  ])
+    assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.match(ui.container.textContent!, /Pending Topology Commit Requires Peer Convergence/)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+})
+
+for (const [condition, change] of Object.entries({
+  "missing maintenance": { maintenance: undefined, maintenanceStatus: { state: "UNAVAILABLE" } },
+  "a retiring pool": { pools: [{ ...poolRow, state: "DECOMMISSIONING" }] },
+  "a blocked pool": { pools: [{ ...poolRow, state: "BLOCKED" }] },
+  "missing retirement section": { decommissionStatus: undefined },
+  "stale retirement section": { decommissionStatus: { state: "AVAILABLE", stale: true } },
+  "stale rebalance": {
+    rebalanceStatus: { state: "AVAILABLE", stale: true },
+    rebalance: { state: "NOT_STARTED", pendingTerminalReload: false },
+  },
+  "timed-out rebalance": { rebalanceStatus: { state: "UNAVAILABLE" } },
+  "missing rebalance": { rebalanceStatus: undefined },
+  "unknown rebalance": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "UNKNOWN", pendingTerminalReload: false },
+  },
+  "running rebalance": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "RUNNING", pendingTerminalReload: false },
+  },
+  "pending terminal reload": {
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "STOPPED", pendingTerminalReload: true },
+  },
+})) {
+  test("expansion blocks an unsafe start but keeps a single refresh for " + condition, async (t) => {
+    const ui = await mountFile(t, [fileOffer, { ...filePage(idle), ...change }, filePage(idle)])
+    assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+    assert.equal(ui.buttonsByLabel("Manage").length, 0)
+    await ui.clickButton("Refresh")
+    assert.equal(ui.buttonsByLabel("Read config file").length, 1)
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
+  })
+}
+
+test("unavailable conflict samples block a new commit but preserve exit from an existing window", async (t) => {
+  const page = { ...filePage(lock), decommissionStatus: { state: "UNAVAILABLE" } }
+  const ui = await mountFile(t, [fileOffer, page, checkedFile, filePlan, page, idle, filePage(idle)])
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.equal(ui.isButtonDisabled("Apply expansion"), true)
+  await ui.clickButton("Abort Maintenance Mode")
+  await ui.confirmDialog()
+  assert.ok(ui.paths.includes("POST pools:exitMaintenance"))
+  assert.ok(!ui.paths.includes("POST pools:reload"))
+})
+
+test("a topology reader gets one list per refresh and no controls for a multi-pool snapshot", async (t) => {
+  const pools = Array.from({ length: 40 }, (_, i) => ({ ...poolRow, name: "pools/" + String(i).padStart(64, "0") }))
+  const page = { ...filePage(idle), pools }
+  const ui = await mountFile(t, [fileOffer, page, page], false, fileMethods, { deniedActions: ["admin:Decommission"] })
+  await ui.clickButton("Refresh")
+  for (const label of ["Manage", "Read config file"]) assert.equal(ui.buttonsByLabel(label).length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
+})
+
+test("a rebalance-only operator refreshes one run without requesting the pool inventory", async (t) => {
+  const methods = [...fileMethods, "GetRebalance"]
+  const run = { name: "rebalance", pools: [], state: "NOT_STARTED", pendingTerminalReload: false }
+  const ui = await mountFile(t, [{ ...fileOffer, methods }, run, run], false, methods, {
+    page: "rebalance",
+    allowedPaths: ["/rebalance"],
+  })
+  await ui.clickButton("Refresh")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET rebalance", "GET rebalance"])
+})
+
+function blockedRetirement(state?: string) {
+  const decommission = state
+    ? { name: "decommissions/" + "e".repeat(64), pools: [poolRow.name], etag: '"cancel"', progress: { state } }
+    : undefined
+  return { ...filePage(idle), pools: [{ ...poolRow, state: "BLOCKED", decommission }] }
+}
+
+for (const state of ["CANCELLED", "FAILED"]) {
+  test("decommission management rechecks permission and reads the native record to clear " + state, async (t) => {
+    const page = blockedRetirement(state)
+    const ui = await mountFile(t, [fileOffer, page], false, fileMethods, {
+      page: "decommission",
+      poolsListResponse: multiPoolList,
+      decommissionStatusResponse: {
+        pools: [{ id: "0", decommissionInfo: { failed: state === "FAILED", canceled: state === "CANCELLED" } }],
+      },
+    })
+    assert.equal(ui.buttonsByLabel("Manage").length, 1)
+    assert.equal(ui.calls.length, 0)
+    await ui.clickButton("Manage")
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+    assert.ok(ui.calls.some((call) => call.path.includes("/decommission/status")))
+    assert.ok(ui.buttonsByLabel("Clear Decommission").some((button) => !button.disabled))
+  })
+}
+
+test("a revoked decommission grant prevents entering the native cleanup workflow", async (t) => {
+  const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")], true, fileMethods, {
+    page: "decommission",
+  })
+  await ui.clickButton("Manage")
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.calls.length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+})
+
+for (const [reason, page] of Object.entries({
+  "a blocked row without a record": blockedRetirement(),
+  "a different blocked pool without a record": {
+    ...filePage(idle),
+    pools: [...blockedRetirement("CANCELLED").pools, { ...poolRow, name: "pools/" + "b".repeat(64), state: "BLOCKED" }],
+  },
+  "a completed record": blockedRetirement("COMPLETE"),
+  "an expired retirement sample": {
+    ...blockedRetirement("CANCELLED"),
+    decommissionStatus: { state: "AVAILABLE", stale: true },
+  },
+  "an unavailable rebalance sample": { ...blockedRetirement("FAILED"), rebalanceStatus: { state: "UNAVAILABLE" } },
+})) {
+  test("decommission keeps management closed for " + reason, async (t) => {
+    const ui = await mountFile(t, [fileOffer, page], false, fileMethods, { page: "decommission" })
+    assert.equal(ui.buttonsByLabel("Manage").length, 0)
+    assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  })
+}
+
+test("a cancelled retirement does not enable a new expansion", async (t) => {
+  const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")])
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+})
+
+test("decommission does not offer a new start after a timed-out conflict sample", async (t) => {
+  const page = { ...filePage(idle), rebalanceStatus: { state: "UNAVAILABLE" } }
+  const ui = await mountFile(t, [fileOffer, page, filePage(idle)], false, fileMethods, { page: "decommission" })
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  await ui.clickButton("Refresh")
+  assert.equal(ui.buttonsByLabel("Manage").length, 1)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
+})
+
+const movementMethods = [
+  "ListPools",
+  "CreateDecommission",
+  "CancelDecommission",
+  "ClearDecommission",
+  "GetRebalance",
+  "StartRebalance",
+  "GetOperation",
+  "CancelOperation",
+]
+const movementOffer = { ...fileOffer, methods: movementMethods }
+const activeRun = {
+  name: "rebalance",
+  state: "RUNNING",
+  pendingTerminalReload: false,
+  pools: [],
+  operation: "operations/rebalance-" + reloadId,
+}
+
+test("V5 pool cleanup uses the selected record, not a numeric pool or a legacy status lookup", async (t) => {
+  const page = blockedRetirement("CANCELLED")
+  const ui = await mountFile(t, [movementOffer, page, {}, filePage(idle)], false, movementMethods, {
+    page: "decommission",
+  })
+  await ui.clickButton("Manage")
+  await ui.clickButton("Clear Decommission")
+  assert.equal(ui.paths.length, 2)
+  await ui.confirmDialog()
+  assert.equal(ui.calls.length, 0)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST decommissions/" + "e".repeat(64) + ":clear",
+    "GET pools",
+  ])
+})
+
+test("V5 pool movement never hands an inconclusive start to the legacy page", async (t) => {
+  const second = { ...poolRow, name: "pools/" + "b".repeat(64) }
+  const page = { ...filePage(idle), pools: [poolRow, second] }
+  const ui = await mountFile(t, [movementOffer, page, new Error("response lost"), page], false, movementMethods, {
+    page: "decommission",
+  })
+  await ui.clickButton("Manage")
+  await ui.clickButton("Start Decommission")
+  await ui.confirmDialog()
+  assert.equal(ui.calls.length, 0)
+  assert.equal(ui.buttonsByLabel("Start Decommission").length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "POST decommissions"])
+  await ui.clickButton("Refresh")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "POST decommissions", "GET pools"])
+})
+
+test("V5 stop keeps the selected generation and displays propagation without requiring pool access", async (t) => {
+  const operation = {
+    name: activeRun.operation,
+    done: false,
+    metadata: { target: "rebalance", state: "STOPPING", cancelable: false, pendingTerminalReload: true, pools: [] },
+  }
+  const stopped = {
+    ...activeRun,
+    state: "STOPPING",
+    pendingTerminalReload: true,
+    stopPropagation: { stopFailureCount: 2, terminalReloadFailureCount: 1 },
+  }
+  const ui = await mountFile(t, [movementOffer, activeRun, {}, operation, stopped], false, movementMethods, {
+    page: "rebalance",
+    allowedPaths: ["/rebalance"],
+  })
+  await ui.clickButton("Manage")
+  await ui.clickButton("Stop rebalance")
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET rebalance"])
+  await ui.confirmDialog()
+  assert.equal(ui.calls.length, 0)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET rebalance",
+    "POST " + activeRun.operation + ":cancel",
+    "GET " + activeRun.operation,
+    "GET rebalance",
+  ])
+  assert.match(ui.container.textContent ?? "", /Stop propagation failures: 2/)
+  assert.match(ui.container.textContent ?? "", /Terminal reload failures: 1/)
+  assert.equal(ui.buttonsByLabel("Stop rebalance").length, 0)
+})
+
+test("V5 pool movement cannot stop a successor after a refresh changes the current operation", async (t) => {
+  const ui = await mountFile(
+    t,
+    [movementOffer, activeRun, { ...activeRun, operation: activeRun.operation.replace("78c3", "ccc3") }],
+    false,
+    movementMethods,
+    { page: "rebalance", allowedPaths: ["/rebalance"] },
+  )
+  await ui.clickButton("Manage")
+  await ui.clickButton("Stop rebalance")
+  await ui.clickButton("Refresh")
+  await ui.confirmDialog()
+  assert.equal(ui.calls.length, 0)
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET rebalance", "GET rebalance"])
+})
+
+for (const mode of ["decommission", "rebalance"] as const) {
+  test("V5 " + mode + " retains eligible pools from the same snapshot on a one-row last page", async (t) => {
+    const pools = Array.from({ length: 50 }, (_, i) => ({ ...poolRow, name: "pools/" + String(i).padStart(64, "0") }))
+    const rebalance = { state: "NOT_STARTED", pendingTerminalReload: false }
+    const last = { ...filePage(idle), rebalanceStatus: { state: "AVAILABLE" }, rebalance }
+    const first = { ...last, pools, nextPageToken: "final-page" }
+    const detail = { ...rebalance, name: "rebalance", pools: [] }
+    const answers: unknown[] = [movementOffer, first, last]
+    if (mode === "rebalance") answers.push(detail)
+    answers.push(new Error("lost receipt"), last)
+    const ui = await mountFile(t, answers, false, movementMethods, { page: mode })
+    await ui.clickButton("Next Page")
+    await ui.clickButton("Manage")
+    const action = mode === "decommission" ? "Start Decommission" : "Start Rebalance"
+    assert.equal(ui.buttonsByLabel(action).length, 1)
+    await ui.clickButton(action)
+    await ui.confirmDialog()
+    assert.equal(ui.calls.length, 0)
+    assert.deepEqual(
+      ui.paths.filter((p) => p.startsWith("POST ")),
+      [mode === "decommission" ? "POST decommissions" : "POST cluster:startRebalance"],
+    )
+    await ui.clickButton("Refresh")
+    if (mode === "decommission") {
+      await ui.clickButton("Manage")
+      assert.equal(ui.buttonsByLabel(action).length, 0)
+    }
+  })
+}
+
+test("V5 retirement polling cannot invalidate an open cancellation dialog", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const active = blockedRetirement("RUNNING")
+  active.pools[0].state = "DECOMMISSIONING"
+  const stopped = blockedRetirement("CANCELLED")
+  const ui = await mountFile(
+    t,
+    [movementOffer, active, stopped.pools[0].decommission, stopped],
+    false,
+    movementMethods,
+    { page: "decommission" },
+  )
+  await ui.clickButton("Manage")
+  await ui.clickButton("Cancel")
+  await ui.render()
+  await React.act(async () => {
+    t.mock.timers.tick(5500)
+  })
+  assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
+  await ui.confirmDialog()
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST decommissions/" + "e".repeat(64) + ":cancel",
+    "GET pools",
+  ])
+  assert.equal(ui.calls.length, 0)
 })

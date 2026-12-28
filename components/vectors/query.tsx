@@ -8,19 +8,27 @@ import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Textarea } from "@/components/ui/textarea"
 import { NativeSelect } from "@/components/ui/native-select"
+import { useAdmin } from "@/contexts/api-context"
+import type { KeyQuery } from "@/lib/admin-vector-query"
 import { EmptyState } from "@/components/empty-state"
 import { enabledFields, makeQuery, type Mode, type QueryForm } from "@/lib/vectors/model"
 import type { Query, VectorClient } from "@/lib/vectors/client"
 import { Failure, FormDialog, JsonView, More, usePages, useResource } from "./shared"
 import { VectorRows, type RowActions } from "./vector-rows"
 
-function QueryResults({ query, mode, source, ...actions }: RowActions & { query: Query; mode: Mode; source?: string }) {
+function QueryResults({
+  query,
+  mode,
+  source,
+  ...actions
+}: RowActions & { query: Query | KeyQuery; mode: Mode; source?: string }) {
   const { t } = useTranslation()
   const { client } = actions
   const [preview, setPreview] = useState(false)
   const page = usePages(
     useCallback(
       async (nextToken: string | undefined, signal: AbortSignal) => {
+        if ("load" in query) return query.load(nextToken, signal)
         const data = await client.call("QueryVectors", { ...query, nextToken }, signal)
         return { items: data.vectors, nextToken: data.nextToken }
       },
@@ -53,8 +61,12 @@ function QueryResults({ query, mode, source, ...actions }: RowActions & { query:
       ) : null}
       <More page={page} />
       {preview && (
-        <FormDialog title={t("View request")} description="QueryVectors" close={() => setPreview(false)}>
-          <JsonView data={query} label="JSON" />
+        <FormDialog
+          title={t("View request")}
+          description={"load" in query ? "QueryVectorsByKey" : "QueryVectors"}
+          close={() => setPreview(false)}
+        >
+          <JsonView data={"load" in query ? query.body : query} label="JSON" />
         </FormDialog>
       )}
     </>
@@ -62,9 +74,10 @@ function QueryResults({ query, mode, source, ...actions }: RowActions & { query:
 }
 
 function useQueryRequest(client: VectorClient, index: RowActions["index"], submitted?: QueryForm) {
+  const { queryVectorsByKey } = useAdmin()
   const load = useCallback(
-    (signal: AbortSignal) => makeQuery(client, index, submitted!, signal),
-    [client, index, submitted],
+    (signal: AbortSignal) => makeQuery(client, index, submitted!, signal, queryVectorsByKey),
+    [client, index, submitted, queryVectorsByKey],
   )
   return useResource(submitted ? load : null)
 }

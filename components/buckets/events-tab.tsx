@@ -11,6 +11,9 @@ import { useDataTable } from "@/hooks/use-data-table"
 import { EventsNewForm } from "@/components/events/new-form"
 import { EventsEditForm } from "@/components/events/edit-form"
 import { getEventsColumns } from "@/components/events/columns"
+import { NotificationSummary } from "@/components/events/notification-summary"
+import { useAdmin } from "@/contexts/api-context"
+import { useResource } from "@/hooks/use-resource"
 import { useBucket } from "@/hooks/use-bucket"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -22,9 +25,13 @@ import {
   extractNotificationFilterValues,
   getDisplayEvents,
   getNotificationConfigKey,
+  getNotificationType,
   TYPE_BADGE_CLASSES,
+  type NotificationFormValue,
   type NotificationItem,
 } from "@/lib/events"
+
+const emptyRows: NotificationItem[] = []
 
 interface BucketEventsTabProps {
   bucketName: string
@@ -36,29 +43,92 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, checkCapability } = usePermissions()
+  const { canCapability, checkCapability, canAction } = usePermissions()
   const { listBucketNotifications, putBucketNotifications } = useBucket()
   const { getModuleSwitches } = useModuleSwitches()
+  const { getBucketNotifications, saveBucketNotificationRule, removeBucketNotificationRule } = useAdmin()
+  const read = React.useCallback(
+    async (signal: AbortSignal) => (await getBucketNotifications(bucketName, signal)) ?? ("legacy" as const),
+    [bucketName, getBucketNotifications],
+  )
+  const snapshot = useResource(read)
+  const replaceSnapshot = snapshot.replace
+  const legacy = snapshot.data === "legacy"
+  const canReadLegacyNotify = legacy && canAction("admin:ServerInfo")
+  const view = snapshot.data === "legacy" ? undefined : snapshot.data
   const eventsContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const canEditEvents = canCapability("bucket.events.edit", eventsContext)
+  const canEditEvents = legacy ? canCapability("bucket.events.edit", eventsContext) : view?.rules.canEdit === true
 
-  const [data, setData] = React.useState<NotificationItem[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [legacyRows, setData] = React.useState<NotificationItem[]>([])
+  const [legacyLoading, setLoading] = React.useState(true)
+  const loading = legacy ? legacyLoading : snapshot.loading
+  const data = legacy ? legacyRows : (view?.rules.data ?? emptyRows)
   const [loadError, setLoadError] = React.useState("")
   const [notifyError, setNotifyError] = React.useState("")
   const [mutatingId, setMutatingId] = React.useState<string | null>(null)
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<NotificationItem | null>(null)
+  const [formEtag, setFormEtag] = React.useState<string>()
+  const [loadingTargets, setLoadingTargets] = React.useState(false)
   const [notifyEnabled, setNotifyEnabled] = React.useState<boolean | undefined>(undefined)
   const [requestGate] = React.useState(createLatestRequestGate)
 
   const canManageBucketEvents =
     canEditEvents &&
-    canManageNotifyBackedFeature(notifyEnabled) &&
-    !loadError &&
-    !notifyError &&
     !loading &&
-    !mutatingId
+    !loadingTargets &&
+    !mutatingId &&
+    (!legacy || (canReadLegacyNotify && canManageNotifyBackedFeature(notifyEnabled) && !loadError && !notifyError))
+  const canSave = canManageBucketEvents && (legacy || view?.canSaveRule === true)
+  const canRemove = canManageBucketEvents && (legacy || view?.canRemoveRule === true)
+  const targets = view?.targets.data
+
+  const moreTargets =
+    view?.nextTargets && targets?.nextPageToken
+      ? async () => {
+          const token = targets.nextPageToken
+          if (loadingTargets || mutatingId || !token || !view.nextTargets) return
+          setLoadingTargets(true)
+          try {
+            const page = await view.nextTargets(token)
+            const names = new Set(targets.rows.map((target) => target.name))
+            if (page.rows.some((target) => names.has(target.name))) throw new Error("Invalid notification cursor")
+            replaceSnapshot({
+              ...view,
+              targets: { state: "AVAILABLE", data: { ...page, rows: [...targets.rows, ...page.rows] } },
+            })
+          } catch (error) {
+            if ((error as { status?: number })?.status === 403)
+              replaceSnapshot({ ...view, targets: { state: "PERMISSION_DENIED", data: undefined } })
+            throw error
+          } finally {
+            setLoadingTargets(false)
+          }
+        }
+      : undefined
+
+  const saveRule = async (value: NotificationFormValue) => {
+    if (!view || !canSave || !formEtag) throw new Error(t("Configuration changed. Refresh and try again."))
+    const targetType = editing?.arn === value.target ? editing.type : getNotificationType(value.target)
+    const kind = targetType === "SQS" ? "QUEUE" : targetType === "Lambda" ? "LAMBDA" : "TOPIC"
+    setMutatingId(editing?.id ?? "new")
+    try {
+      const updated = await saveBucketNotificationRule(bucketName, {
+        intent: editing ? "UPDATE" : "CREATE",
+        ruleId: editing?.sourceId,
+        rule: { ...value, kind },
+        etag: formEtag,
+      })
+      replaceSnapshot({ ...view, ...updated })
+    } catch (error) {
+      const rejected = error as { status?: number; reason?: string }
+      if (rejected.status === 409 && rejected.reason === "ETAG_MISMATCH")
+        throw new Error(t("Configuration changed. Refresh and try again."), { cause: error })
+      throw error
+    } finally {
+      setMutatingId(null)
+    }
+  }
 
   const loadData = React.useCallback(async () => {
     const requestVersion = requestGate.begin()
@@ -66,7 +136,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     try {
       const [response, switches] = await Promise.allSettled([
         listBucketNotifications(bucketName),
-        getModuleSwitches({ suppress403Redirect: true }),
+        canReadLegacyNotify ? getModuleSwitches() : undefined,
       ])
 
       if (!requestGate.isCurrent(requestVersion)) return
@@ -139,22 +209,19 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     } finally {
       if (requestGate.isCurrent(requestVersion)) setLoading(false)
     }
-  }, [bucketName, getModuleSwitches, listBucketNotifications, requestGate, t])
+  }, [bucketName, canReadLegacyNotify, getModuleSwitches, listBucketNotifications, requestGate, t])
 
   React.useEffect(() => {
+    if (!legacy) return
     loadData()
     return () => {
       requestGate.invalidate()
     }
-  }, [loadData, requestGate])
+  }, [legacy, loadData, requestGate])
 
   const handleRowDelete = React.useCallback(
     (row: NotificationItem) => {
-      if (!canEditEvents) return
-      if (!canManageBucketEvents) {
-        message.warning(t("Notify is disabled. Enable notify before managing bucket event subscriptions."))
-        return
-      }
+      if (!canRemove || row.readOnly) return
       if (!row.sourceId) {
         message.error(t("This subscription has no stable ID. Refresh before deleting it."))
         return
@@ -169,6 +236,16 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
           if (mutatingId) return
           setMutatingId(row.sourceId ?? row.id)
           try {
+            if (view) {
+              if (!view.rules.etag || !row.sourceId) throw new Error(t("Configuration changed. Refresh and try again."))
+              const updated = await removeBucketNotificationRule(bucketName, {
+                ruleId: row.sourceId,
+                etag: view.rules.etag,
+              })
+              replaceSnapshot({ ...view, ...updated })
+              message.success(t("Delete Success"))
+              return
+            }
             if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
               throw new Error(t("Permission required"))
             const currentResponse = await listBucketNotifications(bucketName)
@@ -196,40 +273,46 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     },
     [
       bucketName,
-      canEditEvents,
+      canRemove,
       checkCapability,
-      canManageBucketEvents,
       dialog,
       listBucketNotifications,
       loadData,
       message,
       mutatingId,
       putBucketNotifications,
+      removeBucketNotificationRule,
+      replaceSnapshot,
       t,
+      view,
     ],
   )
 
   const handleRowEdit = React.useCallback(
     (row: NotificationItem) => {
-      if (!canEditEvents) return
-      if (!canManageBucketEvents) {
-        message.warning(t("Notify is disabled. Enable notify before managing bucket event subscriptions."))
-        return
-      }
+      if (!canSave || row.readOnly) return
       if (!row.sourceId) {
         message.error(t("Configuration changed. Refresh and try again."))
         return
       }
 
+      setFormEtag(view?.rules.etag)
       setEditing(row)
     },
-    [canEditEvents, canManageBucketEvents, message, t],
+    [canSave, message, t, view?.rules.etag],
   )
 
-  const columns = React.useMemo(
-    () => getEventsColumns(t, handleRowEdit, handleRowDelete, canManageBucketEvents),
-    [canManageBucketEvents, handleRowDelete, handleRowEdit, t],
-  )
+  const columns = React.useMemo(() => {
+    const columns = getEventsColumns(
+      t,
+      canSave ? handleRowEdit : undefined,
+      canRemove ? handleRowDelete : undefined,
+      !!view,
+    )
+    return view && !view.canSaveRule && !view.canRemoveRule
+      ? columns.filter((column) => column.id !== "actions")
+      : columns
+  }, [canRemove, canSave, handleRowDelete, handleRowEdit, t, view])
 
   const { table } = useDataTable<NotificationItem>({
     data,
@@ -239,21 +322,27 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
 
   const actions = (
     <>
-      {canEditEvents ? (
-        <Button onClick={() => setNewFormOpen(true)} disabled={!canManageBucketEvents}>
+      {canEditEvents && (legacy || view?.canSaveRule) ? (
+        <Button
+          onClick={() => {
+            setFormEtag(view?.rules.etag)
+            setNewFormOpen(true)
+          }}
+          disabled={!canSave || (!legacy && !targets?.rows.length && !moreTargets)}
+        >
           <RiAddLine className="size-4" aria-hidden />
           <span>{t("Add Event Subscription")}</span>
         </Button>
       ) : null}
-      <Button variant="outline" onClick={loadData} disabled={loading || mutatingId !== null}>
+      <Button variant="outline" onClick={legacy ? loadData : snapshot.reload} disabled={loading || mutatingId !== null}>
         <RiRefreshLine className="size-4" aria-hidden />
         <span>{t("Refresh")}</span>
       </Button>
     </>
   )
 
-  return (
-    <div className="flex flex-col gap-4">
+  const header = (
+    <>
       {renderHeader ? (
         renderHeader(actions)
       ) : (
@@ -263,6 +352,31 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         </div>
       )}
 
+      {view && <NotificationSummary key={bucketName} snapshot={view} loadMore={moreTargets} loading={loadingTargets} />}
+    </>
+  )
+  if (!legacy && !view?.rules.data && view?.rules.state !== "NOT_CONFIGURED") {
+    return (
+      <div className="flex flex-col gap-4">
+        {header}
+        {loading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("Loading")}
+          </p>
+        ) : !view ? (
+          <Alert variant="destructive">
+            <AlertTitle>{t("Event subscriptions unavailable")}</AlertTitle>
+            <AlertDescription>
+              {t((snapshot.error as { status?: number })?.status === 403 ? "Access Denied" : "Refresh to try again.")}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {header}
       {canEditEvents && notifyEnabled === false ? (
         <Alert>
           <AlertTitle>{t("Notify is disabled")}</AlertTitle>
@@ -272,14 +386,14 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         </Alert>
       ) : null}
 
-      {notifyError ? (
+      {legacy && notifyError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Notify status unavailable")}</AlertTitle>
           <AlertDescription>{notifyError}</AlertDescription>
         </Alert>
       ) : null}
 
-      {loadError ? (
+      {legacy && loadError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Event subscriptions unavailable")}</AlertTitle>
           <AlertDescription>{loadError}</AlertDescription>
@@ -291,17 +405,19 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
           table={table}
           isLoading={loading}
           emptyTitle={t("No event subscriptions")}
-          emptyDescription={t("Add Event Subscription to get started")}
+          emptyDescription={legacy ? t("Add Event Subscription to get started") : ""}
         />
       </div>
 
       <div className="space-y-3 md:hidden" aria-live="polite">
         {loading && data.length === 0 ? (
           <div className="border p-4 text-sm text-muted-foreground">{t("Loading")}</div>
-        ) : data.length === 0 && !loadError ? (
+        ) : data.length === 0 && (!legacy || !loadError) ? (
           <div className="border p-4">
             <p className="text-sm font-medium">{t("No event subscriptions")}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t("Add Event Subscription to get started")}</p>
+            {legacy && (
+              <p className="mt-1 text-sm text-muted-foreground">{t("Add Event Subscription to get started")}</p>
+            )}
           </div>
         ) : (
           data.map((item) => (
@@ -314,8 +430,12 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
                 <Badge className={TYPE_BADGE_CLASSES[item.type] ?? ""}>{item.type}</Badge>
               </div>
               <div className="flex flex-wrap gap-1">
-                {getDisplayEvents(item.events).map((event) => (
-                  <Badge key={event} variant="secondary">
+                {getDisplayEvents(item.events, !!view).map((event) => (
+                  <Badge
+                    key={event}
+                    variant="secondary"
+                    className={view ? "max-w-full whitespace-normal break-all" : undefined}
+                  >
                     {event}
                   </Badge>
                 ))}
@@ -332,25 +452,29 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
                   </div>
                 </dl>
               ) : null}
-              {canEditEvents ? (
+              {canEditEvents && !item.readOnly ? (
                 <div className="space-y-2">
-                  <Button
-                    variant="outline"
-                    className="min-h-11 w-full whitespace-normal break-all"
-                    onClick={() => handleRowEdit(item)}
-                    disabled={!canManageBucketEvents || !item.sourceId}
-                  >
-                    <RiEditLine className="size-4" aria-hidden />
-                    {`${t("Edit")}: ${item.sourceId ?? t("Unnamed subscription")}`}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="min-h-11 w-full whitespace-normal break-all"
-                    onClick={() => handleRowDelete(item)}
-                    disabled={!canManageBucketEvents || !item.sourceId}
-                  >
-                    {`${t("Delete Event Subscription")}: ${item.sourceId ?? t("Unnamed subscription")}`}
-                  </Button>
+                  {(legacy || view?.canSaveRule) && (
+                    <Button
+                      variant="outline"
+                      className="min-h-11 w-full whitespace-normal break-all"
+                      onClick={() => handleRowEdit(item)}
+                      disabled={!canSave || !item.sourceId}
+                    >
+                      <RiEditLine className="size-4" aria-hidden />
+                      {`${t("Edit")}: ${item.sourceId ?? t("Unnamed subscription")}`}
+                    </Button>
+                  )}
+                  {(legacy || view?.canRemoveRule) && (
+                    <Button
+                      variant="outline"
+                      className="min-h-11 w-full whitespace-normal break-all"
+                      onClick={() => handleRowDelete(item)}
+                      disabled={!canRemove || !item.sourceId}
+                    >
+                      {`${t("Delete Event Subscription")}: ${item.sourceId ?? t("Unnamed subscription")}`}
+                    </Button>
+                  )}
                 </div>
               ) : null}
             </article>
@@ -358,24 +482,38 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         )}
       </div>
 
-      <EventsNewForm
-        open={newFormOpen}
-        onOpenChange={setNewFormOpen}
-        bucketName={bucketName}
-        onSuccess={loadData}
-        disabled={!canManageBucketEvents}
-      />
+      {legacy || (view?.canSaveRule && view.rules.canEdit) ? (
+        <>
+          <EventsNewForm
+            open={newFormOpen}
+            onOpenChange={setNewFormOpen}
+            bucketName={bucketName}
+            onSuccess={loadData}
+            disabled={!canSave || view?.targets.state === "PERMISSION_DENIED"}
+            native={
+              view
+                ? { arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }
+                : undefined
+            }
+          />
 
-      <EventsEditForm
-        open={editing !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setEditing(null)
-        }}
-        bucketName={bucketName}
-        subscription={editing}
-        onSuccess={loadData}
-        disabled={!canManageBucketEvents}
-      />
+          <EventsEditForm
+            open={editing !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setEditing(null)
+            }}
+            bucketName={bucketName}
+            subscription={editing}
+            onSuccess={loadData}
+            disabled={!canSave}
+            native={
+              view
+                ? { arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }
+                : undefined
+            }
+          />
+        </>
+      ) : null}
     </div>
   )
 }

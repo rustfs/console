@@ -2,7 +2,7 @@
 
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line, RiGroup2Fill } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,6 +10,9 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { ResourceLookup } from "@/components/resource-lookup"
@@ -21,127 +24,156 @@ import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface GroupRow {
-  name: string
-}
+import type { DirectoryGroup as GroupRow } from "@/lib/admin-directory"
 
 export default function UserGroupsPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listGroup, getGroup, removeGroup } = useGroups()
+  const { getGroup, removeGroup } = useGroups()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([
     { action: "admin:GetGroup" },
     { action: "admin:AddUserToGroup" },
     { action: "admin:RemoveUserFromGroup" },
     { action: "admin:EnableGroup" },
+    { action: "admin:DisableGroup" },
     { action: "admin:AttachUserOrGroupPolicy" },
+    { action: "admin:ListUserPolicies" },
   ])
   const canCreateGroup = canAction("admin:AddUserToGroup")
   const canList = canAction("admin:ListGroups")
   const canViewGroup = canAction("admin:GetGroup")
+  const canRemoveFromGroup = canAction("admin:RemoveUserFromGroup")
   const canEditGroup =
     canViewGroup &&
     (canCreateGroup ||
-      canAction("admin:RemoveUserFromGroup") ||
+      canRemoveFromGroup ||
       canAction("admin:EnableGroup") ||
       canAction("admin:DisableGroup") ||
       canAction("admin:AttachUserOrGroupPolicy"))
-  const canDeleteGroup = canAction("admin:GetGroup") && canAction("admin:RemoveUserFromGroup")
+  const canDeleteGroup = React.useCallback(
+    (row: GroupRow) => canRemoveFromGroup && (canViewGroup || !!row.etag),
+    [canRemoveFromGroup, canViewGroup],
+  )
   const canAssignPolicies = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
 
-  const [data, setData] = useState<GroupRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const admin = useAdmin()
+  const page = useDirectoryPage(admin.listGroups, { enabled: canList, search: searchTerm })
+  const { rows: data, pending: loading, error: loadError, refresh: getDataList } = page
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [editFormOpen, setEditFormOpen] = useState(false)
-  const [editRow, setEditRow] = useState<GroupRow | null>(null)
-  const [policiesDialogOpen, setPoliciesDialogOpen] = useState(false)
-
-  const getDataList = React.useCallback(async () => {
-    if (!canList) return
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listGroup()) as string[] | undefined
-      setData(
-        (res ?? []).map((name) => ({
-          name,
-        })),
-      )
-    } catch {
-      setLoadError(true)
-      message.error(t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [canList, listGroup, message, t])
-
-  useEffect(() => {
-    getDataList()
-  }, [getDataList])
+  const [editRow, setEditRow] = useState<(GroupRow & { readOnly: boolean }) | null>(null)
+  const [policySelection, setPolicySelection] = useState<{ admin: typeof admin; groups: GroupRow[] }>()
 
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) => row.name.toLowerCase().includes(term))
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const openEditItem = React.useCallback(
     (row: GroupRow) => {
       if (!canViewGroup) return
-      setEditRow(row)
+      setEditRow({ ...row, readOnly: !canEditGroup })
       setEditFormOpen(true)
     },
-    [canViewGroup],
+    [canViewGroup, canEditGroup],
   )
 
-  const deleteItem = React.useCallback(
-    async (row: GroupRow) => {
-      try {
-        if (!(await checkAction("admin:GetGroup")) || !(await checkAction("admin:RemoveUserFromGroup")))
-          throw new Error(t("Access Denied"))
-        const info = (await getGroup(row.name)) as { members?: string[] }
-        if (info?.members?.length) {
-          message.error(t("Please remove members first"))
-          return
-        }
-        await removeGroup(row.name)
-        message.success(t("Delete Success"))
-        await getDataList()
-      } catch (error) {
-        console.error(error)
-        const msg = (error as Error)?.message || t("Delete Failed")
-        message.error(msg)
-      }
-    },
-    [checkAction, getGroup, removeGroup, message, t, getDataList],
-  )
+  const deletion = React.useRef<AbortController | undefined>(undefined)
+  React.useEffect(() => () => deletion.current?.abort(), [admin])
 
   const confirmDelete = React.useCallback(
-    (row: GroupRow) => {
-      if (!canDeleteGroup) return
-      dialog.error({
-        title: t("Confirm Delete"),
-        content: row.name,
-        positiveText: t("Delete"),
-        negativeText: t("Cancel"),
-        onPositiveClick: () => deleteItem(row),
-      })
+    async (row: GroupRow) => {
+      if (!canDeleteGroup(row)) return
+      deletion.current?.abort()
+      const controller = new AbortController()
+      deletion.current = controller
+      const { signal } = controller
+      const listed = row.etag ? { etag: row.etag, memberCount: row.memberCount } : undefined
+      try {
+        const prepared = await admin.prepareGroupDeletion(row.name, signal, listed)
+        if (signal.aborted) return
+        if (!prepared && !canViewGroup) {
+          message.error(t("Access Denied"))
+          return
+        }
+        if (prepared?.empty === false) {
+          message.error(t("Please remove members first"))
+          getDataList()
+          return
+        }
+        const confirmation = dialog.error({
+          title: t("Confirm Delete"),
+          content: row.name,
+          positiveText: t("Delete"),
+          negativeText: t("Cancel"),
+          onPositiveClick: async () => {
+            try {
+              if (signal.aborted) return
+              if (
+                ((!prepared || !listed) && !(await checkAction("admin:GetGroup"))) ||
+                !(await checkAction("admin:RemoveUserFromGroup"))
+              ) {
+                if (!signal.aborted) message.error(t("Access Denied"))
+                return
+              }
+              if (signal.aborted) return
+              if (prepared) {
+                await prepared.remove()
+              } else {
+                const info = (await getGroup(row.name)) as { name: string; members: string[] }
+                if (signal.aborted) return
+                if (info?.name !== row.name || !Array.isArray(info.members)) throw new Error("Invalid group detail")
+                if (info.members.length) {
+                  message.error(t("Please remove members first"))
+                  return
+                }
+                await removeGroup(row.name)
+              }
+              if (!signal.aborted) message.success(t("Delete Success"))
+            } catch (error) {
+              if (signal.aborted) return
+              const { status, reason } = (error ?? {}) as { status?: number; reason?: string }
+              if (status === 412 && reason === "GROUP_NOT_EMPTY") message.error(t("Please remove members first"))
+              else if (status === 409 || status === 412)
+                message.error(t("Configuration changed. Refresh and try again."))
+              else if (status === 403) message.error(t("Access Denied"))
+              else message.error(t("Delete Failed"))
+            } finally {
+              if (!signal.aborted) getDataList()
+            }
+          },
+        })
+        signal.addEventListener("abort", confirmation.destroy, { once: true })
+      } catch {
+        if (!signal.aborted) message.error(t("Failed to get data"))
+      }
     },
-    [canDeleteGroup, dialog, t, deleteItem],
+    [admin, canDeleteGroup, canViewGroup, checkAction, dialog, getGroup, getDataList, message, removeGroup, t],
   )
 
   const columns: ColumnDef<GroupRow>[] = React.useMemo(
     () => [
       {
         accessorKey: "name",
+        enableSorting: !page.server,
         header: () => t("Name"),
         cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
         filterFn: "includesString",
       },
+      ...(page.server
+        ? [
+            {
+              accessorKey: "status",
+              enableSorting: false,
+              header: () => t("Status"),
+              cell: ({ row }) => (row.original.status === "enabled" ? t("Enabled") : t("Disabled")),
+            } satisfies ColumnDef<GroupRow>,
+          ]
+        : []),
       {
         id: "actions",
         header: () => t("Actions"),
@@ -164,8 +196,8 @@ export default function UserGroupsPage() {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => confirmDelete(row.original)}
-              disabled={!canDeleteGroup}
+              onClick={() => void confirmDelete(row.original)}
+              disabled={!canDeleteGroup(row.original) || loading || loadError}
             >
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
@@ -174,17 +206,17 @@ export default function UserGroupsPage() {
         ),
       },
     ],
-    [canViewGroup, canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete],
+    [canViewGroup, canEditGroup, canDeleteGroup, t, openEditItem, confirmDelete, page.server, loading, loadError],
   )
 
-  const { table, selectedRowIds } = useDataTable<GroupRow>({
+  const { table, selectedRows } = useDataTable<GroupRow>({
     data: filteredData,
     columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => row.name,
     enableRowSelection: true,
   })
-
-  const selectedKeys = Array.from(selectedRowIds)
 
   React.useEffect(() => {
     table.resetRowSelection()
@@ -193,7 +225,7 @@ export default function UserGroupsPage() {
   return (
     <Page>
       <PageHeader
-        count={canList && !loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             <Button type="button" onClick={() => setNewFormOpen(true)} disabled={!canCreateGroup}>
@@ -226,8 +258,10 @@ export default function UserGroupsPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={!canAssignPolicies || !selectedKeys.length}
-                      onClick={() => setPoliciesDialogOpen(true)}
+                      disabled={
+                        !canAssignPolicies || !selectedRows.length || selectedRows.length > 100 || loading || loadError
+                      }
+                      onClick={() => setPolicySelection({ admin, groups: selectedRows })}
                     >
                       <RiGroup2Fill className="size-4" aria-hidden />
                       {t("Assign Policy")}
@@ -245,7 +279,7 @@ export default function UserGroupsPage() {
               emptyDescription={t("Create user groups to organize permissions")}
               tableClass="min-w-full"
             />
-            <DataTablePagination table={table} />
+            {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} />}
           </>
         )}
 
@@ -256,12 +290,13 @@ export default function UserGroupsPage() {
           row={editRow}
           onSuccess={getDataList}
         />
-        <UserGroupSetPoliciesMultiple
-          checkedKeys={selectedKeys}
-          open={policiesDialogOpen}
-          onOpenChange={setPoliciesDialogOpen}
-          onChangePoliciesSuccess={getDataList}
-        />
+        {policySelection?.admin === admin && (
+          <UserGroupSetPoliciesMultiple
+            groups={policySelection.groups}
+            onClose={() => setPolicySelection(undefined)}
+            onChangePoliciesSuccess={getDataList}
+          />
+        )}
       </div>
     </Page>
   )

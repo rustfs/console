@@ -12,6 +12,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandList } from "@/components/ui/command"
 import { SearchInput } from "@/components/search-input"
 import { DataTable } from "@/components/data-table/data-table"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { groupPolicyBinding } from "@/lib/admin-group-policies"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePolicies } from "@/hooks/use-policies"
 import { useMessage } from "@/lib/feedback/message"
@@ -24,40 +28,51 @@ interface PolicyItem {
 }
 
 interface UserGroupPoliciesProps {
-  group: { name: string; policy?: string }
+  group: { name: string; policy?: string; policies?: string[]; bindingEtag?: string }
+  readOnly: boolean
   onSearch: () => void
+  onSavingChange: (saving: boolean) => void
 }
 
-export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
+export function UserGroupPolicies({ group, readOnly, onSearch, onSavingChange }: UserGroupPoliciesProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:AttachUserOrGroupPolicy" }])
-  const canManageAction = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
-  const { listPolicies, setUserOrGroupPolicy } = usePolicies()
+  useActionChecks([{ action: "admin:AttachUserOrGroupPolicy" }, { action: "admin:ListUserPolicies" }])
+  const canManageAction = !readOnly && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const admin = useAdmin()
+  const { setUserOrGroupPolicy } = usePolicies()
 
   const [searchTerm, setSearchTerm] = React.useState("")
   const [editStatus, setEditStatus] = React.useState(false)
   const [policySelectorOpen, setPolicySelectorOpen] = React.useState(false)
-  const [policies, setPolicies] = React.useState<{ label: string; value: string }[]>([])
+  const [policySearch, setPolicySearch] = React.useState("")
   const [selectedPolicies, setSelectedPolicies] = React.useState<string[]>([])
-  const [loading, setLoading] = React.useState(false)
-  const [loadError, setLoadError] = React.useState("")
-  const [loadVersion, setLoadVersion] = React.useState(0)
   const [submitting, setSubmitting] = React.useState(false)
+  const [writeError, setWriteError] = React.useState("")
+  const activeWrite = React.useRef<AbortController | undefined>(undefined)
+  const page = useDirectoryPage(admin.listPolicies, { enabled: editStatus && canManageAction, search: policySearch })
+  const loading = page.pending
+  const loadError = page.error
+  const policies = React.useMemo(
+    () => (page.server ? page.rows : [...page.rows].sort((a, b) => a.name.localeCompare(b.name))),
+    [page.rows, page.server],
+  )
   const activeGroupRef = React.useRef(group.name)
   const triggerId = React.useId()
+  const policySearchRef = React.useRef<HTMLInputElement>(null)
   const editButtonRef = React.useRef<HTMLButtonElement>(null)
   const editHeadingRef = React.useRef<HTMLHeadingElement>(null)
 
   const policyStr = group?.policy
   const currentPolicies = React.useMemo(() => {
+    if (group.policies) return group.policies
     if (!policyStr) return []
     return policyStr
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean)
-  }, [policyStr])
+  }, [group.policies, policyStr])
 
   const policiesData = React.useMemo<PolicyItem[]>(() => currentPolicies.map((name) => ({ name })), [currentPolicies])
 
@@ -76,6 +91,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
     data: policiesData,
     columns,
     getRowId: (row) => row.name,
+    disablePagination: true,
   })
 
   React.useEffect(() => {
@@ -84,22 +100,16 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
   }, [searchTerm, table])
 
   React.useEffect(() => {
-    if (!editStatus) {
-      setSelectedPolicies([...currentPolicies])
-    }
-  }, [group?.policy, editStatus, currentPolicies])
-
-  React.useEffect(() => {
     activeGroupRef.current = group.name
     setSearchTerm("")
     setEditStatus(false)
     setPolicySelectorOpen(false)
-    setPolicies([])
+    setPolicySearch("")
     setSelectedPolicies([...currentPolicies])
-    setLoadError("")
-    setLoading(false)
+    setWriteError("")
     setSubmitting(false)
-  }, [currentPolicies, group.name])
+    return () => activeWrite.current?.abort()
+  }, [admin, currentPolicies, group.name, group.bindingEtag])
 
   const previousEditStatusRef = React.useRef<boolean | null>(null)
 
@@ -114,75 +124,83 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
     }
   }, [editStatus])
 
-  React.useEffect(() => {
-    if (!editStatus) return
-    let cancelled = false
-    const targetName = group.name
-
-    setPolicies([])
-    setLoadError("")
-    setLoading(true)
-    listPolicies()
-      .then((res: Record<string, unknown>) => {
-        if (cancelled || activeGroupRef.current !== targetName) return
-        setPolicies(
-          Object.keys(res ?? {})
-            .sort((a, b) => a.localeCompare(b))
-            .map((key) => ({ label: key, value: key })),
-        )
-      })
-      .catch((error) => {
-        if (cancelled || activeGroupRef.current !== targetName) return
-        setLoadError((error as Error)?.message || t("Failed to get data"))
-      })
-      .finally(() => {
-        if (!cancelled && activeGroupRef.current === targetName) setLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [editStatus, group.name, listPolicies, loadVersion, t])
-
   const startEditing = () => {
     if (!canManageAction) return
     setSelectedPolicies([...currentPolicies])
     setPolicySelectorOpen(false)
+    setPolicySearch("")
     setEditStatus(true)
   }
 
   const cancelEditing = () => {
     if (submitting) return
+    if (writeError) onSearch()
     setSelectedPolicies([...currentPolicies])
     setPolicySelectorOpen(false)
     setEditStatus(false)
   }
 
+  const changePage = (move?: () => void) => {
+    if (!move) return
+    return () => {
+      // The paging button becomes disabled. Keep Escape scoped to the selector.
+      policySearchRef.current?.focus()
+      move()
+    }
+  }
+
   const togglePolicy = (value: string) => {
-    if (loading || loadError || submitting) return
+    if (loading || loadError || submitting || writeError) return
     setSelectedPolicies((prev) => (prev.includes(value) ? prev.filter((p) => p !== value) : [...prev, value]))
   }
 
+  const changed =
+    selectedPolicies.length !== currentPolicies.length ||
+    selectedPolicies.some((name) => !currentPolicies.includes(name))
+  const canSave =
+    canManageAction && !loading && !loadError && !submitting && !writeError && changed && selectedPolicies.length <= 100
+
   const changePolicies = async () => {
-    if (loading || loadError || submitting || !group.name) return
+    if (!canSave || activeWrite.current || !group.name) return
     const targetName = group.name
+    const controller = new AbortController()
+    activeWrite.current = controller
+    const { signal } = controller
+    let dispatched = false
     setSubmitting(true)
+    onSavingChange(true)
     try {
-      if (!(await checkAction("admin:AttachUserOrGroupPolicy"))) throw new Error(t("Access Denied"))
-      await setUserOrGroupPolicy({
-        policyName: selectedPolicies,
-        userOrGroup: targetName,
-        isGroup: true,
-      })
-      if (activeGroupRef.current !== targetName) return
+      if (!(await checkAction("admin:AttachUserOrGroupPolicy")) || !(await checkAction("admin:ListUserPolicies"))) {
+        if (!signal.aborted) message.error(t("Access Denied"))
+        return
+      }
+      if (signal.aborted) return
+      const replace = await admin.preparePolicyReplacement(groupPolicyBinding(group, selectedPolicies))
+      if (signal.aborted || activeGroupRef.current !== targetName) return
+      dispatched = true
+      if (replace) await replace()
+      else await setUserOrGroupPolicy({ policyName: selectedPolicies, userOrGroup: targetName, isGroup: true })
+      if (signal.aborted || activeGroupRef.current !== targetName) return
       message.success(t("Edit Success"))
       setEditStatus(false)
       setPolicySelectorOpen(false)
       onSearch()
     } catch (error) {
-      if (activeGroupRef.current === targetName) message.error((error as Error).message || t("Edit Failed"))
+      if (signal.aborted) return
+      const status = (error as { status?: number })?.status
+      if (status === 409 || status === 412) setWriteError(t("Configuration changed. Refresh and try again."))
+      else if (dispatched && (!status || status === 408 || status >= 500)) setWriteError(t("Unconfirmed"))
+      else {
+        const reason = status === 403 ? t("Access Denied") : t("Edit Failed")
+        if (dispatched) setWriteError(reason)
+        else message.error(reason)
+      }
     } finally {
-      if (activeGroupRef.current === targetName) setSubmitting(false)
+      if (activeWrite.current === controller) activeWrite.current = undefined
+      if (!signal.aborted) {
+        setSubmitting(false)
+        onSavingChange(false)
+      }
     }
   }
 
@@ -224,10 +242,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
               {t("Select user group policies")}
             </FieldLabel>
             <FieldContent className="space-y-2">
-              <Popover
-                open={policySelectorOpen}
-                onOpenChange={(nextOpen) => !loading && !loadError && !submitting && setPolicySelectorOpen(nextOpen)}
-              >
+              <Popover open={policySelectorOpen} onOpenChange={setPolicySelectorOpen}>
                 <PopoverTrigger
                   render={
                     <Button
@@ -238,7 +253,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
                       aria-haspopup="listbox"
                       aria-expanded={policySelectorOpen}
                       aria-label={`${t("Select user group policies")}: ${selectedPolicies.length ? selectedPolicies.join(", ") : t("No Data")}`}
-                      disabled={loading || Boolean(loadError) || submitting}
+                      disabled={!canManageAction || loading || loadError || submitting || !!writeError}
                     >
                       <span className="truncate">
                         {selectedPolicies.length ? selectedPolicies.join(", ") : t("Select user group policies")}
@@ -248,30 +263,46 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
                   }
                 />
                 <PopoverContent className="w-(--anchor-width) max-w-(--available-width) p-0" align="start">
-                  <Command>
-                    <CommandInput aria-label={t("Search Policy")} placeholder={t("Search Policy")} />
+                  <Command shouldFilter={!page.server}>
+                    <CommandInput
+                      ref={policySearchRef}
+                      aria-label={t("Search Policy")}
+                      placeholder={t("Search Policy")}
+                      value={policySearch}
+                      onValueChange={setPolicySearch}
+                    />
                     <CommandList role="listbox" aria-label={t("Policies")} aria-multiselectable="true">
-                      <CommandEmpty>{t("No Data")}</CommandEmpty>
+                      <CommandEmpty>
+                        {loading ? t("Loading…") : loadError ? t("Failed to get data") : t("No Data")}
+                      </CommandEmpty>
                       <CommandGroup>
                         {policies.map((option) => (
                           <MultiSelectCommandItem
-                            key={option.value}
-                            value={option.label}
-                            selected={selectedPolicies.includes(option.value)}
-                            onSelect={() => togglePolicy(option.value)}
+                            key={option.name}
+                            value={option.name}
+                            selected={selectedPolicies.includes(option.name)}
+                            onSelect={() => togglePolicy(option.name)}
                           >
                             <RiCheckLine
                               className={cn(
                                 "me-2 size-4",
-                                selectedPolicies.includes(option.value) ? "opacity-100" : "opacity-0",
+                                selectedPolicies.includes(option.name) ? "opacity-100" : "opacity-0",
                               )}
                             />
-                            <span className="min-w-0 break-all">{option.label}</span>
+                            <span className="min-w-0 break-all">{option.name}</span>
                           </MultiSelectCommandItem>
                         ))}
                       </CommandGroup>
                     </CommandList>
                   </Command>
+                  {page.server && (
+                    <CursorPagination
+                      page={page.page}
+                      previous={changePage(page.previous)}
+                      next={changePage(page.next)}
+                      pending={loading || submitting}
+                    />
+                  )}
                 </PopoverContent>
               </Popover>
             </FieldContent>
@@ -282,15 +313,15 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
               <Spinner className="size-4" aria-hidden />
               {t("Loading…")}
             </div>
-          ) : loadError ? (
+          ) : loadError || writeError ? (
             <div className="flex items-center justify-between gap-3 border border-dashed p-3" role="alert">
-              <p className="min-w-0 break-words text-sm text-destructive">{loadError}</p>
+              <p className="min-w-0 break-words text-sm text-destructive">{writeError || t("Failed to get data")}</p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="shrink-0"
-                onClick={() => setLoadVersion((current) => current + 1)}
+                onClick={writeError ? onSearch : page.refresh}
               >
                 <RiRefreshLine className="size-4" aria-hidden />
                 {t("Refresh")}
@@ -311,11 +342,7 @@ export function UserGroupPolicies({ group, onSearch }: UserGroupPoliciesProps) {
             <Button type="button" variant="outline" onClick={cancelEditing} disabled={submitting}>
               {t("Cancel")}
             </Button>
-            <Button
-              type="button"
-              onClick={changePolicies}
-              disabled={!canManageAction || loading || Boolean(loadError) || submitting}
-            >
+            <Button type="button" onClick={changePolicies} disabled={!canSave}>
               {submitting ? <Spinner className="size-4" /> : null}
               {t("Save")}
             </Button>

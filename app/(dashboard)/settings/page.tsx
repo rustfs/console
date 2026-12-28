@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiExternalLinkLine, RiRefreshLine, RiSave3Line } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -17,11 +17,13 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { useStorageUnitSystem } from "@/contexts/storage-unit-context"
 import { useVersionCheck } from "@/hooks/use-version-check"
 import { configManager } from "@/lib/config"
+import { createLatestRequestGate } from "@/lib/bucket-configuration"
 import {
   getModuleSwitchEnvKey,
   isEnvManagedSource,
   isModuleSwitchEnvConflictError,
   isModuleSwitchConvergenceError,
+  type ModuleReloadState,
   type ModuleSwitchName,
   type ModuleSwitchPayload,
   type ModuleSwitchSnapshot,
@@ -39,6 +41,7 @@ import {
 function getSourceLabel(source: ModuleSwitchSource, t: (key: string) => string) {
   if (source === "env") return t("ENV")
   if (source === "console") return t("Console")
+  if (source === "unknown") return t("Unknown")
   return t("Default")
 }
 
@@ -49,6 +52,7 @@ export default function SettingsPage() {
   const { getVersionCheck } = useVersionCheck()
   const {
     mode: storageUnitMode,
+    etag: storageUnitEtag,
     canUpdate: canUpdateStorageUnits,
     status: storageUnitsStatus,
     saving: savingStorageUnits,
@@ -57,10 +61,20 @@ export default function SettingsPage() {
   } = useStorageUnitSystem()
   const { canAction, checkAction } = usePermissions()
   const canReadModuleSwitches = canAction("admin:ServerInfo")
-  const canUpdateModuleSwitches = canReadModuleSwitches && canAction("admin:ConfigUpdate")
-  const [convergenceWarning, setConvergenceWarning] = useState(false)
+  const [convergenceWarning, setConvergenceWarning] = useState<ModuleReloadState | null>(null)
+  const pendingSwitches = useRef<{ owner: typeof getModuleSwitches; values: Partial<ModuleSwitchPayload> } | null>(null)
 
   const [snapshot, setSnapshot] = useState<ModuleSwitchSnapshot | null>(null)
+  const [switchRequests] = useState(createLatestRequestGate)
+  const canEditSwitches =
+    canReadModuleSwitches &&
+    !!snapshot &&
+    (snapshot.v5
+      ? snapshot.v5.canSave === true && (snapshot.v5.notify.canUpdate || snapshot.v5.audit.canUpdate)
+      : canAction("admin:ConfigUpdate"))
+  const moduleUpdateDenied = snapshot?.v5
+    ? snapshot.v5.notify.reason === "PERMISSION_DENIED" || snapshot.v5.audit.reason === "PERMISSION_DENIED"
+    : !!snapshot && !canEditSwitches
   const [formValues, setFormValues] = useState<ModuleSwitchPayload>({
     notify_enabled: false,
     audit_enabled: false,
@@ -68,28 +82,32 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [storageUnitsDraft, setStorageUnitsDraft] = useState<{
+    owner: typeof saveStorageUnits
     baseline: StorageUnitSystem
     mode: StorageUnitSystem
   } | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ title: string; description: string } | null>(null)
   const [versionSnapshot, setVersionSnapshot] = useState<VersionCheckSnapshot | null>(null)
   const [fallbackCurrentVersion, setFallbackCurrentVersion] = useState<string | null>(null)
   const [versionLoading, setVersionLoading] = useState(true)
 
-  const applySnapshot = useCallback((nextSnapshot: ModuleSwitchSnapshot) => {
-    setSnapshot(nextSnapshot)
-    setFormValues({
-      notify_enabled: nextSnapshot.notify_enabled,
-      audit_enabled: nextSnapshot.audit_enabled,
-    })
-  }, [])
+  const applySnapshot = useCallback(
+    (next: ModuleSwitchSnapshot) => {
+      const pending = pendingSwitches.current
+      const draft = pending?.owner === getModuleSwitches && next.v5?.canSave ? pending.values : undefined
+      pendingSwitches.current = null
+      setSnapshot(next)
+      setFormValues({
+        notify_enabled: (next.v5?.notify.canUpdate ? draft?.notify_enabled : undefined) ?? next.notify_enabled,
+        audit_enabled: (next.v5?.audit.canUpdate ? draft?.audit_enabled : undefined) ?? next.audit_enabled,
+      })
+    },
+    [getModuleSwitches],
+  )
 
   const loadVersionInfo = useCallback(async () => {
     setVersionLoading(true)
-    const [versionResult, configResult] = await Promise.allSettled([
-      getVersionCheck({ suppress403Redirect: true }),
-      configManager.loadConfig(),
-    ])
+    const [versionResult, configResult] = await Promise.allSettled([getVersionCheck(), configManager.loadConfig()])
 
     if (configResult.status === "fulfilled") {
       setFallbackCurrentVersion(configResult.value.release?.version ?? null)
@@ -105,7 +123,10 @@ export default function SettingsPage() {
   }, [getVersionCheck])
 
   const loadSwitches = useCallback(async () => {
+    const request = switchRequests.begin()
     if (!canReadModuleSwitches) {
+      pendingSwitches.current = null
+      setConvergenceWarning(null)
       setSnapshot(null)
       setLoading(false)
       setLoadError(null)
@@ -114,23 +135,35 @@ export default function SettingsPage() {
     setLoading(true)
     setLoadError(null)
     try {
-      applySnapshot(await getModuleSwitches({ suppress403Redirect: true }))
+      const next = await getModuleSwitches()
+      if (switchRequests.isCurrent(request)) applySnapshot(next)
     } catch (error) {
+      if (!switchRequests.isCurrent(request)) return
+      setSnapshot(null)
       const description = (error as Error).message || t("Failed to load module switches")
-      setLoadError(description)
+      setLoadError({ title: t("Failed to load module switches"), description })
       message.error(description)
     } finally {
-      setLoading(false)
+      if (switchRequests.isCurrent(request)) setLoading(false)
     }
-  }, [applySnapshot, canReadModuleSwitches, getModuleSwitches, message, t])
+  }, [applySnapshot, canReadModuleSwitches, getModuleSwitches, message, switchRequests, t])
 
   const handleSync = useCallback(async () => {
     await Promise.all([loadSwitches(), loadVersionInfo(), refreshStorageUnits()])
   }, [loadSwitches, loadVersionInfo, refreshStorageUnits])
 
+  // The storage-unit provider already loads and refreshes the session-wide snapshot.
   useEffect(() => {
-    void handleSync()
-  }, [handleSync])
+    void loadVersionInfo()
+  }, [loadVersionInfo])
+
+  useEffect(() => {
+    void loadSwitches()
+    return () => {
+      switchRequests.invalidate()
+      pendingSwitches.current = null
+    }
+  }, [loadSwitches, switchRequests])
 
   const hasEnvManagedSwitch = snapshot
     ? isEnvManagedSource(snapshot.notify_source) || isEnvManagedSource(snapshot.audit_source)
@@ -142,14 +175,23 @@ export default function SettingsPage() {
   }, [formValues, snapshot])
   const storageUnitsEditable = storageUnitsStatus === "ready" && canUpdateStorageUnits
   const selectedStorageUnits =
-    storageUnitsEditable && storageUnitsDraft?.baseline === storageUnitMode ? storageUnitsDraft.mode : storageUnitMode
+    storageUnitsEditable &&
+    storageUnitsDraft?.owner === saveStorageUnits &&
+    storageUnitsDraft.baseline === storageUnitMode
+      ? storageUnitsDraft.mode
+      : storageUnitMode
   const canSaveStorageUnits = storageUnitsEditable && selectedStorageUnits !== storageUnitMode
-  const canSaveModuleSwitches =
-    canUpdateModuleSwitches && Boolean(snapshot) && !loadError && !loading && moduleSwitchesDirty
+  const canSaveModuleSwitches = canEditSwitches && Boolean(snapshot) && !loadError && !loading && moduleSwitchesDirty
   const isSaving = saving || savingStorageUnits
 
   const updateSwitch = (moduleName: ModuleSwitchName, checked: boolean) => {
-    if (!canUpdateModuleSwitches) return
+    if (
+      !snapshot ||
+      !canEditSwitches ||
+      isEnvManagedSource(snapshot[`${moduleName}_source`]) ||
+      (snapshot.v5 && !snapshot.v5[moduleName].canUpdate)
+    )
+      return
 
     setFormValues((current) => ({
       ...current,
@@ -157,19 +199,60 @@ export default function SettingsPage() {
     }))
   }
 
-  const saveSwitches = async () => {
+  const saveSwitches = async (request: number) => {
+    if (!snapshot || !canSaveModuleSwitches) return
     try {
-      if (!(await checkAction("admin:ConfigUpdate"))) {
+      if (!snapshot.v5 && !(await checkAction("admin:ConfigUpdate"))) {
         message.error(t("Access Denied"))
         return
       }
-      applySnapshot(await saveModuleSwitches(formValues))
-      setConvergenceWarning(false)
+      if (!switchRequests.isCurrent(request)) return
+      const saved = await saveModuleSwitches(snapshot, formValues)
+      if (!switchRequests.isCurrent(request)) return
+      if ("readDenied" in saved) {
+        pendingSwitches.current = null
+        setSnapshot(null)
+        setFormValues({ notify_enabled: false, audit_enabled: false })
+        setConvergenceWarning(null)
+        setLoadError({
+          title: t("Module switches saved"),
+          description: t("You can no longer view the module switches. Refresh to check your access."),
+        })
+        return
+      }
+      applySnapshot(saved)
+      const state = saved.v5?.reloadState
+      if (state === "INCOMPLETE" || state === "UNKNOWN") {
+        setConvergenceWarning(state)
+        return
+      }
+      setConvergenceWarning(null)
       message.success(t("Module switches saved"))
     } catch (error) {
+      if (!switchRequests.isCurrent(request)) return
+      if (snapshot.v5) {
+        const status = (error as { status?: number })?.status
+        const values: Partial<ModuleSwitchPayload> = {}
+        if (snapshot.notify_enabled !== formValues.notify_enabled) values.notify_enabled = formValues.notify_enabled
+        if (snapshot.audit_enabled !== formValues.audit_enabled) values.audit_enabled = formValues.audit_enabled
+        pendingSwitches.current = { owner: getModuleSwitches, values }
+        setConvergenceWarning(null)
+        setLoadError({
+          title: t("Save Failed"),
+          description:
+            status === 409
+              ? t("Configuration changed. Refresh and try again.")
+              : status === 412
+                ? t("Module switch is managed by environment variables")
+                : status === 403
+                  ? t("Access Denied")
+                  : t("This operation may have taken effect. Refresh its status without submitting it again."),
+        })
+        return
+      }
       const description = (error as Error).message || t("Save Failed")
       if (isModuleSwitchConvergenceError(error)) {
-        setConvergenceWarning(true)
+        setConvergenceWarning("INCOMPLETE")
         await loadSwitches()
       } else if (isModuleSwitchEnvConflictError(error)) {
         message.error(t("Module switch is managed by environment variables"), { description })
@@ -181,21 +264,31 @@ export default function SettingsPage() {
   }
 
   const handleSave = async () => {
-    if (isSaving || (!canSaveStorageUnits && !canSaveModuleSwitches)) return
+    if (loading || isSaving || (!canSaveStorageUnits && !canSaveModuleSwitches)) return
     setSaving(true)
+    const request = switchRequests.begin()
     try {
       // Save only the changed sections. Keep their writes and feedback independent.
       if (canSaveStorageUnits) {
         try {
           await saveStorageUnits(selectedStorageUnits)
+          if (!switchRequests.isCurrent(request)) return
           setStorageUnitsDraft(null)
           message.success(t("Storage units saved"))
-        } catch {
-          message.error(t("Failed to save storage units"))
+        } catch (error) {
+          if (!switchRequests.isCurrent(request)) return
+          const status = (error as { status?: number })?.status
+          message.error(
+            status === 409
+              ? t("Configuration changed. Refresh and try again.")
+              : storageUnitEtag && (!status || status >= 500)
+                ? t("This operation may have taken effect. Refresh its status without submitting it again.")
+                : t("Failed to save storage units"),
+          )
           void refreshStorageUnits()
         }
       }
-      if (canSaveModuleSwitches) await saveSwitches()
+      if (canSaveModuleSwitches) await saveSwitches(request)
     } finally {
       setSaving(false)
     }
@@ -210,12 +303,14 @@ export default function SettingsPage() {
               label: t("Notify"),
               checked: formValues.notify_enabled,
               source: snapshot.notify_source,
+              persisted: snapshot.persisted_notify_enabled,
             },
             {
               name: "audit" as const,
               label: t("Audit"),
               checked: formValues.audit_enabled,
               source: snapshot.audit_source,
+              persisted: snapshot.persisted_audit_enabled,
             },
           ]
         : [],
@@ -270,7 +365,7 @@ export default function SettingsPage() {
           </Alert>
         ) : null}
 
-        {!canUpdateModuleSwitches ? (
+        {moduleUpdateDenied ? (
           <Alert>
             {!storageUnitsEditable ? <AlertTitle>{t("Read-only settings")}</AlertTitle> : null}
             <AlertDescription>{t("You do not have permission to update module switches.")}</AlertDescription>
@@ -281,17 +376,19 @@ export default function SettingsPage() {
           <Alert role="alert">
             <AlertTitle>{t("Module switches saved")}</AlertTitle>
             <AlertDescription>
-              {t(
-                "Some nodes could not apply the saved settings. Check the module status on those nodes before retrying.",
-              )}
+              {convergenceWarning === "UNKNOWN"
+                ? t("It is unknown whether all nodes applied the saved settings.")
+                : t(
+                    "Some nodes could not apply the saved settings. Check the module status on those nodes before retrying.",
+                  )}
             </AlertDescription>
           </Alert>
         )}
         {loadError ? (
           <Alert variant="destructive" role="alert">
-            <AlertTitle>{t("Failed to load module switches")}</AlertTitle>
+            <AlertTitle>{loadError.title}</AlertTitle>
             <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-              <span>{loadError}</span>
+              <span>{loadError.description}</span>
               <Button type="button" variant="outline" size="sm" onClick={loadSwitches} disabled={loading || isSaving}>
                 <RiRefreshLine className="me-2 size-4" aria-hidden />
                 {t("Sync")}
@@ -304,6 +401,8 @@ export default function SettingsPage() {
           {canReadModuleSwitches &&
             switchItems.map((item) => {
               const isEnvManaged = isEnvManagedSource(item.source)
+              const canUpdateModuleSwitches = canEditSwitches && (!snapshot?.v5 || snapshot.v5[item.name].canUpdate)
+              const effective = snapshot?.v5 ? snapshot[`${item.name}_enabled`] : item.checked
               return (
                 <Field key={item.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-6">
                   <div className="space-y-1">
@@ -311,11 +410,22 @@ export default function SettingsPage() {
                       <FieldLabel htmlFor={`${item.name}-module-switch`} className="text-sm font-medium">
                         {item.label}
                       </FieldLabel>
-                      <Badge variant={item.checked ? "default" : "secondary"}>
-                        {item.checked ? t("Enabled") : t("Disabled")}
+                      <Badge variant={effective ? "default" : "secondary"}>
+                        {effective ? t("Enabled") : t("Disabled")}
                       </Badge>
                       <Badge variant={isEnvManaged ? "destructive" : "outline"}>{getSourceLabel(item.source, t)}</Badge>
+                      {snapshot?.v5 && !canUpdateModuleSwitches && <Badge variant="outline">{t("Read-only")}</Badge>}
                     </div>
+                    {snapshot?.v5 && (
+                      <FieldDescription>
+                        {t("Persisted Configuration")} ·{" "}
+                        {item.persisted === undefined
+                          ? t("Not configured")
+                          : item.persisted
+                            ? t("Enabled")
+                            : t("Disabled")}
+                      </FieldDescription>
+                    )}
                     {isEnvManaged ? (
                       <FieldDescription>
                         {t("Controlled by {envKey}", { envKey: getModuleSwitchEnvKey(item.name) })}
@@ -338,7 +448,7 @@ export default function SettingsPage() {
             status={storageUnitsStatus}
             editable={storageUnitsEditable}
             disabled={isSaving}
-            onChange={(mode) => setStorageUnitsDraft({ baseline: storageUnitMode, mode })}
+            onChange={(mode) => setStorageUnitsDraft({ owner: saveStorageUnits, baseline: storageUnitMode, mode })}
           />
           <section
             aria-labelledby="version-check-heading"
@@ -383,11 +493,11 @@ export default function SettingsPage() {
           </section>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3 border-t pt-5">
-          {canUpdateModuleSwitches || storageUnitsEditable ? (
+          {canEditSwitches || storageUnitsEditable ? (
             <Button
               type="button"
               onClick={handleSave}
-              disabled={isSaving || (!canSaveModuleSwitches && !canSaveStorageUnits)}
+              disabled={loading || isSaving || (!canSaveModuleSwitches && !canSaveStorageUnits)}
             >
               {isSaving ? <Spinner className="me-2 size-4" /> : <RiSave3Line className="me-2 size-4" aria-hidden />}
               {t("Save")}

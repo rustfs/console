@@ -3,6 +3,7 @@ import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
+import { adminEndpoint, isAdminV5Path } from "./admin-endpoint"
 import { logger } from "./logger"
 
 type ApiRequestInit = RequestInit & { body?: BodyInit | null; aws?: Record<string, unknown> }
@@ -12,14 +13,19 @@ export interface ApiTransport {
 }
 
 interface ApiClientOptions {
+  /** Management requests stay on the endpoint that received the signature. */
+  management?: boolean
+  directDataEndpoint?: boolean
   baseUrl?: string
   headers?: Record<string, string>
   errorHandler?: IApiErrorHandler
 }
 
 interface RequestOptions {
+  dataRequest?: boolean
   aws?: { apiPrefix: string }
   method?: string
+  redirect?: RequestRedirect
   headers?: Record<string, string>
   body?: unknown
   params?: Record<string, string>
@@ -48,6 +54,7 @@ async function createHttpError(response: Response): Promise<HttpError> {
 }
 
 export class ApiClient {
+  readonly directDataEndpoint: boolean
   private $api: ApiTransport
   private config?: ApiClientOptions
   private errorHandler?: IApiErrorHandler
@@ -55,6 +62,7 @@ export class ApiClient {
 
   constructor(api: ApiTransport, options?: ApiClientOptions) {
     this.$api = api
+    this.directDataEndpoint = !!options?.directDataEndpoint
     this.config = options
     this.errorHandler = options?.errorHandler
   }
@@ -64,14 +72,20 @@ export class ApiClient {
   }
 
   resolveUrl(url: string): string {
+    if (this.config?.baseUrl && (url.startsWith("/rustfs/admin/v4/") || isAdminV5Path(url))) {
+      return adminEndpoint(this.config.baseUrl, url)
+    }
     return new URL(url, this.config?.baseUrl).toString()
   }
 
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
     url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
-    const { params, suppressBodyLogging, ...providedOptions } = options
+    const { params, suppressBodyLogging, dataRequest, ...providedOptions } = options
+    const direct = dataRequest && this.directDataEndpoint
     const requestOptions: RequestOptions = {
       ...providedOptions,
+      ...(this.config?.management && !dataRequest && { redirect: "error" as const }),
+      ...(direct && { aws: { apiPrefix: "" } }),
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }
     const method = (requestOptions.method ?? "GET").toUpperCase()
@@ -98,22 +112,26 @@ export class ApiClient {
       requestOptions.dedupe !== false &&
       !providedOptions.headers &&
       !requestOptions.signal
-    const dedupeKey = shouldDedupe ? `${method}:${url}` : null
+    const dedupeKey = shouldDedupe ? `${method}:${dataRequest ? "data:" : ""}${url}` : null
 
     const executeRequest = async () => {
-      logger.log("[request] url:", url)
-      logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      // The legacy heal protocol puts its clientToken in the request and response URLs.
+      const privateUrl = params?.clientToken !== undefined
+      if (!privateUrl) {
+        logger.log("[request] url:", url)
+        logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      }
 
       const response = await this.$api.fetch(url, requestOptions as ApiRequestInit)
 
-      logger.log("[request] response:", response)
+      if (!privateUrl) logger.log("[request] response:", response)
 
       if (!response.ok) {
         const error = await createHttpError(response)
         if (response.status === 401 || isSessionError(error.code)) {
-          await this.errorHandler?.handle401(url)
+          await this.errorHandler?.handle401(privateUrl ? undefined : url)
         } else if (response.status === 403 && !requestOptions.suppress403Redirect) {
-          await this.errorHandler?.handle403(url)
+          await this.errorHandler?.handle403(privateUrl ? undefined : url)
         }
         throw error
       }

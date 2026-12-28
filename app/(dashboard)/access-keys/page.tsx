@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,37 +10,41 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
+import { IamBatchStatus } from "@/components/iam-batch-status"
+import { useIamBatch } from "@/hooks/use-iam-batch"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
 import { AccessKeysNewItem } from "@/components/access-keys/new-item"
 import { AccessKeysEditItem } from "@/components/access-keys/edit-item"
 import { UserNotice } from "@/components/user/notice"
 import { useAccessKeys } from "@/hooks/use-access-keys"
+import { removeServiceAccounts } from "@/lib/user-service-account-api"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatServiceAccountExpiration, isRegularIamSelfAccount } from "@/lib/service-account"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface RowData {
-  accessKey: string
-  expiration: string | null
-  name: string
-  description: string
-  accountStatus: string
-}
+import { serviceAccountDeletionBatch, type DirectoryServiceAccount as RowData } from "@/lib/admin-directory"
 
 export default function AccessKeysPage() {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
-  const { listUserServiceAccounts, deleteServiceAccount } = useAccessKeys()
+  const { listServiceAccounts, deleteServiceAccount, prepareServiceAccountDeletion, hasIamBatch, prepareIamBatch } =
+    useAccessKeys()
+  const batch = useIamBatch(prepareIamBatch)
+  const locked = batch.busy || batch.pending
   const { canCapability, mayCapability, checkAction, userInfo } = usePermissions()
 
-  const [data, setData] = useState<RowData[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const page = useDirectoryPage(listServiceAccounts, { enabled: true, search: searchTerm })
+  const { rows: listed, pending: loading, error: loadError, refresh: listUserAccounts } = page
+  const [partial, setPartial] = useState<{ source: RowData[]; rows: RowData[]; failed: Set<string> }>()
+  const retained = partial?.source === listed ? partial : undefined
+  const data = retained?.rows ?? listed
   const [newItemVisible, setNewItemVisible] = useState(false)
   const [editItemOpen, setEditItemOpen] = useState(false)
   const [editItemRow, setEditItemRow] = useState<RowData | null>(null)
@@ -56,33 +60,13 @@ export default function AccessKeysPage() {
   const canDeleteAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.delete")
   const canBulkDeleteAccessKeys = canManageOwnAccessKeys || canCapability("accessKeys.bulkDelete")
 
-  const listUserAccounts = async () => {
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listUserServiceAccounts({})) as { accounts?: RowData[] }
-      setData(res?.accounts ?? [])
-    } catch (error) {
-      setLoadError(true)
-      console.error(error)
-      message.error(t("Get Data Failed"))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    listUserAccounts()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
-  }, [])
-
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) =>
       [row.accessKey, row.name, row.description].some((value) => value?.toLowerCase().includes(term)),
     )
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const columns: ColumnDef<RowData>[] = [
     {
@@ -129,7 +113,7 @@ export default function AccessKeysPage() {
             </Button>
           ) : null}
           {canDeleteAccessKey ? (
-            <Button variant="outline" size="sm" onClick={() => confirmDeleteSingle(row.original)}>
+            <Button variant="outline" size="sm" onClick={() => void confirmDelete([row.original.accessKey])}>
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -139,12 +123,17 @@ export default function AccessKeysPage() {
     },
   ]
 
-  const { table, selectedRowIds } = useDataTable<RowData>({
+  const { table, selectedRowIds, selectedRows } = useDataTable<RowData>({
     data: filteredData,
-    columns,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
     getRowId: (row) => row.accessKey,
     enableRowSelection: true,
   })
+
+  React.useEffect(() => {
+    table.resetRowSelection()
+  }, [listed, table])
 
   const selectedKeys = selectedRowIds
 
@@ -153,61 +142,88 @@ export default function AccessKeysPage() {
     setEditItemOpen(true)
   }
 
-  const confirmDeleteSingle = (row: RowData) => {
-    dialog.error({
-      title: t("Warning"),
-      content: `${row.accessKey}: ${t("Are you sure you want to delete this key?")}`,
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: () => deleteItem(row.accessKey),
-    })
-  }
+  const deletion = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => deletion.current?.abort(), [listed, prepareIamBatch])
 
-  const deleteItem = async (accessKey: string) => {
+  const confirmDelete = async (keys: string[], bulk = false) => {
+    if (!keys.length || locked) return
+    deletion.current?.abort()
+    const controller = new AbortController()
+    deletion.current = controller
+    const { signal } = controller
     try {
-      if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount")))
-        throw new Error(t("Access Denied"))
-      await deleteServiceAccount(accessKey)
-      message.success(t("Delete Success"))
-      await listUserAccounts()
-    } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+      const owner = typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined
+      // A single failure still belongs to the original batch. Its revision must survive a manual retry.
+      const retry = keys.some((key) => retained?.failed.has(key))
+      const useBatch = retry || (bulk && keys.length > 1 && (await hasIamBatch("BatchDeleteServiceAccounts")))
+      if (signal.aborted) return
+      if (useBatch && !page.server) throw new Error("Missing service account revisions")
+      const submit = useBatch
+        ? await prepareIamBatch(
+            "BatchDeleteServiceAccounts",
+            serviceAccountDeletionBatch(
+              data,
+              bulk ? selectedRows : data.filter((row) => row.accessKey === keys[0]),
+              owner,
+            ),
+            signal,
+          )
+        : undefined
+      if (useBatch && !submit) throw new Error("Service account batch unavailable")
+      const remove = submit ? undefined : await prepareServiceAccountDeletion(keys, owner, signal)
+      if (signal.aborted) return
+      dialog.error({
+        title: t("Warning"),
+        content: bulk
+          ? t("Are you sure you want to delete all selected keys?")
+          : keys[0] + ": " + t("Are you sure you want to delete this key?"),
+        positiveText: t("Confirm"),
+        negativeText: t("Cancel"),
+        onPositiveClick: async () => {
+          if (signal.aborted) return
+          try {
+            if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount")))
+              throw new Error(t("Access Denied"))
+            if (signal.aborted) return
+            if (submit) {
+              await batch.run(submit, (failedIndices) => {
+                if (signal.aborted) return
+                if (failedIndices.length) {
+                  // Keep failed revisions on the original page. Re-fetching can select a replacement with the same key.
+                  const failed = new Set(failedIndices.map((index) => keys[index]))
+                  const removed = new Set(keys.filter((key) => !failed.has(key)))
+                  setPartial({
+                    source: listed,
+                    rows: data.filter((row) => !removed.has(row.accessKey)),
+                    failed: new Set([...(retained?.failed ?? []), ...failed]),
+                  })
+                  table.setRowSelection(Object.fromEntries([...failed].map((key) => [key, true])))
+                  message.error(t("Delete Failed") + " (" + failed.size + "/" + keys.length + ")")
+                } else {
+                  message.success(t("Delete Success"))
+                  table.resetRowSelection()
+                  listUserAccounts()
+                }
+              })
+              return
+            }
+            try {
+              if (remove) await remove()
+              else await removeServiceAccounts(keys, deleteServiceAccount, signal)
+              if (signal.aborted) return
+              message.success(t("Delete Success"))
+              if (bulk) table.resetRowSelection()
+            } finally {
+              if (!signal.aborted) listUserAccounts()
+            }
+          } catch (error) {
+            if (!signal.aborted) message.error((error as Error)?.message || t("Delete Failed"))
+          }
+        },
+      })
+    } catch {
+      if (!signal.aborted) message.error(t("Failed to get data"))
     }
-  }
-
-  const deleteSelected = () => {
-    if (!selectedKeys.length) {
-      message.error(t("Please select at least one item"))
-      return
-    }
-
-    dialog.error({
-      title: t("Warning"),
-      content: t("Are you sure you want to delete all selected keys?"),
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: async () => {
-        if (!canManageOwnAccessKeys && !(await checkAction("admin:RemoveServiceAccount"))) {
-          message.error(t("Access Denied"))
-          return
-        }
-        const results = await Promise.allSettled(selectedKeys.map((key) => deleteServiceAccount(key)))
-        const failures = results.filter((result) => result.status === "rejected")
-
-        if (failures.length === 0) {
-          message.success(t("Delete Success"))
-          table.resetRowSelection()
-        } else {
-          const firstFailure = failures[0]
-          const error = firstFailure?.status === "rejected" ? firstFailure.reason : undefined
-          console.error(error)
-          message.error((error as Error)?.message || t("Delete Failed"))
-        }
-        await listUserAccounts()
-      },
-    })
   }
 
   const handleNotice = (data: unknown) => {
@@ -228,11 +244,11 @@ export default function AccessKeysPage() {
             ? t("Access keys for {name}", { name: userInfo.account_name })
             : undefined
         }
-        count={!loading && !loadError ? data.length : undefined}
+        count={!loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             {canCreateAccessKey ? (
-              <Button onClick={() => setNewItemVisible(true)}>
+              <Button disabled={locked} onClick={() => setNewItemVisible(true)}>
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("Add Access Key")}</span>
               </Button>
@@ -243,7 +259,15 @@ export default function AccessKeysPage() {
         <h1 className="text-2xl font-bold">{t("Access Keys")}</h1>
       </PageHeader>
 
-      <div className="space-y-3">
+      <IamBatchStatus
+        batch={batch}
+        onReconcile={() => {
+          setPartial(undefined)
+          table.resetRowSelection()
+          listUserAccounts()
+        }}
+      />
+      <fieldset disabled={locked} className="min-w-0 space-y-3">
         <DataTable
           toolbar={
             <>
@@ -256,7 +280,11 @@ export default function AccessKeysPage() {
               />
               <div className="flex flex-wrap items-center gap-2">
                 {selectedKeys.length > 0 && canBulkDeleteAccessKeys && (
-                  <Button variant="outline" disabled={!selectedKeys.length} onClick={deleteSelected}>
+                  <Button
+                    variant="outline"
+                    disabled={locked || !selectedKeys.length}
+                    onClick={() => void confirmDelete(selectedKeys, true)}
+                  >
                     <RiDeleteBin5Line className="size-4" aria-hidden />
                     <span>{t("Delete Selected")}</span>
                   </Button>
@@ -264,7 +292,7 @@ export default function AccessKeysPage() {
               </div>
             </>
           }
-          keepPreviousData
+          keepPreviousData={!page.server}
           caption={t("Access Keys")}
           errorTitle={loadError ? t("Failed to get data") : undefined}
           onRetry={() => void listUserAccounts()}
@@ -275,8 +303,8 @@ export default function AccessKeysPage() {
           className="overflow-hidden"
           tableClass="min-w-full"
         />
-        <DataTablePagination table={table} className="px-2 py-3" />
-      </div>
+        {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} className="px-2 py-3" />}
+      </fieldset>
 
       <AccessKeysNewItem
         visible={newItemVisible}

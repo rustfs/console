@@ -1,10 +1,11 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useApi, useAdmin } from "@/contexts/api-context"
 
 export function useGroups() {
   const api = useApi()
+  const admin = useAdmin()
 
   const listGroup = useCallback(async () => api.get("/groups", { suppress403Redirect: true }), [api])
 
@@ -13,7 +14,10 @@ export function useGroups() {
     [api],
   )
 
-  const createGroup = useCallback(async (data: Record<string, unknown>) => api.post("/groups", data), [api])
+  const viewGroup = useCallback(
+    async (name: string) => (await admin.getGroupForView(name)) ?? getGroup(name),
+    [admin, getGroup],
+  )
 
   const removeGroup = useCallback(
     async (name: string) => api.delete(`/group/${encodeURIComponent(name)}`, { suppress403Redirect: true }),
@@ -42,7 +46,9 @@ export function useGroups() {
   return {
     listGroup,
     getGroup,
-    createGroup,
+    viewGroup,
+    getGroupForEdit: admin.getGroupForEdit,
+    prepareGroupCreation: admin.prepareGroupCreation,
     removeGroup,
     updateGroup,
     updateGroupStatus,

@@ -1,7 +1,10 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdminOptional, useApi } from "@/contexts/api-context"
+import { parseTierStatsResponse } from "@/lib/tier-stats"
+import type { TierEditor, TierDeletionConfirmation } from "@/lib/admin-tier-changes"
+import { buildTierPayload, type TierFormValues, type TierProviderType } from "@/lib/tier-config"
 
 export interface TierConfig {
   name?: string
@@ -14,6 +17,8 @@ export interface TierConfig {
 
 export interface TierRow {
   type: string
+  etag?: string
+  summary?: TierConfig
   wasabi?: TierConfig
   rustfs?: TierConfig
   minio?: TierConfig
@@ -72,24 +77,36 @@ export interface ManualTransitionJobResponse {
   status_endpoint?: string
   cancel_endpoint?: string
   report?: ManualTransitionRunReport
+  progress?: { completed?: string; total?: string }
   [key: string]: unknown
 }
 
 export function useTiers() {
   const api = useApi()
+  const admin = useAdminOptional()
 
   const addTiers = useCallback(
-    async (data: Record<string, unknown>) => {
-      return api.put("/tier?force=false", data)
+    async (provider: TierProviderType, values: TierFormValues) => {
+      if (await admin?.createTier(provider, values)) return
+      await api.put("/tier?force=false", buildTierPayload(provider, values))
     },
-    [api],
+    [admin, api],
   )
 
-  const updateTiers = useCallback(
-    async (name: string, data: Record<string, unknown>) => {
-      return api.post(`/tier/${encodeURIComponent(name)}`, data)
+  const prepareTierUpdate = useCallback(
+    async (name: string, provider: string, etag?: string): Promise<TierEditor> => {
+      const selected = await admin?.prepareTierUpdate(name, provider, etag)
+      return (
+        selected ?? {
+          name,
+          json: false,
+          async save(credentials) {
+            await api.post(`/tier/${encodeURIComponent(name)}`, credentials)
+          },
+        }
+      )
     },
-    [api],
+    [admin, api],
   )
 
   const listTiers = useCallback(
@@ -100,21 +117,27 @@ export function useTiers() {
   )
 
   const getTierStats = useCallback(async () => {
-    return api.get("/tier-stats", { suppress403Redirect: true }) as Promise<unknown>
-  }, [api])
+    const inventory = await admin?.getTierStats()
+    if (inventory !== undefined) return inventory
+    return parseTierStatsResponse(await api.get("/tier-stats", { suppress403Redirect: true }))
+  }, [admin, api])
 
   const removeTiers = useCallback(
-    async (name: string) => {
-      return api.delete(`/tier/${encodeURIComponent(name)}?force=false`, {})
+    async (name: string, etag?: string): Promise<TierDeletionConfirmation | undefined> => {
+      const result = await admin?.deleteTier(name, etag)
+      if (result === undefined) await api.delete(`/tier/${encodeURIComponent(name)}?force=false`, {})
+      else if (result !== true) return result
     },
-    [api],
+    [admin, api],
   )
 
   const checkTierDeletion = useCallback(
     async (name: string): Promise<unknown> => {
+      const check = await admin?.getTierDeletionCheck(name)
+      if (check !== undefined) return check
       return api.get(`/tier/${encodeURIComponent(name)}/deletion-check`, { suppress403Redirect: true })
     },
-    [api],
+    [admin, api],
   )
 
   const retryTierCleanup = useCallback(
@@ -126,6 +149,8 @@ export function useTiers() {
 
   const runManualTransition = useCallback(
     async (options: ManualTransitionRunOptions) => {
+      const job = await admin?.createTransitionJob(options)
+      if (job !== undefined) return job
       const params: Record<string, string> = {
         bucket: options.bucket,
         mode: "async",
@@ -141,30 +166,34 @@ export function useTiers() {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   const getManualTransitionJob = useCallback(
     async (jobId: string) => {
+      const job = await admin?.getTransitionJob(jobId)
+      if (job !== undefined) return job
       return api.get(`/ilm/transition/jobs/${encodeURIComponent(jobId)}`, {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   const cancelManualTransitionJob = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, current?: ManualTransitionJobResponse) => {
+      const job = await admin?.cancelTransitionJob(jobId, current)
+      if (job !== undefined) return job
       return api.delete(`/ilm/transition/jobs/${encodeURIComponent(jobId)}`, {
         suppress403Redirect: true,
       }) as Promise<ManualTransitionJobResponse>
     },
-    [api],
+    [admin, api],
   )
 
   return {
     addTiers,
-    updateTiers,
+    prepareTierUpdate,
     listTiers,
     getTierStats,
     removeTiers,

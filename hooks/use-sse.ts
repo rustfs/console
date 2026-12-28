@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import { buildImmediateKeyDeletionRequest } from "@/lib/sse/key-deletion"
 import type {
   KmsCancelDeletionRequest,
@@ -9,23 +9,23 @@ import type {
   KmsCreateKeyRequest,
   KmsCreateKeyResponse,
   KmsDeleteKeyOptions,
-  KmsDetailedStatusResponse,
   KmsKeyDetailResponse,
   KmsKeyLifecycleResponse,
   KmsKeyListResponse,
+  KmsKeyMarker,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
   KmsRekeyStartRequest,
-  KmsServiceStatusResponse,
   KmsStartRequest,
 } from "@/types/kms"
 
+export class KmsKeyCreationUnconfirmed extends Error {}
+
 export function useSSE() {
   const api = useApi()
+  const admin = useAdmin()
 
-  const getKMSStatus = useCallback(async (): Promise<KmsServiceStatusResponse> => {
-    return (await api.get("/kms/service-status", { suppress403Redirect: true })) as KmsServiceStatusResponse
-  }, [api])
+  const getKMSStatus = useCallback(() => admin.getKms(), [admin])
 
   const configureKMS = useCallback(
     async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
@@ -49,81 +49,114 @@ export function useSSE() {
 
   const startKMS = useCallback(
     async (data: KmsStartRequest = {}): Promise<KmsMutationResponse> => {
+      // The start endpoint only accepts a stopped service. A forced restart is a distinct legacy operation.
+      if (!data.force) {
+        const result = await admin.startKms()
+        if (result) return result
+      }
       return (await api.post("/kms/start", data, { suppress403Redirect: true })) as KmsMutationResponse
     },
-    [api],
+    [admin, api],
   )
 
-  const stopKMS = useCallback(async (): Promise<KmsMutationResponse> => {
-    return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+  const stopKMS = useCallback(
+    async (etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.stopKms(etag)
+      if (result) return result
+      return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
+    },
+    [admin, api],
+  )
 
-  const getConfiguration = useCallback(async () => {
-    return api.get("/kms/config", { suppress403Redirect: true }) as Promise<{
-      backend: string
-      default_key_id?: string | null
-      cache_enabled: boolean
-      cache_max_keys: number
-      cache_ttl_seconds: number
-    }>
-  }, [api])
+  const getConfiguration = useCallback(() => admin.getKmsConfig(), [admin])
 
   const clearCache = useCallback(async (): Promise<KmsMutationResponse> => {
+    const result = await admin.clearKmsCache()
+    if (result) return result
     return (await api.post("/kms/clear-cache", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+  }, [admin, api])
 
-  const getDetailedStatus = useCallback(async (): Promise<KmsDetailedStatusResponse> => {
-    return (await api.get("/kms/status", { suppress403Redirect: true })) as KmsDetailedStatusResponse
-  }, [api])
+  const getDetailedStatus = useCallback(() => admin.getKmsStatus(), [admin])
 
   const startRekey = useCallback(
     async (data: KmsRekeyStartRequest = {}): Promise<KmsRekeyJobSnapshot> => {
+      const result = await admin.rekeyKms(data)
+      if (result) return result
       return (await api.post("/kms/keys/rekey", data, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
     },
-    [api],
+    [admin, api],
   )
 
-  const getRekeyStatus = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.get("/kms/keys/rekey/status", {
-      dedupe: false,
-      suppress403Redirect: true,
-    })) as KmsRekeyJobSnapshot
-  }, [api])
+  const getRekeyStatus = useCallback(
+    async (current?: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      // Keep polling the protocol and generation used for the displayed sweep.
+      if (!current || current.operation) {
+        const result = await admin.getKmsRekeyStatus(current?.operation)
+        if (result === null) throw Object.assign(new Error("no rekey sweep has run"), { status: 404 })
+        if (result) return result
+      }
+      const result = (await api.get("/kms/keys/rekey/status", {
+        dedupe: false,
+        suppress403Redirect: true,
+      })) as KmsRekeyJobSnapshot
+      if (current && result.job_id !== current.job_id) throw new Error("KMS rekey sweep changed")
+      return result
+    },
+    [admin, api],
+  )
 
-  const cancelRekey = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.post("/kms/keys/rekey/cancel", {}, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
-  }, [api])
+  const cancelRekey = useCallback(
+    async (current: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      if (current.operation) return admin.cancelKmsRekey(current)
+      return (await api.post("/kms/keys/rekey/cancel", {}, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
+    },
+    [admin, api],
+  )
 
   const createKey = useCallback(
-    async (data: KmsCreateKeyRequest): Promise<KmsCreateKeyResponse> => {
+    async (data: KmsCreateKeyRequest, setDefault?: { etag?: string }) => {
+      const result = await admin.createKmsKey(data, setDefault)
+      if (result !== undefined) return result
       const requestData = {
         key_usage: data.key_usage || "EncryptDecrypt",
         description: data.description,
         tags: data.tags,
       }
-      return (await api.post("/kms/keys", requestData, { suppress403Redirect: true })) as KmsCreateKeyResponse
+      try {
+        const response = (await api.post("/kms/keys", requestData, {
+          suppress403Redirect: true,
+        })) as KmsCreateKeyResponse
+        return { state: "LEGACY", response } as const
+      } catch (error) {
+        if (typeof (error as { status?: number })?.status === "number") throw error
+        throw new KmsKeyCreationUnconfirmed("Unconfirmed KMS key creation", { cause: error })
+      }
     },
-    [api],
+    [admin, api],
   )
 
   const getKeyDetails = useCallback(
     async (keyId: string): Promise<KmsKeyDetailResponse> => {
+      const detail = await admin.getKmsKey(keyId)
+      if (detail) return detail
       return (await api.get(`/kms/keys/${encodeURIComponent(keyId)}`, {
         suppress403Redirect: true,
       })) as KmsKeyDetailResponse
     },
-    [api],
+    [api, admin],
   )
 
   const getKeyList = useCallback(
-    async (params?: { limit?: number; marker?: string }): Promise<KmsKeyListResponse> => {
+    async (params?: { limit?: number; marker?: KmsKeyMarker }): Promise<KmsKeyListResponse> => {
+      const page = await admin.listKmsKeys(params)
+      if (page) return page
       const queryParams = new URLSearchParams()
       if (params?.limit) queryParams.append("limit", params.limit.toString())
-      if (params?.marker) queryParams.append("marker", params.marker)
+      if (params?.marker && typeof params.marker === "string") queryParams.append("marker", params.marker)
       const url = queryParams.toString() ? `/kms/keys?${queryParams}` : "/kms/keys"
       return (await api.get(url, { suppress403Redirect: true })) as KmsKeyListResponse
     },
-    [api],
+    [api, admin],
   )
 
   const deleteKey = useCallback(
@@ -152,9 +185,13 @@ export function useSSE() {
     async (request: string | KmsCancelDeletionRequest): Promise<KmsMutationResponse> => {
       const keyId = typeof request === "string" ? request : request.key_id
       const url = `/kms/keys/cancel-deletion?keyId=${encodeURIComponent(keyId)}`
-      return (await api.post(url, typeof request === "string" ? {} : request, {
-        suppress403Redirect: true,
-      })) as KmsMutationResponse
+      return (await api.post(
+        url,
+        { key_id: keyId },
+        {
+          suppress403Redirect: true,
+        },
+      )) as KmsMutationResponse
     },
     [api],
   )
@@ -210,6 +247,7 @@ export function useSSE() {
     disableKey,
     getKeyDetails,
     getKeyList,
+    prepareKeyAction: admin.prepareKmsKeyAction,
     deleteKey,
     forceDeleteKey,
     cancelKeyDeletion,

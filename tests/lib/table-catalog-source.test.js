@@ -72,11 +72,14 @@ test("table catalog sends bucket setup to the existing bucket CRUD page", () => 
 })
 
 test("table catalog invalidates child loads when the workspace changes", () => {
-  assert.match(pageSource, /const requestId = \+\+tableRequestId\.current/)
-  assert.match(pageSource, /const requestId = \+\+viewRequestId\.current/)
-  assert.match(pageSource, /tableRequestId\.current \+= 1/)
-  assert.match(pageSource, /viewRequestId\.current \+= 1/)
-  assert.match(pageSource, /activeTab === "tables"/)
+  const pages = fs.readFileSync(new URL("../../hooks/use-catalog-pages.ts", import.meta.url), "utf8")
+  assert.match(pages, /state\?\.scope === scope/)
+  assert.match(pages, /if \(signal\.aborted\) return/)
+  assert.match(pages, /return \(\) => controller\.abort\(\)/)
+  assert.match(pageSource, /useCatalogPages\(readTables, canReadTables, activeTab === "tables"\)/)
+  assert.match(pageSource, /useCatalogPages\(readViews, canReadViews, activeTab === "views"\)/)
+  assert.match(pageSource, /onClick=\{tablePage\.more\}/)
+  assert.match(pageSource, /onClick=\{viewPage\.more\}/)
 })
 
 test("table bucket mutations fail closed when status reads fail", () => {
@@ -105,7 +108,14 @@ test("metadata commits can be retried without publishing an ambiguous duplicate"
 })
 
 test("table detail keeps metadata usable when optional references are unavailable", () => {
-  assert.match(tableDetailSource, /Promise\.allSettled\(/)
+  const summary = tableDetailSource.slice(
+    tableDetailSource.indexOf("const loadDetails"),
+    tableDetailSource.indexOf("const loadRefs"),
+  )
+  assert.match(summary, /await loadTable\(/)
+  assert.doesNotMatch(summary, /getTableRefs\(/)
+  assert.match(tableDetailSource, /onClick=\{loadRefs\}/)
+  assert.match(tableDetailSource, /if \(currentRequest === requestId\.current\) setRefs\(result\)/)
   assert.match(tableDetailSource, /Snapshot references are unavailable\./)
   assert.match(tableDetailSource, /You do not have permission to delete tables\./)
   assert.doesNotMatch(pageSource, /Export catalog|Import catalog|Run diagnostics/i)
@@ -119,7 +129,10 @@ test("table catalog page stays within the first-phase CRUD scope", () => {
 test("table bucket disablement requires server support and management permission", () => {
   assert.match(hookSource, /disableSupported: booleanValue\(value, "disable-supported", "disableSupported"\)/)
   assert.match(hookSource, /const disableTableBucket = useCallback/)
-  assert.match(hookSource, /api\.delete\(requestUrl\(tableBucketCatalogPath\(bucket, catalogPrefixRef\.current\)/)
+  assert.match(
+    hookSource,
+    /api\.delete\(\s*requestUrl\(tableBucketCatalogPath\(bucket, catalogPrefixRef\.current\)\),\s*catalogOptions/,
+  )
   assert.match(pageSource, /confirmTableBucketDisable\(/)
 })
 
@@ -136,5 +149,8 @@ test("direct table buckets bypass enumeration and use the selected resource thro
     pageSource,
     /checkAction\("admin:GetTableNamespace", tableCatalogPermissionContext\(selectedBucket, parent\)\)/,
   )
-  assert.match(hookSource, /if \(await canReadChildren\(child.namespace\)\) await visit\(child.namespace\)/)
+  assert.match(pageSource, /onClick=\{\(\) => openParent\(row\.original\.namespace\)\}/)
+  assert.match(pageSource, /canListChildren/)
+  assert.match(pageSource, /namespaceKey\(row\.namespace\) === location\?\.selected/)
+  assert.doesNotMatch(hookSource, /await visit\(|while \(nextPageToken\)/)
 })

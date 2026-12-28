@@ -78,8 +78,9 @@ export function createVectorClient(
   credentials: ConstructorParameters<typeof AwsClient>[0],
   errorHandler?: IApiErrorHandler,
   serverHost = endpoint,
+  runtimeEndpoint = false,
 ) {
-  const route = resolveAwsEndpoint(serverHost, endpoint)
+  const route = resolveAwsEndpoint(serverHost, endpoint, runtimeEndpoint)
   const baseUrl = route.endpoint.replace(/\/$/, "")
   const signer = new AwsClient({ ...credentials, service: "s3vectors" })
   const api = new ApiClient(signer, {
@@ -90,6 +91,7 @@ export function createVectorClient(
     const json = body ? JSON.stringify(body) : ""
     const digest = forge.md.sha256.create().update(json, "utf8").digest().toHex()
     return api.request(path, {
+      dataRequest: true,
       method,
       aws: { apiPrefix: route.prefix },
       body: body ? new TextEncoder().encode(json) : undefined,

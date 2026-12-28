@@ -106,6 +106,7 @@ export class AwsClient {
    *     appendSessionToken?: boolean
    *     allHeaders?: boolean
    *     singleEncode?: boolean
+   *     signAllQueryValues?: boolean
    *   }
    * }} AwsRequestInit
    *
@@ -200,6 +201,7 @@ export class AwsV4Signer {
    *   appendSessionToken?: boolean
    *   allHeaders?: boolean
    *   singleEncode?: boolean
+   *   signAllQueryValues?: boolean
    * }} options
    */
   constructor({
@@ -218,6 +220,7 @@ export class AwsV4Signer {
     appendSessionToken,
     allHeaders,
     singleEncode,
+    signAllQueryValues,
     apiPrefix = getApiPrefix(),
   }: {
     method?: string
@@ -235,6 +238,7 @@ export class AwsV4Signer {
     appendSessionToken?: boolean
     allHeaders?: boolean
     singleEncode?: boolean
+    signAllQueryValues?: boolean
     apiPrefix?: string
   }) {
     if (url == null) throw new TypeError("url is a required option")
@@ -326,7 +330,7 @@ export class AwsV4Signer {
     this.encodedSearch = [...this.url.searchParams]
       .filter(([k]) => {
         if (!k) return false // no empty keys
-        if (this.service === "s3") {
+        if (this.service === "s3" && !signAllQueryValues) {
           if (seenKeys.has(k)) return false // first val only for S3
           seenKeys.add(k)
         }

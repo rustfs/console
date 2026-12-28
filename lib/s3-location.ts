@@ -10,14 +10,18 @@ export function encodeS3KeyPath(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/")
 }
 
-export function resolveS3UrlBase(serverHost: string | null | undefined, endpoint: string | null | undefined): string {
+export function resolveS3UrlBase(
+  serverHost: string | null | undefined,
+  endpoint: string | null | undefined,
+  runtimeEndpoint = false,
+): string {
   const target = endpoint?.trim()
   if (!target) return ""
 
   let route: ReturnType<typeof resolveAwsEndpoint>
   try {
     // A malformed Console mount or API prefix suppresses the derived URL instead of corrupting it.
-    route = resolveAwsEndpoint(serverHost?.trim() ?? "", target)
+    route = resolveAwsEndpoint(serverHost?.trim() ?? "", target, runtimeEndpoint)
   } catch {
     return ""
   }
@@ -44,11 +48,12 @@ export function buildS3Location(
   endpoint: string | null | undefined,
   bucket: string,
   key?: string,
+  runtimeEndpoint = false,
 ): S3Location | null {
   if (!bucket || bucket === "." || bucket === "..") return null
 
   const suffix = key ? `/${key}` : ""
-  const base = resolveS3UrlBase(serverHost, endpoint)
+  const base = resolveS3UrlBase(serverHost, endpoint, runtimeEndpoint)
   const resource = key ? `${encodeURIComponent(bucket)}/${encodeS3KeyPath(key)}` : encodeURIComponent(bucket)
   const url = base && !(key && hasDotPathSegment(key)) ? `${base}/${resource}` : ""
 

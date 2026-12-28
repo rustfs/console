@@ -21,13 +21,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { ThemeImage } from "@/components/theme/image"
 import { useTiers } from "@/hooks/use-tiers"
 import { useMessage } from "@/lib/feedback/message"
-import {
-  TIER_PROVIDERS,
-  WASABI_REGIONS,
-  buildTierPayload,
-  getWasabiEndpoint,
-  type TierProviderType,
-} from "@/lib/tier-config"
+import { TIER_PROVIDERS, WASABI_REGIONS, getWasabiEndpoint, type TierProviderType } from "@/lib/tier-config"
+import { tierChangeMessage, TierChangeError, tierWriteUnconfirmed } from "@/lib/admin-tier-changes"
 import { getThemeManifest } from "@/lib/theme/manifest"
 
 interface TiersNewFormProps {
@@ -68,6 +63,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
   const [storageClass, setStorageClass] = React.useState("STANDARD")
   const [fieldErrors, setFieldErrors] = React.useState<FieldErrors>({})
   const [saveError, setSaveError] = React.useState("")
+  const [unconfirmed, setUnconfirmed] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [focusTarget, setFocusTarget] = React.useState<"name" | TierProviderType | null>(null)
   const submittingRef = React.useRef(false)
@@ -92,7 +88,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
   }
 
   const handleProviderBack = () => {
-    if (!type) return
+    if (!type || submittingRef.current || unconfirmed) return
     const previousType = type
     setFocusTarget(previousType)
     clearProviderErrors()
@@ -100,6 +96,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
   }
 
   const resetForm = React.useCallback(() => {
+    setUnconfirmed(false)
     setType("")
     setName("")
     setEndpoint("")
@@ -142,7 +139,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
   }
 
   const handleSave = async () => {
-    if (submittingRef.current) return
+    if (submittingRef.current || unconfirmed) return
     if (!type || !validate()) return
 
     submittingRef.current = true
@@ -150,7 +147,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
     setSaveError("")
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      const payload = buildTierPayload(type, {
+      await addTiers(type, {
         name,
         endpoint,
         accessKey,
@@ -161,13 +158,13 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
         region,
         storageClass,
       })
-      await addTiers(payload)
       message.success(t("Create Success"))
       onSuccess?.()
       onOpenChange(false)
       resetForm()
     } catch (error) {
-      const errorMessage = (error as Error).message || t("Create Failed")
+      if (error instanceof TierChangeError && error.message === tierWriteUnconfirmed) setUnconfirmed(true)
+      const errorMessage = tierChangeMessage(error, "Create Failed", t)
       setSaveError(errorMessage)
       message.error(errorMessage)
     } finally {
@@ -235,6 +232,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
                 <button
                   type="button"
                   onClick={handleProviderBack}
+                  disabled={submitting || unconfirmed}
                   className="w-full cursor-pointer border text-start transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 >
                   <div className="flex items-center gap-3 p-4">
@@ -508,7 +506,7 @@ export function TiersNewForm({ open, onOpenChange, onSuccess }: TiersNewFormProp
             <Button type="button" variant="outline" onClick={handleCancel} disabled={submitting}>
               {t("Cancel")}
             </Button>
-            <Button type="submit" disabled={!canManageAction || !type || submitting}>
+            <Button type="submit" disabled={!canManageAction || !type || submitting || unconfirmed}>
               {submitting ? <Spinner data-icon="inline-start" /> : null}
               {submitting ? t("Saving…") : t("Save")}
             </Button>

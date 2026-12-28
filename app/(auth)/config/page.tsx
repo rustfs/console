@@ -17,6 +17,7 @@ import { getLoginRoute } from "@/lib/routes"
 import { configManager } from "@/lib/config"
 import { checkServerHealth, getStoredS3Endpoint, normalizeS3Endpoint, setStoredS3Endpoint } from "@/lib/config-helpers"
 import { getThemeManifest } from "@/lib/theme/manifest"
+import { clearOidcOnDeploymentChange } from "@/lib/browser-session"
 import { withUtm } from "@/lib/utm"
 
 function saveServerHost(host: string | null) {
@@ -87,6 +88,7 @@ function ConfigPageContent() {
         }
       }
 
+      const previous = configManager.getSessionScope()
       const previousHost = window.localStorage.getItem("rustfs-server-host")
       if (!configuredHost) saveServerHost(host)
       try {
@@ -96,6 +98,7 @@ function ConfigPageContent() {
         throw error
       }
       configManager.clearCache()
+      clearOidcOnDeploymentChange(previous, configManager.getSessionScope())
       message.success(t("Server configuration saved successfully"))
 
       window.setTimeout(() => {
@@ -109,6 +112,7 @@ function ConfigPageContent() {
   }
 
   const resetToCurrentHost = () => {
+    const previous = configManager.getSessionScope()
     const defaultHost = configuredHost || window.location.origin
     const savedHost = window.localStorage.getItem("rustfs-server-host")
     if (!configuredS3) {
@@ -119,6 +123,7 @@ function ConfigPageContent() {
     }
     saveServerHost(null)
     configManager.clearCache()
+    clearOidcOnDeploymentChange(previous, configManager.getSessionScope())
     setServerHost(configuredHost || "")
     setS3Endpoint(configuredS3 || "")
     message.success(t("Reset to default successfully"))

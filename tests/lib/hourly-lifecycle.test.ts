@@ -79,6 +79,9 @@ test("hourly lifecycle enforces the server's duration range and distinguishes re
   assert.equal(isPositiveLifecycleHours(MAX_LIFECYCLE_HOURS + 1), false)
   assert.equal(getHourlyLifecycleError({ status: 409, code: "HourlyLifecycleUnavailable" }), "unavailable")
   assert.equal(getHourlyLifecycleError({ status: 412 }), "conflict")
+  assert.equal(getHourlyLifecycleError({ status: 409, reason: "ETAG_MISMATCH" }), "conflict")
+  assert.equal(getHourlyLifecycleError({ status: 409, reason: "REQUEST_ID_REUSED" }), "failed")
+  assert.equal(getHourlyLifecycleError({ unconfirmedHourlyWrite: true }), "unconfirmed")
 })
 
 test("hourly rule displays current-version expiration and has a separate row identity from a day rule", () => {

@@ -1,10 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -34,10 +35,21 @@ import { buildBucketReplicationTlsPayload, type BucketReplicationTlsMode } from 
 import { bytesToBandwidth, remoteTargetBandwidthLimit } from "@/lib/bucket-replication-target"
 import { replicationFilter, unchangedRuleIndex, isSiteReplicationRule } from "@/lib/bucket-replication-rules"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
+import {
+  replicationAdminOrigin,
+  replicationRepairPatch,
+  replicationRuleInput,
+  replicationSaveAttempt,
+  type SaveReplicationRule,
+} from "@/lib/admin-replication"
+import { RepairEndpointField } from "./repair-endpoint-field"
 
 export interface RemoteReplicationTarget {
   arn?: string
+  etag?: string
   endpoint?: string
+  adminEndpoint?: string
+  referenceCount?: number
   targetbucket?: string
   secure?: boolean
   region?: string
@@ -62,6 +74,7 @@ export interface EditableReplicationRule {
   ID?: string
   Status?: string
   Priority?: number
+  Prefix?: string
   Filter?: {
     Prefix?: string
     Tag?: { Key?: string; Value?: string }
@@ -81,6 +94,10 @@ interface ReplicationEditFormProps {
   sharedTarget: boolean
   rule: EditableReplicationRule | null
   target: RemoteReplicationTarget | null
+  ruleId?: string
+  v5TargetArn?: string
+  canUpdateTarget?: boolean
+  saveRule?: SaveReplicationRule
   onSuccess?: () => void
 }
 
@@ -104,10 +121,15 @@ export function ReplicationEditForm({
   sharedTarget,
   rule,
   target,
+  ruleId,
+  v5TargetArn,
+  canUpdateTarget,
+  saveRule,
   onSuccess,
 }: ReplicationEditFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
+  const attempt = useRef<ReturnType<typeof replicationSaveAttempt>>(undefined)
   const { canAction, checkAction, checkCapability } = usePermissions()
   useActionChecks([
     { action: "admin:GetBucketTarget", context: { bucket: bucketName ?? undefined } },
@@ -128,6 +150,8 @@ export function ReplicationEditForm({
 
   const [level, setLevel] = useState("1")
   const [endpoint, setEndpoint] = useState("")
+  const [adminEndpoint, setAdminEndpoint] = useState("")
+  const [confirmSharedChange, setConfirmSharedChange] = useState(false)
   const [tls, setTls] = useState(false)
   const [tlsMode, setTlsMode] = useState<BucketReplicationTlsMode>("verify")
   const [caCertPem, setCaCertPem] = useState("")
@@ -147,6 +171,7 @@ export function ReplicationEditForm({
   const [saveError, setSaveError] = useState("")
   const [fieldErrors, setFieldErrors] = useState<{
     endpoint?: string
+    adminEndpoint?: string
     bucket?: string
     accessKey?: string
     secretKey?: string
@@ -213,18 +238,32 @@ export function ReplicationEditForm({
     "caCertPem",
   ].every(canEditTargetField)
   const [targetSaved, setTargetSaved] = useState(false)
-  const targetArn = role || rule?.Destination?.Bucket
+  const targetArn = v5TargetArn ?? (role || rule?.Destination?.Bucket)
   const [modifyTarget, setModifyTarget] = useState(false)
   const targetEditable = Boolean(
     target?.arn &&
     target.arn === targetArn &&
+    (!saveRule || (canUpdateTarget && target.etag)) &&
     !targetSaved &&
     requiredTargetFieldsSupported &&
     (discoveryDenied || capabilities?.replication.remoteTargets.status.state === "supported"),
   )
-  const editingTarget = targetEditable && modifyTarget
+  const editingTarget = targetEditable && modifyTarget && !saveRule
+  const editingRepair = targetEditable && modifyTarget && Boolean(saveRule)
+  const adminOrigin = replicationAdminOrigin(adminEndpoint)
+  const repairChanged = editingRepair && adminOrigin !== undefined && adminOrigin !== (target?.adminEndpoint ?? "")
+  const needsCredentials = repairChanged && Boolean(adminOrigin)
+  const needsConfirmation = repairChanged && sharedTarget && !confirmSharedChange
+  const changeRepairEndpoint = (value: string) => {
+    setAdminEndpoint(value)
+    setConfirmSharedChange(false)
+    setAccessKey("")
+    setSecretKey("")
+    setFieldErrors({})
+  }
   const controlsLocked =
     !canWriteReplication ||
+    (Boolean(saveRule) && modifyTarget && !targetEditable) ||
     submitting ||
     capabilitiesLoading ||
     !replicationFeaturesSupported ||
@@ -232,8 +271,10 @@ export function ReplicationEditForm({
     !targetArn
 
   const resetFormFromRule = useCallback(() => {
-    setLevel(String(rule?.Priority ?? 1))
+    setLevel(String(rule?.Priority ?? (saveRule ? "" : 1)))
     setEndpoint(target?.endpoint ?? "")
+    setAdminEndpoint(target?.adminEndpoint ?? "")
+    setConfirmSharedChange(false)
     setTls(Boolean(target?.secure))
     setTlsMode(target?.skipTlsVerify ? "skip" : target?.caCertPem ? "custom-ca" : "verify")
     setCaCertPem(target?.caCertPem ?? "")
@@ -255,7 +296,7 @@ export function ReplicationEditForm({
     setSubmitting(false)
     setSaveError("")
     setFieldErrors({})
-  }, [rule, target])
+  }, [rule, target, saveRule])
 
   useEffect(() => {
     if (open) {
@@ -301,25 +342,30 @@ export function ReplicationEditForm({
 
   const validate = () => {
     const errors: typeof fieldErrors = {}
-    if (credsOp && !endpoint) errors.endpoint = t("Please enter endpoint")
-    if (credsOp && !bucket) errors.bucket = t("Please enter bucket")
-    if (credsOp && !accessKey) errors.accessKey = t("Please enter Access Key")
-    if (connectionChanged && !secretKey) errors.secretKey = t("Please enter Secret Key")
-    if (credsOp && tls && tlsMode === "custom-ca" && !caCertPem.trim()) {
+    if (editingRepair && adminOrigin === undefined)
+      errors.adminEndpoint = t("Enter an HTTP or HTTPS origin without credentials, a path, a query, or a fragment.")
+    if (editingTarget && credsOp && !endpoint) errors.endpoint = t("Please enter endpoint")
+    if (editingTarget && credsOp && !bucket) errors.bucket = t("Please enter bucket")
+    if (((editingTarget && credsOp) || needsCredentials) && !accessKey) errors.accessKey = t("Please enter Access Key")
+    if (((editingTarget && connectionChanged) || needsCredentials) && !secretKey)
+      errors.secretKey = t("Please enter Secret Key")
+    if (editingTarget && credsOp && tls && tlsMode === "custom-ca" && !caCertPem.trim()) {
       errors.caCertPem = t("Custom CA certificate is required")
     }
     setFieldErrors(errors)
-    const firstErrorId = errors.endpoint
-      ? "replication-edit-endpoint"
-      : errors.bucket
-        ? "replication-edit-bucket"
-        : errors.accessKey
-          ? "replication-edit-access-key"
-          : errors.secretKey
-            ? "replication-edit-secret-key"
-            : errors.caCertPem
-              ? "replication-edit-ca-certificate"
-              : null
+    const firstErrorId = errors.adminEndpoint
+      ? "replication-edit-admin-endpoint"
+      : errors.endpoint
+        ? "replication-edit-endpoint"
+        : errors.bucket
+          ? "replication-edit-bucket"
+          : errors.accessKey
+            ? "replication-edit-access-key"
+            : errors.secretKey
+              ? "replication-edit-secret-key"
+              : errors.caCertPem
+                ? "replication-edit-ca-certificate"
+                : null
     if (firstErrorId) document.getElementById(firstErrorId)?.focus()
     return !firstErrorId
   }
@@ -327,7 +373,7 @@ export function ReplicationEditForm({
   const handleSave = async () => {
     if (!canWriteReplication) return
     if (submitting || controlsLocked) return
-    if (editingTarget && !validate()) return
+    if (needsConfirmation || ((editingTarget || editingRepair) && !validate())) return
     if (!bucketName || !rule || !targetArn || isSiteReplicationRule(rule)) {
       message.error(t("Remote target not found for this rule. Refresh and try again."))
       return
@@ -351,6 +397,48 @@ export function ReplicationEditForm({
         !(await checkCapability("bucket.replication.edit", { bucket: bucketName }))
       )
         throw new Error(t("Permission required"))
+      if (saveRule) {
+        if (!ruleId) throw new Error(t("Configuration changed. Refresh and try again."))
+        const draft = {
+          intent: "UPDATE" as const,
+          ruleId,
+          rule: replicationRuleInput({
+            ...rule,
+            Priority: canEditBucketField("Rule.Priority") && level !== "" ? Number(level) : rule.Priority,
+            Filter: filter,
+            ExistingObjectReplication:
+              existingObject || rule.ExistingObjectReplication
+                ? { Status: existingObject ? "Enabled" : "Disabled" }
+                : undefined,
+            DeleteMarkerReplication:
+              expiredDeleteMark || rule.DeleteMarkerReplication
+                ? { Status: expiredDeleteMark ? "Enabled" : "Disabled" }
+                : undefined,
+            DeleteReplication:
+              replicateDelete || rule.DeleteReplication
+                ? { Status: replicateDelete ? "Enabled" : "Disabled" }
+                : undefined,
+          }),
+          destination: {
+            target: `buckets/${bucketName}/replicationTargets/${targetArn}`,
+            ...(repairChanged && target
+              ? replicationRepairPatch(
+                  target,
+                  adminOrigin,
+                  { accessKey, secretKey },
+                  sharedTarget && confirmSharedChange,
+                )
+              : {}),
+          },
+        }
+        attempt.current = replicationSaveAttempt(draft, attempt.current)
+        const state = await saveRule(draft, attempt.current.id)
+        if (state === "PARTIAL") message.warning(t("Rule saved locally. Some sites still need the update."))
+        else message.success(t("Update Success"))
+        onSuccess?.()
+        onOpenChange(false)
+        return
+      }
       if (editingTarget && target && (credsOp || syncOp || bandwidthOp)) {
         const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
         const config: Record<string, unknown> = {
@@ -463,7 +551,10 @@ export function ReplicationEditForm({
       onSuccess?.()
       onOpenChange(false)
     } catch (error) {
-      let errorMessage = (error as Error).message || t("Save failed")
+      let errorMessage =
+        saveRule && (error as { status?: number }).status === 409
+          ? t("Configuration changed. Refresh and try again.")
+          : (error as Error).message || t("Save failed")
       if (remoteTargetSaved || targetSaved) {
         errorMessage = `${errorMessage}. ${t("The target was saved. Retry the rule without creating another target.")}`
       }
@@ -537,9 +628,34 @@ export function ReplicationEditForm({
                   id="replication-edit-target"
                   checked={modifyTarget}
                   disabled={controlsLocked}
-                  onCheckedChange={setModifyTarget}
+                  onCheckedChange={(checked) => {
+                    setModifyTarget(checked)
+                    if (saveRule) changeRepairEndpoint(target?.adminEndpoint ?? "")
+                  }}
                 />
               </div>
+            ) : null}
+            {editingRepair ? (
+              <>
+                <RepairEndpointField
+                  id="replication-edit-admin-endpoint"
+                  value={adminEndpoint}
+                  onChange={changeRepairEndpoint}
+                  disabled={controlsLocked}
+                  error={fieldErrors.adminEndpoint}
+                />
+                {repairChanged && sharedTarget ? (
+                  <label className="flex items-center gap-3 text-sm">
+                    <Checkbox
+                      id="replication-confirm-shared"
+                      checked={confirmSharedChange}
+                      disabled={controlsLocked}
+                      onCheckedChange={setConfirmSharedChange}
+                    />
+                    {t("Changes affect every rule that uses this target.")}
+                  </label>
+                ) : null}
+              </>
             ) : null}
             {editingTarget ? (
               <>
@@ -617,6 +733,15 @@ export function ReplicationEditForm({
                     </Field>
                   </div>
                 </DialogSection>
+              </>
+            ) : null}
+            {editingTarget || needsCredentials ? (
+              <>
+                {needsCredentials ? (
+                  <p className="text-sm text-muted-foreground">
+                    {t("Re-enter the target credentials to change the management endpoint.")}
+                  </p>
+                ) : null}
                 <DialogSection title={t("Credentials")}>
                   <div className="grid gap-5 md:grid-cols-2">
                     <Field>
@@ -656,7 +781,9 @@ export function ReplicationEditForm({
                           aria-describedby={
                             fieldErrors.secretKey
                               ? "replication-edit-secret-key-error"
-                              : "replication-edit-secret-key-hint"
+                              : needsCredentials
+                                ? undefined
+                                : "replication-edit-secret-key-hint"
                           }
                           placeholder={t("Please enter Secret Key")}
                           autoComplete="off"
@@ -664,9 +791,11 @@ export function ReplicationEditForm({
                           disabled={controlsLocked || !canEditTargetField("credentials.secretKey")}
                         />
                       </FieldContent>
-                      <p id="replication-edit-secret-key-hint" className="text-xs text-muted-foreground">
-                        {t("Leave blank to keep the current credentials.")}
-                      </p>
+                      {!needsCredentials ? (
+                        <p id="replication-edit-secret-key-hint" className="text-xs text-muted-foreground">
+                          {t("Leave blank to keep the current credentials.")}
+                        </p>
+                      ) : null}
                       <FieldError id="replication-edit-secret-key-error">{fieldErrors.secretKey}</FieldError>
                     </Field>
                   </div>
@@ -683,7 +812,8 @@ export function ReplicationEditForm({
                       name="replication-edit-priority"
                       type="number"
                       inputMode="numeric"
-                      min={1}
+                      min={saveRule ? 0 : 1}
+                      required={Boolean(saveRule && rule?.Priority !== undefined)}
                       autoComplete="off"
                       value={level}
                       onChange={(e) => setLevel(e.target.value)}
@@ -987,7 +1117,7 @@ export function ReplicationEditForm({
             >
               {t("Cancel")}
             </Button>
-            <Button type="submit" className="w-full sm:w-auto" disabled={controlsLocked}>
+            <Button type="submit" className="w-full sm:w-auto" disabled={controlsLocked || needsConfirmation}>
               {submitting
                 ? t("Saving…")
                 : capabilitiesLoading

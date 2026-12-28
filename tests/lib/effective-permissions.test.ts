@@ -317,6 +317,38 @@ test("HTTP 426 selects legacy compatibility for older permission endpoints", asy
   assert.equal(client.status, "unsupported")
 })
 
+for (const protocol of ["v4", "v5"]) {
+  for (const failure of [401, 403, 408, 504, "expired", "timeout"] as const) {
+    test(`${protocol} permission ${failure} stays unknown across renders until explicit refresh`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const calls: string[] = []
+      function reject(source: string): never {
+        calls.push(source)
+        if (failure === "timeout") throw new DOMException("timeout", "TimeoutError")
+        if (failure === "expired") throw Object.assign(new Error("expired"), { status: 400, code: "ExpiredToken" })
+        throw Object.assign(new Error("rejected"), { status: failure })
+      }
+      const client = new EffectivePermissionClient(
+        async () => reject("v4"),
+        () => {},
+        {
+          checkAccountPermissions: async () => (protocol === "v5" ? reject("v5") : undefined),
+          getAccountSession: async () => reject("SESSION"),
+        },
+      )
+      t.after(() => client.dispose())
+      assert.equal((await client.load(check)).decision, "unknown")
+      t.mock.timers.tick(30000)
+      assert.equal((await client.load(check)).decision, "unknown")
+      assert.equal(client.status, "unavailable")
+      assert.deepEqual(calls, [protocol])
+      client.invalidate()
+      assert.equal((await client.load(check)).decision, "unknown")
+      assert.deepEqual(calls, [protocol, protocol])
+    })
+  }
+}
+
 test("an absent endpoint selects explicit legacy compatibility", async () => {
   const client = new EffectivePermissionClient(
     async () => {
@@ -672,6 +704,7 @@ test("Bucket Settings 8-check batch succeeds in a single POST against a strict 1
     await Promise.all(pending)
     assert.equal(batches.length, 1)
     assert.equal(batches[0].length, 8)
+    assert.equal(batches[0].find((request) => request.action === "admin:SetBucketQuota")?.bucket, "settings-bucket")
     assert.equal(client.status, "supported")
     assert.equal(client.hasPending(), false)
     for (const capability of bucketSettingsCapabilities) {

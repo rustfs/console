@@ -7,6 +7,7 @@ import * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAlertLine, RiCheckboxCircleLine, RiDeleteBin5Line, RiPlayCircleLine, RiRefreshLine } from "@remixicon/react"
+import { PoolReadBoundary } from "@/components/pools/operation-snapshot"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -171,6 +172,14 @@ function UsageMeter({
 }
 
 export default function PoolDecommissionPage() {
+  return (
+    <PoolReadBoundary mode="decommission">
+      <NativePoolDecommissionPage />
+    </PoolReadBoundary>
+  )
+}
+
+function NativePoolDecommissionPage() {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const { canAction, checkAction } = usePermissions()

@@ -12,7 +12,7 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useAccessKeys } from "@/hooks/use-access-keys"
+import { useAccessKeys, useKeyCreation } from "@/hooks/use-access-keys"
 import { useApi } from "@/contexts/api-context"
 import { makeRandomString } from "@/lib/functions"
 import { cn } from "@/lib/utils"
@@ -29,7 +29,11 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
   const { t } = useTranslation()
   const message = useMessage()
   const api = useApi()
-  const { checkCapability } = usePermissions()
+  const { checkCapability, userInfo } = usePermissions()
+  const creation = useKeyCreation(
+    visible,
+    typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined,
+  )
   const { createServiceAccount } = useAccessKeys()
 
   const [accessKey, setAccessKey] = React.useState("")
@@ -50,41 +54,44 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
   const minExpiry = React.useMemo(() => new Date().toISOString(), [])
 
   React.useEffect(() => {
-    if (visible) {
-      try {
-        setAccessKey(makeRandomString(20))
-        setSecretKey(makeRandomString(40))
-      } catch {
-        setAccessKey("")
-        setSecretKey("")
-        message.error(t("Failed to generate secure random keys"))
-      }
-      setName("")
-      setDescription("")
-      setExpiry(null)
-      setImpliedPolicy(true)
-      setErrors({ accessKey: "", secretKey: "", name: "" })
-      setSubmitError("")
-      api
-        .get("/accountinfo", { suppress403Redirect: true })
-        .then((userInfo: { policy?: unknown; Policy?: unknown }) => {
-          const rawPolicy = userInfo.policy ?? userInfo.Policy ?? {}
-
-          if (typeof rawPolicy === "string") {
-            try {
-              const parsed = JSON.parse(rawPolicy)
-              setPolicy(JSON.stringify(parsed, null, 2))
-            } catch {
-              setPolicy(rawPolicy)
-            }
-          } else {
-            setPolicy(JSON.stringify(rawPolicy ?? {}, null, 2))
-          }
-        })
-        .catch(() => {
-          setPolicy("{}")
-        })
+    if (!visible) {
+      setSecretKey("")
+      setAccessKey("")
+      return
     }
+    try {
+      setAccessKey(makeRandomString(20))
+      setSecretKey(makeRandomString(40))
+    } catch {
+      setAccessKey("")
+      setSecretKey("")
+      message.error(t("Failed to generate secure random keys"))
+    }
+    setName("")
+    setDescription("")
+    setExpiry(null)
+    setImpliedPolicy(true)
+    setErrors({ accessKey: "", secretKey: "", name: "" })
+    setSubmitError("")
+    api
+      .get("/accountinfo", { suppress403Redirect: true })
+      .then((userInfo: { policy?: unknown; Policy?: unknown }) => {
+        const rawPolicy = userInfo.policy ?? userInfo.Policy ?? {}
+
+        if (typeof rawPolicy === "string") {
+          try {
+            const parsed = JSON.parse(rawPolicy)
+            setPolicy(JSON.stringify(parsed, null, 2))
+          } catch {
+            setPolicy(rawPolicy)
+          }
+        } else {
+          setPolicy(JSON.stringify(rawPolicy ?? {}, null, 2))
+        }
+      })
+      .catch(() => {
+        setPolicy("{}")
+      })
   }, [visible, api, message, t])
 
   const closeModal = () => {
@@ -99,16 +106,16 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
 
   const validate = () => {
     const newErrors = { accessKey: "", secretKey: "", name: "" }
-    if (!accessKey) {
+    if (!creation.issue && !accessKey) {
       newErrors.accessKey = t("Please enter Access Key")
-    } else if (accessKey.length < 3 || accessKey.length > 20) {
+    } else if (!creation.issue && (accessKey.length < 3 || accessKey.length > 20)) {
       newErrors.accessKey = t("Access Key length must be between 3 and 20 characters")
-    } else if (/\s/.test(accessKey)) {
+    } else if (!creation.issue && /\s/.test(accessKey)) {
       newErrors.accessKey = t("Access Key cannot contain spaces")
     }
-    if (!secretKey) {
+    if (!creation.issue && !secretKey) {
       newErrors.secretKey = t("Please enter Secret Key")
-    } else if (!isSecretKeyValid(secretKey)) {
+    } else if (!creation.issue && !isSecretKeyValid(secretKey)) {
       newErrors.secretKey = t("Secret Key must be at least 8 bytes")
     }
     if (!name) {
@@ -148,7 +155,7 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
   }
 
   const submitForm = async () => {
-    if (submitting) return
+    if (submitting || creation.disabled) return
     setSubmitError("")
     if (!validate()) {
       message.error(t("Please fill in the correct format"))
@@ -181,7 +188,7 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
         setSubmitError(t("Access Denied"))
         return
       }
-      const res = await createServiceAccount(payload)
+      const res = await creation.submit(payload, () => createServiceAccount(payload))
       message.success(t("Added successfully"))
       onNotice(res)
       closeModal()
@@ -225,45 +232,72 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
                   impliedPolicy ? "flex flex-1 flex-col gap-4" : "flex w-full flex-col gap-4 lg:w-72 lg:shrink-0",
                 )}
               >
-                <Field>
-                  <FieldLabel htmlFor="create-access-key">{t("Access Key")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="create-access-key"
-                      name="create-access-key"
-                      value={accessKey}
-                      onChange={(e) => setAccessKey(e.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      required
-                      disabled={submitting}
-                      aria-invalid={Boolean(errors.accessKey)}
-                      aria-describedby={errors.accessKey ? "create-access-key-error" : undefined}
+                {creation.failed && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t("Failed to get data")}
+                  </p>
+                )}
+                {creation.canIssue && (
+                  <Field orientation="horizontal">
+                    <Switch
+                      id="create-generate"
+                      checked={creation.issue}
+                      disabled={submitting || creation.disabled}
+                      onCheckedChange={creation.setIssue}
                     />
-                  </FieldContent>
-                  <FieldError id="create-access-key-error">{errors.accessKey}</FieldError>
-                </Field>
+                    <FieldLabel htmlFor="create-generate">{t("Generate credentials on the server")}</FieldLabel>
+                  </Field>
+                )}
+                {creation.issue ? (
+                  <p className="text-sm text-muted-foreground" role="note">
+                    {t(
+                      creation.submitted && !submitting
+                        ? "Check the key list before trying again. If the secret was lost, rotate it."
+                        : "The secret key is shown only once. Copy or export it before closing.",
+                    )}
+                  </p>
+                ) : (
+                  <>
+                    <Field>
+                      <FieldLabel htmlFor="create-access-key">{t("Access Key")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="create-access-key"
+                          name="create-access-key"
+                          value={accessKey}
+                          onChange={(e) => setAccessKey(e.target.value)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          required
+                          disabled={submitting}
+                          aria-invalid={Boolean(errors.accessKey)}
+                          aria-describedby={errors.accessKey ? "create-access-key-error" : undefined}
+                        />
+                      </FieldContent>
+                      <FieldError id="create-access-key-error">{errors.accessKey}</FieldError>
+                    </Field>
 
-                <Field>
-                  <FieldLabel htmlFor="create-secret-key">{t("Secret Key")}</FieldLabel>
-                  <FieldContent>
-                    <Input
-                      id="create-secret-key"
-                      name="create-secret-key"
-                      type="password"
-                      value={secretKey}
-                      onChange={(e) => setSecretKey(e.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      required
-                      disabled={submitting}
-                      aria-invalid={Boolean(errors.secretKey)}
-                      aria-describedby={errors.secretKey ? "create-secret-key-error" : undefined}
-                    />
-                  </FieldContent>
-                  <FieldError id="create-secret-key-error">{errors.secretKey}</FieldError>
-                </Field>
-
+                    <Field>
+                      <FieldLabel htmlFor="create-secret-key">{t("Secret Key")}</FieldLabel>
+                      <FieldContent>
+                        <Input
+                          id="create-secret-key"
+                          name="create-secret-key"
+                          type="password"
+                          value={secretKey}
+                          onChange={(e) => setSecretKey(e.target.value)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          required
+                          disabled={submitting}
+                          aria-invalid={Boolean(errors.secretKey)}
+                          aria-describedby={errors.secretKey ? "create-secret-key-error" : undefined}
+                        />
+                      </FieldContent>
+                      <FieldError id="create-secret-key-error">{errors.secretKey}</FieldError>
+                    </Field>
+                  </>
+                )}
                 <Field>
                   <FieldLabel htmlFor="create-expiry">{t("Expiry")}</FieldLabel>
                   <FieldContent>
@@ -371,7 +405,12 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
             >
               {t("Cancel")}
             </Button>
-            <Button type="submit" variant="default" className="w-full sm:w-auto" disabled={submitting}>
+            <Button
+              type="submit"
+              variant="default"
+              className="w-full sm:w-auto"
+              disabled={submitting || creation.disabled}
+            >
               {submitting ? (
                 <span className="flex items-center gap-2">
                   <Spinner className="size-4" />

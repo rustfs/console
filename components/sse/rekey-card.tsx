@@ -22,6 +22,7 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { useSSE } from "@/hooks/use-sse"
+import { KmsRekeyUnconfirmed } from "@/lib/admin-kms-rekey"
 import { useMessage } from "@/lib/feedback/message"
 import {
   buildRekeyStartRequest,
@@ -63,33 +64,39 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
   const [confirmStartOpen, setConfirmStartOpen] = React.useState(false)
   const requestRef = React.useRef(0)
 
-  const refreshSnapshot = React.useCallback(async () => {
-    const requestId = ++requestRef.current
-    try {
-      const result = await getRekeyStatus()
-      if (requestId !== requestRef.current) return
-      setSnapshot(result)
-      setNeverRan(false)
-      setStatusErrorMessage(null)
-    } catch (error) {
-      if (requestId !== requestRef.current) return
-      if (isRekeyNeverRanError(error)) {
-        setSnapshot(null)
-        setNeverRan(true)
+  const refreshSnapshot = React.useCallback(
+    async (current?: KmsRekeyJobSnapshot) => {
+      const requestId = ++requestRef.current
+      try {
+        const result = await getRekeyStatus(current)
+        if (requestId !== requestRef.current) return
+        setSnapshot(result)
+        setNeverRan(false)
         setStatusErrorMessage(null)
-      } else {
-        setStatusErrorMessage((error as Error).message || t("Failed to load rekey sweep status"))
+      } catch (error) {
+        if (requestId !== requestRef.current) return
+        if (isRekeyNeverRanError(error)) {
+          setSnapshot(null)
+          setNeverRan(true)
+          setStatusErrorMessage(null)
+        } else {
+          setStatusErrorMessage((error as Error).message || t("Failed to load rekey sweep status"))
+        }
+      } finally {
+        if (requestId === requestRef.current) setLoadingSnapshot(false)
       }
-    } finally {
-      if (requestId === requestRef.current) setLoadingSnapshot(false)
-    }
-  }, [getRekeyStatus, t])
+    },
+    [getRekeyStatus, t],
+  )
 
   React.useEffect(() => {
+    setSnapshot(null)
+    setSubmittedScope(null)
+    setNeverRan(false)
+    setStatusErrorMessage(null)
+    setConfirmStartOpen(false)
     if (!canRekey || rewrapSupported === false) {
       requestRef.current += 1
-      setSnapshot(null)
-      setSubmittedScope(null)
       return
     }
     setLoadingSnapshot(true)
@@ -103,28 +110,38 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
 
   React.useEffect(() => {
     if (!isSweepRunning) return
-    if (!canRekey || rewrapSupported === false) return
-    const intervalId = setInterval(() => {
-      void refreshSnapshot()
+    if (!canRekey || rewrapSupported === false || cancellingSweep || statusErrorMessage) return
+    let pending = false
+    const intervalId = setInterval(async () => {
+      if (pending) return
+      pending = true
+      await refreshSnapshot(snapshot)
+      pending = false
     }, POLL_INTERVAL_MS)
     return () => clearInterval(intervalId)
-  }, [canRekey, isSweepRunning, refreshSnapshot, rewrapSupported])
+  }, [canRekey, isSweepRunning, refreshSnapshot, rewrapSupported, snapshot, cancellingSweep, statusErrorMessage])
 
   const handleStartSweep = async () => {
+    if (startingSweep || isSweepRunning || statusErrorMessage) return
+    const requestId = ++requestRef.current
     setConfirmStartOpen(false)
     setStartingSweep(true)
     try {
       if (!(await checkAction("kms:Rekey"))) throw new Error(t("Access Denied"))
+      if (requestId !== requestRef.current) return
       const request = buildRekeyStartRequest(bucketsInput, prefixInput)
       const result = await startRekey(request)
+      if (requestId !== requestRef.current) return
       setSubmittedScope({ jobId: result.job_id, prefix: request.prefix })
-      requestRef.current += 1
       setSnapshot(result)
       setNeverRan(false)
       setStatusErrorMessage(null)
       message.success(t("Rekey sweep started"))
     } catch (error) {
-      if (isRekeyAlreadyRunningError(error)) {
+      if (requestId !== requestRef.current) return
+      if (error instanceof KmsRekeyUnconfirmed) {
+        setStatusErrorMessage(t("Unconfirmed"))
+      } else if (isRekeyAlreadyRunningError(error)) {
         message.warning(t("A rekey sweep is already running. Showing its progress."))
         await refreshSnapshot()
       } else if (isRekeyUnsupportedError(error)) {
@@ -138,15 +155,21 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
   }
 
   const handleCancelSweep = async () => {
+    if (!snapshot || !isSweepRunning || cancellingSweep || statusErrorMessage) return
+    const requestId = ++requestRef.current
     setCancellingSweep(true)
     try {
       if (!(await checkAction("kms:Rekey"))) throw new Error(t("Access Denied"))
-      const result = await cancelRekey()
-      requestRef.current += 1
+      if (requestId !== requestRef.current) return
+      const result = await cancelRekey(snapshot)
+      if (requestId !== requestRef.current) return
       setSnapshot(result)
       message.success(t("Rekey sweep cancellation requested"))
     } catch (error) {
-      if (isRekeyNeverRanError(error)) {
+      if (requestId !== requestRef.current) return
+      if (error instanceof KmsRekeyUnconfirmed) {
+        setStatusErrorMessage(t("Unconfirmed"))
+      } else if (isRekeyNeverRanError(error)) {
         setSnapshot(null)
         setNeverRan(true)
       } else {
@@ -240,7 +263,7 @@ export function RekeyCard({ rewrapSupported }: RekeyCardProps) {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!canRekey || cancellingSweep}
+                    disabled={!canRekey || cancellingSweep || Boolean(statusErrorMessage)}
                     onClick={handleCancelSweep}
                   >
                     {cancellingSweep ? <Spinner className="size-4" /> : null}

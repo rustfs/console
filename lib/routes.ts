@@ -61,6 +61,8 @@ export function isSafeRedirectPath(path: string, fallback = "/"): string {
   if (!trimmed.startsWith("/")) return fallback
 
   const appPath = stripBasePath(trimmed)
+  // Removing the configured prefix must not expose a new authority.
+  if (/^\/(?:[\/\\]|%2f|%5c)/i.test(appPath) || /[\u0000-\u001f\u007f]/.test(appPath)) return fallback
 
   // Block directory traversal sequences (e.g. /../evil.com, /../../etc/passwd)
   if (/(?:^|\/)\.\.(?:\/|$)/.test(appPath)) return fallback

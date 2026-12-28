@@ -52,6 +52,12 @@ const mocks: Record<string, unknown> = {
       ...props,
       onInput: (event) => props.onChange?.(event as unknown as React.ChangeEvent<HTMLInputElement>),
     }),
+  SearchInput: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
+    React.createElement("input", {
+      type: "search",
+      value,
+      onInput: (event) => onChange((event.target as HTMLInputElement).value),
+    }),
   Link: ({ children }: UiProps) => React.createElement("a", null, children),
   AlertDialog: ({ open, children, onOpenChange }: UiProps) =>
     open
@@ -68,9 +74,21 @@ const mocks: Record<string, unknown> = {
   },
   AlertDialogTitle: ({ children }: UiProps) => React.createElement("h2", null, children),
   Dialog: ({ open, children }: UiProps) => (open ? passthrough({ children }) : null),
-  DropdownMenu: function Menu({ children }: UiProps) {
+  DropdownMenu: function Menu({ children, onOpenChange }: UiProps) {
     const [open, setOpen] = React.useState(false)
-    return React.createElement(menuContext.Provider, { value: { open, setOpen } }, children)
+    return React.createElement(
+      menuContext.Provider,
+      {
+        value: {
+          open,
+          setOpen: (next: boolean) => {
+            setOpen(next)
+            onOpenChange?.(next)
+          },
+        },
+      },
+      children,
+    )
   },
   DropdownMenuTrigger: function Trigger({ render }: UiProps) {
     const { setOpen } = React.useContext(menuContext)
@@ -181,6 +199,7 @@ async function importComponent(relativePath: string) {
 const { ObjectList } = (await importComponent("../../components/object/list.tsx")) as {
   ObjectList: typeof ObjectListComponent
 }
+mocks.ObjectJobDialog = (await importComponent("../../components/object/job-dialog.tsx")).ObjectJobDialog
 const { TaskItem } = (await importComponent("../../components/tasks/item.tsx")) as {
   TaskItem: typeof TaskItemComponent
 }
@@ -195,10 +214,17 @@ async function mount(
   versioning: string = "Suspended",
   options: {
     selectedKeys?: string[]
+    zip?: (input: unknown) => Promise<string>
+    legacyPrefixes?: boolean
+    deletion?: (bucket: string, input: unknown) => Promise<unknown>
+    transfer?: (input: unknown) => Promise<unknown>
+    extraFiles?: string[]
+    kv?: boolean
     deniedKeys?: string[]
     allowRename?: boolean
     deniedTarget?: string
     allowAllVersions?: boolean
+    policy?: { isAdmin: boolean; hasFetchedPolicy: boolean; isLoading: boolean; canAction: (action: string) => boolean }
   } = {},
 ) {
   const browser = new Window()
@@ -213,7 +239,9 @@ async function mount(
   const folderTasks: unknown[][] = []
   const objectTasks: unknown[][] = []
   const errors: string[] = []
+  const successes: string[] = []
   const renames: unknown[][] = []
+  const preflights: string[] = []
   const prefetched: {
     capability: string
     context?: { bucket?: string; objectKey?: string; prefix?: string; authType?: string }
@@ -231,40 +259,54 @@ async function mount(
         ? versionDeletionAllowed
         : capability === "objects.rename"
           ? options.allowRename === true && target.targetObjectKey !== options.deniedTarget
-          : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
+          : capability === "objects.download"
+            ? options.legacyPrefixes === true
+            : capability === "objects.delete" && !options.deniedKeys?.includes(target.objectKey ?? "")
   const objectApi = {
-    listObject: async () => ({
+    listObject: t.mock.fn(async () => ({
       CommonPrefixes: folders.map((Prefix) => ({ Prefix })),
-      Contents: [{ Key: "file.txt" }, { Key: "literal-object/" }],
-    }),
+      Contents: [
+        { Key: "file.txt" },
+        { Key: "literal-object/" },
+        ...(options.extraFiles ?? []).map((Key) => ({ Key })),
+      ],
+    })),
     getSignedUrl: async () => "",
     renameObject: async (...args: unknown[]) => {
       renames.push(args)
     },
   }
+  const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => options.transfer }
+  const legacyZip = t.mock.fn<(path: string, body: unknown) => Promise<never>>(async () => {
+    throw new Error("offline")
+  })
   const versioningApi = {
-    getBucketVersioning: async () => {
+    getObjectZipDownload: async (prefixes?: boolean) => (prefixes && options.legacyPrefixes ? undefined : options.zip),
+    getBucketVersioning: t.mock.fn(async () => {
       if (versioning === "unknown") return new Promise<never>(() => {})
       if (versioning === "denied") throw new Error("AccessDenied")
       return { Status: versioning }
-    },
+    }),
   }
   const translate = (key: string) => key
   const tasks: never[] = []
   const feedback = {
     error: (error: string) => errors.push(error),
-    success() {},
+    success: (message: string) => successes.push(message),
     warning() {},
     loading: () => ({ destroy() {} }),
   }
   Object.assign(mocks, {
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
-    useApi: () => ({}),
+    useApi: () => ({ post: legacyZip }),
+    useAdmin: () => admin,
+    useKvDirectory: () => ({ names: new Set(options.kv ? [bucket] : []) }),
     useObject: () => objectApi,
     useBucket: () => versioningApi,
     usePermissions: () => ({
       canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
+      ...options.policy,
       hasPendingChecks: () => false,
       canCapability,
       mayCapability: (capability: string, target: { bucket?: string; objectKey?: string }) =>
@@ -274,7 +316,10 @@ async function mount(
       checkCapability: async (
         capability: string,
         target: { bucket?: string; objectKey?: string; targetObjectKey?: string },
-      ) => submissionAllowed && canCapability(capability, target),
+      ) => {
+        preflights.push(capability)
+        return submissionAllowed && canCapability(capability, target)
+      },
     }),
     useCapabilityChecks: (checks: (typeof prefetched)[number]) => {
       prefetched.push(checks)
@@ -335,8 +380,16 @@ async function mount(
     folderTasks,
     objectTasks,
     errors,
+    successes,
     renames,
+    preflights,
     prefetched,
+    legacyZip,
+    nativeList: objectApi.listObject,
+    nativeVersioning: versioningApi.getBucketVersioning,
+    async settle() {
+      await React.act(async () => browser.happyDOM.waitUntilComplete())
+    },
     denySubmission() {
       submissionAllowed = false
     },
@@ -389,6 +442,99 @@ test("opening an all-version delete dialog requests selected version-list permis
       .some(({ capability, context }) => capability === "objects.version.list" && context?.prefix === "file.txt"),
   )
   assert.ok(ui.container.querySelector("#object-list-delete-all-versions"))
+})
+
+test("negotiated ZIP submission skips row download checks and never falls back on rejection", async (t) => {
+  const zip = t.mock.fn<(input: unknown) => Promise<string>>(async () => {
+    throw Object.assign(new Error("denied"), { status: 403 })
+  })
+  const ui = await mount(
+    t,
+    {
+      ...props,
+      reader: async () => ({
+        CommonPrefixes: [{ Prefix: "nested/" }],
+        Contents: [{ Key: "file.txt", VersionId: "null", Size: 1n, LastModified: "", Deleted: false }],
+        NextContinuationToken: undefined,
+        versioning: "AVAILABLE",
+        versioningEnabled: true,
+      }),
+    },
+    "Enabled",
+    { selectedKeys: ["file.txt", "nested/"], zip },
+  )
+  await ui.settle()
+  assert.equal(
+    ui.prefetched.flat().some((check) => check.capability === "objects.download"),
+    false,
+  )
+  await ui.click(ui.findButton("Download"))
+  assert.equal(zip.mock.callCount(), 1)
+  assert.deepEqual(zip.mock.calls[0].arguments[0], {
+    bucket,
+    basePrefix: "",
+    rows: [
+      { Key: "nested/", type: "prefix", Size: 0, LastModified: "", deleted: false },
+      { Key: "file.txt", VersionId: "null", type: "object", Size: 1n, LastModified: "", deleted: false },
+    ],
+  })
+  assert.deepEqual(ui.errors, ["Access Denied"])
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+})
+
+for (const pinned of [true, false]) {
+  test(
+    "a prefix on a server with exact ZIP support only " +
+      (pinned ? "cannot drop a version" : "uses the original ZIP protocol before dispatch"),
+    async (t) => {
+      const zip = t.mock.fn(async () => "")
+      const ui = await mount(
+        t,
+        {
+          ...props,
+          reader: async () => ({
+            CommonPrefixes: [{ Prefix: "nested/" }],
+            Contents: [
+              { Key: "file.txt", ...(pinned ? { VersionId: "null" } : {}), Size: 1n, LastModified: "", Deleted: false },
+            ],
+            NextContinuationToken: undefined,
+            versioning: "AVAILABLE",
+            versioningEnabled: true,
+          }),
+        },
+        "Enabled",
+        { selectedKeys: ["file.txt", "nested/"], zip, legacyPrefixes: true },
+      )
+      await ui.settle()
+      if (pinned) {
+        assert.equal(Boolean(ui.findButton("Download")), false)
+        assert.equal(ui.legacyZip.mock.callCount(), 0)
+      } else {
+        await ui.click(ui.findButton("Download"))
+        assert.equal(ui.legacyZip.mock.callCount(), 1)
+        assert.deepEqual(ui.legacyZip.mock.calls[0].arguments, [
+          "/object-zip-downloads",
+          { bucket, prefix: "", objects: ["file.txt"], prefixes: ["nested/"], filename: bucket + ".zip" },
+        ])
+      }
+      assert.equal(zip.mock.callCount(), 0)
+    },
+  )
+}
+
+test("issuing a ZIP ticket hands the transfer to the browser without reporting completion", async (t) => {
+  const url = "https://management.example.test/proxy/rustfs/admin/v3/object-zip-downloads/zip.zip?token=sample"
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], zip: async () => url })
+  const view = ui.container.ownerDocument.defaultView
+  assert.ok(view)
+  const link = t.mock.method(view.HTMLAnchorElement.prototype, "click", () => {})
+  await ui.click(ui.findButton("Download"))
+  assert.equal(link.mock.callCount(), 1)
+  const anchor = link.mock.calls[0].this as { href: string; rel: string }
+  assert.equal(anchor.href, url)
+  assert.equal(anchor.rel, "noreferrer")
+  assert.deepEqual(ui.successes, [])
+  assert.deepEqual(ui.errors, [])
 })
 
 test("selected ZIP downloads pin header-auth checks separately from row signed downloads", async (t) => {
@@ -511,6 +657,63 @@ test("renaming rechecks the real destination and creates no copy when that key i
   assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
+const directoryPage = {
+  CommonPrefixes: [],
+  NextContinuationToken: undefined,
+  Contents: [{ Key: "file.txt", Size: 6n, Deleted: false, LastModified: "" }],
+  versioning: "PERMISSION_DENIED" as const,
+  versioningEnabled: false,
+}
+
+for (const denied of [false, true]) {
+  test(`Admin rename sends only the transfer and a necessary poll, denied=${denied}`, async (t) => {
+    const reader = t.mock.fn(async () => directoryPage)
+    const read = t.mock.fn(async () => ({ name: "operations/move", state: "SUCCEEDED" }))
+    const transfer = t.mock.fn(async () => {
+      if (denied) throw Object.assign(new Error("forbidden"), { status: 403 })
+      return { name: "operations/move", state: "UNCONFIRMED", read }
+    })
+    const ui = await mount(t, { ...props, reader }, "Suspended", { allowRename: true, transfer })
+    const row = await ui.openMenu("file.txt")
+    await ui.click(ui.findButton("Rename", row))
+    await ui.input(ui.container.querySelector('[name="object-rename-name"]'), "new.txt")
+    await ui.click(ui.findButton("Rename"))
+    if (!denied) await ui.click(ui.findButton("Refresh Status"))
+    await ui.settle()
+    assert.deepEqual(ui.preflights, [])
+    assert.deepEqual(
+      transfer.mock.calls.map((call) => call.arguments),
+      [[{ mode: "MOVE", source: { bucket, object: "file.txt" }, destination: { bucket, object: "new.txt" } }]],
+    )
+    assert.equal(read.mock.callCount(), denied ? 0 : 1)
+    assert.equal(reader.mock.callCount(), 1)
+    assert.equal(ui.nativeList.mock.callCount(), 0)
+    assert.deepEqual(ui.renames, [])
+    assert.deepEqual(ui.errors, denied ? ["Access Denied"] : [])
+    assert.deepEqual(ui.successes, denied ? [] : ["Object renamed"])
+    assert.equal(!!ui.container.querySelector('[data-object-key="file.txt"]'), denied)
+    assert.equal(!!ui.container.querySelector('[data-object-key="new.txt"]'), !denied)
+  })
+}
+
+test("an Admin deletion updates only the confirmed rows until an explicit refresh", async (t) => {
+  const reader = t.mock.fn(async () => directoryPage)
+  const deletion = t.mock.fn(async () => ({ name: "operations/remove", state: "SUCCEEDED" }))
+  const ui = await mount(t, { ...props, reader }, "Suspended", { deletion })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Delete", row))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  await ui.settle()
+  assert.deepEqual(ui.preflights, [])
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.equal(reader.mock.callCount(), 1)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  await ui.click(ui.findButton("Refresh"))
+  assert.equal(reader.mock.callCount(), 2)
+  assert.ok(ui.container.querySelector('[data-object-key="file.txt"]'))
+})
+
 test("object refresh is available in the header and works without opening a menu", async (t) => {
   let refreshes = 0
   const ui = await mount(t, {
@@ -565,6 +768,169 @@ test("an account without force cleanup permission retains ordinary deletion only
   const row = await ui.openMenu(fullKey)
   assert.equal(ui.findButton("Force Cleanup Folder", row), null)
   assert.ok(ui.findButton("Delete", row))
+})
+
+for (const selectedKeys of [[fullKey], ["file.txt", fullKey]]) {
+  test("legacy all-version deletion blocks folders before enqueueing any task: " + selectedKeys.length, async (t) => {
+    const ui = await mount(t, props, "Enabled", { selectedKeys, allowAllVersions: true })
+    await ui.click(ui.findButton("Delete Selected"))
+    const dialog = ui.container.querySelector('[role="alertdialog"]')
+    assert.ok(dialog)
+    assert.match(dialog.textContent ?? "", /select files only/)
+    assert.equal(dialog.querySelector("#object-list-delete-all-versions"), null)
+    assert.deepEqual(ui.folderTasks, [])
+    assert.deepEqual(ui.objectTasks, [])
+    await ui.click(ui.findButton("Delete", dialog))
+    assert.deepEqual(ui.folderTasks, [[fullKey, bucket]])
+    assert.deepEqual(ui.objectTasks, selectedKeys.length === 1 ? [] : [[["file.txt"], bucket, undefined]])
+  })
+}
+
+test("mixed scopes only submit the exact displayed selection and require each prefix to be confirmed", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "SUCCEEDED" }))
+  const files = ["file.txt", "other+&%.txt"]
+  const ui = await mount(t, props, "Enabled", {
+    selectedKeys: [...files, fullKey, "other/"],
+    extraFiles: files.slice(1),
+    deletion,
+    allowAllVersions: true,
+  })
+  await ui.click(ui.findButton("Delete Selected"))
+  const dialog = () => ui.container.querySelector('[role="alertdialog"]')!
+  assert.deepEqual(
+    Array.from(dialog().querySelectorAll("bdi"), (el) => el.textContent),
+    files,
+  )
+  await ui.click(ui.findButton("Delete", dialog()))
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.deepEqual(deletion.mock.calls[0].arguments, [
+    bucket,
+    { scope: "SELECTION", confirm: true, allVersions: false, objects: files.map((object) => ({ object })) },
+  ])
+  assert.equal(dialog().querySelector("bdi")?.textContent, fullKey)
+  assert.deepEqual(ui.successes, [])
+  await ui.click(dialog().querySelector("#object-list-delete-all-versions"))
+  await ui.click(ui.findButton("Delete", dialog()))
+  assert.deepEqual(deletion.mock.calls[1].arguments, [
+    bucket,
+    { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true },
+  ])
+  assert.equal(dialog().querySelector("bdi")?.textContent, "other/")
+  assert.deepEqual(ui.successes, [])
+  await ui.click(ui.findButton("Cancel", dialog()))
+  assert.equal(deletion.mock.callCount(), 2)
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("a lost deletion reply is only refreshed and partial result pages never trigger the next selection", async (t) => {
+  const next = t.mock.fn(async () => ({ items: [{ sequence: "2", item: { object: "other.txt" }, state: "SKIPPED" }] }))
+  const results = t.mock.fn(async (filter?: "FAILED") =>
+    filter === "FAILED"
+      ? { filter, items: [] }
+      : {
+          items: [{ sequence: "1", item: { object: "file.txt" }, state: "SUCCEEDED" }],
+          next,
+        },
+  )
+  const read = t.mock.fn(async () => ({
+    name: "operations/job",
+    state: "PARTIAL",
+    counts: { deleted: "1", failed: "0", skipped: "1" },
+    results,
+  }))
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "UNCONFIRMED", read }))
+  const ui = await mount(t, props, "Enabled", {
+    selectedKeys: ["file.txt", "other.txt", fullKey],
+    extraFiles: ["other.txt"],
+    deletion,
+  })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.match(ui.container.textContent ?? "", /without submitting it again/)
+  assert.equal(read.mock.callCount(), 0)
+  await ui.click(ui.findButton("Refresh Status"))
+  assert.equal(read.mock.callCount(), 1)
+  assert.match(ui.container.textContent ?? "", /Some objects were not deleted\./)
+  assert.equal(results.mock.callCount(), 0)
+  await ui.click(ui.findButton("Details"))
+  await ui.click(ui.findButton("Next"))
+  assert.equal(next.mock.callCount(), 1)
+  assert.match(ui.container.textContent ?? "", /Skipped/)
+  const filters = ui.container.querySelector('[role="group"][aria-label="Details"]')
+  assert.ok(filters)
+  await ui.click(ui.findButton("Failed Status", filters))
+  assert.match(ui.container.textContent ?? "", /No results found/)
+  assert.equal(ui.findButton("Next"), null)
+  await ui.click(ui.findButton("Refresh", filters))
+  await ui.click(ui.findButton("All", filters))
+  assert.deepEqual(
+    results.mock.calls.map((call) => call.arguments[0]),
+    [undefined, "FAILED", "FAILED", undefined],
+  )
+  assert.equal(next.mock.callCount(), 1)
+  assert.equal(read.mock.callCount(), 1)
+  await ui.click(ui.findButton("Close"))
+  assert.equal(deletion.mock.callCount(), 1)
+  assert.equal(ui.container.querySelector('[role="alertdialog"]'), null)
+  assert.deepEqual(ui.successes, [])
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("losing permission on a failed deletion page hides old rows and resumes only by refreshing the same filter", async (t) => {
+  const next = t.mock.fn(async () => {
+    throw Object.assign(new Error("private"), { status: 403 })
+  })
+  const results = t.mock.fn(async (filter?: "FAILED") => ({
+    filter,
+    items: [{ sequence: "1", item: { object: "retained.txt" }, state: "FAILED" }],
+    next,
+  }))
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "PARTIAL", results }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], deletion })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  await ui.click(ui.findButton("Details"))
+  const controls = ui.container.querySelector('[role="group"][aria-label="Details"]')
+  assert.ok(controls)
+  await ui.click(ui.findButton("Failed Status", controls))
+  assert.match(ui.container.textContent ?? "", /retained\.txt/)
+  await ui.click(ui.findButton("Next"))
+  assert.equal(ui.container.querySelector('[role="alert"]')?.textContent, "Access Denied")
+  assert.doesNotMatch(ui.container.textContent ?? "", /retained\.txt|private|No results found/)
+  assert.equal(ui.findButton("Next"), null)
+  await ui.click(ui.findButton("Refresh", controls))
+  assert.match(ui.container.textContent ?? "", /retained\.txt/)
+  assert.equal(ui.container.querySelector('[role="alert"]'), null)
+  assert.deepEqual(
+    results.mock.calls.map((call) => call.arguments[0]),
+    [undefined, "FAILED", "FAILED"],
+  )
+  assert.equal(next.mock.callCount(), 1)
+  assert.equal(deletion.mock.callCount(), 1)
+})
+
+test("the ordinary deletion confirmation never converts a literal object with a trailing slash to a prefix", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/file-job", state: "SUCCEEDED" }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["literal-object/"], deletion })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.deepEqual(deletion.mock.calls[0].arguments, [
+    bucket,
+    { scope: "EXACT", object: "literal-object/", allVersions: false, confirm: true },
+  ])
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [])
+})
+
+test("a confirmed KV bucket cannot start an ordinary deletion", async (t) => {
+  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "SUCCEEDED" }))
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], deletion, kv: true })
+  await ui.click(ui.findButton("Delete Selected"))
+  await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
+  assert.equal(deletion.mock.callCount(), 0)
+  assert.deepEqual(ui.objectTasks, [])
 })
 
 test("ordinary folder deletion does not opt into force cleanup", async (t) => {
@@ -651,4 +1017,125 @@ test("successful tasks do not display stale backend errors", async (t) => {
   }
   await React.act(async () => ui.root.render(React.createElement(TaskItem, { task })))
   assert.equal(ui.container.querySelector('[role="alert"]'), null)
+})
+
+test("an Admin directory never preloads row actions and lets the reader continue after an empty filtered page", async (t) => {
+  const pages: Array<string | undefined> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      pages.push(query.pageToken)
+      assert.equal(query.pageSize, 500)
+      return {
+        CommonPrefixes: [],
+        Contents: query.pageToken ? [{ Key: "item", Size: 0n, Deleted: false, LastModified: "" }] : [],
+        NextContinuationToken: query.pageToken ? undefined : "page-2",
+        versioning: "PERMISSION_DENIED",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.settle()
+  assert.deepEqual(pages, [undefined])
+  await ui.click(ui.findButton("Load next objects"))
+  await ui.settle()
+  assert.deepEqual(pages, [undefined, "page-2"])
+  assert.deepEqual(ui.prefetched.flat(), [])
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  assert.equal(ui.nativeVersioning.mock.callCount(), 0)
+  await ui.openMenu("item")
+  assert.ok(ui.findButton("Delete"))
+})
+
+test("a rejected Admin continuation drops its cursor without retrying or replaying a native request", async (t) => {
+  const pages: Array<string | undefined> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      pages.push(query.pageToken)
+      if (query.pageToken) throw Object.assign(new Error("Expired cursor"), { status: 409 })
+      return {
+        CommonPrefixes: [],
+        Contents: [{ Key: "item", Size: 20n, Deleted: false, LastModified: "" }],
+        NextContinuationToken: "expired",
+        versioning: "NOT_CONFIGURED",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.settle()
+  await ui.click(ui.findButton("Load next objects"))
+  await ui.settle()
+  assert.deepEqual(pages, [undefined, "expired"])
+  assert.ok(ui.container.querySelector('[data-object-key="item"]'))
+  assert.equal(ui.findButton("Retry"), null)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+  await ui.click(ui.findButton("Refresh"))
+  assert.deepEqual(pages, [undefined, "expired", undefined])
+})
+
+test("an Admin search is scoped to its directory before changing prefixes", async (t) => {
+  const requests: Array<[string, string | undefined]> = []
+  const ui = await mount(t, {
+    ...props,
+    reader: async (query) => {
+      requests.push([query.prefix, query.search])
+      return {
+        CommonPrefixes: [],
+        Contents: [],
+        NextContinuationToken: undefined,
+        versioning: "UNKNOWN",
+        versioningEnabled: false,
+      }
+    },
+  })
+  await ui.input(ui.container.querySelector('[type="search"]'), "exact")
+  await ui.settle()
+  await ui.render({ path: "next/" })
+  await ui.settle()
+  assert.deepEqual(requests, [
+    ["", ""],
+    ["", "exact"],
+    ["next/", ""],
+  ])
+})
+
+test("an admin directory uses one authoritative read and clears rows when the policy is refreshed", async (t) => {
+  let allowed = true
+  const reader = t.mock.fn(async () => {
+    if (!allowed) throw Object.assign(new Error("denied"), { status: 403 })
+    return directoryPage
+  })
+  const policy = { isAdmin: true, hasFetchedPolicy: false, isLoading: true, canAction: t.mock.fn(() => true) }
+  const ui = await mount(t, { ...props, reader: null }, "Suspended", { policy })
+  await ui.render({ reader })
+  assert.ok(ui.container.querySelector('[data-object-key="file.txt"]'))
+  policy.hasFetchedPolicy = true
+  policy.isLoading = false
+  await ui.render()
+  assert.equal(reader.mock.callCount(), 1)
+  assert.equal(policy.canAction.mock.callCount(), 0)
+  policy.isLoading = true
+  await ui.render()
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  allowed = false
+  policy.isLoading = false
+  await ui.render()
+  assert.equal(reader.mock.callCount(), 2)
+  assert.equal(ui.container.querySelector('[data-object-key="file.txt"]'), null)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
+})
+
+test("an upload-only directory cannot read entries without its own list permission", async (t) => {
+  const reader = t.mock.fn(async () => directoryPage)
+  const policy = {
+    isAdmin: false,
+    hasFetchedPolicy: true,
+    isLoading: false,
+    canAction: t.mock.fn((action: string) => action !== "s3:ListBucket"),
+  }
+  const ui = await mount(t, { ...props, reader }, "Suspended", { policy })
+  assert.equal(policy.canAction.mock.calls[0].arguments[0], "s3:ListBucket")
+  assert.equal(reader.mock.callCount(), 0)
+  assert.equal(ui.nativeList.mock.callCount(), 0)
 })

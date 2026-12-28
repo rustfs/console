@@ -1,10 +1,10 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
 import { useMessage } from "@/lib/feedback/message"
-import { parseOidcCallback } from "@/lib/oidc"
+import { consumeOidcFragment, parseOidcCallback } from "@/lib/oidc"
 import { isSafeRedirectPath } from "@/lib/routes"
 import { useTranslation } from "react-i18next"
 
@@ -17,13 +17,11 @@ export default function OidcCallbackPage() {
   const [credentialsSet, setCredentialsSet] = useState(false)
   const redirectPath = useRef("/")
 
-  // Step 1: Parse hash and store credentials
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (processed.current) return
     processed.current = true
 
-    const hash = window.location.hash
-    const credentials = parseOidcCallback(hash)
+    const credentials = parseOidcCallback(consumeOidcFragment())
 
     if (!credentials) {
       message.error(t("SSO login failed: invalid callback"))

@@ -15,7 +15,7 @@ import { formatDateTime } from "@/lib/functions"
 import type { KvClient, KvPlacement, KvEntry } from "@/lib/kv-cache/client"
 import type { DiagnosisResult } from "@/lib/kv-cache/diagnosis"
 import { validEntryKey } from "@/lib/kv-cache/entries"
-import type { KvTab } from "@/lib/kv-cache/workspace"
+import type { KvSample, KvTab } from "@/lib/kv-cache/workspace"
 import { HitStrip } from "./diagnosis"
 
 function PlacementArt({ count }: { count: number }) {
@@ -99,14 +99,23 @@ type OverviewProps = {
   client: KvClient
   bucket: string
   placement: KvPlacement
+  sample?: KvSample
+  reload: () => void
   result: DiagnosisResult | null
   onInspect: (key: string) => void
   go: (tab: KvTab, options?: { index: number }) => void
 }
 
-function Sample({ bucket, items, onInspect }: { bucket: string; items: KvEntry[]; onInspect: (key: string) => void }) {
+function Sample({
+  items,
+  canInspect,
+  onInspect,
+}: {
+  items: KvEntry[]
+  canInspect?: (key: string) => boolean
+  onInspect: (key: string) => void
+}) {
   const { t } = useTranslation()
-  const { canAction } = usePermissions()
   const format = useFormatBytes()
   const { table } = useDataTable<KvEntry>({
     data: items,
@@ -121,10 +130,7 @@ function Sample({ bucket, items, onInspect }: { bucket: string; items: KvEntry[]
             type="button"
             title={row.original.key}
             className="block max-w-full truncate font-mono text-xs text-link hover:underline disabled:text-muted-foreground"
-            disabled={
-              !validEntryKey(row.original.key) ||
-              !canAction("s3:GetObject", { bucket, objectKey: row.original.key, authType: "REST-HEADER" })
-            }
+            disabled={!validEntryKey(row.original.key) || (canInspect && !canInspect(row.original.key))}
             onClick={() => onInspect(row.original.key)}
           >
             {row.original.key}
@@ -163,16 +169,17 @@ function Sample({ bucket, items, onInspect }: { bucket: string; items: KvEntry[]
   )
 }
 
-export function Overview({ client, bucket, placement, result, onInspect, go }: OverviewProps) {
+export function Overview({ client, bucket, placement, sample, reload, result, onInspect, go }: OverviewProps) {
   const { t } = useTranslation()
   const { canAction, hasPendingChecks } = usePermissions()
-  const listable = canAction("s3:ListBucket", { bucket, prefix: "" })
+  const listable = sample ? sample.state !== "PERMISSION_DENIED" : canAction("s3:ListBucket", { bucket, prefix: "" })
   const load = useCallback(
     (signal: AbortSignal) => client.list(bucket, { limit: 4, prefix: "" }, signal),
     [client, bucket],
   )
-  const sample = useResource(listable ? load : null)
-  const empty = sample.data?.items.length === 0
+  const listing = useResource(!sample && listable ? load : null)
+  const items = sample?.state === "AVAILABLE" ? sample.items : listing.data?.items
+  const empty = items?.length === 0
   return (
     <div className="min-w-0 space-y-6">
       <LayoutSummary placement={placement} open={() => go("nodes")} />
@@ -210,24 +217,33 @@ export function Overview({ client, bucket, placement, result, onInspect, go }: O
             <RiArrowRightSLine aria-hidden className="rtl:rotate-180" />
           </Button>
         </div>
-        {sample.loading || (!listable && hasPendingChecks()) ? (
+        {listing.loading || (!sample && !listable && hasPendingChecks()) ? (
           <Spinner />
         ) : !listable ? (
           <p className="text-muted-foreground">{t("kvCache.notListable")}</p>
-        ) : sample.error ? (
+        ) : sample?.state === "UNAVAILABLE" || listing.error ? (
           <div className="flex flex-wrap items-center gap-3" role="alert">
             {t("kvCache.sampleError")}
-            <Button variant="outline" size="sm" onClick={sample.reload}>
+            <Button variant="outline" size="sm" onClick={sample ? reload : listing.reload}>
               {t("Retry")}
             </Button>
           </div>
         ) : (
-          sample.data &&
+          items &&
           (empty ? (
             <p className="text-muted-foreground">{t("kvCache.empty")}</p>
           ) : (
             <>
-              <Sample bucket={bucket} items={sample.data.items} onInspect={onInspect} />
+              {/* EntryDetails checks exact-key access before HEAD. Avoid per-key preflights for server samples. */}
+              <Sample
+                items={items}
+                canInspect={
+                  sample
+                    ? undefined
+                    : (objectKey) => canAction("s3:GetObject", { bucket, objectKey, authType: "REST-HEADER" })
+                }
+                onInspect={onInspect}
+              />
               <p className="text-xs leading-relaxed text-muted-foreground">{t("kvCache.sampleHint")}</p>
             </>
           ))

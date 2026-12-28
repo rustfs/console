@@ -22,6 +22,7 @@ import {
   listVectorPage,
   makeQuery,
   parseObject,
+  previewKeys,
   score,
   vectorCreationTags,
   vectorHref,
@@ -121,6 +122,8 @@ test("batch checks enforce unique keys, batch limits and UTF-8 metadata limits",
     [sample, sample],
     Array.from({ length: 501 }, (_, n) => ({ ...sample, key: String(n) })),
     [{ ...sample, key: "" }],
+    [{ ...sample, key: "\uD800" }],
+    [{ ...sample, key: "🔑".repeat(1025) }],
     [{ ...sample, metadata: { title: "中".repeat(683) } }],
     [{ ...sample, metadata: { title: { nested: true } } }],
     [{ ...sample, metadata: { body: "a".repeat(102400) } }],
@@ -502,6 +505,153 @@ test("listing keys preserves service errors and never retries a keys-only denial
   failure.status = 403
   await assert.rejects(listVectorPage(client, index, undefined, false, signal), (e) => e === failure)
   assert.equal(call.mock.callCount(), 2)
+})
+
+test("one authorized preview sends only literal keys and maps positions in the original order", async (t) => {
+  t.mock.method(globalThis, "fetch", () => assert.fail("unexpected native read or write"))
+  for (const count of [1, 100, 101, 500]) {
+    const rows = Array.from({ length: count }, (_, i) => ({ ...sample, key: i === 0 ? "🔑".repeat(1024) : "doc " + i }))
+    const check = t.mock.fn(async (target: typeof scope, keys: string[]) => {
+      assert.deepEqual(target, scope)
+      assert.deepEqual(
+        keys,
+        rows.map((v) => v.key),
+      )
+      return keys.map((_, i) => i === 0 || i === 100 || i === 499)
+    })
+    const matches = await previewKeys(client, check, index, checkedRecords(rows, index), true)
+    assert.deepEqual(
+      matches,
+      rows.filter((_, i) => i === 0 || i === 100 || i === 499).map((v) => v.key),
+    )
+    assert.equal(check.mock.callCount(), 1)
+  }
+  assert.deepEqual(await previewKeys(client, async () => [false], index, [sample], true), [])
+})
+
+test("write-only and declined previews stay unknown, other failures do not replay a native request", async (t) => {
+  t.mock.method(globalThis, "fetch", () => assert.fail("unexpected native read or write"))
+  const denied = t.mock.fn(async () => {
+    throw Object.assign(new Error("denied"), { status: 403 })
+  })
+  assert.equal(await previewKeys(client, denied, index, [sample], false), null)
+  assert.equal(denied.mock.callCount(), 0)
+  assert.equal(await previewKeys(client, denied, index, [sample], true), null)
+  assert.equal(denied.mock.callCount(), 1)
+  for (const status of [401, 404, 501, 503]) {
+    const rejected = t.mock.fn(async () => {
+      throw Object.assign(new Error("rejected"), { status })
+    })
+    await assert.rejects(previewKeys(client, rejected, index, [sample], true), { status })
+    assert.equal(rejected.mock.callCount(), 1)
+  }
+})
+
+test("a preview without a negotiated check uses the original 100-key native batches", async (t) => {
+  const received: string[][] = []
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(new URL(request.url).pathname, "/GetVectors")
+    const body = await request.json()
+    assert.deepEqual(body, { ...scope, keys: body.keys })
+    received.push(body.keys)
+    return Response.json({ vectors: [{ key: body.keys[0] }] })
+  })
+  const rows = Array.from({ length: 500 }, (_, i) => ({ ...sample, key: String(i) }))
+  assert.deepEqual(await previewKeys(client, async () => undefined, index, rows, true), [
+    "0",
+    "100",
+    "200",
+    "300",
+    "400",
+  ])
+  assert.deepEqual(
+    received.map((keys) => keys.length),
+    [100, 100, 100, 100, 100],
+  )
+  assert.deepEqual(
+    received.flat(),
+    rows.map((v) => v.key),
+  )
+})
+
+test("only an existing vector key negotiates a server query; hybrid input omits numeric values", async (t) => {
+  const native = t.mock.method(client, "call", async () => assert.fail("unexpected source read"))
+  const load = t.mock.fn(async () => ({ items: [] }))
+  const byKey = t.mock.fn(async (_scope: typeof scope, body: { key: string; topK: number }) => ({ body, load }))
+  for (const mode of ["vector", "text", "hybrid"] as const) {
+    const numeric = { ...form, mode, ...(mode === "text" && { key: "ignored" }) }
+    assert.deepEqual(await makeQuery(client, index, numeric, undefined, byKey), await makeQuery(client, index, numeric))
+  }
+  assert.equal(byKey.mock.callCount(), 0)
+  const keyed = { ...form, key: sample.key, mode: "hybrid" as const, filter: '{"lang":"zh"}' }
+  await assert.rejects(makeQuery(client, index, { ...keyed, field: "body" }, undefined, byKey), VectorInputError)
+  assert.equal(byKey.mock.callCount(), 0)
+  const result = await makeQuery(client, index, keyed, undefined, byKey)
+  assert.ok("load" in result)
+  assert.deepEqual(result.body, {
+    key: sample.key,
+    topK: form.topK,
+    text: { metadataKey: "title", text: form.text },
+    filter: { lang: "zh" },
+    returnMetadata: false,
+  })
+  assert.equal(byKey.mock.callCount(), 1)
+  assert.deepEqual(byKey.mock.calls[0].arguments[0], scope)
+  await result.load()
+  assert.equal(load.mock.callCount(), 1)
+  assert.equal(native.mock.callCount(), 0)
+})
+
+test("a missing key-query capability keeps the native route, while denial and cancellation never trigger it", async (t) => {
+  const native = t.mock.method(client, "call", async () => ({ vectors: [sample] }))
+  const input = { ...form, key: sample.key }
+  for (const status of [401, 403, 404, 503]) {
+    const denied = async () => {
+      throw Object.assign(new Error("failed"), { status })
+    }
+    await assert.rejects(makeQuery(client, index, input, undefined, denied), { status })
+  }
+  const controller = new AbortController()
+  await assert.rejects(
+    makeQuery(client, index, input, controller.signal, async () => {
+      controller.abort()
+      return undefined
+    }),
+    { name: "AbortError" },
+  )
+  assert.equal(native.mock.callCount(), 0)
+  const query = await makeQuery(client, index, input, undefined, async () => undefined)
+  assert.ok("queryVector" in query)
+  assert.deepEqual(query.queryVector, sample.data)
+  assert.deepEqual(native.mock.calls[0].arguments, [
+    "GetVectors",
+    { ...scope, keys: [sample.key], returnData: true },
+    undefined,
+  ])
+})
+
+test("a runtime vector endpoint keeps its own path instead of appending the management prefix", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, "https://objects.example.test/vectors/PutVectors")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    return Response.json({})
+  })
+  await createVectorClient(
+    "https://objects.example.test/vectors",
+    creds,
+    undefined,
+    "https://objects.example.test/vectors",
+    true,
+  ).call("PutVectors", {
+    ...scope,
+    vectors: [sample],
+  })
 })
 
 test("subpath Console endpoints keep the host path before the proxy prefix", async (t) => {

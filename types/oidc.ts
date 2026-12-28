@@ -2,6 +2,8 @@ export type OidcConfigSource = "env" | "persisted"
 
 export interface OidcConfigProvider {
   provider_id: string
+  etag?: string
+  conditionalActions?: { update: boolean; remove: boolean }
   source: OidcConfigSource
   editable: boolean
   enabled: boolean

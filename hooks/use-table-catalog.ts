@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useApiReady } from "@/contexts/api-context"
 import {
   buildTableCatalogPath,
   encodeCatalogSegment,
@@ -11,6 +11,7 @@ import {
   TABLE_CATALOG_PREFIX,
   tableBucketCatalogPath,
   tableCatalogPath,
+  tableCatalogUrl,
   tablesCatalogPath,
   viewCatalogPath,
   viewsCatalogPath,
@@ -335,8 +336,34 @@ function appendQuery(path: string, params: Record<string, string>) {
   return `${path}?${query.toString()}`
 }
 
+function pageParams(pageToken?: string) {
+  const params: Record<string, string> = { pageSize: "50" }
+  if (pageToken) params.pageToken = pageToken
+  return params
+}
+
+function checkCatalogPage<T extends { namespace: string[] }>(
+  page: { items: T[]; nextPageToken?: string },
+  parent: string[],
+  children = false,
+) {
+  if (page.items.length > 50) throw new Error("Invalid catalog page size")
+  for (const { namespace } of page.items) {
+    if (
+      namespace.length !== parent.length + Number(children) ||
+      namespace.some((part) => part.includes(TABLE_CATALOG_NAMESPACE_SEPARATOR)) ||
+      parent.some((part, index) => namespace[index] !== part)
+    )
+      throw new Error("Mismatched catalog namespace")
+  }
+  return page
+}
+
+const catalogOptions = { dataRequest: true, suppress403Redirect: true, redirect: "error" } as const
+
 export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
-  const api = useApi()
+  const { api, dataEndpoint } = useApiReady()
+  if (!api || !dataEndpoint) throw new Error("The table catalog requires an authenticated data endpoint")
   const normalizedCatalogPrefix = normalizeTableCatalogPrefix(catalogPrefix)
   const catalogPrefixRef = useRef(normalizedCatalogPrefix)
   // Keep request callbacks stable while allowing the page to swap to the
@@ -346,23 +373,20 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   }, [normalizedCatalogPrefix])
 
   const requestUrl = useCallback(
-    (path: string) =>
-      api.resolveUrl(path.startsWith("/") ? path : buildTableCatalogPath(path, catalogPrefixRef.current)),
-    [api],
+    (path: string) => tableCatalogUrl(dataEndpoint, path, api.directDataEndpoint),
+    [api, dataEndpoint],
   )
 
   const getCatalogConfig = useCallback(async () => {
     // The canonical config route is the discovery bootstrap. Operational
     // requests switch to the prefix advertised by this response.
-    const response = await api.get(requestUrl(buildTableCatalogPath("config")), { suppress403Redirect: true })
+    const response = await api.get(requestUrl(buildTableCatalogPath("config")), catalogOptions)
     return normalizeCatalogConfig(response)
   }, [api, requestUrl])
 
   const getTableBucket = useCallback(
     async (bucket: string, requestPrefix = catalogPrefixRef.current) => {
-      const response = await api.get(requestUrl(tableBucketCatalogPath(bucket, requestPrefix)), {
-        suppress403Redirect: true,
-      })
+      const response = await api.get(requestUrl(tableBucketCatalogPath(bucket, requestPrefix)), catalogOptions)
       return normalizeTableBucket(response, bucket)
     },
     [api, requestUrl],
@@ -370,9 +394,11 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const enableTableBucket = useCallback(
     async (bucket: string) => {
-      const response = await api.put(requestUrl(tableBucketCatalogPath(bucket, catalogPrefixRef.current)), null, {
-        suppress403Redirect: true,
-      })
+      const response = await api.put(
+        requestUrl(tableBucketCatalogPath(bucket, catalogPrefixRef.current)),
+        null,
+        catalogOptions,
+      )
       return normalizeTableBucket(response, bucket)
     },
     [api, requestUrl],
@@ -380,47 +406,22 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const disableTableBucket = useCallback(
     async (bucket: string) => {
-      const response = await api.delete(requestUrl(tableBucketCatalogPath(bucket, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      const response = await api.delete(
+        requestUrl(tableBucketCatalogPath(bucket, catalogPrefixRef.current)),
+        catalogOptions,
+      )
       return normalizeTableBucket(response, bucket)
     },
     [api, requestUrl],
   )
 
   const listNamespaces = useCallback(
-    async (bucket: string, canReadChildren: (parent: string[]) => Promise<boolean>) => {
-      const items: NamespaceSummary[] = []
-      const visited = new Set<string>()
-
-      const listChildren = async (parent?: string[]) => {
-        const children: NamespaceSummary[] = []
-        let nextPageToken: string | undefined
-        do {
-          const path = buildTableCatalogPath(`${encodeCatalogSegment(bucket)}/namespaces`, catalogPrefixRef.current)
-          const params: Record<string, string> = { pageSize: "1000" }
-          if (parent?.length) params.parent = parent.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
-          if (nextPageToken) params.pageToken = nextPageToken
-          const response = await api.get(requestUrl(appendQuery(path, params)), { suppress403Redirect: true })
-          const page = normalizeNamespacePage(response)
-          children.push(...page.items)
-          nextPageToken = page.nextPageToken
-        } while (nextPageToken)
-        return children
-      }
-
-      const visit = async (parent?: string[]) => {
-        for (const child of await listChildren(parent)) {
-          const key = child.namespace.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
-          if (visited.has(key)) continue
-          visited.add(key)
-          items.push(child)
-          if (await canReadChildren(child.namespace)) await visit(child.namespace)
-        }
-      }
-
-      await visit()
-      return items
+    async (bucket: string, parent: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = buildTableCatalogPath(`${encodeCatalogSegment(bucket)}/namespaces`, catalogPrefixRef.current)
+      const params = pageParams(pageToken)
+      if (parent.length) params.parent = parent.join(TABLE_CATALOG_NAMESPACE_SEPARATOR)
+      const response = await api.get(requestUrl(appendQuery(path, params)), { ...catalogOptions, signal })
+      return checkCatalogPage(normalizeNamespacePage(response), parent, true)
     },
     [api, requestUrl],
   )
@@ -432,9 +433,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       const response = await api.post(
         requestUrl(buildTableCatalogPath(`${encodeCatalogSegment(bucket)}/namespaces`, catalogPrefixRef.current)),
         body,
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       const object = asObject(response)
       return {
@@ -448,9 +447,10 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const getNamespace = useCallback(
     async (bucket: string, namespace: string[]) => {
-      const response = await api.get(requestUrl(namespaceCatalogPath(bucket, namespace, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      const response = await api.get(
+        requestUrl(namespaceCatalogPath(bucket, namespace, catalogPrefixRef.current)),
+        catalogOptions,
+      )
       return normalizeNamespace(response, namespace)
     },
     [api, requestUrl],
@@ -465,9 +465,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       const response = await api.post(
         requestUrl(`${namespaceCatalogPath(bucket, namespace, catalogPrefixRef.current)}/properties`),
         body,
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       return asObject(response)
     },
@@ -476,32 +474,19 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const dropNamespace = useCallback(
     async (bucket: string, namespace: string[]) => {
-      await api.delete(requestUrl(namespaceCatalogPath(bucket, namespace, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      await api.delete(requestUrl(namespaceCatalogPath(bucket, namespace, catalogPrefixRef.current)), catalogOptions)
     },
     [api, requestUrl],
   )
 
   const listTables = useCallback(
-    async (bucket: string, namespace: string[]) => {
-      const items: TableIdentifier[] = []
-      let nextPageToken: string | undefined
-      do {
-        const path = tablesCatalogPath(bucket, namespace, catalogPrefixRef.current)
-        const response = await api.get(
-          requestUrl(
-            nextPageToken
-              ? appendQuery(path, { pageSize: "1000", pageToken: nextPageToken })
-              : appendQuery(path, { pageSize: "1000" }),
-          ),
-          { suppress403Redirect: true },
-        )
-        const page = normalizeTablePage(response)
-        items.push(...page.items)
-        nextPageToken = page.nextPageToken
-      } while (nextPageToken)
-      return items
+    async (bucket: string, namespace: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = tablesCatalogPath(bucket, namespace, catalogPrefixRef.current)
+      const response = await api.get(requestUrl(appendQuery(path, pageParams(pageToken))), {
+        ...catalogOptions,
+        signal,
+      })
+      return checkCatalogPage(normalizeTablePage(response), namespace)
     },
     [api, requestUrl],
   )
@@ -521,9 +506,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       const response = await api.post(
         requestUrl(tablesCatalogPath(bucket, namespace, catalogPrefixRef.current)),
         body,
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       return normalizeLoadedTable(response)
     },
@@ -532,9 +515,10 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const loadTable = useCallback(
     async (bucket: string, namespace: string[], table: string) => {
-      const response = await api.get(requestUrl(tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      const response = await api.get(
+        requestUrl(tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)),
+        catalogOptions,
+      )
       return normalizeLoadedTable(response)
     },
     [api, requestUrl],
@@ -542,9 +526,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const dropTable = useCallback(
     async (bucket: string, namespace: string[], table: string) => {
-      await api.delete(requestUrl(tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      await api.delete(requestUrl(tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)), catalogOptions)
     },
     [api, requestUrl],
   )
@@ -566,9 +548,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       const response = await api.post(
         requestUrl(tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)),
         body,
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       return normalizeCommitTableResponse(response)
     },
@@ -576,24 +556,13 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
   )
 
   const listViews = useCallback(
-    async (bucket: string, namespace: string[]) => {
-      const items: ViewIdentifier[] = []
-      let nextPageToken: string | undefined
-      do {
-        const path = viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)
-        const response = await api.get(
-          requestUrl(
-            nextPageToken
-              ? appendQuery(path, { pageSize: "1000", pageToken: nextPageToken })
-              : appendQuery(path, { pageSize: "1000" }),
-          ),
-          { suppress403Redirect: true },
-        )
-        const page = normalizeViewPage(response)
-        items.push(...page.items)
-        nextPageToken = page.nextPageToken
-      } while (nextPageToken)
-      return items
+    async (bucket: string, namespace: string[], pageToken?: string, signal?: AbortSignal) => {
+      const path = viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)
+      const response = await api.get(requestUrl(appendQuery(path, pageParams(pageToken))), {
+        ...catalogOptions,
+        signal,
+      })
+      return checkCatalogPage(normalizeViewPage(response), namespace)
     },
     [api, requestUrl],
   )
@@ -607,9 +576,11 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       }
       if (payload.location) body.location = payload.location
       if (payload.properties && Object.keys(payload.properties).length > 0) body.properties = payload.properties
-      const response = await api.post(requestUrl(viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)), body, {
-        suppress403Redirect: true,
-      })
+      const response = await api.post(
+        requestUrl(viewsCatalogPath(bucket, namespace, catalogPrefixRef.current)),
+        body,
+        catalogOptions,
+      )
       return normalizeLoadedView(response)
     },
     [api, requestUrl],
@@ -617,9 +588,10 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const loadView = useCallback(
     async (bucket: string, namespace: string[], view: string) => {
-      const response = await api.get(requestUrl(viewCatalogPath(bucket, namespace, view, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      const response = await api.get(
+        requestUrl(viewCatalogPath(bucket, namespace, view, catalogPrefixRef.current)),
+        catalogOptions,
+      )
       return normalizeLoadedView(response)
     },
     [api, requestUrl],
@@ -637,9 +609,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
       const response = await api.post(
         requestUrl(viewCatalogPath(bucket, namespace, view, catalogPrefixRef.current)),
         body,
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       return normalizeLoadedView(response)
     },
@@ -648,9 +618,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
 
   const dropView = useCallback(
     async (bucket: string, namespace: string[], view: string) => {
-      await api.delete(requestUrl(viewCatalogPath(bucket, namespace, view, catalogPrefixRef.current)), {
-        suppress403Redirect: true,
-      })
+      await api.delete(requestUrl(viewCatalogPath(bucket, namespace, view, catalogPrefixRef.current)), catalogOptions)
     },
     [api, requestUrl],
   )
@@ -659,9 +627,7 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
     async (bucket: string, namespace: string[], table: string) => {
       const response = await api.get(
         requestUrl(`${tableCatalogPath(bucket, namespace, table, catalogPrefixRef.current)}/refs`),
-        {
-          suppress403Redirect: true,
-        },
+        catalogOptions,
       )
       return normalizeTableRefs(response)
     },

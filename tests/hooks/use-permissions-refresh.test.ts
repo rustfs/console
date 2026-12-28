@@ -3,17 +3,24 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { act, createElement, useEffect, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { renderToStaticMarkup } from "react-dom/server"
 import { Window } from "happy-dom"
 import { flexRender, type CellContext } from "@tanstack/react-table"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import { createAdminClient, type AdminClient } from "../../lib/admin-client"
+import { ApiClient, type ApiTransport } from "../../lib/api-client"
+import { ApiErrorHandler } from "../../lib/api-error-handler"
+import { vectorAccess } from "../../lib/vectors/access"
+import { accountSnapshot } from "../../lib/admin-account"
+import { bucketSettings } from "../../lib/admin-bucket-settings"
 import type { usePermissions as UsePermissions } from "../../hooks/use-permissions"
 import type { PermissionRequest, PermissionResult } from "../../lib/effective-permissions"
 
 const mocksKey = Symbol.for("browser-permission-refresh")
 const mockExports: Record<string, string[]> = {
   "@/contexts/auth-context": ["useAuth"],
-  "@/contexts/api-context": ["useApiOptional", "useApiReady"],
+  "@/contexts/api-context": ["useApiOptional", "useAdminOptional", "useApiReady"],
   "@/contexts/s3-context": ["useS3Ready"],
   "next/navigation": ["useRouter", "usePathname", "useSearchParams"],
   "react-i18next": ["useTranslation"],
@@ -28,6 +35,7 @@ const mockExports: Record<string, string[]> = {
   "@/hooks/use-data-table": ["useDataTable"],
   "@/components/buckets/open-location": ["OpenLocation"],
   "@/components/buckets/new-form": ["BucketNewForm"],
+  "@/components/buckets/actions": ["BucketActions"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
   "@/hooks/use-bucket": ["useBucket"],
   "@/components/kv-cache/directory": ["useKvDirectory"],
@@ -63,11 +71,18 @@ function moduleUrl(path: string, overrides: Record<string, string> = {}) {
 const permissionsUrl = moduleUrl("hooks/use-permissions.tsx")
 const overrides = {
   "@/hooks/use-permissions": permissionsUrl,
+  "@/hooks/use-bucket-page": moduleUrl("hooks/use-bucket-page.ts", { "@/hooks/use-permissions": permissionsUrl }),
   "@/components/buckets/name-cell": moduleUrl("components/buckets/name-cell.tsx"),
+  "@/components/buckets/pages": moduleUrl("components/buckets/pages.tsx", {
+    "@/components/data-table/cursor-pagination": moduleUrl("components/data-table/cursor-pagination.tsx"),
+  }),
 }
 const { PermissionsProvider, usePermissions } = (await import(
   permissionsUrl
 )) as typeof import("../../hooks/use-permissions")
+const { useAccount, useAccountProfile } = (await import(
+  moduleUrl("hooks/use-account.ts", overrides)
+)) as typeof import("../../hooks/use-account")
 const { DashboardAuthGuard } = (await import(
   moduleUrl("components/dashboard-auth-guard.tsx", overrides)
 )) as typeof import("../../components/dashboard-auth-guard")
@@ -92,6 +107,8 @@ const temporaryFailures = [
   ["HTTP 503", () => Object.assign(new Error("Service unavailable"), { status: 503 })],
 ] as const
 type Credentials = { AccessKeyId: string; SecretAccessKey: string; SessionToken: string }
+type IdentityClient = Pick<AdminClient, "getAccountSession" | "checkAccountPermissions"> &
+  Partial<Pick<AdminClient, "getAccountInfo" | "getAccountAdminStatus" | "getBucketSettings">>
 type Api = {
   get: (path: string) => Promise<unknown>
   post?: (path: string, body: unknown) => Promise<unknown>
@@ -115,6 +132,7 @@ function makeApi(
   const requests: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
   const ownerRequests: ReturnType<typeof Promise.withResolvers<unknown>>[] = []
   const permissionRequests: PermissionRequest[] = []
+  const permissionBatches: PermissionRequest[][] = []
   const api: Api = {
     get(path) {
       if (path === "/is-admin") return Promise.resolve({ is_admin: isAdmin })
@@ -135,12 +153,13 @@ function makeApi(
     api.post = async (_path, body) => {
       const { checks } = body as { checks: PermissionRequest[] }
       permissionRequests.push(...checks)
+      permissionBatches.push(checks)
       return {
         results: await Promise.all(checks.map(async (check) => ({ id: check.id, ...(await effective(check)) }))),
       }
     }
   }
-  return { api, requests, ownerRequests, permissionRequests }
+  return { api, requests, ownerRequests, permissionRequests, permissionBatches }
 }
 
 async function mountBrowser(
@@ -155,6 +174,9 @@ async function mountBrowser(
     deferOwners?: boolean
     usesDefaultS3Endpoint?: boolean
     listBucketsError?: Error
+    readPage?: AdminClient["listBucketSummaries"]
+    withNotices?: boolean
+    admin?: IdentityClient
   } = {},
 ) {
   const browser = new Window()
@@ -183,6 +205,7 @@ async function mountBrowser(
     clearInterval(timer)
   })
   let api = initial.api
+  let admin = options.admin
   let credentials: Credentials | undefined = { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" }
   let isAdmin = false
   let pathname = "/browser"
@@ -202,10 +225,13 @@ async function mountBrowser(
     if (options.listBucketsError) throw options.listBucketsError
     return { Buckets: [{ Name: options.bucketName ?? "test-bucket" }] }
   })
+  const listBucketSummaries = t.mock.fn<AdminClient["listBucketSummaries"]>(options.readPage ?? (async () => undefined))
   const getBucketPolicyStatus = t.mock.fn(async () => {
     if (options.deniedPolicyStatus) throw new Error("AccessDenied")
     return { PolicyStatus: { IsPublic: false } }
   })
+  const translate = (key: string, values: Record<string, unknown> = {}) =>
+    Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key)
   const mocks = {
     ...Object.fromEntries(
       Object.values(mockExports)
@@ -214,17 +240,15 @@ async function mountBrowser(
     ),
     useAuth: () => ({ isAuthenticated: !!credentials, credentials, isAdmin, setIsAdmin, getIsLoggingOut }),
     useApiOptional: () => api,
+    useAdminOptional: () => admin,
     useApiReady: () => ({ isReady: apiReady }),
     useS3Ready: () => ({ isReady: s3Ready, usesDefaultEndpoint: options.usesDefaultS3Endpoint ?? false }),
     useRouter: () => router,
     usePathname: () => pathname,
     useSearchParams: () => searchParams,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
-    useTranslation: () => ({
-      t: (key: string, values: Record<string, unknown> = {}) =>
-        Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), key),
-    }),
-    useBucket: () => ({ listBuckets, getBucketPolicyStatus }),
+    useTranslation: () => ({ t: translate }),
+    useBucket: () => ({ listBuckets, listBucketSummaries, getBucketPolicyStatus }),
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
@@ -237,7 +261,11 @@ async function mountBrowser(
         "div",
         null,
         errorDescription ? createElement("p", null, errorDescription) : null,
-        createElement("output", null, JSON.stringify(table.data)),
+        createElement(
+          "output",
+          null,
+          JSON.stringify(table.data, (_key, value) => (typeof value === "bigint" ? value.toString() : value)),
+        ),
         createElement(
           "table",
           null,
@@ -275,9 +303,15 @@ async function mountBrowser(
     },
   }
   Reflect.set(globalThis, mocksKey, mocks)
+  let profile: ReturnType<typeof useAccountProfile>
+  function ProfileProbe() {
+    profile = useAccountProfile()
+    return null
+  }
   function Probe() {
     permissions = usePermissions()
     firstRoute = useFirstAccessibleDashboardRoute()
+    if (options.withNotices && permissions.hasFetchedPolicy) permissions.canAction("admin:ServerInfo")
     return null
   }
   const container = browser.document.createElement("div")
@@ -301,7 +335,9 @@ async function mountBrowser(
                     getBucketHref: (name) => `/custom-buckets/${encodeURIComponent(name)}`,
                   })
                 : createElement(BrowserPage)
-              : createElement("div", null, "Other page"),
+              : pathname === "/account"
+                ? createElement(ProfileProbe)
+                : createElement("div", null, "Other page"),
           ),
         ),
       ),
@@ -322,15 +358,21 @@ async function mountBrowser(
     container,
     router,
     listBuckets,
+    listBucketSummaries,
+    pollTimers,
     getBucketPolicyStatus,
     requests: initial.requests,
     ownerRequests: initial.ownerRequests,
     permissionRequests: initial.permissionRequests,
+    permissionBatches: initial.permissionBatches,
     get mounts() {
       return mounts
     },
     get unmounts() {
       return unmounts
+    },
+    get profile() {
+      return profile
     },
     get permissions() {
       return permissions!
@@ -366,7 +408,8 @@ async function mountBrowser(
       searchParams = url.searchParams
       await render()
     },
-    async changeIdentity(next: Credentials | undefined, nextApi: Api = api) {
+    async changeIdentity(next: Credentials | undefined, nextApi: Api = api, nextAdmin?: IdentityClient) {
+      admin = nextAdmin
       credentials = next
       api = nextApi
       await render()
@@ -394,6 +437,42 @@ test("the bucket query route consults that bucket before mounting callers withou
       ({ action, bucket, prefix }) => action === "s3:ListBucket" && bucket === "alice-data" && prefix === "allowed/",
     ),
   )
+})
+
+test("a late initial snapshot preserves the bucket decision but an explicit refresh rechecks access", async (t) => {
+  let allowed = true
+  const mounted = await mountBrowser(t, {
+    search: "bucket=alice-data&key=allowed%2F",
+    effective: ({ action, bucket, prefix }) => ({
+      decision:
+        allowed && action === "s3:ListBucket" && bucket === "alice-data" && prefix === "allowed/"
+          ? "allowed"
+          : "denied",
+    }),
+  })
+  const context = { bucket: "alice-data", prefix: "allowed/" }
+  await act(async () => {
+    await mounted.permissions.loadAction({ action: "s3:ListBucket", context })
+  })
+  assert.equal(mounted.permissions.canAction("s3:ListBucket", context), true)
+  const listingChecks = () =>
+    mounted.permissionRequests.filter(
+      ({ action, bucket, prefix }) => action === "s3:ListBucket" && bucket === "alice-data" && prefix === "allowed/",
+    ).length
+  assert.equal(listingChecks(), 1)
+  await mounted.resolve(0, { policy: "" })
+  assert.equal(listingChecks(), 1)
+  assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
+
+  allowed = false
+  const request = mounted.requests.length
+  await act(async () => {
+    void mounted.permissions.fetchUserPolicy()
+  })
+  await mounted.resolve(request, { policy: "" })
+  assert.equal(listingChecks(), 2)
+  assert.equal(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'), null)
+  assert.ok(mounted.router.replace.mock.calls.some((call) => call.arguments[0] === "/403/"))
 })
 
 test("a known directory remains accessible with only a bucket-policy upload hint", async (t) => {
@@ -1027,8 +1106,11 @@ test("ServerInfo alone opens status without granting usage or storage actions", 
     effective: ({ action }) => ({ decision: action === "admin:ServerInfo" ? "allowed" : "denied" }),
   })
   await mounted.navigate("/status")
+  const statusChecks = () => mounted.permissionRequests.filter(({ action }) => action === "admin:ServerInfo")
+  assert.equal(statusChecks().length, 0, "the initial policy has not settled yet")
   await mounted.resolve(0, { policy: "" })
   assert.equal(mounted.permissions.canAccessPath("/status"), true)
+  assert.equal(statusChecks().length, 1)
   assert.equal(mounted.permissions.canAction("admin:DataUsageInfo"), false)
   assert.equal(mounted.permissions.canAction("admin:StorageInfo"), false)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
@@ -1157,4 +1239,653 @@ test("administrator discovery waits for initial policy invalidation and policy r
   await mounted.resolve(1)
   assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 1)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("warm bucket entry shares the navigation batch and never infers creation rights from admin status", async (t) => {
+  const mounted = await mountBrowser(t, {
+    search: "bucket=selected",
+    isAdmin: true,
+    withNotices: true,
+    effective: () => ({ decision: "allowed" }),
+    readPage: async () => ({ rows: [{ Name: "test-bucket", CreationDate: "" }], nextPageToken: undefined }),
+  })
+  const buttons = () => Array.from(mounted.container.querySelectorAll("button")).map((button) => button.textContent)
+  await mounted.resolve(0)
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 0)
+  await mounted.navigate("/browser")
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 1)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.deepEqual(
+    mounted.permissionBatches.map((batch) => batch.map(({ action }) => action).sort()),
+    [["admin:ServerInfo", "s3:CreateBucket"]],
+  )
+  assert.ok(buttons().includes("Create Bucket"))
+  await mounted.navigate("/status")
+  await mounted.navigate("/browser")
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 2)
+  assert.equal(mounted.permissionBatches.length, 1)
+
+  const next = makeApi(true, ({ action }) => ({ decision: action === "s3:CreateBucket" ? "denied" : "allowed" }), true)
+  await mounted.changeIdentity({ AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" }, next.api)
+  assert.ok(!buttons().includes("Create Bucket"))
+  await act(async () => {
+    next.ownerRequests[0].resolve({ is_admin: false })
+    next.requests[0].resolve(accountInfo())
+  })
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.isAdmin, true)
+  assert.ok(!buttons().includes("Create Bucket"))
+  assert.equal(mounted.listBucketSummaries.mock.callCount(), 3)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.deepEqual(
+    next.permissionBatches.map((batch) => batch.map(({ action }) => action).sort()),
+    [["admin:ServerInfo", "s3:CreateBucket"]],
+  )
+})
+
+test("legacy listing keeps its permission check and does not issue a denied native request", async (t) => {
+  const mounted = await mountBrowser(t, {
+    isAdmin: true,
+    effective: ({ action }) => ({ decision: action === "s3:ListAllMyBuckets" ? "denied" : "allowed" }),
+  })
+  await mounted.resolve(0)
+  assert.equal(mounted.permissionRequests.filter(({ action }) => action === "s3:ListAllMyBuckets").length, 1)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 0)
+  assert.equal(mounted.requests.length, 1)
+})
+
+for (const surface of ["Browser", "BucketList"] as const) {
+  test(
+    surface + " reads one authorized summary per page, never overlaying legacy usage or probing row policy",
+    async (t) => {
+      const mount = await mountBrowser(t, {
+        surface,
+        readPage: async ({ pageToken }) => {
+          if (pageToken)
+            return {
+              rows: [{ Name: "stale", CreationDate: "", Count: 9007199254740993n, SizeBytes: 0n, Stale: true }],
+              nextPageToken: undefined,
+            }
+          return {
+            rows: [{ Name: "test-bucket", CreationDate: "", PolicyState: "PERMISSION_DENIED", UsageState: "UNKNOWN" }],
+            nextPageToken: "page-2",
+          }
+        },
+      })
+      await mount.resolve(0, accountInfo(123))
+      assert.equal(mount.listBucketSummaries.mock.callCount(), 1)
+      assert.equal(mount.container.querySelector('[data-metric="Count"]')?.textContent, "--")
+      assert.equal(mount.container.querySelector('[data-metric="SizeBytes"]')?.textContent, "--")
+      assert.equal(mount.pollTimers.size, 0)
+      const next = Array.from(mount.container.querySelectorAll("button")).find(
+        (button) => button.textContent === "Next",
+      )
+      assert.ok(next)
+      await act(async () => next.click())
+      assert.match(mount.container.querySelector('[data-metric="Count"]')!.textContent, /9,007,199,254,740,993Stale/)
+      assert.equal(mount.container.querySelector('[data-metric="SizeBytes"]')?.textContent, "0 B")
+      await mount.refresh()
+      assert.deepEqual(
+        mount.listBucketSummaries.mock.calls.map((call) => call.arguments[0].pageToken),
+        [undefined, "page-2", "page-2"],
+      )
+      assert.equal(mount.getBucketPolicyStatus.mock.callCount(), 0)
+      assert.equal(mount.listBuckets.mock.callCount(), 0)
+      assert.equal(mount.requests.length, 1)
+    },
+  )
+}
+test("bucket summary permission denial cannot turn into a native read, extra snapshot or zero", async (t) => {
+  const mount = await mountBrowser(t, {
+    readPage: async () => {
+      throw Object.assign(new Error("Not allowed"), { status: 403 })
+    },
+  })
+  await mount.resolve(0)
+  assert.equal(mount.listBucketSummaries.mock.callCount(), 1)
+  assert.equal(mount.listBuckets.mock.callCount(), 0)
+  assert.equal(mount.requests.length, 1)
+  assert.equal(mount.pollTimers.size, 0)
+  assert.equal(mount.container.querySelector("[data-bucket]"), null)
+})
+
+test("an expired bucket cursor is discarded before a manual refresh, without replay or legacy reads", async (t) => {
+  const mount = await mountBrowser(t, {
+    readPage: async ({ pageToken }) => {
+      if (pageToken) throw Object.assign(new Error("Expired cursor"), { status: 409 })
+      return {
+        rows: [{ Name: "test-bucket", CreationDate: "" }],
+        nextPageToken: "expired",
+      }
+    },
+  })
+  await mount.resolve(0)
+  const tokens = () => mount.listBucketSummaries.mock.calls.map((call) => call.arguments[0].pageToken)
+  const next = Array.from(mount.container.querySelectorAll("button")).find((button) => button.textContent === "Next")
+  assert.ok(next)
+  await act(async () => next.click())
+  assert.deepEqual(tokens(), [undefined, "expired"])
+  assert.equal(mount.container.querySelector("[data-bucket]"), null)
+  await mount.refresh()
+  assert.deepEqual(tokens(), [undefined, "expired", undefined])
+  assert.equal(mount.getBucketPolicyStatus.mock.callCount(), 0)
+  assert.equal(mount.listBuckets.mock.callCount(), 0)
+})
+
+function accountSession(key: string, isAdmin = false) {
+  return accountSnapshot(
+    {
+      name: "account",
+      accessKey: key,
+      identityType: "IAM",
+      credentialsSource: "IAM",
+      status: "ENABLED",
+      isAdmin,
+      isOwner: false,
+      memberOf: [],
+      mutable: { password: true, username: false },
+      mfa: { enabled: false },
+      policies: ["display"],
+      policyStatus: { state: "AVAILABLE" },
+      policy: { Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }] },
+    },
+    "SESSION",
+    key,
+  )
+}
+
+test("a sole admin:GetUser grant lets a SESSION identity look up a user without list or reset", async (t) => {
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "denied" }),
+    admin: {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        return {
+          results: checks.map(({ action, id }) => ({
+            id,
+            decision: action === "admin:GetUser" ? "ALLOWED" : "DENIED",
+          })),
+        }
+      },
+    },
+  })
+  assert.equal(mounted.firstRoute.route, "/users")
+  assert.equal(mounted.permissions.canAccessPath("/users"), true)
+  assert.equal(mounted.permissions.canAction("admin:ListUsers"), false)
+  assert.equal(mounted.permissions.canAction("admin:EnableUser"), false)
+})
+
+test("v5 bootstrap shares the account across routes and only preflight decisions authorize actions", async (t) => {
+  const batch: PermissionRequest[][] = []
+  const getAccountSession = t.mock.fn(async () => accountSession("first"))
+  const getAccountInfo = t.mock.fn(async () => accountSession("first").profile)
+  const getAccountAdminStatus = t.mock.fn(async () => true)
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: {
+      getAccountSession,
+      getAccountInfo,
+      getAccountAdminStatus,
+      async checkAccountPermissions(checks) {
+        batch.push(checks)
+        return {
+          results: checks.map(({ action, id }) => ({
+            id,
+            ...(action === "s3:ListAllMyBuckets"
+              ? { decision: "ALLOWED" as const }
+              : action === "s3:CreateBucket"
+                ? { decision: "UNKNOWN" as const, potential: true }
+                : { decision: "DENIED" as const }),
+          })),
+        }
+      },
+    },
+  })
+  assert.equal(mounted.permissions.userInfo?.account_name, "first")
+  assert.equal(mounted.permissions.userPolicy, null)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.canAccessPath("/browser"), true)
+  assert.equal(mounted.pollTimers.size, 0, "SESSION does not contain bucket usage to poll")
+  assert.equal(mounted.permissions.mayCapability("bucket.create"), true)
+  assert.equal(mounted.permissions.canCapability("bucket.create"), false)
+  await act(async () => {
+    assert.equal(await mounted.permissions.checkAction("s3:CreateBucket"), false)
+    assert.equal(await mounted.permissions.checkAction("admin:CreateUser"), false)
+  })
+  await mounted.navigate("/account")
+  assert.equal(mounted.profile.info?.access_key, "first")
+  assert.equal(getAccountInfo.mock.callCount(), 1)
+  await mounted.navigate("/account/security")
+  assert.equal(getAccountSession.mock.callCount(), 1)
+  assert.equal(getAccountAdminStatus.mock.callCount(), 0)
+  assert.equal(mounted.requests.length + mounted.ownerRequests.length + mounted.permissionRequests.length, 0)
+  assert.ok(batch.some((items) => items.length > 1))
+  assert.ok(batch.every((items) => new Set(items.map(({ id }) => id)).size === items.length))
+  await mounted.navigate("/account")
+  await act(async () => mounted.profile.load())
+  assert.equal(getAccountSession.mock.callCount(), 2)
+  assert.equal(getAccountInfo.mock.callCount(), 3)
+})
+
+test("admin status falls back only when discovery reports the method unavailable", async (t) => {
+  for (const result of [undefined, false, Object.assign(new Error("Access denied"), { status: 403 })]) {
+    await t.test(String(result), async (t) => {
+      const getAccountAdminStatus = t.mock.fn(async () => {
+        if (result instanceof Error) throw result
+        return result
+      })
+      const mounted = await mountBrowser(t, {
+        isAdmin: true,
+        admin: { getAccountSession: undefined, checkAccountPermissions: undefined, getAccountAdminStatus },
+      })
+      assert.equal(getAccountAdminStatus.mock.callCount(), 1)
+      assert.equal(mounted.permissions.hasResolvedAdmin, true)
+      assert.equal(mounted.permissions.isAdmin, result === undefined)
+    })
+  }
+})
+
+test("an admin status response cannot authorize a replacement identity", async (t) => {
+  const stale = Promise.withResolvers<boolean>()
+  const mounted = await mountBrowser(t, {
+    admin: {
+      getAccountSession: undefined,
+      checkAccountPermissions: undefined,
+      getAccountAdminStatus: () => stale.promise,
+    },
+  })
+  const next = makeApi(false)
+  await mounted.changeIdentity({ AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" }, next.api, {
+    getAccountSession: undefined,
+    checkAccountPermissions: undefined,
+    getAccountAdminStatus: async () => false,
+  })
+  await act(async () => stale.resolve(true))
+  assert.equal(mounted.permissions.hasResolvedAdmin, true)
+  assert.equal(mounted.permissions.isAdmin, false)
+})
+
+test("a newer SESSION snapshot supersedes a pending admin status", async (t) => {
+  const status = Promise.withResolvers<boolean>()
+  const mounted = await mountBrowser(t, {
+    admin: {
+      getAccountSession: async (refresh) => (refresh ? accountSession("first") : undefined),
+      checkAccountPermissions: undefined,
+      getAccountAdminStatus: () => status.promise,
+    },
+  })
+  await act(async () => mounted.permissions.fetchUserPolicy())
+  await act(async () => status.resolve(true))
+  assert.equal(mounted.permissions.sessionIdentity, true)
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.hasResolvedAdmin, true)
+})
+
+test("mixed vector and SESSION opt-ins preserve scoped non-owner controls without carrying grants across identities", async (t) => {
+  const requests: string[] = []
+  const methods = ["GetAccount", "CheckVectorKeys", "QueryVectorsByKey"]
+  const transport: ApiTransport = {
+    async fetch(url) {
+      requests.push(String(url))
+      return Response.json({
+        name: "apiCapabilities",
+        apiVersion: "v5",
+        methods,
+        supportedViews: [{ method: "GetAccount", views: ["BASIC", "SESSION"] }],
+      })
+    },
+  }
+  const client = (accessKeyId: string) =>
+    createAdminClient(new ApiClient(transport, { baseUrl: "https://console.test/rustfs/admin/v3" }), transport, {
+      accessKeyId,
+      mode: "auto",
+      methods: methods.join(","),
+      signal: new AbortController().signal,
+      errorHandler: new ApiErrorHandler(),
+    })
+  const arn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
+  const path = "/vectors/?bucket=docs&index=titles&tab=data"
+  const grant = JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["s3vectors:GetVectors", "s3vectors:PutVectors", "s3vectors:QueryVectors"],
+        Resource: [arn],
+      },
+    ],
+  })
+  const mounted = await mountBrowser(t, { admin: client("first"), effective: () => ({ decision: "denied" }) })
+  await mounted.resolve(0, { policy: grant })
+  const access = () => vectorAccess(mounted.permissions.isOwner, mounted.permissions.userPolicy)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(mounted.permissions.sessionIdentity, false)
+  assert.equal(mounted.permissions.canAccessPath("/vectors"), true)
+  assert.equal(mounted.permissions.canAccessPath(path), true)
+  const index = access().index(arn, "data")
+  assert.equal(index.read && index.write && index.query, true)
+  assert.equal(index.list, false)
+  assert.equal(access().index(arn + "-other", "data").open, false)
+  await mounted.navigate(path)
+  assert.equal(mounted.requests.length, 1)
+  assert.equal(mounted.ownerRequests.length, 1)
+  const next = makeApi(false, () => ({ decision: "denied" }))
+  await mounted.changeIdentity(
+    { AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" },
+    next.api,
+    client("second"),
+  )
+  assert.equal(mounted.permissions.userPolicy, null)
+  await act(async () => next.requests[0].resolve({ policy: "" }))
+  assert.equal(mounted.permissions.canAccessPath("/vectors"), false)
+  assert.equal(mounted.permissions.canAccessPath(path), false)
+  const restricted = access().index(arn, "data")
+  assert.equal(restricted.read || restricted.write || restricted.list || restricted.query, false)
+  assert.deepEqual(requests, Array(2).fill("https://console.test/rustfs/admin/v5/apiCapabilities"))
+})
+
+test("a failed migration permission probe stays unknown until explicit retry without using legacy checks", async (t) => {
+  const view = "bucket.onDemandMigration.view"
+  let attempts = 0
+  let result: "failure" | "UNKNOWN" | "DENIED" | "ALLOWED" = "failure"
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        if (checks.some(({ action }) => action === "admin:GetBucketOnDemandMigration")) {
+          attempts++
+          if (result === "failure") throw Object.assign(new Error("Unsupported probe"), { status: 501 })
+        }
+        return {
+          results: checks.map(({ id, action }) => ({
+            id,
+            decision: action === "admin:GetBucketOnDemandMigration" && result !== "failure" ? result : "ALLOWED",
+          })),
+        }
+      },
+    },
+  })
+  // The dashboard route probe has already loaded the migration action.
+  const initial = attempts
+  assert.ok(initial > 0)
+  assert.equal(mounted.permissions.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.canCapability(view), false)
+  await act(async () => {
+    assert.equal(await mounted.permissions.checkCapability("bucket.onDemandMigration.edit"), true)
+  })
+  assert.equal(mounted.permissions.permissionServiceStatus, "supported")
+  assert.equal(mounted.permissions.capabilityState(view), "unknown")
+  assert.equal(attempts, initial)
+  for (const outcome of ["UNKNOWN", "DENIED", "ALLOWED"] as const) {
+    result = outcome
+    await act(async () => mounted.permissions.retryPermissions())
+    assert.equal(mounted.permissions.capabilityState(view), outcome.toLowerCase())
+    assert.equal(mounted.permissions.canCapability(view), outcome === "ALLOWED")
+  }
+  assert.equal(attempts, initial + 3)
+  assert.equal(mounted.permissionRequests.length, 0)
+
+  const previous = mounted.permissions
+  const next = makeApi(false, () => ({ decision: "denied" }))
+  const replacement: IdentityClient = {
+    getAccountSession: async () => accountSession("other"),
+    checkAccountPermissions: async (checks) => ({ results: checks.map(({ id }) => ({ id, decision: "DENIED" })) }),
+  }
+  const credentials = { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" }
+  await mounted.changeIdentity(credentials, next.api, replacement)
+  assert.equal(previous.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.capabilityState(view), "denied")
+  assert.equal(mounted.permissions.canCapability(view), false)
+  const beforeLogin = mounted.permissions
+  await mounted.changeIdentity({ ...credentials, SessionToken: "renewed" }, next.api, replacement)
+  assert.equal(beforeLogin.capabilityState(view), "unknown")
+  assert.equal(mounted.permissions.capabilityState(view), "denied")
+  assert.equal(next.permissionRequests.length, 0)
+})
+
+test("a late v5 snapshot or authorization cannot repopulate a different identity", async (t) => {
+  const stale = Promise.withResolvers<ReturnType<typeof accountSession>>()
+  const oldChecks = Promise.withResolvers<{ results: { id: string; decision: "ALLOWED" }[] }>()
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "allowed" }),
+    admin: { getAccountSession: () => stale.promise, checkAccountPermissions: () => oldChecks.promise },
+  })
+  const previous = mounted.permissions
+  const action = previous.checkAction("admin:GetUser")
+  const next = makeApi(false, () => ({ decision: "allowed" }))
+  await mounted.changeIdentity(
+    { AccessKeyId: "second", SecretAccessKey: "second-secret", SessionToken: "second-token" },
+    next.api,
+    {
+      getAccountSession: async () => accountSession("second"),
+      checkAccountPermissions: async (checks) => ({ results: checks.map(({ id }) => ({ id, decision: "DENIED" })) }),
+    },
+  )
+  await act(async () => {
+    stale.resolve(accountSession("first", true))
+    oldChecks.resolve({ results: [{ id: "0", decision: "ALLOWED" }] })
+    assert.equal(await action, false)
+    assert.equal(await previous.checkAction("admin:GetUser"), false)
+    assert.equal(await mounted.permissions.checkAction("admin:GetUser"), false)
+  })
+  assert.equal(mounted.permissions.userInfo?.account_name, "second")
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.isOwner, false)
+  assert.equal(next.requests.length + next.ownerRequests.length + next.permissionRequests.length, 0)
+})
+
+test("a failed session cannot fall through to old account reads or grant from a cached policy", async (t) => {
+  const getAccountSession = t.mock.fn(async () => {
+    throw Object.assign(new Error("Access denied"), { status: 403 })
+  })
+  const mounted = await mountBrowser(t, {
+    effective: () => ({ decision: "denied" }),
+    admin: { getAccountSession, checkAccountPermissions: undefined },
+  })
+  assert.equal(getAccountSession.mock.callCount(), 1)
+  assert.equal(mounted.requests.length + mounted.ownerRequests.length, 0)
+  assert.equal(mounted.permissions.userInfo, null)
+  assert.equal(mounted.permissions.userPolicy, null)
+  assert.equal(mounted.permissions.isAdmin, false)
+  assert.equal(mounted.permissions.hasFetchedPolicy, true)
+})
+
+for (const protocol of ["v4", "v5"]) {
+  test(`${protocol} changing only the API discards an existing grant and never retries a rejected object check`, async (t) => {
+    const target = { bucket: "photos", objectKey: "reports/one.txt" }
+    const mounted = await mountBrowser(t, { effective: () => ({ decision: "allowed" }) })
+    await mounted.resolve(0)
+    const render = () => mounted.permissions.canAction("s3:GetObject", target)
+    await act(async () => {
+      assert.equal(render(), false)
+    })
+    assert.equal(render(), true)
+    const rejected: string[] = []
+    const next = makeApi(false, () => ({ decision: "allowed" }))
+    next.api.resolveUrl = () => "https://next.example.test/prefix/rustfs/admin/v3"
+    const post = next.api.post!
+    next.api.post = async (url, body) => {
+      if ((body as { checks: PermissionRequest[] }).checks.some((check) => check.object === target.objectKey)) {
+        rejected.push(url)
+        throw Object.assign(new Error("denied"), { status: 403 })
+      }
+      return post(url, body)
+    }
+    const admin: IdentityClient = {
+      getAccountSession: async () => accountSession("first"),
+      async checkAccountPermissions(checks) {
+        if (protocol === "v4") return
+        if (checks.some((check) => check.object === target.objectKey)) {
+          rejected.push("v5")
+          throw new DOMException("timeout", "TimeoutError")
+        }
+        return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" })) }
+      },
+    }
+    await mounted.changeIdentity(
+      { AccessKeyId: "first", SecretAccessKey: "secret", SessionToken: "token" },
+      next.api,
+      admin,
+    )
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    await act(async () => {
+      assert.equal(render(), false)
+    })
+    await act(async () => {
+      t.mock.timers.tick(30000)
+      assert.equal(render(), false)
+    })
+    assert.deepEqual(rejected, [
+      protocol === "v5" ? "v5" : "https://next.example.test/prefix/rustfs/admin/v4/account/permissions",
+    ])
+    assert.equal(next.requests.length + next.ownerRequests.length, 0)
+  })
+}
+
+function allowedSettings(bucket: string) {
+  return bucketSettings(bucket, "navigation", {
+    name: `buckets/${bucket}/settings`,
+    sections: {
+      policy: { state: "PERMISSION_DENIED" },
+      tags: { state: "NOT_CONFIGURED", etag: '"current"' },
+      cors: { state: "PERMISSION_DENIED" },
+      encryption: { state: "PERMISSION_DENIED" },
+      objectLock: { state: "PERMISSION_DENIED" },
+      versioning: { state: "PERMISSION_DENIED" },
+      quota: { state: "PERMISSION_DENIED" },
+    },
+    navigation: ["EVENTS"],
+    allowedActions: [],
+  })
+}
+
+function navigationClient(t: TestContext, read: AdminClient["getBucketSettings"], key = "first") {
+  const getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(read)
+  const scoped: PermissionRequest[] = []
+  const admin: IdentityClient = {
+    getAccountSession: async () => accountSession(key),
+    getBucketSettings,
+    async checkAccountPermissions(checks) {
+      scoped.push(...checks.filter((check) => check.bucket))
+      return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" as const })) }
+    },
+  }
+  return { admin, scoped, getBucketSettings }
+}
+
+test("the selected bucket route reads one navigation view and never preflights a successful or denied projection", async (t) => {
+  const { admin, scoped, getBucketSettings } = navigationClient(t, async (bucket) => {
+    if (bucket === "denied") throw Object.assign(new Error("denied"), { status: 403 })
+    return allowedSettings(bucket)
+  })
+  const mounted = await mountBrowser(t, { admin, effective: () => ({ decision: "denied" }) })
+  scoped.length = 0 // Start at the click after the browser list has loaded.
+  await mounted.navigate("/buckets/?bucket=photos")
+  assert.match(mounted.container.textContent, /Other page/)
+  assert.equal(getBucketSettings.mock.callCount(), 1)
+  await mounted.navigate("/buckets/?bucket=denied")
+  assert.doesNotMatch(mounted.container.textContent, /Other page/)
+  assert.deepEqual(
+    getBucketSettings.mock.calls.map(({ arguments: args }) => args.slice(0, 2)),
+    [
+      ["photos", "navigation"],
+      ["denied", "navigation"],
+    ],
+  )
+  assert.equal(mounted.router.replace.mock.calls.at(-1)?.arguments[0], "/403/")
+  assert.equal(scoped.length, 0)
+})
+
+test("a navigation read failure stays unavailable until manual retry and an old service keeps its named-bucket guard", async (t) => {
+  let attempts = 0
+  const { admin, scoped, getBucketSettings } = navigationClient(t, async (bucket) => {
+    if (bucket === "legacy") return undefined
+    if (++attempts === 1) throw Object.assign(new Error("unavailable"), { status: 503 })
+    return allowedSettings(bucket)
+  })
+  const mounted = await mountBrowser(t, { admin, effective: () => ({ decision: "denied" }) })
+  scoped.length = 0
+  await mounted.navigate("/buckets?bucket=photos")
+  assert.equal(getBucketSettings.mock.callCount(), 1)
+  assert.match(mounted.container.textContent, /Unable to check permissions/)
+  assert.equal(scoped.length, 0)
+  await mounted.refresh()
+  assert.equal(getBucketSettings.mock.callCount(), 2)
+  assert.match(mounted.container.textContent, /Other page/)
+  await mounted.navigate("/buckets?bucket=legacy")
+  assert.ok(scoped.some((check) => check.bucket === "legacy" && check.action === "s3:GetBucketPolicy"))
+  assert.ok(scoped.every((check) => check.bucket === "legacy"))
+})
+
+test("a delayed settings projection cannot authorize another identity or another bucket", async (t) => {
+  const pending = Promise.withResolvers<ReturnType<typeof allowedSettings>>()
+  const first = navigationClient(t, async () => pending.promise)
+  const mounted = await mountBrowser(t, { admin: first.admin, effective: () => ({ decision: "denied" }) })
+  await mounted.navigate("/buckets?bucket=photos")
+  assert.equal(first.getBucketSettings.mock.callCount(), 1)
+  const second = navigationClient(
+    t,
+    async (bucket) => {
+      if (bucket === "photos") throw Object.assign(new Error("denied"), { status: 403 })
+      return allowedSettings(bucket)
+    },
+    "other",
+  )
+  await mounted.changeIdentity(
+    { AccessKeyId: "other", SecretAccessKey: "other", SessionToken: "new" },
+    makeApi(false, () => ({ decision: "denied" })).api,
+    second.admin,
+  )
+  assert.equal(first.getBucketSettings.mock.calls[0].arguments[2]?.aborted, true)
+  await act(async () => pending.resolve(allowedSettings("photos")))
+  assert.doesNotMatch(mounted.container.textContent, /Other page/)
+  await mounted.navigate("/buckets/?bucket=other")
+  assert.match(mounted.container.textContent, /Other page/)
+  assert.deepEqual(
+    second.getBucketSettings.mock.calls.map(({ arguments: args }) => args[0]),
+    ["photos", "other"],
+  )
+  assert.equal(second.scoped.length, 0)
+})
+
+test("legacy account writes and challenges reject redirects without resending credentials", async (t) => {
+  const calls: Array<{ path: string; redirect?: RequestRedirect }> = []
+  const api = new ApiClient(
+    {
+      async fetch(input, options) {
+        calls.push({ path: new URL(String(input)).pathname, redirect: options?.redirect })
+        throw new TypeError("redirect refused")
+      },
+    },
+    { baseUrl: "https://console.test/rustfs/admin/v3" },
+  )
+  Reflect.set(globalThis, mocksKey, { useApiOptional: () => api, useAdminOptional: () => undefined })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, mocksKey)
+  })
+  let account!: ReturnType<typeof useAccount>
+  function Probe() {
+    account = useAccount()
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  await assert.rejects(account.changePassword("existing", "replacement"), /redirect refused/)
+  await assert.rejects(account.enrollMfa(), /redirect refused/)
+  await assert.rejects(account.activateMfa("123456"), /redirect refused/)
+  await assert.rejects(account.disableMfa("123456", "existing"), /redirect refused/)
+  await assert.rejects(account.regenerateRecoveryCodes("123456"), /redirect refused/)
+  await assert.rejects(account.getMfaChallenge(), /redirect refused/)
+  assert.deepEqual(
+    calls,
+    [
+      "account/password",
+      "account/mfa/enroll",
+      "account/mfa/activate",
+      "account/mfa/disable",
+      "account/mfa/recovery-codes",
+      "mfa/challenge",
+    ].map((name) => ({ path: `/rustfs/admin/v3/${name}`, redirect: "error" })),
+  )
 })

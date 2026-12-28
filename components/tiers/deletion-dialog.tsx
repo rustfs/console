@@ -24,9 +24,17 @@ import {
   tierDeletionReasonKeys,
   type TierDeletionCheck,
 } from "@/lib/tier-deletion"
+import {
+  TierChangeError,
+  tierChangeMessage,
+  tierWriteUnconfirmed,
+  type TierDeletionConfirmation,
+} from "@/lib/admin-tier-changes"
 
 interface TierDeletionDialogProps {
   tierName: string
+  etag?: string
+  initialConfirmation?: TierDeletionConfirmation
   originalError: string
   initialCheck?: TierDeletionCheck | null
   onClose: () => void
@@ -35,6 +43,8 @@ interface TierDeletionDialogProps {
 
 export function TierDeletionDialog({
   tierName,
+  etag,
+  initialConfirmation,
   originalError,
   initialCheck,
   onClose,
@@ -52,6 +62,8 @@ export function TierDeletionDialog({
   const [retryStatus, setRetryStatus] = React.useState("")
   const [busy, setBusy] = React.useState(true)
   const [deleteError, setDeleteError] = React.useState(originalError)
+  const [confirmation, setConfirmation] = React.useState(initialConfirmation)
+  const [cleanupConfirmation, setCleanupConfirmation] = React.useState<TierDeletionConfirmation>()
   const generation = React.useRef(0)
   const pending = React.useRef(false)
 
@@ -64,6 +76,7 @@ export function TierDeletionDialog({
     setCheck(null)
     try {
       if (!(await checkAction("admin:ListTier"))) throw new Error(t("Access Denied"))
+      if (request !== generation.current) return
       const response = await checkTierDeletion(tierName)
       if (request !== generation.current) return
       const result = parseTierDeletionCheck(response, tierName)
@@ -85,22 +98,32 @@ export function TierDeletionDialog({
     }
   }, [checkAction, checkTierDeletion, tierName, t])
 
-  React.useEffect(() => {
-    pending.current = false
-    setRetryStatus("")
-    setDeleteError(originalError)
+  const startInitialCheck = React.useEffectEvent(() => {
+    if (initialConfirmation) {
+      setBusy(false)
+      return
+    }
     if (initialCheck !== undefined) {
       setCheck(initialCheck)
       setBusy(false)
       setError(initialCheck ? "" : t("The deletion check was incomplete. Recheck before deleting."))
     } else void runCheck()
+  })
+
+  React.useEffect(() => {
+    pending.current = false
+    setRetryStatus("")
+    setDeleteError(originalError)
+    setConfirmation(initialConfirmation)
+    setCleanupConfirmation(undefined)
+    startInitialCheck()
     return () => {
       generation.current += 1
     }
-  }, [runCheck, originalError, initialCheck, t])
+  }, [tierName, originalError, initialCheck, initialConfirmation, etag])
 
   const retryCleanup = async () => {
-    if (pending.current || !check?.reasons.includes("CLEANUP_PENDING")) return
+    if (pending.current || !check?.reasons.includes("CLEANUP_PENDING") || check.retryCleanup === null) return
     pending.current = true
     const request = generation.current
     setBusy(true)
@@ -108,22 +131,46 @@ export function TierDeletionDialog({
     setRetryStatus("")
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      const response = parseTierCleanupRetry(await retryTierCleanup(tierName), tierName)
       if (request !== generation.current) return
-      if (response.status === "accepted") {
-        setCheck(null)
-        setRetryStatus(
-          t(
-            "A limited object cleanup retry pass was accepted. Cleanup may still be pending. Recheck, then retry deletion.",
-          ) + (response.scanTruncated ? ` ${t("The scan reached a limit; additional cleanup may remain.")}` : ""),
-        )
-      } else if (response.status === "busy") {
-        setRetryStatus(t("Cleanup retry was deferred because the lock could not be acquired. Try again later."))
+      let truncated = false
+      if (check.retryCleanup) {
+        const result = cleanupConfirmation ? await cleanupConfirmation.refresh() : await check.retryCleanup()
+        if (request !== generation.current) return
+        if (result !== true) {
+          if (result) setCleanupConfirmation(result)
+          setError(t(tierWriteUnconfirmed))
+          return
+        }
+        setCleanupConfirmation(undefined)
       } else {
-        setRetryStatus(t("The server returned an unknown cleanup retry status. Recheck before taking further action."))
+        const response = parseTierCleanupRetry(await retryTierCleanup(tierName), tierName)
+        if (request !== generation.current) return
+        if (response.status !== "accepted") {
+          setRetryStatus(
+            response.status === "busy"
+              ? t("Cleanup retry was deferred because the lock could not be acquired. Try again later.")
+              : t("The server returned an unknown cleanup retry status. Recheck before taking further action."),
+          )
+          return
+        }
+        truncated = response.scanTruncated
       }
+      setCheck(null)
+      setRetryStatus(
+        t(
+          "A limited object cleanup retry pass was accepted. Cleanup may still be pending. Recheck, then retry deletion.",
+        ) + (truncated ? ` ${t("The scan reached a limit; additional cleanup may remain.")}` : ""),
+      )
     } catch (caught) {
       if (request !== generation.current) return
+      if (check.retryCleanup) {
+        if (caught instanceof TierChangeError) {
+          setCheck(null)
+          setCleanupConfirmation(undefined)
+        }
+        setError(tierChangeMessage(caught, "Object cleanup retry failed. Try again later.", t))
+        return
+      }
       setError(
         isTierDeletionUnsupported(caught)
           ? t("This server does not support object cleanup retry. Background recovery continues automatically.")
@@ -138,21 +185,34 @@ export function TierDeletionDialog({
   }
 
   const retryDelete = async () => {
-    if (pending.current || !canRetryTierDeletion(check)) return
+    if (pending.current || (!confirmation && !canRetryTierDeletion(check))) return
     pending.current = true
     const request = generation.current
     setBusy(true)
     setError("")
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      await removeTiers(tierName)
+      if (confirmation) {
+        if (!(await confirmation.refresh())) return
+      } else {
+        const receipt = await removeTiers(tierName, etag)
+        if (request !== generation.current) return
+        if (receipt) {
+          setConfirmation(receipt)
+          setDeleteError("")
+          setCheck(null)
+          setRetryStatus("")
+          return
+        }
+      }
       if (request !== generation.current) return
       message.success(t("Delete Success"))
       onDeleted()
       onClose()
     } catch (caught) {
       if (request !== generation.current) return
-      setDeleteError((caught as Error).message || t("Delete Failed"))
+      setDeleteError(tierChangeMessage(caught, "Delete Failed", t))
+      if (caught instanceof TierChangeError) setConfirmation(undefined)
       setCheck(null)
       setRetryStatus("")
     } finally {
@@ -185,6 +245,7 @@ export function TierDeletionDialog({
           )}
           <div role="status" aria-live="polite" className="space-y-3 text-sm">
             {busy ? <p>{t("Checking or submitting request…")}</p> : null}
+            {confirmation && <p>{t(tierWriteUnconfirmed)}</p>}
             {check ? (
               <>
                 {canRetryTierDeletion(check) ? (
@@ -230,7 +291,7 @@ export function TierDeletionDialog({
               "Remote storage reachability was not checked. The final deletion request always decides whether deletion is safe.",
             )}
           </p>
-          {check?.reasons.includes("CLEANUP_PENDING") ? (
+          {check?.reasons.includes("CLEANUP_PENDING") && check.retryCleanup !== null ? (
             <p className="text-sm text-muted-foreground">
               {t(
                 "Retry runs a limited pass for free-version object cleanup on this tier. It does not complete all recovery work or delete the tier. Automatic background recovery continues.",
@@ -242,10 +303,21 @@ export function TierDeletionDialog({
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             {t("Close")}
           </Button>
-          <Button type="button" variant="outline" disabled={!canReadTier || busy} onClick={() => void runCheck()}>
-            {t("Recheck")}
-          </Button>
-          {check?.reasons.includes("CLEANUP_PENDING") ? (
+          {confirmation || cleanupConfirmation ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!canManageTier || busy}
+              onClick={() => void (cleanupConfirmation ? retryCleanup() : retryDelete())}
+            >
+              {t("Refresh Status")}
+            </Button>
+          ) : (
+            <Button type="button" variant="outline" disabled={!canReadTier || busy} onClick={() => void runCheck()}>
+              {t("Recheck")}
+            </Button>
+          )}
+          {check?.reasons.includes("CLEANUP_PENDING") && check.retryCleanup !== null && !cleanupConfirmation ? (
             <Button type="button" disabled={!canManageTier || busy} onClick={() => void retryCleanup()}>
               {t("Retry object cleanup")}
             </Button>

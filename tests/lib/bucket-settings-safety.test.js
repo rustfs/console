@@ -296,10 +296,7 @@ test("replication creation rereads rules and never removes an uncertain remote t
 })
 
 test("replication controls fail closed on missing capabilities and preserve target identity", () => {
-  assert.match(
-    runtimeCapabilitiesHookSource,
-    /api\.get\(adminEndpoint\(api\.resolveUrl\(""\), "\/v4\/runtime\/capabilities"\)/,
-  )
+  assert.match(runtimeCapabilitiesHookSource, /useResource\(enabled \? getRuntimeCapabilities : null\)/)
   assert.match(replicationFormSource, /useRuntimeCapabilities/)
   assert.match(replicationFormSource, /credentials: \{[\s\S]{0,100}accessKey,[\s\S]{0,100}secretKey,[\s\S]{0,100}\}/)
   assert.match(replicationFormSource, /listRemoteReplicationTargets/)
@@ -321,8 +318,9 @@ test("replication controls fail closed on missing capabilities and preserve targ
   assert.match(replicationFormSource, /currentTarget\.arn/)
   assert.doesNotMatch(replicationFormSource, /expiration: "0001-01-01T00:00:00Z"/)
   assert.doesNotMatch(replicationFormSource, /SseKmsEncryptedObjects/)
-  assert.match(replicationTabSource, /useRuntimeCapabilities/)
-  assert.match(replicationTabSource, /!canEditReplication/)
+  assert.match(replicationTabSource, /useRuntimeCapabilities\(protocol === "legacy"\)/)
+  assert.match(replicationTabSource, /!canEditRule\(row\.original\) && !canRemoveRule\(row\.original\)/)
+  assert.match(replicationTabSource, /rule\.targetArn && rule\.readOnly === false/)
   assert.match(replicationTabSource, /Replication rules unavailable/)
 })
 

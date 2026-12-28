@@ -27,6 +27,7 @@ export interface UseDataTableOptions<TData extends RowData> {
   disablePagination?: boolean
   manualPagination?: boolean
   manualSorting?: boolean
+  serverSorting?: { state: SortingState; onChange: TableOptions<TData>["onSortingChange"] }
   getRowId?: TableOptions<TData>["getRowId"]
   enableRowSelection?: boolean
   initialSorting?: SortingState
@@ -96,17 +97,18 @@ export function useDataTable<TData extends RowData>(options: UseDataTableOptions
     data: options.data,
     columns,
     state: {
-      sorting,
+      sorting: options.serverSorting?.state ?? sorting,
       columnFilters,
       rowSelection,
       pagination,
     },
     enableSorting: !options.manualSorting,
     enableRowSelection: options.enableRowSelection ?? false,
-    manualSorting: options.manualSorting ?? false,
+    manualSorting: !!options.serverSorting || (options.manualSorting ?? false),
+    enableMultiSort: !options.serverSorting,
     manualPagination: paginationConfig.manualPagination,
     getRowId: options.getRowId,
-    onSortingChange: setSorting,
+    onSortingChange: options.serverSorting?.onChange ?? setSorting,
     onColumnFiltersChange: setColumnFilters,
     onRowSelectionChange: setRowSelection,
     onPaginationChange: setPagination,

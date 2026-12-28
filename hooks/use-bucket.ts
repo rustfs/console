@@ -2,8 +2,6 @@
 
 import { useCallback } from "react"
 import {
-  CreateBucketCommand,
-  DeleteBucketCommand,
   DeleteBucketCorsCommand,
   GetBucketEncryptionCommand,
   GetBucketCorsCommand,
@@ -20,7 +18,6 @@ import {
   PutBucketCorsCommand,
   PutBucketEncryptionCommand,
   PutBucketLifecycleConfigurationCommand,
-  PutBucketPolicyCommand,
   PutBucketReplicationCommand,
   PutBucketTaggingCommand,
   PutBucketVersioningCommand,
@@ -29,7 +26,6 @@ import {
   DeleteBucketTaggingCommand,
   DeleteBucketEncryptionCommand,
   DeleteBucketLifecycleCommand,
-  DeleteBucketPolicyCommand,
   DeleteBucketReplicationCommand,
   PutBucketNotificationConfigurationCommand,
   GetBucketNotificationConfigurationCommand,
@@ -37,10 +33,16 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3"
 import { useS3 } from "@/contexts/s3-context"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import { listAllBuckets } from "@/lib/list-all-buckets"
 import { getBucketNameError } from "@/lib/bucket-name"
-import { getHourlyLifecycle, putHourlyLifecycle, type HourlyLifecycleRule } from "@/lib/hourly-lifecycle"
+import type { BucketRow } from "@/lib/admin-listings"
+import {
+  createBucketOnce,
+  deleteBucketOnce,
+  deleteBucketPolicy as removePolicy,
+  putBucketPolicy as savePolicy,
+} from "@/lib/bucket-write"
 
 const BUCKETS_CACHE_DURATION = 10000
 let listBucketsCache: ListBucketsCommandOutput | null = null
@@ -65,6 +67,16 @@ const ensureBucketsClient = (client: S3Client) => {
 export function useBucket() {
   const client = useS3()
   const api = useApi()
+  const {
+    getBucketQuota,
+    getBucketProvisioner,
+    getObjectZipDownload,
+    listBucketSummaries,
+    selectObjectEntries,
+    getBucketSettings,
+    getBucketHourlyLifecycle,
+    putBucketHourlyLifecycle,
+  } = useAdmin()
 
   const listBuckets = useCallback(
     async (options?: { force?: boolean }) => {
@@ -106,12 +118,7 @@ export function useBucket() {
         throw new Error(nameError)
       }
 
-      const result = await client.send(
-        new CreateBucketCommand({
-          ...params,
-          Bucket: params.Bucket.trim(),
-        }),
-      )
+      const result = await createBucketOnce(client, { ...params, Bucket: params.Bucket.trim() })
       invalidateBucketsCache()
       return result
     },
@@ -126,10 +133,11 @@ export function useBucket() {
   )
 
   const deleteBucket = useCallback(
-    async (bucket: string) => {
-      const result = await client.send(new DeleteBucketCommand({ Bucket: bucket }))
+    async (row: BucketRow) => {
+      if (row.deleteBucket === null) throw new Error("Missing bucket generation")
+      if (row.deleteBucket) await row.deleteBucket()
+      else await deleteBucketOnce(client, row.Name)
       invalidateBucketsCache()
-      return result
     },
     [client],
   )
@@ -195,19 +203,9 @@ export function useBucket() {
     [client],
   )
 
-  const putBucketPolicy = useCallback(
-    async (bucket: string, policy: string) => {
-      return client.send(new PutBucketPolicyCommand({ Bucket: bucket, Policy: policy }))
-    },
-    [client],
-  )
+  const putBucketPolicy = useCallback((bucket: string, policy: string) => savePolicy(client, bucket, policy), [client])
 
-  const deleteBucketPolicy = useCallback(
-    async (bucket: string) => {
-      return client.send(new DeleteBucketPolicyCommand({ Bucket: bucket }))
-    },
-    [client],
-  )
+  const deleteBucketPolicy = useCallback((bucket: string) => removePolicy(client, bucket), [client])
 
   const getObjectLockConfiguration = useCallback(
     async (bucket: string) => {
@@ -252,14 +250,6 @@ export function useBucket() {
       return client.send(new DeleteBucketLifecycleCommand({ Bucket: bucket }))
     },
     [client],
-  )
-
-  const getBucketHourlyLifecycle = useCallback((bucket: string) => getHourlyLifecycle(api, bucket), [api])
-
-  const putBucketHourlyLifecycle = useCallback(
-    (bucket: string, revision: string, rules: HourlyLifecycleRule[]) =>
-      putHourlyLifecycle(api, bucket, revision, rules),
-    [api],
   )
 
   const putObjectRetention = useCallback(
@@ -415,10 +405,6 @@ export function useBucket() {
     [client],
   )
 
-  const getBucketQuota = useCallback(
-    async (bucket: string) => api.get(`/quota/${encodeURIComponent(bucket)}`, { suppress403Redirect: true }),
-    [api],
-  )
   const putBucketQuota = useCallback(
     async (bucket: string, quota: unknown) =>
       api.put(`/quota/${encodeURIComponent(bucket)}`, quota, { suppress403Redirect: true }),
@@ -433,7 +419,12 @@ export function useBucket() {
 
   return {
     listBuckets,
+    listBucketSummaries,
+    getObjectZipDownload,
+    selectObjectEntries,
+    getBucketSettings,
     createBucket,
+    getBucketProvisioner,
     headBucket,
     deleteBucket,
     getBucketTagging,

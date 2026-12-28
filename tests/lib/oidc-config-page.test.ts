@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
 import type { OidcForm as OidcFormComponent } from "../../components/oidc/form"
+import type { ReadOidcPage } from "../../lib/oidc-directory"
 import type {
   OidcConfigProvider,
   OidcProviderFormValues,
@@ -71,6 +72,7 @@ async function mount(
   initialReadError?: Error,
   denyRead = "",
   denyWrite = "",
+  next?: ReadOidcPage,
 ) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
@@ -83,6 +85,7 @@ async function mount(
   let currentProvider = { ...provider, ...overrides }
   let form: FormProps | undefined
   let reads = 0
+  let detailReads = 0
   let readError = initialReadError
   const saves: { providerId: string; payload: SaveOidcConfigPayload }[] = []
   const validates: ValidateOidcConfigPayload[] = []
@@ -95,10 +98,14 @@ async function mount(
   }
   const tKey = (key: string) => key
   const api = {
+    getOidcProviderForEdit: async (row: OidcConfigProvider) => {
+      detailReads++
+      return row
+    },
     getOidcConfig: async () => {
       reads += 1
       if (readError) throw readError
-      return { providers: [currentProvider], restart_required: saves.length > 0 }
+      return { providers: [currentProvider], restart_required: saves.length > 0, page: 1, next }
     },
     saveOidcConfig: async (providerId: string, payload: SaveOidcConfigPayload) => {
       saves.push({ providerId, payload })
@@ -112,11 +119,17 @@ async function mount(
     },
   }
   let onAddProvider: (() => void) | undefined
+  let nextPage: (() => void) | undefined
+  let discard: (() => void) | undefined
   const passthrough = ({ children }: { children: React.ReactNode }) => React.createElement("div", null, children)
   const mocks = {
     useTranslation: () => ({ t: tKey }),
     useMessage: () => message,
-    useDialog: () => ({}),
+    useDialog: () => ({
+      warning: ({ onPositiveClick }: { onPositiveClick: () => void }) => {
+        discard = onPositiveClick
+      },
+    }),
     usePermissions: () => ({
       canAction: (action: string) => action !== denyRead,
       checkAction: async (action: string) => action !== denyWrite,
@@ -130,6 +143,10 @@ async function mount(
     Alert: passthrough,
     AlertTitle: passthrough,
     AlertDescription: passthrough,
+    CursorPagination: (props: { next?: () => void }) => {
+      nextPage = props.next
+      return null
+    },
     ProviderList: (props: { onAddProvider?: () => void }) => {
       onAddProvider = props.onAddProvider
       return null
@@ -186,7 +203,16 @@ async function mount(
     validates,
     errors,
     successes,
+    nextPage: async () => {
+      assert.ok(nextPage)
+      await React.act(async () => nextPage?.())
+    },
+    discard: async () => {
+      assert.ok(discard)
+      await React.act(async () => discard?.())
+    },
     getReads: () => reads,
+    getDetailReads: () => detailReads,
     hasForm: () => form !== undefined,
     text: () => container.textContent,
     setReadError: (error?: Error) => {
@@ -302,10 +328,66 @@ test("OIDC configuration is not loaded without ServerInfo", async (t) => {
   assert.equal(ui.hasForm(), false)
 })
 
+test("a credentialed OIDC revision requires a new secret to change clients and disabling before deletion", async (t) => {
+  const ui = await mount(t, { etag: '"revision"', conditionalActions: { update: true, remove: true } })
+  assert.equal(ui.getDetailReads(), 1)
+  assert.equal(ui.getForm().disableBeforeDelete, true)
+  await ui.change("client_id", "another-client")
+  await ui.save()
+  assert.equal(ui.saves.length, 0)
+  assert.equal(ui.getForm().errors.client_secret, "Client Secret is required")
+  await ui.change("client_secret", "test-only-placeholder")
+  await ui.save()
+  assert.equal(ui.saves.length, 1)
+  assert.equal(ui.getForm().values.client_secret, "")
+})
+
+test("OIDC pagination confirms discarded changes and preserves disabled read-only details", async (t) => {
+  const next = { ...provider, provider_id: "other", enabled: false, source: "env" as const, editable: false }
+  let pages = 0
+  const ui = await mount(t, {}, undefined, undefined, "", "", async () => {
+    pages++
+    return { page: 2, providers: [next], restart_required: true }
+  })
+  await ui.change("display_name", "Pending")
+  await ui.nextPage()
+  assert.equal(pages, 0)
+  assert.equal(ui.getForm().values.display_name, "Pending")
+  await ui.discard()
+  assert.equal(pages, 1)
+  assert.equal(ui.getReads(), 1)
+  assert.equal(ui.getDetailReads(), 1)
+  assert.equal(ui.getForm().values.provider_id, "other")
+  assert.equal(ui.getForm().values.enabled, false)
+  assert.equal(ui.getForm().values.config_url, next.config_url)
+  assert.equal(ui.getForm().restartRequired, true)
+  assert.equal(ui.getForm().isReadOnly, true)
+})
+
+test("a failed OIDC page keeps the old selection read-only until an explicit reload", async (t) => {
+  const ui = await mount(t, {}, undefined, undefined, "", "", async () => {
+    throw new Error("Cursor expired")
+  })
+  await ui.nextPage()
+  assert.equal(ui.getForm().values.provider_id, "example")
+  assert.equal(ui.getForm().isReadOnly, true)
+  assert.equal(ui.getReads(), 1)
+  await ui.retry()
+  assert.equal(ui.getReads(), 2)
+  assert.equal(ui.getForm().isReadOnly, false)
+})
+
+test("environment providers never fetch editable stored settings", async (t) => {
+  const ui = await mount(t, { source: "env", editable: false })
+  assert.equal(ui.getDetailReads(), 0)
+  assert.equal(ui.getForm().isReadOnly, true)
+})
+
 for (const action of ["admin:ConfigUpdate", "admin:ManageOpenIDConfig"]) {
   test(`OIDC configuration is read-only without ${action}`, async (t) => {
     const ui = await mount(t, {}, undefined, undefined, action)
     assert.equal(ui.getForm().isReadOnly, true)
+    assert.equal(ui.getDetailReads(), 0)
   })
 
   test(`OIDC save rechecks ${action} and preserves edits when it is revoked`, async (t) => {

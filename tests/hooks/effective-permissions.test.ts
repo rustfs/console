@@ -21,7 +21,7 @@ const source = ts
           ? "useApiOptional"
           : null
     const stub = hook
-      ? `export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
+      ? `export const useAdminOptional = () => null; export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
       : null
     const url = stub
       ? `data:text/javascript,${encodeURIComponent(stub)}`
@@ -204,6 +204,20 @@ test("an unknown-target hint shows an entry point but cannot authorize a concret
     allowed = await mounted.permissions.checkCapability("objects.upload", target)
   })
   assert.equal(allowed, false)
+})
+
+test("an unknown alternative cannot hide a granted bucket policy capability", async (t) => {
+  const mounted = await mount(t, ({ action }) => ({
+    decision: action === "s3:PutBucketPolicy" ? "allowed" : "unknown",
+  }))
+  const bucket = { bucket: "alice-data" }
+  await act(async () => {
+    assert.equal(mounted.permissions.capabilityState("bucket.policy.edit", bucket), "pending")
+  })
+  assert.equal(mounted.permissions.capabilityState("bucket.policy.edit", bucket), "allowed")
+  assert.equal(mounted.permissions.canCapability("bucket.policy.edit", bucket), true)
+  assert.equal(mounted.permissions.capabilityState("bucket.policy.delete", bucket), "unknown")
+  assert.equal(mounted.permissions.canCapability("bucket.policy.delete", bucket), false)
 })
 
 test("a task's old checker cannot inherit the next user's credentials", async (t) => {

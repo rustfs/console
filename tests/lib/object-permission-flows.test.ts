@@ -3,11 +3,13 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import { Window } from "happy-dom"
+import { Window, type HTMLInputElement as TestInput } from "happy-dom"
 import ts from "typescript"
 import { capabilityCheckGroups, type ConsoleCapability } from "../../lib/permission-capabilities"
 import type { PermissionResourceContext } from "../../lib/permission-resources"
 import { getAttachmentContentDisposition } from "../../lib/content-disposition"
+import type { AdminClient } from "../../lib/admin-client"
+import { inspection, versionPage } from "../../lib/admin-objects"
 
 const mocksKey = Symbol.for("object-permission-flows")
 type Props = {
@@ -87,6 +89,14 @@ async function mount(
     legalHold?: "ON" | "OFF"
     retentionDate?: string
     infoReadFailure?: boolean
+    inspect?: AdminClient["inspectObject"]
+    history?: AdminClient["searchObjectVersions"]
+    deletion?: AdminClient["getObjectDeletion"]
+    isAdmin?: boolean
+    isOwner?: boolean
+    ownerPending?: boolean
+    beforeCheck?: Promise<void>
+    directoryMode?: "admin" | "failed"
     previewData?: Record<string, unknown>
   } = {},
 ) {
@@ -106,22 +116,31 @@ async function mount(
   const tKey = (key: string) => key
   const versions: Version[] = [{ Key: "file.txt", VersionId: "old-version", IsLatest: false }]
   const api = {
-    listObjectVersions: async () => ({ Versions: versions }),
+    getObjectDeletion: options.deletion ?? (async () => undefined),
+    inspectObject: t.mock.fn<AdminClient["inspectObject"]>(options.inspect ?? (async () => undefined)),
+    searchObjectVersions: t.mock.fn<AdminClient["searchObjectVersions"]>(options.history ?? (async () => undefined)),
+    listObjectVersions: t.mock.fn(async () => ({ Versions: versions })),
+    headObject: t.mock.fn(async () => ({ ContentLength: 1 })),
     deleteObject: async (...args: unknown[]) => mutations.push(args),
     restoreObjectVersion: async (...args: unknown[]) => mutations.push(args),
     createBucket: async (...args: unknown[]) => mutations.push(args),
-    headBucket: async () => ({}),
+    getBucketProvisioner: async () => undefined,
+    headBucket: t.mock.fn(async () => ({})),
+    selectObjectEntries: async () => {
+      if (options.directoryMode === "failed") throw new Error("Discovery failed")
+      return options.directoryMode === "admin" ? async () => ({}) : undefined
+    },
     getSignedUrl: async (...args: unknown[]) => {
       urlRequests.push(args)
       return "https://example.test/download"
     },
-    getObjectInfo: async (key: string) => {
+    getObjectInfo: t.mock.fn(async (key: string) => {
       if (options.infoReadFailure) throw new Error("Metadata unavailable")
       return { Key: key, ContentLength: 1, ObjectLockLegalHoldStatus: options.legalHold ?? "ON" }
-    },
-    getObjectTags: async () => options.tags ?? [],
-    getObjectRetention: async () => ({ Mode: "GOVERNANCE", RetainUntilDate: options.retentionDate }),
-    getObjectLegalHold: async () => ({ Status: options.legalHold ?? "ON" }),
+    }),
+    getObjectTags: t.mock.fn(async () => options.tags ?? []),
+    getObjectRetention: t.mock.fn(async () => ({ Mode: "GOVERNANCE", RetainUntilDate: options.retentionDate })),
+    getObjectLegalHold: t.mock.fn(async () => ({ Status: options.legalHold ?? "ON" })),
     putObjectTags: async (...args: unknown[]) => mutations.push({ operation: "tags", args }),
     setLegalHold: async (...args: unknown[]) => mutations.push({ operation: "legalHold", args }),
     putObjectRetention: async (...args: unknown[]) => mutations.push({ operation: "retention", args }),
@@ -134,12 +153,19 @@ async function mount(
     },
   }
   const permissions = {
+    isAdmin: options.isAdmin,
+    isOwner: options.isOwner,
+    hasResolvedOwner: !options.ownerPending,
+    permissionServiceStatus: "supported",
+    accountUnavailable: false,
+    retryPermissions: t.mock.fn(),
     canCapability: permits,
     canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
     hasPendingChecks: () => false,
     mayCapability: options.potential ?? permits,
     checkCapability: async (capability: string, context: Context = {}) => {
       checks.push({ capability, context })
+      if (options.beforeCheck) await options.beforeCheck
       return submitAllowed && permits(capability, context)
     },
   }
@@ -218,6 +244,8 @@ async function mount(
     usePermissions: () => permissions,
     useCapabilityChecks() {},
     useObject: () => api,
+    useAdmin: () => api,
+    useKvDirectory: () => ({ names: new Set<string>() }),
     useBucket: () => api,
     useS3: () => ({}),
     useRouter: () => ({ push() {} }),
@@ -226,13 +254,25 @@ async function mount(
     BucketNavigation: () => null,
     ObjectPathLinks: () => null,
     ObjectInfo: () => null,
-    ObjectUploadPicker: () => null,
-    ObjectList: ({ onPreview }: { onPreview: (value: unknown) => Promise<void> }) =>
-      React.createElement(
-        "button",
-        { onClick: () => onPreview({ key: "file.txt", data: options.previewData }) },
-        "Open preview",
-      ),
+    ObjectUploadPicker: ({ show }: { show: boolean }) =>
+      show ? React.createElement("div", { "data-picker": true }) : null,
+    ObjectList: t.mock.fn(
+      ({
+        onPreview,
+      }: {
+        canUpload: boolean
+        onRefresh: () => void
+        refreshTrigger: number
+        onUploadClick: () => Promise<void>
+        onPreview: (value: unknown) => Promise<void>
+        onOpenInfo: (bucket: string, key: string) => void
+      }) =>
+        React.createElement(
+          "button",
+          { onClick: () => onPreview({ key: "file.txt", data: options.previewData }) },
+          "Open preview",
+        ),
+    ),
     ObjectPreviewModal: ({ show, onDownload }: { show?: boolean; onDownload?: () => unknown }) =>
       show && onDownload ? React.createElement("button", { onClick: onDownload }, "Preview download") : null,
     getSignedUrl: async () => "https://example.test/download",
@@ -260,7 +300,8 @@ async function mount(
   const container = browser.document.createElement("div")
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
-  await React.act(async () => root.render(React.createElement(component, props)))
+  const render = () => React.act(async () => root.render(React.createElement(component, props)))
+  await render()
   t.after(async () => {
     await React.act(async () => root.unmount())
     await browser.happyDOM.close()
@@ -272,11 +313,16 @@ async function mount(
   })
   return {
     container,
+    render,
+    objectList: mocks.ObjectList.mock,
+    permissions,
     checks,
     mutations,
     downloads,
     urlRequests,
     errors,
+    headBucket: api.headBucket,
+    api,
     denySubmission() {
       submitAllowed = false
     },
@@ -375,6 +421,16 @@ test("the object details page offers a signed download independently of metadata
   await ui.click(ui.findButton("Download"))
   assert.equal(ui.urlRequests.length, 1)
   assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("refreshing permissions preserves the object list callback used by the open row menu", async (t) => {
+  const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, { directoryMode: "admin" })
+  const before = ui.objectList.calls.at(-1)?.arguments[0].onOpenInfo
+  assert.equal(typeof before, "function")
+  const count = ui.objectList.callCount()
+  await ui.render()
+  assert.ok(ui.objectList.callCount() > count)
+  assert.equal(ui.objectList.calls.at(-1)?.arguments[0].onOpenInfo, before)
 })
 
 test("a version preview rechecks both read types and its download retains the selected version", async (t) => {
@@ -602,6 +658,27 @@ test("ordinary object permissions do not expose historical version mutation or d
   assert.equal(ui.findButton("Preview"), undefined)
 })
 
+test("version deletion submits only the explicitly confirmed version and never retries a rejected job on S3", async (t) => {
+  const submit = t.mock.fn(async () => {
+    throw Object.assign(new Error("server message"), { status: 403 })
+  })
+  const ui = await mount(
+    t,
+    ObjectVersions,
+    versionProps,
+    (capability) => ["objects.version.list", "objects.version.delete"].includes(capability),
+    { deletion: async () => submit },
+  )
+  await ui.click(ui.findButton("Delete"))
+  assert.equal(submit.mock.callCount(), 1)
+  assert.deepEqual(submit.mock.calls[0].arguments, [
+    "bucket",
+    { scope: "EXACT", object: "file.txt", versionId: "old-version", allVersions: false, confirm: true },
+  ])
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
 test("version deletion rechecks permission before mutating after a dialog has been shown", async (t) => {
   const ui = await mount(t, ObjectVersions, versionProps, (capability) =>
     ["objects.version.list", "objects.version.delete"].includes(capability),
@@ -626,4 +703,314 @@ test("a scoped bucket-creation grant checks the typed bucket name and rechecks b
   await ui.click(create)
   assert.deepEqual(ui.checks.at(-1), { capability: "bucket.create", context: { bucket: "alice-data" } })
   assert.deepEqual(ui.mutations, [])
+})
+
+for (const allowed of [true, false]) {
+  test("an admin directory defers upload permissions and checks before showing the picker: " + allowed, async (t) => {
+    // No concrete object has been chosen yet. Only the scoped potential may allow the picker.
+    const potential = t.mock.fn(() => allowed)
+    const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+      directoryMode: "admin",
+      isAdmin: true,
+      isOwner: true,
+      potential,
+    })
+    const list = ui.objectList.calls.at(-1)!.arguments[0]
+    assert.equal(list.canUpload, true)
+    assert.equal(potential.mock.callCount(), 0)
+    assert.equal(ui.container.querySelector("[data-picker]"), null)
+    await React.act(async () => list.onUploadClick())
+    assert.deepEqual(ui.checks, [{ capability: "objects.upload", context: { bucket: "bucket", prefix: "nested/" } }])
+    assert.equal(!!ui.container.querySelector("[data-picker]"), allowed)
+    if (!allowed) assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    assert.deepEqual(ui.errors, allowed ? [] : ["Access Denied"])
+  })
+}
+
+for (const scenario of ["owner", "iam", "legacy", "unavailable", "account", "denied"] as const) {
+  test(
+    "an explicit directory refresh rechecks the reader and retries necessary permissions: " + scenario,
+    async (t) => {
+      const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, {
+        directoryMode: scenario === "legacy" ? undefined : "admin",
+        isAdmin: true,
+        isOwner: scenario !== "iam",
+      })
+      const list = () => ui.objectList.calls.at(-1)!.arguments[0]
+      if (scenario === "unavailable") ui.permissions.permissionServiceStatus = "unavailable"
+      if (scenario === "account") ui.permissions.accountUnavailable = true
+      if (scenario === "denied") await React.act(async () => list().onUploadClick())
+      await ui.render()
+      assert.equal(list().refreshTrigger, 0)
+      await React.act(async () => list().onRefresh())
+      assert.equal(list().refreshTrigger, 1)
+      assert.equal(ui.permissions.retryPermissions.mock.callCount(), scenario === "owner" ? 0 : 1)
+    },
+  )
+}
+
+for (const change of ["bucket", "session"] as const) {
+  test("a delayed upload grant cannot open a picker after changing " + change, async (t) => {
+    let release!: () => void
+    const beforeCheck = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const props = { bucketName: "bucket", keyPath: "nested/" }
+    const ui = await mount(t, BrowserContent, props, () => true, {
+      directoryMode: "admin",
+      isAdmin: true,
+      isOwner: true,
+      beforeCheck,
+    })
+    let pending!: Promise<void>
+    await React.act(async () => {
+      pending = ui.objectList.calls.at(-1)!.arguments[0].onUploadClick()
+    })
+    assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    if (change === "session") ui.permissions.checkCapability = async () => false
+    else props.bucketName = "other"
+    await ui.render()
+    await React.act(async () => {
+      release()
+      await pending
+    })
+    assert.equal(ui.container.querySelector("[data-picker]"), null)
+    assert.deepEqual(ui.errors, [])
+  })
+}
+
+test("an unresolved owner and an administrator without an upload grant have no enabled upload control", async (t) => {
+  const ui = await mount(t, BrowserContent, { bucketName: "bucket" }, () => false, {
+    directoryMode: "admin",
+    isAdmin: true,
+    ownerPending: true,
+  })
+  assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+  ui.permissions.hasResolvedOwner = true
+  await ui.render()
+  assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+})
+
+for (const directoryMode of ["admin", undefined] as const) {
+  test(
+    "restricted directories keep the upload grant scoped to the current prefix: " + (directoryMode ?? "legacy"),
+    async (t) => {
+      const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+        directoryMode,
+        isAdmin: directoryMode === undefined,
+      })
+      assert.equal(ui.objectList.calls.at(-1)!.arguments[0].canUpload, false)
+    },
+  )
+}
+
+for (const directoryMode of ["admin", "failed", undefined] as const) {
+  test("deep links probe bucket existence only in the legacy flow: " + (directoryMode ?? "legacy"), async (t) => {
+    const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
+      directoryMode,
+    })
+    assert.equal(ui.headBucket.mock.callCount(), directoryMode ? 0 : 1)
+  })
+}
+
+const readOnlyInspection: AdminClient["inspectObject"] = async (_bucket, input) =>
+  inspection(input, {
+    ...input,
+    revision: "versioned",
+    metadata: { state: "AVAILABLE" },
+    info: { sizeBytes: "9007199254740993", contentType: "text/plain" },
+    tags: { state: "AVAILABLE", canEdit: false },
+    tagSet: [{ key: "fixture", value: "visible" }],
+    retention: { state: "PERMISSION_DENIED" },
+    legalHold: { state: "UNAVAILABLE" },
+  })
+
+test("the detail drawer consumes one projection, defers permissions, and keeps projected tags read-only", async (t) => {
+  const permits = t.mock.fn(() => true)
+  const ui = await mount(t, ObjectInfo, infoProps, permits, { inspect: readOnlyInspection })
+  assert.equal(ui.api.inspectObject.mock.callCount(), 1)
+  assert.equal(permits.mock.callCount(), 0)
+  for (const read of [ui.api.getObjectInfo, ui.api.getObjectTags, ui.api.getObjectRetention, ui.api.getObjectLegalHold])
+    assert.equal(read.mock.callCount(), 0)
+  assert.match(ui.container.textContent, /9007199254740993/)
+  assert.match(ui.container.textContent, /fixture:visible/)
+  assert.match(ui.container.textContent, /Read-only/)
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.container.querySelector('input[type="checkbox"]'), null)
+  await ui.click(ui.findButton("Actions"))
+  assert.ok(ui.findButton("Versions"))
+  assert.equal(ui.findButton("Set Tags"), undefined)
+  assert.equal(ui.findButton("Retention"), undefined)
+  assert.equal(ui.api.searchObjectVersions.mock.callCount(), 0)
+  assert.deepEqual(ui.mutations, [])
+})
+
+test("editable inspected object tags send only the changed key and use the returned revision for clear", async (t) => {
+  const writes: unknown[] = []
+  const ui = await mount(t, ObjectInfo, infoProps, () => false, {
+    inspect: async (_bucket, input) =>
+      inspection(
+        input,
+        {
+          ...input,
+          revision: "object",
+          metadata: { state: "AVAILABLE" },
+          info: { sizeBytes: "0" },
+          tags: { state: "AVAILABLE", etag: '"one"', canEdit: true },
+          tagSet: [],
+          retention: { state: "PERMISSION_DENIED" },
+          legalHold: { state: "PERMISSION_DENIED" },
+        },
+        async (request) => {
+          writes.push(request)
+          return { ...input, etag: writes.length === 1 ? '"two"' : '"three"', tags: request.upsert ?? [] }
+        },
+      ),
+  })
+  await ui.click(ui.findButton("Actions"))
+  await ui.click(ui.findButton("Set Tags"))
+  await ui.input("kind", '[name="object-tag-key"]')
+  await ui.input("private", '[name="object-tag-value"]')
+  await ui.click(ui.findButton("Add"))
+  assert.match(ui.container.textContent, /kind:private/)
+  await ui.clickSelector('[aria-label="Delete Tag"]')
+  await ui.confirm()
+  assert.deepEqual(writes, [
+    { object: "file.txt", etag: '"one"', upsert: [{ key: "kind", value: "private" }] },
+    { object: "file.txt", etag: '"two"', remove: ["kind"] },
+  ])
+  assert.doesNotMatch(ui.container.textContent, /kind:private/)
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, [])
+})
+
+test("a conflicting object tag edit keeps the draft and never sends a full native tag set", async (t) => {
+  let attempts = 0
+  const ui = await mount(t, ObjectInfo, infoProps, () => true, {
+    inspect: async (_bucket, input) =>
+      inspection(
+        input,
+        {
+          ...input,
+          revision: "object",
+          metadata: { state: "AVAILABLE" },
+          info: { sizeBytes: "0" },
+          tags: { state: "AVAILABLE", etag: '"one"', canEdit: true },
+          tagSet: [{ key: "other", value: "kept" }],
+          retention: { state: "PERMISSION_DENIED" },
+          legalHold: { state: "PERMISSION_DENIED" },
+        },
+        async () => {
+          attempts++
+          throw Object.assign(new Error("stale"), { status: 409 })
+        },
+      ),
+  })
+  await ui.click(ui.findButton("Actions"))
+  await ui.click(ui.findButton("Set Tags"))
+  await ui.input("kind", '[name="object-tag-key"]')
+  await ui.input("private", '[name="object-tag-value"]')
+  await ui.click(ui.findButton("Add"))
+  assert.equal(attempts, 1)
+  assert.equal(ui.container.querySelector<TestInput>('[name="object-tag-value"]')?.value, "private")
+  assert.match(ui.container.textContent, /other:kept/)
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.errors, ["Configuration changed. Refresh and try again."])
+})
+
+test("a direct inspection needs no bucket enumeration and never overlays native metadata", async (t) => {
+  const ui = await mount(
+    t,
+    ObjectView,
+    { bucketName: "bucket", objectKey: "file.txt" },
+    (cap) => cap === "objects.view",
+    { inspect: readOnlyInspection },
+  )
+  assert.equal(ui.api.inspectObject.mock.callCount(), 1)
+  assert.equal(ui.api.headObject.mock.callCount(), 0)
+  assert.equal(ui.headBucket.mock.callCount(), 0)
+  assert.match(ui.container.textContent, /9007199254740993/)
+  assert.equal(ui.findButton("Download"), undefined)
+})
+
+test("a denied inspection cannot disclose native tags or unlock legacy controls", async (t) => {
+  const ui = await mount(t, ObjectInfo, infoProps, () => true, {
+    inspect: async () => {
+      throw Object.assign(new Error("denied"), { status: 403 })
+    },
+  })
+  assert.equal(ui.api.inspectObject.mock.callCount(), 1)
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.api.getObjectInfo.mock.callCount(), 0)
+  assert.equal(ui.api.getObjectTags.mock.callCount(), 0)
+  await ui.click(ui.findButton("Actions"))
+  assert.equal(ui.findButton("Set Tags"), undefined)
+  assert.equal(ui.findButton("Retention"), undefined)
+})
+
+const latest = {
+  object: "file.txt",
+  versionId: "v2",
+  latest: true,
+  deleteMarker: false,
+  lastModified: "2026-01-01T00:00:00Z",
+  sizeBytes: "9007199254740993",
+}
+const marker = { ...latest, versionId: "deleted", latest: false, deleteMarker: true, sizeBytes: undefined }
+test("version history follows explicit user pagination and never previews or restores a delete marker", async (t) => {
+  const permits = t.mock.fn(() => true)
+  const ui = await mount(t, ObjectVersions, versionProps, permits, {
+    history: async (_bucket, input) =>
+      versionPage(
+        input,
+        input.pageToken
+          ? { objectVersions: [{ ...latest, versionId: "null", latest: false, sizeBytes: "1" }] }
+          : { objectVersions: [latest, marker], nextPageToken: "next" },
+      ),
+  })
+  assert.equal(ui.api.searchObjectVersions.mock.callCount(), 1)
+  assert.equal(ui.api.listObjectVersions.mock.callCount(), 0)
+  assert.equal(ui.findButton("Preview"), undefined)
+  assert.match(ui.container.textContent, /Delete Marker/)
+  assert.match(ui.container.textContent, /9007199254740993/)
+  const actions = Array.from(ui.container.querySelectorAll('[data-version-id="deleted"] button')).find(
+    (button) => button.textContent === "Actions",
+  )
+  await ui.click(actions as unknown as HTMLButtonElement)
+  assert.ok(ui.findButton("Delete"))
+  assert.equal(ui.findButton("Preview"), undefined)
+  assert.equal(ui.findButton("Restore"), undefined)
+  await ui.click(ui.findButton("Load more"))
+  assert.deepEqual(
+    ui.api.searchObjectVersions.mock.calls.map((call) => call.arguments[1].pageToken),
+    [undefined, "next"],
+  )
+  assert.equal(ui.findButton("Load more"), undefined)
+  assert.equal(ui.container.querySelectorAll("[data-version-id]").length, 3)
+  assert.match(ui.container.textContent, /9007199254740994/)
+})
+
+test("version continuation failures only restart on explicit refresh and never replay a cursor", async (t) => {
+  const ui = await mount(t, ObjectVersions, versionProps, () => true, {
+    history: async (_bucket, input) => {
+      if (input.pageToken) throw Object.assign(new Error("Expired"), { status: 409 })
+      return versionPage(input, { objectVersions: [latest], nextPageToken: "gone" })
+    },
+  })
+  await ui.click(ui.findButton("Load more"))
+  assert.equal(ui.api.searchObjectVersions.mock.callCount(), 2)
+  assert.equal(ui.findButton("Load more"), undefined)
+  assert.match(ui.container.textContent, /Failed to fetch versions/)
+  await ui.click(ui.findButton("Refresh"))
+  assert.deepEqual(
+    ui.api.searchObjectVersions.mock.calls.map((call) => call.arguments[1].pageToken),
+    [undefined, "gone", undefined],
+  )
+  assert.equal(ui.api.listObjectVersions.mock.callCount(), 0)
+})
+
+test("version history cannot issue requests without an exact-key listing grant", async (t) => {
+  const ui = await mount(t, ObjectVersions, versionProps, () => false)
+  assert.equal(ui.api.searchObjectVersions.mock.callCount(), 0)
+  assert.equal(ui.api.listObjectVersions.mock.callCount(), 0)
 })

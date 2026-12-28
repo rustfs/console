@@ -6,21 +6,30 @@ import type {
 
 export const RESYNC_FAILURE_PAGE_SIZE = 10
 
+export class SiteResyncReadError extends Error {}
+
 export const siteActions = {
   read: "admin:SiteReplicationInfo",
   configure: "admin:SiteReplicationAdd",
   remove: "admin:SiteReplicationRemove",
   resync: "admin:SiteReplicationResync",
+  repair: "admin:SiteReplicationOperation",
 } as const
 
 export function sitePermissions(allows: (action: string) => boolean) {
   const canReadSites = allows(siteActions.read)
   return {
     canReadSites,
+    canReadRepairs: allows(siteActions.repair),
     canManageSites: allows(siteActions.configure),
     canRemoveSites: canReadSites && allows(siteActions.remove),
     canResyncSites: canReadSites && allows(siteActions.resync),
   }
+}
+
+export function legacyRepairId(value: string) {
+  const id = value.trim().toLowerCase()
+  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : ""
 }
 
 type JsonRecord = Record<string, unknown>
@@ -81,7 +90,10 @@ export function normalizeResyncResponse(value: unknown): SiteReplicationResyncRe
   )
   const nextBucketOffset = asOptionalNumber(record.nextBucketOffset ?? record.nextOffset)
   const nextCursor = asString(record.nextCursor ?? record.nextMarker ?? record.cursor) || undefined
-  const hasMoreBuckets = asOptionalBoolean(record.hasMoreBuckets ?? record.hasMore ?? record.isTruncated)
+  const nextContinuationToken = asString(record.nextContinuationToken) || undefined
+  const hasMoreBuckets = asOptionalBoolean(
+    record.truncated ?? record.hasMoreBuckets ?? record.hasMore ?? record.isTruncated,
+  )
 
   return {
     opType: asString(record.op),
@@ -107,6 +119,7 @@ export function normalizeResyncResponse(value: unknown): SiteReplicationResyncRe
     ...(hasMoreBuckets !== undefined ? { hasMoreBuckets } : {}),
     ...(nextBucketOffset !== undefined ? { nextBucketOffset } : {}),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
+    ...(nextContinuationToken !== undefined ? { nextContinuationToken } : {}),
   }
 }
 
@@ -148,12 +161,12 @@ export function resyncActivity(result: SiteReplicationResyncResponse) {
     failures.length,
   )
   const percent =
-    Number.isSafeInteger(result.totalBuckets) &&
-    Number.isSafeInteger(result.completedBuckets) &&
+    (typeof result.totalBuckets === "bigint" || Number.isSafeInteger(result.totalBuckets)) &&
+    (typeof result.completedBuckets === "bigint" || Number.isSafeInteger(result.completedBuckets)) &&
     result.totalBuckets > 0 &&
     result.completedBuckets >= 0 &&
     result.completedBuckets <= result.totalBuckets
-      ? Math.floor((100 * result.completedBuckets) / result.totalBuckets)
+      ? Number((100n * BigInt(result.completedBuckets)) / BigInt(result.totalBuckets))
       : null
   return { running, hasFailures, failures, percent }
 }

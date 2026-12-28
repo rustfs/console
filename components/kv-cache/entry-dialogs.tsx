@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiDeleteBinLine, RiShieldCheckLine } from "@remixicon/react"
+import { ObjectJobDialog } from "@/components/object/job-dialog"
 import { CopyButton } from "@/components/copy-button"
 import {
   Dialog,
@@ -16,13 +17,15 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { useAdmin } from "@/contexts/api-context"
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
+import type { ObjectJob } from "@/lib/admin-object-jobs"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isKvMissing, type KvClient } from "@/lib/kv-cache/client"
-import { removeEntries, validEntryKey, type DeleteFailure } from "@/lib/kv-cache/entries"
+import { canDeleteSelection, removeEntries, validEntryKey, type DeleteFailure } from "@/lib/kv-cache/entries"
 import { assertKvBinding } from "@/lib/kv-cache/workspace"
 import type { VerificationControls } from "./verification"
 
@@ -34,6 +37,7 @@ type Scope = {
 
 export function EntryReadStatus({ entryKey, verify }: { entryKey: string; verify: VerificationControls }) {
   const { t } = useTranslation()
+  const formatBytes = useFormatBytes()
   const result = verify.results.get(entryKey)
   if (!result || !verify.canRead(entryKey)) return null
   return (
@@ -41,6 +45,7 @@ export function EntryReadStatus({ entryKey, verify }: { entryKey: string; verify
       <span className={result.state === "failed" ? "text-destructive" : undefined}>
         {t(`kvCache.entries.read.${result.state}`)}
       </span>
+      {result.bytesVerified !== undefined && <span className="tabular-nums">{formatBytes(result.bytesVerified)}</span>}
       <time dir="ltr" dateTime={new Date(result.time).toISOString()}>
         {formatDateTime(result.time)}
       </time>
@@ -207,36 +212,58 @@ export function EntryDetails({
 
 export function EntryDelete({
   bucket,
+  bindingEtag,
   client,
   keys,
   onDeleted,
   close,
 }: Scope & {
+  bindingEtag?: string
   keys: string[]
   onDeleted: (deleted: string[]) => void
 }) {
   const { t } = useTranslation()
   const message = useMessage()
   const { checkAction } = usePermissions()
+  const { getKvEntryDeletion } = useAdmin()
+  const prepare = useCallback(
+    async (signal: AbortSignal) => ({ submit: await getKvEntryDeletion(bucket, keys, bindingEtag, signal) }),
+    [bucket, keys, bindingEtag, getKvEntryDeletion],
+  )
+  const { data, loading, error } = useResource(prepare)
+  const [job, setJob] = useState<ObjectJob>()
+  const [blocked, setBlocked] = useState("")
   const [pending, setPending] = useState(keys)
   const [failures, setFailures] = useState<Map<string, DeleteFailure>>()
   const [unconfirmed, setUnconfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => () => controller.current?.abort(), [prepare])
 
   async function confirm() {
-    if (controller.current) return
+    if (controller.current || !data || blocked || job) return
     const request = new AbortController()
     controller.current = request
     setBusy(true)
     setUnconfirmed(false)
     try {
+      const checks = {
+        confirmBinding: () => assertKvBinding(client, bucket, request.signal),
+        canDelete: (key: string) => checkAction("s3:DeleteObject", { bucket, objectKey: key }),
+      }
+      if (data.submit) {
+        if (!(await canDeleteSelection(keys, checks, request.signal))) {
+          setBlocked(t("Access Denied"))
+          return
+        }
+        const next = await data.submit()
+        if (!request.signal.aborted) setJob(next)
+        return
+      }
       const result = await removeEntries(
         pending,
         {
-          confirmBinding: () => assertKvBinding(client, bucket, request.signal),
-          canDelete: (key) => checkAction("s3:DeleteObject", { bucket, objectKey: key }),
+          ...checks,
           remove: (key) => client.deleteEntry(bucket, key, request.signal),
         },
         request.signal,
@@ -250,12 +277,35 @@ export function EntryDelete({
         setPending(result.retry)
         setFailures(result.failures)
       }
-    } catch {
-      if (!request.signal.aborted) setUnconfirmed(true)
+    } catch (error) {
+      if (request.signal.aborted) return
+      if (data.submit) {
+        const status = (error as { status?: number })?.status
+        setBlocked(status === 403 ? t("Access Denied") : t("Delete Failed"))
+      } else setUnconfirmed(true)
     } finally {
       controller.current = null
       if (!request.signal.aborted) setBusy(false)
     }
+  }
+
+  if (job) {
+    const finish = () => {
+      // Closing after a partial or uncertain result also invalidates the old selection.
+      onDeleted(keys)
+      close()
+    }
+    return (
+      <ObjectJobDialog
+        initial={job}
+        title={t("kvCache.entries.deleteKeys", { total: keys.length })}
+        onSuccess={() => {
+          message.success(t("Delete Success"))
+          finish()
+        }}
+        onClose={finish}
+      />
+    )
   }
 
   return (
@@ -268,6 +318,11 @@ export function EntryDelete({
           <DialogDescription className="break-all">{bucket}</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3">
+          {(blocked || Boolean(error)) && (
+            <p role="alert" className="text-destructive">
+              {blocked || t("Configuration changed. Refresh and try again.")}
+            </p>
+          )}
           {unconfirmed && (
             <p role="alert" className="text-destructive">
               {t("kvCache.entries.unconfirmed")}
@@ -278,7 +333,11 @@ export function EntryDelete({
               {t("kvCache.entries.failedCount", { deleted: keys.length - pending.length, remaining: pending.length })}
             </p>
           )}
-          <p>{t(failures ? "kvCache.entries.retryHint" : "kvCache.entries.deleteHint")}</p>
+          <p>
+            {data && !data.submit
+              ? t(failures ? "kvCache.entries.retryHint" : "kvCache.entries.deleteHint")
+              : t("This action cannot be undone.")}
+          </p>
           <ul className="divide-y bg-muted px-3">
             {pending.map((key) => (
               <li key={key} className="grid gap-1 py-2">
@@ -302,8 +361,8 @@ export function EntryDelete({
           <Button type="button" variant="outline" disabled={busy} onClick={close}>
             {t(failures ? "Close" : "Cancel")}
           </Button>
-          <Button type="button" variant="destructive" disabled={busy} onClick={confirm}>
-            {busy && <Spinner aria-label={t("Loading…")} />}
+          <Button type="button" variant="destructive" disabled={busy || !data || !!blocked} onClick={confirm}>
+            {(busy || loading) && <Spinner aria-label={t("Loading…")} />}
             {t(failures ? "kvCache.entries.retry" : "kvCache.entries.deleteKeys", { total: pending.length })}
           </Button>
         </DialogFooter>

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { transitionCounts, transitionLimit } from "@/lib/tier-transition"
+import { transitionCounts, transitionLimit, UnconfirmedTransitionStart } from "@/lib/tier-transition"
+import { TierChangeError, tierChangeMessage, tierWriteUnconfirmed } from "@/lib/admin-tier-changes"
 import { useTiers, type ManualTransitionJobResponse } from "@/hooks/use-tiers"
 import { useMessage } from "@/lib/feedback/message"
 
@@ -63,6 +64,10 @@ export function TiersTransitionJob({
   const [job, setJob] = React.useState<ManualTransitionJobResponse | null>(null)
   const [error, setError] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
+  const [pendingStart, setPendingStart] = React.useState<UnconfirmedTransitionStart>()
+  const [pendingCancel, setPendingCancel] = React.useState(false)
+  const submittingRef = React.useRef(false)
+  const fieldsLocked = submitting || !!pendingStart || pendingCancel
 
   const jobState = getJobState(job)
   const cancelling = job?.cancel_requested === true && !isTerminalState(jobState)
@@ -72,6 +77,11 @@ export function TiersTransitionJob({
     const returned = getJobId(response)
     if ((id && returned && returned !== id) || (!id && !returned)) throw new Error(t("Unable to load transition job"))
     const currentId = returned || id
+    if (response.progress && job && getJobId(job) === currentId) {
+      const source = job.bucket ?? job.report?.bucket
+      if (source && response.bucket !== source) throw new Error(t("Unable to load transition job"))
+      response = { ...response, tier: job.tier ?? job.report?.tier, dry_run: job.dry_run ?? job.report?.dry_run }
+    }
     setJob(response)
     setJobId(currentId)
     onReport?.({ ...response, job_id: currentId })
@@ -88,10 +98,23 @@ export function TiersTransitionJob({
     setJob(null)
     setError("")
     setSubmitting(false)
+    setPendingStart(undefined)
+    setPendingCancel(false)
   }, [open, tierName, initialJobId])
 
+  const begin = () => {
+    submittingRef.current = true
+    setSubmitting(true)
+    setError("")
+  }
+
+  const finish = () => {
+    submittingRef.current = false
+    setSubmitting(false)
+  }
+
   const runJob = async () => {
-    if (lookupOnly || submitting) return
+    if (lookupOnly || submittingRef.current || pendingCancel) return
     const limit = transitionLimit(maxObjects)
     if (!limit) {
       setError(t("Enter a scan limit from 1 to 100,000."))
@@ -107,67 +130,71 @@ export function TiersTransitionJob({
       return
     }
 
-    setSubmitting(true)
-    setError("")
+    begin()
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      const response = await runManualTransition({
-        bucket: sourceBucket,
-        prefix: prefix || undefined,
-        tier: targetTier.trim(),
-        dryRun,
-        maxObjects: limit,
-      })
+      const response = pendingStart
+        ? await pendingStart.retry()
+        : await runManualTransition({
+            bucket: sourceBucket,
+            prefix: prefix || undefined,
+            tier: targetTier.trim(),
+            dryRun,
+            maxObjects: limit,
+          })
       updateJob(response)
+      setPendingStart(undefined)
       message.success(t("Transition job started"))
     } catch (caught) {
-      const errorMessage = (caught as Error).message || t("Transition job failed")
+      if (caught instanceof UnconfirmedTransitionStart) setPendingStart(caught)
+      const errorMessage = tierChangeMessage(caught, "Transition job failed", t)
       setError(errorMessage)
       message.error(errorMessage)
     } finally {
-      setSubmitting(false)
+      finish()
     }
   }
 
   const refreshJob = async () => {
+    if (submittingRef.current || pendingStart) return
     const id = jobId.trim()
     if (!id) {
       setError(t("Job ID is required"))
       return
     }
 
-    setSubmitting(true)
-    setError("")
+    begin()
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
       const response = await getManualTransitionJob(id)
       updateJob(response, id)
+      setPendingCancel(false)
     } catch (caught) {
       const errorMessage = (caught as Error).message || t("Unable to load transition job")
       setError(errorMessage)
       message.error(errorMessage)
     } finally {
-      setSubmitting(false)
+      finish()
     }
   }
 
   const cancelJob = async () => {
     const id = jobId.trim()
-    if (!id) return
+    if (submittingRef.current || !canCancel || pendingStart || pendingCancel) return
 
-    setSubmitting(true)
-    setError("")
+    begin()
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      const response = await cancelManualTransitionJob(id)
+      const response = await cancelManualTransitionJob(id, job ?? undefined)
       updateJob(response, id)
       if (getJobState(response).toLowerCase() === "cancelled") message.success(t("Transition job cancelled"))
     } catch (caught) {
-      const errorMessage = (caught as Error).message || t("Unable to cancel transition job")
+      if (caught instanceof TierChangeError && caught.message === tierWriteUnconfirmed) setPendingCancel(true)
+      const errorMessage = tierChangeMessage(caught, "Unable to cancel transition job", t)
       setError(errorMessage)
       message.error(errorMessage)
     } finally {
-      setSubmitting(false)
+      finish()
     }
   }
 
@@ -204,7 +231,7 @@ export function TiersTransitionJob({
                       id="manual-transition-tier"
                       name="manual-transition-tier"
                       value={targetTier}
-                      disabled={submitting}
+                      disabled={fieldsLocked}
                       readOnly={Boolean(tierName)}
                       list="manual-tier-options"
                       onChange={(event) => setTargetTier(event.target.value)}
@@ -225,7 +252,7 @@ export function TiersTransitionJob({
                       name="manual-transition-bucket"
                       value={bucket}
                       onChange={(event) => setBucket(event.target.value)}
-                      disabled={submitting}
+                      disabled={fieldsLocked}
                       placeholder={t("Bucket")}
                       autoComplete="off"
                       spellCheck={false}
@@ -241,7 +268,7 @@ export function TiersTransitionJob({
                       name="manual-transition-prefix"
                       value={prefix}
                       onChange={(event) => setPrefix(event.target.value)}
-                      disabled={submitting}
+                      disabled={fieldsLocked}
                       placeholder={t("Optional")}
                       autoComplete="off"
                       spellCheck={false}
@@ -260,7 +287,7 @@ export function TiersTransitionJob({
                       max={100000}
                       value={maxObjects}
                       onChange={(event) => setMaxObjects(event.target.value)}
-                      disabled={submitting}
+                      disabled={fieldsLocked}
                     />
                     <FieldDescription>{t("Maximum objects to scan, not a progress total.")}</FieldDescription>
                   </FieldContent>
@@ -273,7 +300,7 @@ export function TiersTransitionJob({
                   name="manual-transition-dry-run"
                   checked={dryRun}
                   onChange={(event) => setDryRun(event.target.checked)}
-                  disabled={submitting}
+                  disabled={fieldsLocked}
                   className="mt-1 size-4"
                 />
                 <span>
@@ -296,7 +323,7 @@ export function TiersTransitionJob({
                   setJob(null)
                   setError("")
                 }}
-                disabled={submitting}
+                disabled={fieldsLocked}
                 placeholder={t("Paste an existing job ID to refresh or cancel it.")}
                 autoComplete="off"
                 spellCheck={false}
@@ -307,7 +334,9 @@ export function TiersTransitionJob({
 
           {error ? (
             <Alert variant="destructive" role="alert">
-              <AlertTitle>{t("Transition job failed")}</AlertTitle>
+              <AlertTitle>
+                {pendingStart || pendingCancel ? t("Transition Job Status") : t("Transition job failed")}
+              </AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
@@ -341,18 +370,22 @@ export function TiersTransitionJob({
                 <p className="text-sm text-warning">{t("No lifecycle configuration found.")}</p>
               )}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm md:grid-cols-3">
-                {(
-                  [
-                    [t("Scanned"), counts.scanned],
-                    [t("Eligible"), counts.eligible],
-                    [t("Enqueued"), counts.enqueued],
-                    [t("Transitioned"), counts.transitioned],
-                    [t("Skipped"), counts.skipped],
-                    [t("Failed"), counts.failed],
-                    [t("Tier Failures"), counts.tierFailures],
-                  ] as const
+                {(job.progress
+                  ? ([
+                      [t("Completed Status"), job.progress.completed],
+                      [t("Total"), job.progress.total],
+                    ] as const)
+                  : ([
+                      [t("Scanned"), counts.scanned],
+                      [t("Eligible"), counts.eligible],
+                      [t("Enqueued"), counts.enqueued],
+                      [t("Transitioned"), counts.transitioned],
+                      [t("Skipped"), counts.skipped],
+                      [t("Failed Status"), counts.failed],
+                      [t("Tier Failures"), counts.tierFailures],
+                    ] as const)
                 ).map(([name, value]) => (
-                  <div key={name}>
+                  <div key={name} className="min-w-0 wrap-anywhere">
                     <dt className="text-muted-foreground">{name}</dt>
                     <dd className="font-medium tabular-nums">{value ?? "—"}</dd>
                   </div>
@@ -373,7 +406,7 @@ export function TiersTransitionJob({
             type="button"
             variant="outline"
             onClick={refreshJob}
-            disabled={!canManageTier || submitting || !jobId.trim()}
+            disabled={!canManageTier || submitting || !!pendingStart || !jobId.trim()}
           >
             <RiRefreshLine className="size-4" aria-hidden />
             {t("Refresh Status")}
@@ -382,14 +415,14 @@ export function TiersTransitionJob({
             type="button"
             variant="outline"
             onClick={cancelJob}
-            disabled={!canManageTier || submitting || !canCancel}
+            disabled={!canManageTier || fieldsLocked || !canCancel}
           >
             <RiStopCircleLine className="size-4" aria-hidden />
             {t("Cancel Job")}
           </Button>
           {!lookupOnly && (
-            <Button type="button" onClick={runJob} disabled={!canManageTier || submitting}>
-              {t("Start Job")}
+            <Button type="button" onClick={runJob} disabled={!canManageTier || submitting || pendingCancel}>
+              {pendingStart ? t("Retry original request") : t("Start Job")}
             </Button>
           )}
         </DialogFooter>

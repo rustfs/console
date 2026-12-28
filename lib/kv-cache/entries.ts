@@ -1,3 +1,5 @@
+import type { CreateObjectDeletionRequest } from "../admin-v5-contract"
+
 // One invalid object or prefix rejects the entire permissions batch. Engine
 // prefix-query accepts a JSON key list and does not use these S3 path rules.
 const encoder = new TextEncoder()
@@ -36,6 +38,45 @@ type DeleteActions = {
   confirmBinding: () => Promise<unknown>
   canDelete: (key: string) => Promise<boolean>
   remove: (key: string) => Promise<unknown>
+}
+
+// KV jobs accept literal, unversioned keys only. Never infer a prefix from a slash.
+export function kvDeletionBody(keys: string[], bindingEtag: string | undefined) {
+  if (
+    typeof bindingEtag !== "string" ||
+    !/^"[0-9a-f]{64}"$/i.test(bindingEtag) ||
+    !Array.isArray(keys) ||
+    !keys.length ||
+    keys.length > 1000 ||
+    new Set(keys).size !== keys.length ||
+    !keys.every(
+      (key) => typeof key === "string" && validEntryKey(key) && !/\p{Cc}/u.test(key) && !key.split("/").includes(""),
+    )
+  )
+    throw new Error("Invalid KV deletion selection")
+  const body = JSON.stringify({
+    scope: "SELECTION",
+    objects: keys.map((object) => ({ object })),
+    bindingEtag,
+    confirm: true,
+    allVersions: false,
+  } satisfies CreateObjectDeletionRequest)
+  if (encoder.encode(body).byteLength > 1024 * 1024) throw new Error("KV deletion exceeds 1 MiB")
+  return body
+}
+
+export async function canDeleteSelection(
+  keys: string[],
+  actions: Pick<DeleteActions, "confirmBinding" | "canDelete">,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  await actions.confirmBinding()
+  signal.throwIfAborted()
+  // Register every check in the same turn so the permission client can batch them.
+  const allowed = await Promise.all(keys.map((key) => actions.canDelete(key)))
+  signal.throwIfAborted()
+  return allowed.every(Boolean)
 }
 
 export type DeleteFailure = "permission" | "request"

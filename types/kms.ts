@@ -1,8 +1,9 @@
-export type KmsServiceStatus = "NotConfigured" | "Configured" | "Running" | { Error: string }
+export type KmsServiceStatus = "NotConfigured" | "Configured" | "Running" | "Error" | { Error: string }
 
 export type KmsBackendType = "Local" | "Vault" | "VaultKV2" | "VaultTransit" | "Static" | "AWS"
 
 export interface KmsCacheSummary {
+  enable_metrics?: boolean
   enabled?: boolean
   max_keys?: number | null
   max_cached_keys?: number | null
@@ -11,6 +12,7 @@ export interface KmsCacheSummary {
 }
 
 export interface KmsBackendSummary {
+  backend_type?: string
   key_dir?: string | null
   file_permissions?: number | null
   has_master_key?: boolean | null
@@ -48,6 +50,15 @@ export interface KmsBackendCapabilities {
   production_supported?: boolean
 }
 
+// Read-only response of GET /kms/config.
+export interface KmsConfigResponse {
+  backend: string
+  default_key_id?: string | null
+  cache_enabled: boolean
+  cache_max_keys: number
+  cache_ttl_seconds: number
+}
+
 // Response of GET /kms/status (only available while KMS is running).
 export interface KmsDetailedStatusResponse {
   backend_type?: string | null
@@ -55,6 +66,14 @@ export interface KmsDetailedStatusResponse {
   cache_enabled?: boolean | null
   default_key_id?: string | null
   capabilities?: KmsBackendCapabilities | null
+  checks?: { field: string; reason: string }[]
+  cluster_config?: { consistent: boolean } | null
+  cache_stats?: {
+    hit_count: number | string
+    miss_count: number | string
+    entry_count?: number | string
+    eviction_count?: number | string
+  } | null
 }
 
 export interface KmsConfigSummary {
@@ -73,6 +92,8 @@ export interface KmsServiceStatusResponse {
   status: KmsServiceStatus
   backend_type: KmsBackendType | null
   healthy: boolean | null
+  service_etag?: string
+  config_etag?: string
   config_summary: KmsConfigSummary | null
 }
 
@@ -213,10 +234,14 @@ export interface KmsKeyInfo {
   created_by?: string | null
 }
 
+// Keep legacy key markers separate from opaque Admin API page tokens.
+export type KmsKeyMarker = string | { pageToken: string }
+
 export interface KmsKeyListResponse extends KmsMutationResponse {
   keys?: KmsKeyInfo[]
   truncated?: boolean
-  next_marker?: string | null
+  next_marker?: KmsKeyMarker | null
+  unreadable_key_ids?: string[]
 }
 
 export interface KmsCreateKeyRequest {
@@ -247,6 +272,7 @@ export interface KmsKeyMetadata {
 
 export interface KmsKeyDetailResponse extends KmsMutationResponse {
   key_metadata?: KmsKeyMetadata | null
+  etag?: string
 }
 
 export interface KmsDeleteKeyOptions {
@@ -274,16 +300,16 @@ export interface KmsRekeyStartRequest {
 
 export type KmsRekeyJobState = "running" | "completed" | "cancelled"
 
-// Wire shape of POST /kms/keys/rekey and GET /kms/keys/rekey/status.
-// Counts are per object version.
+// Legacy responses carry numbers. FULL rekey status preserves each uint64 count without rounding.
 export interface KmsRekeyJobSnapshot {
   job_id: string
+  operation?: string
   state: KmsRekeyJobState
   buckets: string[]
   current_bucket: string | null
-  scanned: number
-  rewrapped: number
-  already_current: number
-  not_applicable: number
-  failed: number
+  scanned: number | bigint
+  rewrapped: number | bigint
+  already_current: number | bigint
+  not_applicable: number | bigint
+  failed: number | bigint
 }

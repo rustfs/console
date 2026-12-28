@@ -1,6 +1,5 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { RiRefreshLine, RiShieldKeyholeLine, RiKeyLine } from "@remixicon/react"
@@ -11,43 +10,16 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useAccount, type AccountInfo } from "@/hooks/use-account"
+import { useAccountProfile, type AccountInfo } from "@/hooks/use-account"
 import { resolveAccountDisplayName } from "@/lib/account-display"
 import { buildRoute } from "@/lib/routes"
 import { isRegularIamSelfAccount } from "@/lib/service-account"
 
 export default function AccountPage() {
   const { t } = useTranslation()
-  const { getAccountInfo } = useAccount()
+  const { info, loading, loadError, load } = useAccountProfile()
   const { canAccessPath, userInfo } = usePermissions()
   const canAccessOwnAccessKeys = canAccessPath("/access-keys") || isRegularIamSelfAccount(userInfo)
-
-  const [info, setInfo] = useState<AccountInfo | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const result = await getAccountInfo()
-      if (!result) {
-        setLoadError(t("API not ready"))
-        return
-      }
-      setInfo(result)
-    } catch (error) {
-      // A failed read must never render as an empty profile: the previous value
-      // stays on screen (if any) and the failure is stated explicitly.
-      setLoadError((error as Error)?.message || t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [getAccountInfo, t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const identityTypeLabel = (value: AccountInfo["identity_type"]) => {
     switch (value) {
@@ -136,7 +108,7 @@ export default function AccountPage() {
               <dt className="text-sm text-muted-foreground">{t("Two-factor authentication")}</dt>
               <dd>{info.mfa.enabled ? t("On") : t("Off")}</dd>
 
-              {info.policies.length > 0 && (
+              {!!info.policies?.length && (
                 <>
                   <dt className="text-sm text-muted-foreground">{t("Policies")}</dt>
                   <dd className="flex flex-wrap gap-1">

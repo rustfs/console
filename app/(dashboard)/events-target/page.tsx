@@ -7,14 +7,21 @@ import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiDeleteBin5Line, RiArrowRightSLine, RiArrowDownSLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { useTargetAccess, targetSummaryColumns, type TargetAccess } from "@/components/events-target/target-summary"
+import {
+  useTargetAccess,
+  useTargetPage,
+  targetSummaryColumns,
+  canEditTarget,
+  type TargetAccess,
+} from "@/components/events-target/target-summary"
 import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useEventTarget } from "@/hooks/use-event-target"
+import { useEventTarget, useTargetSubscriptions } from "@/hooks/use-event-target"
 import { useModuleSwitches } from "@/hooks/use-module-switches"
 import { EventsTargetNewForm } from "@/components/events-target/new-form"
 import {
@@ -26,72 +33,77 @@ import {
 } from "@/lib/event-destinations-state"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import { targetErrorMessage } from "@/lib/target-form"
 import type { ColumnDef } from "@tanstack/react-table"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { Spinner } from "@/components/ui/spinner"
-
-interface SubscriptionData {
-  bucket: string
-  id?: string
-  events: string[]
-  prefix?: string
-  suffix?: string
-}
 
 function isConfigSource(source: string | undefined) {
   return source === "config"
 }
 
 export default function EventsTargetPage() {
-  const access = useTargetAccess()
+  const access = useTargetAccess("/events-target")
+  if (access.pending) return <Spinner />
   return <Targets key={JSON.stringify(access)} {...access} />
 }
 
-function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
+function Targets(access: TargetAccess) {
+  const { canRead, canManageAction, canReadModules } = access
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
   const { checkAction } = usePermissions()
-  const { getEventsTargetList, deleteEventTarget, getEventTargetSubscriptions } = useEventTarget()
+  const { getEventsTargetList, deleteEventTarget } = useEventTarget()
   const { getModuleSwitches } = useModuleSwitches()
 
   const [loadState, setLoadState] = useState<EventDestinationsLoadState<RowData>>({
     ...initialEventDestinationsState,
   })
-  const [loading, setLoading] = useState(true)
+  const [legacyLoading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState("")
-  const [newFormOpen, setNewFormOpen] = useState(false)
+  const page = useTargetPage("listNotificationTargets", access, searchTerm)
+  const loading = page.legacy ? legacyLoading : page.pending
+  const { changes, openEditor } = page
   const [expandedRowId, setExpandedRowId] = useState<string>()
-  const [subscriptions, setSubscriptions] = useState<Record<string, SubscriptionData[]>>({})
-  const [subscriptionLoading, setSubscriptionLoading] = useState<Record<string, boolean>>({})
-  const [subscriptionErrors, setSubscriptionErrors] = useState<Record<string, boolean>>({})
   const loadingRef = React.useRef(false)
   const requestVersionRef = React.useRef(0)
 
-  const { data, loadFailed, notifyEnabled, notifyFailed } = loadState
-  const canManageDestinations = !canRead
-    ? !loading && notifyEnabled !== false
-    : canManageEventDestinations({
-        notifyEnabled,
-        loading,
-        loadFailed,
-        notifyFailed,
-      })
+  const data = page.legacy ? loadState.data : page.rows
+  const loadFailed = page.legacy ? loadState.loadFailed : page.error
+  const notifyEnabled = page.legacy ? loadState.notifyEnabled : page.metadata?.enabled
+  const notifyFailed = page.legacy && loadState.notifyFailed
+  const canManageDestinations = page.legacy
+    ? !canRead
+      ? !loading && notifyEnabled !== false
+      : canManageEventDestinations({
+          notifyEnabled,
+          loading,
+          loadFailed,
+          notifyFailed,
+        })
+    : !!changes
 
-  const loadData = useCallback(async () => {
+  const clearSubscriptions = useCallback(() => {
+    requestVersionRef.current += 1
+    setExpandedRowId(undefined)
+  }, [])
+
+  useEffect(() => {
+    if (!page.legacy && page.pending) clearSubscriptions()
+  }, [clearSubscriptions, page.legacy, page.pending])
+
+  const loadLegacy = useCallback(async () => {
     if (loadingRef.current) return
     loadingRef.current = true
-    const requestVersion = ++requestVersionRef.current
+    clearSubscriptions()
+    const requestVersion = requestVersionRef.current
     setLoading(true)
-    setExpandedRowId(undefined)
-    setSubscriptions({})
-    setSubscriptionLoading({})
-    setSubscriptionErrors({})
     try {
       const response = canRead ? await getEventsTargetList() : { notification_endpoints: [] }
       if (canRead && !Array.isArray(response.notification_endpoints)) throw new Error()
       const nextNotifyEnabled = await resolveEventDestinationsNotifyState(response, () =>
-        canReadModules ? getModuleSwitches({ suppress403Redirect: true }) : Promise.resolve(undefined),
+        canReadModules ? getModuleSwitches() : Promise.resolve(undefined),
       )
 
       if (requestVersion !== requestVersionRef.current) return
@@ -117,17 +129,22 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         setLoading(false)
       }
     }
-  }, [canRead, canReadModules, getEventsTargetList, getModuleSwitches])
+  }, [canRead, canReadModules, clearSubscriptions, getEventsTargetList, getModuleSwitches])
 
+  const loadData = page.legacy ? loadLegacy : page.refresh
   useEffect(() => {
-    loadData()
+    if (!page.legacy) return
+    loadLegacy()
     return () => {
       requestVersionRef.current += 1
       loadingRef.current = false
     }
-  }, [loadData])
+  }, [page.legacy, loadLegacy])
 
-  const filteredData = useMemo(() => filterTargets(data, searchTerm), [data, searchTerm])
+  const filteredData = useMemo(
+    () => (page.legacy ? filterTargets(data, searchTerm) : data),
+    [data, page.legacy, searchTerm],
+  )
 
   const deleteItem = useCallback(
     async (row: RowData) => {
@@ -138,15 +155,17 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
 
       try {
         if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
-        await deleteEventTarget(`notify_${row.service}`, row.account_id)
+        if (!page.legacy) {
+          if (!changes?.remove) throw new Error(t("Delete Failed"))
+          await changes.remove(row)
+        } else await deleteEventTarget(`notify_${row.service}`, row.account_id)
         message.success(t("Delete Success"))
         loadData()
       } catch (error) {
-        const msg = (error as Error)?.message || t("Delete Failed")
-        message.error(msg)
+        message.error(targetErrorMessage(error, t("Delete Failed"), t))
       }
     },
-    [checkAction, canManageDestinations, deleteEventTarget, loadData, message, t],
+    [checkAction, canManageDestinations, deleteEventTarget, loadData, message, t, page.legacy, changes],
   )
 
   const confirmDelete = useCallback(
@@ -166,41 +185,11 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   )
 
   const toggleSubscriptions = useCallback(
-    async (row: RowData) => {
+    (id: string) => {
       if (!canRead || loading || loadFailed) return
-      const request = requestVersionRef.current
-      const rowId = `${row.service}-${row.account_id}`
-      if (expandedRowId === rowId) {
-        setExpandedRowId(undefined)
-        return
-      }
-      setExpandedRowId(rowId)
-      if (subscriptions[rowId] || subscriptionLoading[rowId]) return
-      setSubscriptionLoading((current) => ({ ...current, [rowId]: true }))
-      setSubscriptionErrors((current) => ({ ...current, [rowId]: false }))
-      try {
-        if (!(await checkAction("admin:GetBucketTarget"))) throw new Error()
-        if (request !== requestVersionRef.current) return
-        const result = await getEventTargetSubscriptions(row.service, row.account_id)
-        if (request !== requestVersionRef.current) return
-        if (!Array.isArray(result)) throw new Error()
-        setSubscriptions((current) => ({ ...current, [rowId]: result }))
-      } catch {
-        if (request === requestVersionRef.current) setSubscriptionErrors((current) => ({ ...current, [rowId]: true }))
-      } finally {
-        if (request === requestVersionRef.current) setSubscriptionLoading((current) => ({ ...current, [rowId]: false }))
-      }
+      setExpandedRowId((current) => (current === id ? undefined : id))
     },
-    [
-      checkAction,
-      canRead,
-      loading,
-      loadFailed,
-      expandedRowId,
-      getEventTargetSubscriptions,
-      subscriptionLoading,
-      subscriptions,
-    ],
+    [canRead, loading, loadFailed],
   )
 
   const columns: ColumnDef<RowData>[] = useMemo(
@@ -216,7 +205,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
               type="button"
               className="flex max-w-full items-center gap-2 rounded-none text-start font-medium text-sm outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
               aria-expanded={expanded}
-              onClick={() => toggleSubscriptions(row.original)}
+              onClick={() => toggleSubscriptions(rowId)}
             >
               {expanded ? (
                 <RiArrowDownSLine className="size-4 shrink-0" aria-hidden />
@@ -233,21 +222,30 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         header: () => t("Type"),
         cell: ({ row }) => <span>{row.original.service}</span>,
       },
-      ...targetSummaryColumns(t, notifyEnabled),
+      ...targetSummaryColumns(t, page.legacy ? notifyEnabled : undefined),
       {
         id: "actions",
         header: () => t("Actions"),
         enableSorting: false,
         enableHiding: false,
-        meta: { width: 90 },
+        meta: { width: changes?.update ? 160 : 90 },
         cell: ({ row }) =>
           isConfigSource(row.original.source) ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {changes?.update && canManageAction && canEditTarget(row.original) && (
+                <Button variant="outline" size="sm" onClick={() => openEditor(row.original)}>
+                  {t("Edit")}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => confirmDelete(row.original)}
-                disabled={!canManageAction || !canManageDestinations}
+                disabled={
+                  !canManageAction ||
+                  !canManageDestinations ||
+                  (!page.legacy && (!changes?.remove || !row.original.etag))
+                }
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
                 <span>{t("Delete")}</span>
@@ -258,70 +256,52 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
           ),
       },
     ],
-    [notifyEnabled, canManageAction, canManageDestinations, confirmDelete, expandedRowId, t, toggleSubscriptions],
+    [
+      page.legacy,
+      notifyEnabled,
+      canManageAction,
+      canManageDestinations,
+      confirmDelete,
+      changes,
+      openEditor,
+      expandedRowId,
+      t,
+      toggleSubscriptions,
+    ],
   )
 
   const { table } = useDataTable<RowData>({
     data: filteredData,
-    columns,
-    getRowId: (row) => `${row.service}-${row.account_id}`,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
+    getRowId: (row) => `${row.service}:${row.account_id}`,
   })
 
   const renderExpandedRow = useCallback(
-    (row: { id: string }) => {
-      const rowId = row.id
-      const items = subscriptions[rowId] ?? []
-      const loadingSubscriptions = subscriptionLoading[rowId]
-      const failed = subscriptionErrors[rowId]
-      return (
-        <TableRow>
-          <TableCell colSpan={columns.length} className="bg-muted/20 px-6 py-4">
-            {loadingSubscriptions ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner className="size-4" />
-                {t("Loading subscriptions…")}
-              </div>
-            ) : failed ? (
-              <p role="alert" className="text-sm text-destructive">
-                {t("Unable to load subscriptions. Expand again to retry.")}
-              </p>
-            ) : items.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                {t("This destination is not used by any event subscription.")}
-              </p>
-            ) : (
-              <div className="space-y-2">
-                <h3 className="text-sm font-medium">{t("Event subscriptions using this destination")}</h3>
-                <div className="grid gap-2 text-sm sm:grid-cols-[minmax(8rem,1fr)_minmax(10rem,1fr)_minmax(12rem,2fr)]">
-                  {items.map((item) => (
-                    <React.Fragment key={`${item.bucket}-${item.id ?? "subscription"}`}>
-                      <span className="font-mono break-all">{item.bucket}</span>
-                      <span className="break-all">{item.id ?? "-"}</span>
-                      <span className="text-muted-foreground break-words">
-                        {item.events.join(", ") || "-"}
-                        {item.prefix || item.suffix
-                          ? ` · ${item.prefix ? `prefix=${item.prefix}` : ""}${item.suffix ? ` ${item.suffix ? `suffix=${item.suffix}` : ""}` : ""}`
-                          : ""}
-                      </span>
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-            )}
-          </TableCell>
-        </TableRow>
-      )
-    },
-    [columns.length, subscriptionErrors, subscriptionLoading, subscriptions, t],
+    (row: { original: RowData }) => (
+      <TableRow>
+        <TableCell colSpan={columns.length} className="bg-muted/20 py-4 whitespace-normal">
+          <div className="sticky start-4 max-w-[calc(100cqi-2rem-2px)]">
+            <Subscriptions target={row.original} />
+          </div>
+        </TableCell>
+      </TableRow>
+    ),
+    [columns.length],
   )
 
   return (
     <Page>
       <PageHeader
-        count={canRead && !loading && !loadFailed ? data.length : undefined}
+        description={page.description}
+        count={canRead && !page.previous && !page.next && !loading && !loadFailed ? data.length : undefined}
         actions={
           <>
-            <Button onClick={() => setNewFormOpen(true)} disabled={!canManageAction || !canManageDestinations}>
+            <Button
+              onClick={() => openEditor()}
+              disabled={!canManageAction || !canManageDestinations || (!page.legacy && !changes?.create)}
+            >
               <RiAddLine className="size-4" aria-hidden />
               <span>{t("Add Event Destination")}</span>
             </Button>
@@ -337,7 +317,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         <h1 className="text-2xl font-bold">{t("Event Destinations")}</h1>
       </PageHeader>
 
-      {notifyEnabled === false ? (
+      {page.legacy && notifyEnabled === false ? (
         <Alert>
           <AlertTitle>{t("Notify is disabled")}</AlertTitle>
           <AlertDescription>{t("Enable notify in Settings before managing event destinations.")}</AlertDescription>
@@ -368,12 +348,13 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         </p>
       ) : data.length > 0 || !loadFailed ? (
         <DataTable
+          className="@container"
           toolbar={
             <SearchInput
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder={t("Search by target name or type")}
-              aria-label={t("Search by target name or type")}
+              placeholder={page.searchLabel}
+              aria-label={page.searchLabel}
               clearable
               className="w-full sm:w-80"
             />
@@ -392,7 +373,76 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         />
       ) : null}
 
-      <EventsTargetNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadData} />
+      {page.server && <CursorPagination {...page} />}
+
+      {page.form && (
+        <EventsTargetNewForm
+          open
+          onOpenChange={page.closeEditor}
+          onSuccess={loadData}
+          changes={page.form.changes}
+          editing={page.form.target}
+        />
+      )}
     </Page>
+  )
+}
+
+function Subscriptions({ target }: { target: RowData }) {
+  const { t } = useTranslation()
+  const page = useTargetSubscriptions(target.service, target.account_id)
+  if (page.pending)
+    return (
+      <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner className="size-4" />
+        {t("Loading subscriptions…")}
+      </div>
+    )
+  if (page.error)
+    return (
+      <div className="flex items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">
+          {t("Load Failed")}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={page.refresh}>
+          {t("Retry")}
+        </Button>
+      </div>
+    )
+  return (
+    <>
+      {page.rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {page.next || page.previous
+            ? t("No results found")
+            : t("This destination is not used by any event subscription.")}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">{t("Event subscriptions using this destination")}</h3>
+          <div
+            className={
+              page.server
+                ? "grid gap-2 text-sm @sm:grid-cols-[minmax(8rem,1fr)_minmax(12rem,2fr)]"
+                : "grid gap-2 text-sm @xl:grid-cols-[minmax(8rem,1fr)_minmax(10rem,1fr)_minmax(12rem,2fr)]"
+            }
+          >
+            {page.rows.map((item, index) => (
+              <React.Fragment key={item.name ?? index}>
+                <span className="font-mono break-all">{item.bucket}</span>
+                {!page.server && <span className="break-all">{item.id ?? "-"}</span>}
+                <span className="text-muted-foreground break-words">
+                  {item.events.join(", ") || "-"}
+                  {!page.server && (item.prefix || item.suffix)
+                    ? ` · ${item.prefix ? `prefix=${item.prefix}` : ""}${item.suffix ? ` suffix=${item.suffix}` : ""}`
+                    : ""}
+                </span>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+      )}
+      <CursorPagination {...page} />
+    </>
   )
 }

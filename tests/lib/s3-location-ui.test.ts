@@ -14,6 +14,7 @@ const enUS = JSON.parse(readFileSync(new URL("../../i18n/locales/en-US.json", im
 const state = {
   serverHost: null as string | null,
   endpoint: null as string | null,
+  runtimeEndpoint: false,
   copied: [] as string[],
   messages: [] as string[],
   enUS,
@@ -75,6 +76,7 @@ const locationHook = await loadModule("hooks/use-s3-location.ts", {
     client: null,
     serverHost: globalThis.__s3LocationUiTestState.serverHost,
     endpoint: globalThis.__s3LocationUiTestState.endpoint,
+    runtimeEndpoint: globalThis.__s3LocationUiTestState.runtimeEndpoint,
     isReady: true,
     usesDefaultEndpoint: false,
   });`),
@@ -133,6 +135,7 @@ async function mount(
   }
   state.serverHost = serverHost
   state.endpoint = endpoint
+  state.runtimeEndpoint = false
   state.copied = []
   state.messages = []
   const container = browser.document.createElement("div")
@@ -207,6 +210,22 @@ test("object identifiers reuse the Console API prefix only for Console-origin en
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
 
   assert.match(ui.container.textContent ?? "", /https:\/\/console\.example\.test\/proxy\/team\/a\.txt/)
+})
+
+test("object identifiers copy a runtime S3 endpoint verbatim even on the management origin", async (t) => {
+  const previous = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = previous
+  })
+  const ui = await mount(t, "https://console.example.test")
+  state.runtimeEndpoint = true
+  await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
+  const copyUrl = ui.buttons().find((button) => button.getAttribute("title") === "Copy Object URL")
+  assert.ok(copyUrl)
+  await ui.click(copyUrl)
+  assert.deepEqual(state.copied, ["https://console.example.test/team/a.txt"])
 })
 
 test("object identifiers leave external S3 endpoints unprefixed", async (t) => {

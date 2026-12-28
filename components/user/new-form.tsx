@@ -2,13 +2,9 @@
 
 import * as React from "react"
 import { useTranslation } from "react-i18next"
-import { RiArrowDownSLine, RiCheckLine, RiRefreshLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Badge } from "@/components/ui/badge"
 import { Field, FieldContent, FieldError, FieldLabel } from "@/components/ui/field"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import {
   Dialog,
   DialogBody,
@@ -20,12 +16,16 @@ import {
 } from "@/components/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { useMessage } from "@/lib/feedback/message"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryOptions } from "@/hooks/use-directory-options"
+import { UserEditGroups } from "./edit/groups"
+import { UserEditPolicies } from "./edit/policies"
 import { useUsers } from "@/hooks/use-users"
+import type { UserCreator } from "@/lib/admin-client"
 import { usePolicies } from "@/hooks/use-policies"
 import { useGroups } from "@/hooks/use-groups"
 import { usePermissions } from "@/hooks/use-permissions"
 import { assignUserAccess, type UserAssignments } from "@/lib/user-assignments"
-import { cn } from "@/lib/utils"
 import { isSecretKeyValid } from "@/lib/secret-key"
 
 interface UserNewFormProps {
@@ -40,30 +40,44 @@ const USERNAME_MAX_LENGTH = 128
 export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { createUser } = useUsers()
+  const { createUser, getUserCreator } = useUsers()
   const { canAction, checkAction } = usePermissions()
-  const canChooseGroups = open && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
-  const canChoosePolicies = open && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const [creator, setCreator] = React.useState<UserCreator | "legacy" | "failed">()
+  const canAssign = creator === "legacy" || (typeof creator === "object" && creator.initialAccess)
+  const canChooseGroups = open && canAssign && canAction("admin:AddUserToGroup") && canAction("admin:ListGroups")
+  const canChoosePolicies =
+    open && canAssign && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
   const [pending, setPending] = React.useState<UserAssignments | null>(null)
-  const [groupUnavailable, setGroupUnavailable] = React.useState(false)
-  const [policyUnavailable, setPolicyUnavailable] = React.useState(false)
+  const admin = useAdmin()
+  const groupOptions = useDirectoryOptions(admin.listGroups, { enabled: canChooseGroups && !pending })
+  const policyOptions = useDirectoryOptions(admin.listPolicies, { enabled: canChoosePolicies && !pending })
   const busy = React.useRef(false)
-  const { listPolicies, setUserOrGroupPolicy } = usePolicies()
-  const { listGroup, updateGroupMembers } = useGroups()
+  const { setUserOrGroupPolicy } = usePolicies()
+  const { updateGroupMembers } = useGroups()
 
   const [accessKey, setAccessKey] = React.useState("")
   const [secretKey, setSecretKey] = React.useState("")
   const [groups, setGroups] = React.useState<string[]>([])
   const [policies, setPolicies] = React.useState<string[]>([])
-  const [groupsList, setGroupsList] = React.useState<{ label: string; value: string }[]>([])
-  const [policiesList, setPoliciesList] = React.useState<{ label: string; value: string }[]>([])
-  const [groupOpen, setGroupOpen] = React.useState(false)
-  const [policyOpen, setPolicyOpen] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
-  const [loading, setLoading] = React.useState(false)
-  const [loadError, setLoadError] = React.useState("")
-  const [loadVersion, setLoadVersion] = React.useState(0)
   const [errors, setErrors] = React.useState({ accessKey: "", secretKey: "" })
+
+  React.useEffect(() => {
+    setCreator(undefined)
+    if (!open) return
+    let cancelled = false
+    Promise.resolve(getUserCreator?.()).then(
+      (value) => {
+        if (!cancelled) setCreator(value ?? "legacy")
+      },
+      () => {
+        if (!cancelled) setCreator("failed")
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, getUserCreator])
 
   React.useEffect(() => {
     if (!open) return
@@ -73,55 +87,15 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
     setSecretKey("")
     setGroups([])
     setPolicies([])
-    setGroupsList([])
-    setPoliciesList([])
-    setGroupOpen(false)
-    setPolicyOpen(false)
     setErrors({ accessKey: "", secretKey: "" })
   }, [open])
 
   React.useEffect(() => {
     if (!open) return
-    let cancelled = false
-
-    if (!canChooseGroups) setGroups([])
-    if (!canChoosePolicies) setPolicies([])
-    setGroupsList([])
-    setPoliciesList([])
-    setLoadError("")
-    setLoading(true)
-
-    Promise.allSettled([
-      canChooseGroups ? listGroup() : Promise.resolve([]),
-      canChoosePolicies ? listPolicies() : Promise.resolve({}),
-    ])
-      .then(([groupResult, policyResult]) => {
-        if (cancelled) return
-        const groupFailed = groupResult.status === "rejected" || !Array.isArray(groupResult.value)
-        const policyFailed = policyResult.status === "rejected" || !policyResult.value
-        setGroupUnavailable(groupFailed)
-        setPolicyUnavailable(policyFailed)
-        if (!groupFailed) setGroupsList((groupResult.value as string[]).map((g) => ({ label: g, value: g })))
-        if (!policyFailed)
-          setPoliciesList(Object.keys(policyResult.value as object).map((p) => ({ label: p, value: p })))
-        if (groupFailed || policyFailed) setLoadError(t("Some access options could not be loaded."))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [canChooseGroups, canChoosePolicies, listGroup, listPolicies, loadVersion, open, t])
-
-  const toggleGroup = (value: string) => {
-    setGroups((prev) => (prev.includes(value) ? prev.filter((g) => g !== value) : [...prev, value]))
-  }
-
-  const togglePolicy = (value: string) => {
-    setPolicies((prev) => (prev.includes(value) ? prev.filter((p) => p !== value) : [...prev, value]))
-  }
+    // A lost native assignment permission must block creation, never silently drop a selection.
+    if (creator === "legacy" && !canChooseGroups) setGroups([])
+    if (creator === "legacy" && !canChoosePolicies) setPolicies([])
+  }, [canChooseGroups, canChoosePolicies, creator, open])
 
   const closeModal = () => onOpenChange(false)
   const handleOpenChange = (nextOpen: boolean) => {
@@ -145,7 +119,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
   }
 
   const submitForm = async () => {
-    if (busy.current) return
+    if (busy.current || !creator || creator === "failed") return
     if (!pending && !validate()) {
       message.error(t("Please fill in the correct format"))
       return
@@ -157,6 +131,21 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
       if (!pending) {
         if (!(await checkAction("admin:CreateUser"))) {
           message.error(t("Access Denied"))
+          return
+        }
+        if (creator !== "legacy") {
+          if (
+            (groups.length && (!canChooseGroups || !(await checkAction("admin:AddUserToGroup")))) ||
+            (policies.length && (!canChoosePolicies || !(await checkAction("admin:AttachUserOrGroupPolicy"))))
+          ) {
+            message.error(t("Access Denied"))
+            return
+          }
+          await creator.create(name, secretKey, groups.length || policies.length ? { groups, policies } : undefined)
+          setSecretKey("")
+          message.success(t("Add Success"))
+          closeModal()
+          onSuccess()
           return
         }
         await createUser({ accessKey: name, secretKey, status: "enabled" }, { suppress403Redirect: true })
@@ -182,6 +171,10 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
       closeModal()
       onSuccess()
     } catch {
+      if (creator !== "legacy") {
+        setSecretKey("")
+        setCreator("failed")
+      }
       message.error(t("Add Failed"))
     } finally {
       busy.current = false
@@ -193,7 +186,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal>
       <DialogContent
         className="max-h-[min(90dvh,52rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
-        aria-busy={loading || submitting}
+        aria-busy={!creator || submitting}
       >
         <DialogHeader>
           <DialogTitle>{t("Create User")}</DialogTitle>
@@ -268,146 +261,28 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
                     </Field>
                   </div>
                 </DialogSection>
+                {creator === "failed" && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t("Add Failed")}
+                  </p>
+                )}
+                {typeof creator === "object" && !creator.initialAccess && (
+                  <p className="text-sm text-muted-foreground">
+                    {t("Assign groups and policies after creating this user.")}
+                  </p>
+                )}
                 {(canChooseGroups || canChoosePolicies) && (
                   <DialogSection title={t("Access Control")}>
-                    {loading ? (
-                      <div
-                        className="flex items-center gap-2 border border-dashed p-3 text-sm text-muted-foreground"
-                        role="status"
-                      >
-                        <Spinner className="size-4" />
-                        {t("Loading…")}
-                      </div>
-                    ) : loadError ? (
-                      <div className="flex flex-wrap items-center gap-3 border border-dashed p-3" role="alert">
-                        <p className="min-w-0 flex-1 text-sm text-destructive">{loadError}</p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setLoadVersion((current) => current + 1)}
-                        >
-                          <RiRefreshLine className="size-4" aria-hidden />
-                          {t("Refresh")}
-                        </Button>
-                      </div>
-                    ) : null}
                     {canChooseGroups && (
-                      <Field>
-                        <FieldLabel>{t("Groups")}</FieldLabel>
-                        <FieldContent>
-                          <Popover open={groupOpen} onOpenChange={setGroupOpen}>
-                            <PopoverTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="min-h-10 w-full min-w-0 justify-between gap-2"
-                                  aria-label={t("Groups")}
-                                  disabled={loading || groupUnavailable || submitting}
-                                >
-                                  <span className="truncate">
-                                    {groups.length ? groups.join(", ") : t("Select Group")}
-                                  </span>
-                                  <RiArrowDownSLine className="size-4 text-muted-foreground" aria-hidden />
-                                </Button>
-                              }
-                            />
-                            <PopoverContent className="w-72 p-0" align="start">
-                              <Command>
-                                <CommandInput placeholder={t("Search Group")} />
-                                <CommandList>
-                                  <CommandEmpty>{t("No Data")}</CommandEmpty>
-                                  <CommandGroup>
-                                    {groupsList.map((option) => (
-                                      <CommandItem
-                                        key={option.value}
-                                        value={option.label}
-                                        onSelect={() => toggleGroup(option.value)}
-                                      >
-                                        <RiCheckLine
-                                          className={cn(
-                                            "me-2 size-4",
-                                            groups.includes(option.value) ? "opacity-100" : "opacity-0",
-                                          )}
-                                        />
-                                        <span>{option.label}</span>
-                                      </CommandItem>
-                                    ))}
-                                  </CommandGroup>
-                                </CommandList>
-                              </Command>
-                            </PopoverContent>
-                          </Popover>
-                          {groups.length > 0 && (
-                            <div className="mt-2 flex min-w-0 flex-wrap gap-2">
-                              {groups.map((value) => (
-                                <Badge key={value} variant="secondary" className="h-auto max-w-full whitespace-normal">
-                                  <span className="min-w-0 break-all">{value}</span>
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                        </FieldContent>
-                      </Field>
+                      <UserEditGroups {...groupOptions} value={groups} onChange={setGroups} disabled={submitting} />
                     )}
                     {canChoosePolicies && (
-                      <Field>
-                        <FieldLabel>{t("Policy")}</FieldLabel>
-                        <FieldContent>
-                          <Popover open={policyOpen} onOpenChange={setPolicyOpen}>
-                            <PopoverTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="min-h-10 w-full min-w-0 justify-between gap-2"
-                                  aria-label={t("Policy")}
-                                  disabled={loading || policyUnavailable || submitting}
-                                >
-                                  <span className="truncate">
-                                    {policies.length ? policies.join(", ") : t("Select user group policies")}
-                                  </span>
-                                  <RiArrowDownSLine className="size-4 text-muted-foreground" aria-hidden />
-                                </Button>
-                              }
-                            />
-                            <PopoverContent className="w-72 p-0" align="start">
-                              <Command>
-                                <CommandInput placeholder={t("Search Policy")} />
-                                <CommandList>
-                                  <CommandEmpty>{t("No Data")}</CommandEmpty>
-                                  <CommandGroup>
-                                    {policiesList.map((option) => (
-                                      <CommandItem
-                                        key={option.value}
-                                        value={option.label}
-                                        onSelect={() => togglePolicy(option.value)}
-                                      >
-                                        <RiCheckLine
-                                          className={cn(
-                                            "me-2 size-4",
-                                            policies.includes(option.value) ? "opacity-100" : "opacity-0",
-                                          )}
-                                        />
-                                        <span>{option.label}</span>
-                                      </CommandItem>
-                                    ))}
-                                  </CommandGroup>
-                                </CommandList>
-                              </Command>
-                            </PopoverContent>
-                          </Popover>
-                          {policies.length > 0 && (
-                            <div className="mt-2 flex min-w-0 flex-wrap gap-2">
-                              {policies.map((value) => (
-                                <Badge key={value} variant="secondary" className="h-auto max-w-full whitespace-normal">
-                                  <span className="min-w-0 break-all">{value}</span>
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
-                        </FieldContent>
-                      </Field>
+                      <UserEditPolicies
+                        {...policyOptions}
+                        value={policies}
+                        onChange={setPolicies}
+                        disabled={submitting}
+                      />
                     )}
                   </DialogSection>
                 )}
@@ -419,7 +294,7 @@ export function UserNewForm({ open, onOpenChange, onSuccess }: UserNewFormProps)
             <Button type="button" variant="outline" onClick={closeModal} disabled={submitting}>
               {pending ? t("Close") : t("Cancel")}
             </Button>
-            <Button type="submit" variant="default" disabled={submitting}>
+            <Button type="submit" variant="default" disabled={submitting || !creator || creator === "failed"}>
               {submitting ? (
                 <span className="flex items-center gap-2">
                   <Spinner className="size-4" />

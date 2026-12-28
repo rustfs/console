@@ -13,11 +13,13 @@ import { ObjectView } from "@/components/object/view"
 import { ObjectInfo } from "@/components/object/info"
 import { ObjectUploadPicker } from "@/components/object/upload-picker"
 import { useBucket } from "@/hooks/use-bucket"
+import type { ObjectReader } from "@/lib/admin-listings"
 import { useMessage } from "@/lib/feedback/message"
 import { buildBucketPath } from "@/lib/bucket-path"
 import { useTasks } from "@/contexts/task-context"
 import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { isMissingBucketError } from "@/lib/bucket-access"
 import { getAttachmentContentDisposition } from "@/lib/content-disposition"
@@ -36,24 +38,68 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const router = useRouter()
   const searchParams = useSearchParams()
   const message = useMessage()
-  const { canAction, canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
-  const { headBucket } = useBucket()
+  const {
+    canAction,
+    canCapability,
+    mayCapability,
+    checkCapability,
+    retryPermissions,
+    permissionServiceStatus,
+    accountUnavailable,
+    isAdmin,
+    isOwner,
+    hasResolvedOwner,
+  } = usePermissions()
+  const { headBucket, selectObjectEntries } = useBucket()
 
   const isObjectList = keyPath.endsWith("/") || keyPath === ""
   const prefix = keyPath.endsWith("/") ? keyPath : keyPath ? `${keyPath}/` : ""
 
   const [infoOpen, setInfoOpen] = React.useState(false)
   const [infoKey, setInfoKey] = React.useState<string | null>(null)
-  const [uploadPickerOpen, setUploadPickerOpen] = React.useState(false)
+  const [uploadState, setUploadState] = React.useState<"closed" | "checking" | "open" | "denied">("closed")
+  const uploadRequest = React.useRef<{ bucket: string; prefix: string } | null>(null)
+  React.useLayoutEffect(() => {
+    setUploadState("closed")
+    return () => {
+      uploadRequest.current = null
+    }
+  }, [bucketName, prefix, checkCapability])
   const [refreshTrigger, setRefreshTrigger] = React.useState(0)
   const [showPreview, setShowPreview] = React.useState(false)
   const [previewObject, setPreviewObject] = React.useState<Record<string, unknown> | null>(null)
   const [previewBucketName, setPreviewBucketName] = React.useState("")
   const previewRequestIdRef = React.useRef(0)
   const { getObjectInfo, getSignedUrl } = useObject(bucketName)
-  const canUploadObjects = mayCapability("objects.upload", { bucket: bucketName, prefix })
+  const { inspectObject } = useAdmin()
 
-  const canCheckBucket = canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
+  const [plan, setPlan] = React.useState<{ source: typeof selectObjectEntries; reader?: ObjectReader | "failed" }>()
+  const [retryPlan, setRetryPlan] = React.useState(0)
+  React.useEffect(() => {
+    if (!isObjectList) return
+    let active = true
+    void selectObjectEntries().then(
+      (reader) => {
+        if (active) setPlan({ source: selectObjectEntries, reader })
+      },
+      () => {
+        if (active) setPlan({ source: selectObjectEntries, reader: "failed" })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [selectObjectEntries, retryPlan, isObjectList])
+  const reader = plan?.source === selectObjectEntries ? plan.reader : null
+  const ownerDirectory = typeof reader === "function" && isOwner
+  const canUploadObjects =
+    isObjectList &&
+    (reader === undefined || (typeof reader === "function" && (!isAdmin || hasResolvedOwner))) &&
+    uploadState !== "checking" &&
+    (!ownerDirectory || uploadState !== "closed") &&
+    mayCapability("objects.upload", { bucket: bucketName, prefix })
+  const canCheckBucket =
+    isObjectList && reader === undefined && canAction("s3:ListBucket", { bucket: bucketName, prefix: "" })
   React.useEffect(() => {
     if (!bucketName || !canCheckBucket) return
     let current = true
@@ -83,17 +129,41 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
     router.push(bucketPath(path))
   }
 
-  const handleOpenInfo = (_bucket: string, key: string) => {
+  const handleOpenInfo = React.useCallback((_bucket: string, key: string) => {
     setInfoKey(key)
     setInfoOpen(true)
-  }
+  }, [])
 
   const handleInfoOpenChange = (open: boolean) => {
     setInfoOpen(open)
   }
 
+  const openUploadPicker = async () => {
+    if (ownerDirectory) {
+      // Before a file is selected PutObject returns only a bucket-scoped potential grant.
+      const context = { bucket: bucketName, prefix }
+      uploadRequest.current = context
+      setUploadState("checking")
+      await checkCapability("objects.upload", context)
+      if (uploadRequest.current !== context) return
+      if (!mayCapability("objects.upload", context)) {
+        setUploadState("denied")
+        message.error(t("Access Denied"))
+        return
+      }
+    }
+    setUploadState("open")
+  }
+
   const handleRefresh = () => {
-    retryPermissions()
+    if (reader === "failed") {
+      setPlan(undefined)
+      setRetryPlan((value) => value + 1)
+      return
+    }
+    // Refresh the owner’s authorized V5 listing without invalidating unrelated navigation checks.
+    if (!ownerDirectory || accountUnavailable || permissionServiceStatus !== "supported" || uploadState === "denied")
+      retryPermissions()
     setRefreshTrigger((n) => n + 1)
   }
 
@@ -114,13 +184,16 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
         return
       }
       if (requestId !== previewRequestIdRef.current) return
-      const info = data ?? (await getObjectInfo(key))
+      const projection = data ? undefined : await inspectObject(bucketName, { object: key })
+      if (requestId !== previewRequestIdRef.current) return
+      const info =
+        data ?? (projection ? { ...projection.metadata, SignedUrl: await getSignedUrl(key) } : await getObjectInfo(key))
       if (requestId !== previewRequestIdRef.current) return
       setPreviewObject(createObjectPreviewInfo(key, info))
       setPreviewBucketName(bucketName)
       setShowPreview(true)
     },
-    [getObjectInfo, bucketName, checkCapability, message, t],
+    [getObjectInfo, inspectObject, getSignedUrl, bucketName, checkCapability, message, t],
   )
 
   const previewObjectKey = typeof previewObject?.Key === "string" ? previewObject.Key : ""
@@ -265,13 +338,14 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       <div className="flex flex-col gap-4">
         {isObjectList ? (
           <ObjectList
+            reader={reader}
             heading={heading}
             navigation={<BucketNavigation bucketName={bucketName} />}
             bucket={bucketName}
             path={prefix}
             onOpenInfo={handleOpenInfo}
-            onUploadClick={() => setUploadPickerOpen(true)}
-            canUpload={canUploadObjects}
+            onUploadClick={openUploadPicker}
+            canUpload={(ownerDirectory && uploadState === "closed") || canUploadObjects}
             onRefresh={handleRefresh}
             refreshTrigger={refreshTrigger}
             onPreview={handleOpenPreview}
@@ -291,8 +365,8 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
       />
 
       <ObjectUploadPicker
-        show={uploadPickerOpen}
-        onShowChange={setUploadPickerOpen}
+        show={uploadState === "open"}
+        onShowChange={(open) => setUploadState(open ? "open" : "closed")}
         bucketName={bucketName}
         prefix={prefix}
         canUpload={canUploadObjects}

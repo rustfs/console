@@ -13,7 +13,7 @@ import type { ApiClient } from "../api-client"
 import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
 import { validEntryKey, validEntryPrefix } from "./entries"
-import { kvErrorCode, validCacheBucket } from "./workspace"
+import { kvErrorCode, validCacheBucket, validatedPlacement } from "./workspace"
 
 export type KvPlacement = {
   version: string
@@ -23,7 +23,7 @@ export type KvPlacement = {
   raw: string
 }
 export type KvQuery = { hits: number; present: boolean[] }
-export type KvEntry = { key: string; size?: number; lastModified?: Date; etag?: string }
+export type KvEntry = { key: string; size?: number | bigint; lastModified?: Date; etag?: string }
 type ListOptions = { prefix?: string; token?: string; limit?: number }
 
 function bucketName(bucket: string) {
@@ -45,13 +45,13 @@ function header(name: string, value: string) {
     }
 }
 
-export async function kvEndpoint(client: S3Client) {
+export async function kvEndpoint(client: S3Client, runtimeEndpoint = false) {
   const endpoint = await client.config.endpoint?.()
   if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) throw new Error("Missing S3 endpoint")
   const { protocol, hostname, port, path } = endpoint
   const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
   const origin = `${protocol}//${host}${port ? `:${port}` : ""}`
-  return origin + addApiPrefixToPath(path.replace(/\/$/, ""), clientApiPrefix(client))
+  return origin + addApiPrefixToPath(path.replace(/\/$/, ""), runtimeEndpoint ? "" : clientApiPrefix(client))
 }
 
 function parsePlacement(raw: string): KvPlacement {
@@ -66,25 +66,7 @@ function parsePlacement(raw: string): KvPlacement {
     }
     return value
   })
-  if (
-    typeof data?.version !== "string" ||
-    !/^(0|[1-9]\d{0,19})$/.test(data.version) ||
-    BigInt(data.version) > 18446744073709551615n ||
-    typeof data.hash !== "string" ||
-    !data.hash ||
-    !Number.isInteger(data.replicas) ||
-    data.replicas < 1 ||
-    data.replicas > 255 ||
-    !Array.isArray(data.nodes) ||
-    !data.nodes.length
-  )
-    throw new Error("Invalid KV placement")
-  const nodes = data.nodes.map((item: KvPlacement["nodes"][number]) => {
-    if (typeof item?.node !== "string" || !Number.isInteger(item.drives) || item.drives < 1 || item.drives > 65535)
-      throw new Error("Invalid KV placement node")
-    return { node: item.node, drives: item.drives }
-  })
-  return { version: data.version, hash: data.hash, replicas: data.replicas, nodes, raw }
+  return { ...validatedPlacement(data), raw }
 }
 
 function parseQuery(raw: string, count: number): KvQuery {
@@ -105,7 +87,7 @@ export function isKvMissing(error: unknown) {
 
 export function createKvClient(client: S3Client, api: ApiClient) {
   async function operation(bucket: string, op: "prefix-query" | "placement-view", json: string, signal?: AbortSignal) {
-    const url = `${await kvEndpoint(client)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
+    const url = `${await kvEndpoint(client, api.directDataEndpoint)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
     const body = new TextEncoder().encode(json)
     if (body.byteLength > MAX_QUERY_BYTES) throw new Error("KV query exceeds request limit")
     // Use the active session's S3 SigV4 signer, but address S3 directly rather than the Admin API.
@@ -113,6 +95,7 @@ export function createKvClient(client: S3Client, api: ApiClient) {
       url,
       {
         method: "POST",
+        dataRequest: true,
         aws: { apiPrefix: clientApiPrefix(client) },
         signal,
         body,

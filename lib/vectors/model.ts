@@ -1,3 +1,4 @@
+import type { KeyQuery, PrepareKeyQuery } from "../admin-vector-query"
 import type { IndexInfo, InputVector, Metadata, Query, Scope, Vector, VectorClient } from "./client"
 
 export type Mode = "vector" | "text" | "hybrid"
@@ -23,7 +24,10 @@ export function indexScope(index: Scope): Scope {
 
 export class VectorInputError extends Error {}
 export function checkName(name: string, kind: "bucket" | "index") {
-  if (!(kind === "index" ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name))
+  if (
+    typeof name !== "string" ||
+    !(kind === "index" ? /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ : /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/).test(name)
+  )
     throw new VectorInputError("Start and end the name with a letter or number. Check length and punctuation.")
   return name
 }
@@ -90,18 +94,18 @@ export function checkedVector(
   return input
 }
 
+export function validVectorKey(key: unknown): key is string {
+  return (
+    typeof key === "string" && key.length > 0 && key.length <= 2048 && !/\p{Cs}/u.test(key) && [...key].length <= 1024
+  )
+}
+
 export function checkedRecords(input: unknown, index: QueryTarget): InputVector[] {
   if (!Array.isArray(input) || !input.length || input.length > 500)
     throw new VectorInputError("Provide between 1 and 500 vectors.")
   const keys = new Set<string>()
   const vectors = input.map((row) => {
-    if (
-      !object(row) ||
-      typeof row.key !== "string" ||
-      !row.key.length ||
-      [...row.key].length > 1024 ||
-      keys.has(row.key)
-    )
+    if (!object(row) || !validVectorKey(row.key) || keys.has(row.key))
       throw new VectorInputError("Each vector needs a unique key of 1–1024 characters.")
     keys.add(row.key)
     const data = { float32: checkedVector(object(row.data) ? row.data.float32 : null, index) }
@@ -149,6 +153,25 @@ export async function existingKeys(client: VectorClient, scope: Scope, keys: str
   return found
 }
 
+export async function previewKeys(
+  client: VectorClient,
+  check: (scope: Scope, keys: string[]) => Promise<boolean[] | undefined>,
+  index: Scope,
+  vectors: InputVector[],
+  canRead: boolean,
+) {
+  if (!canRead) return null
+  const keys = vectors.map(({ key }) => key)
+  try {
+    const present = await check(indexScope(index), keys)
+    // Undefined is a pre-dispatch choice. A failed v5 check never replays a native read.
+    return present === undefined ? await existingKeys(client, index, keys) : keys.filter((_, i) => present[i])
+  } catch (error) {
+    if (accessDenied(error)) return null
+    throw error
+  }
+}
+
 export type QueryTarget = Scope & Pick<IndexInfo, "indexArn"> & Partial<IndexInfo>
 export function accessDenied(error: unknown) {
   return object(error) && error.status === 403
@@ -187,12 +210,26 @@ export type QueryForm = {
   filter: string
   returnMetadata: boolean
 }
+export function makeQuery(
+  client: VectorClient,
+  index: QueryTarget,
+  form: QueryForm,
+  signal?: AbortSignal,
+): Promise<Query>
+export function makeQuery(
+  client: VectorClient,
+  index: QueryTarget,
+  form: QueryForm,
+  signal: AbortSignal | undefined,
+  byKey: PrepareKeyQuery,
+): Promise<Query | KeyQuery>
 export async function makeQuery(
   client: VectorClient,
   index: QueryTarget,
   form: QueryForm,
   signal?: AbortSignal,
-): Promise<Query> {
+  byKey?: PrepareKeyQuery,
+): Promise<Query | KeyQuery> {
   const payload: Query = { ...indexScope(index), topK: form.topK, returnMetadata: form.returnMetadata }
   if (!Number.isInteger(form.topK) || form.topK < 1 || form.topK > 10000)
     throw new VectorInputError("Top K must be between 1 and 10000.")
@@ -208,6 +245,21 @@ export async function makeQuery(
     let values: unknown
     if (form.key !== undefined) {
       if (!form.key) throw new VectorInputError("Enter a vector key.")
+      if (byKey) {
+        const query = await byKey(
+          indexScope(index),
+          {
+            key: form.key,
+            topK: payload.topK,
+            returnMetadata: payload.returnMetadata,
+            ...(payload.filter && { filter: payload.filter }),
+            ...(payload.queryTexts && { text: payload.queryTexts[0] }),
+          },
+          signal,
+        )
+        signal?.throwIfAborted()
+        if (query) return query
+      }
       const result = await client.call(
         "GetVectors",
         { ...indexScope(index), keys: [form.key], returnData: true },

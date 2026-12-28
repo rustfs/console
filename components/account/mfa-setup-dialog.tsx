@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import Image from "next/image"
 import { useTranslation } from "react-i18next"
 import {
@@ -67,36 +67,42 @@ export function MfaSetupDialog({ open, replacing, onOpenChange, onCompleted }: M
   const [verifying, setVerifying] = useState(false)
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([])
 
-  const startEnrollment = useCallback(
-    async (proof?: { code: string; current_secret_key: string }) => {
-      const id = ++request.current
-      setStep("loading")
-      setLoadError("")
-      setCode("")
-      setCodeError("")
-      try {
-        const result = await enrollMfa(proof)
-        if (id !== request.current) return
-        if (!result) throw new Error(t("API not ready"))
-        setEnrollment(result)
-        setStep("scan")
-      } catch (error) {
-        if (id !== request.current) return
-        setLoadError((error as Error)?.message || t("Failed to get data"))
-        setStep(proof ? "proof" : "failed")
-      }
-    },
-    [enrollMfa, t],
-  )
+  const startEnrollment = async (proof?: { code: string; current_secret_key: string }) => {
+    const id = ++request.current
+    setStep("loading")
+    setLoadError("")
+    setCode("")
+    setCodeError("")
+    try {
+      const result = await enrollMfa(proof)
+      if (id !== request.current) return
+      if (!result) throw new Error(t("API not ready"))
+      setEnrollment(result)
+      setStep("scan")
+    } catch (error) {
+      if (id !== request.current) return
+      setLoadError((error as Error)?.message || t("Failed to get data"))
+      setStep(proof ? "proof" : "failed")
+    }
+  }
+
+  const begin = useEffectEvent(() => {
+    if (replacing) setStep("proof")
+    else void startEnrollment()
+  })
 
   useEffect(() => {
     if (!open) return
-    if (replacing) setStep("proof")
-    else void startEnrollment()
+    // Issue only once per opening, even when Strict Mode probes the effect or translations change.
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) begin()
+    })
     return () => {
+      cancelled = true
       request.current += 1
     }
-  }, [open, replacing, startEnrollment])
+  }, [open])
 
   const verifyExisting = () => {
     if (!password || !isSubmittableCode(factor.trim())) return

@@ -127,8 +127,9 @@ test("prefixPresignedUrl: adds the prefix to the path without changing the signa
 })
 
 test("SDK requests and presigned URLs share the Console route and preserve independent endpoints", async (t) => {
-  for (const [server, endpoint, expected, bucket = "photos"] of [
+  for (const [server, endpoint, expected, bucket = "photos", runtime = false] of [
     [host, host, "/proxy/photos/a%20b.jpg"],
+    [host, host, "/photos/a%20b.jpg", "photos", true],
     [host + "/proxy", host + "/proxy", "/proxy/photos/a%20b.jpg"],
     [host, host, "/proxy/proxy/a%20b.jpg", "proxy"],
     [host + "/cluster/proxy", host + "/cluster/proxy", "/cluster/proxy/photos/a%20b.jpg"],
@@ -138,9 +139,9 @@ test("SDK requests and presigned URLs share the Console route and preserve indep
     [host, host + ":9000", "/photos/a%20b.jpg"],
     [host, "https://data.example.test/s3", "/s3/photos/a%20b.jpg"],
     [host, host + "/s3", "/s3/photos/a%20b.jpg"],
-  ]) {
+  ] as const) {
     const input = { Bucket: bucket, Key: "a b.jpg" }
-    const route = withEnv("/proxy", () => resolveAwsEndpoint(server, endpoint))
+    const route = withEnv("/proxy", () => resolveAwsEndpoint(server, endpoint, runtime))
     const requests: string[] = []
     const client = new S3Client({
       endpoint: route.endpoint,

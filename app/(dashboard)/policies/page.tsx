@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,9 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -19,13 +22,15 @@ import { PolicyForm, type PolicyItem } from "@/components/policies/form"
 import { usePolicies } from "@/hooks/use-policies"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import type { DirectoryPolicy } from "@/lib/admin-directory"
+import { policyRevisionChanged, policyWriteError } from "@/lib/admin-policy-writes"
 import type { ColumnDef } from "@tanstack/react-table"
 
 export default function PoliciesPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listPolicies: fetchPolicies, removePolicy, getPolicy } = usePolicies()
+  const { removePolicy, getPolicy, viewPolicy } = usePolicies()
   const { canCapability, canAction, checkAction } = usePermissions()
   const canList = canAction("admin:ListUserPolicies")
   const canRead = canAction("admin:GetPolicy")
@@ -33,90 +38,103 @@ export default function PoliciesPage() {
   const canEditPolicy = canCapability("policies.edit")
   const canDeletePolicy = canCapability("policies.delete")
 
-  const [data, setData] = useState<PolicyItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const admin = useAdmin()
+  const page = useDirectoryPage(admin.listPolicies, { enabled: canList, search: searchTerm })
+  const { rows: data, pending: loading, error: loadError, refresh: listPolicies } = page
   const [showPolicyForm, setShowPolicyForm] = useState(false)
   const [currentPolicy, setCurrentPolicy] = useState<PolicyItem | null>(null)
 
-  const requestVersion = React.useRef(0)
-  const listPolicies = React.useCallback(async () => {
-    if (!canList) return
-    const version = ++requestVersion.current
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await fetchPolicies()) as Record<string, unknown>
-      if (version !== requestVersion.current) return
-      const policies: PolicyItem[] = Object.keys(res ?? {})
-        .sort((a, b) => a.localeCompare(b))
-        .map((key) => ({
-          name: key,
-          content: res[key] as string | object,
-        }))
-      setData(policies)
-    } catch {
-      if (version !== requestVersion.current) return
-      setData([])
-      setLoadError(true)
-      message.error(t("Failed to fetch data"))
-    } finally {
-      if (version === requestVersion.current) setLoading(false)
-    }
-  }, [canList, fetchPolicies, message, t])
-
-  useEffect(() => {
-    setData([])
+  const [opening, setOpening] = useState(false)
+  const detailVersion = React.useRef(0)
+  React.useEffect(() => {
     setCurrentPolicy(null)
     setShowPolicyForm(false)
-    void listPolicies()
+    setOpening(false)
     return () => {
-      requestVersion.current += 1
+      detailVersion.current += 1
     }
-  }, [listPolicies])
+  }, [admin, canList, canRead])
 
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) => row.name.toLowerCase().includes(term))
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const handleEdit = (row: PolicyItem) => {
     setCurrentPolicy({ ...row })
     setShowPolicyForm(true)
   }
 
-  const openByName = async (name: string) => {
-    if (!(await checkAction("admin:GetPolicy"))) throw new Error("Access denied")
-    const policy = (await getPolicy(name)) as { policy: object }
-    if (!policy?.policy) throw new Error("Missing policy")
-    handleEdit({ name, content: policy.policy })
+  const openByName = async (
+    name: string,
+    readOnly = !canEditPolicy || isBuiltInPolicy(name),
+    listed?: DirectoryPolicy["content"],
+  ) => {
+    const version = ++detailVersion.current
+    setOpening(true)
+    try {
+      const canFetch = canRead && (listed !== undefined || (await checkAction("admin:GetPolicy")))
+      if (version !== detailVersion.current) return
+      if (listed === undefined && !canFetch) throw new Error("Access denied")
+      const edit = readOnly ? undefined : await admin.getPolicyForEdit(name, canFetch)
+      if (version !== detailVersion.current) return
+      // Only legacy listings include the document. A conditional edit must use
+      // the document and revision from a single GetPolicy response.
+      const content =
+        edit?.policy ??
+        listed ??
+        ((await (readOnly ? viewPolicy(name) : getPolicy(name))) as { policy: object })?.policy
+      if (version !== detailVersion.current) return
+      if (!content) throw new Error("Missing policy")
+      handleEdit({ name, content, readOnly, save: edit?.save })
+    } finally {
+      if (version === detailVersion.current) setOpening(false)
+    }
   }
 
-  const confirmDelete = (row: PolicyItem) => {
-    if (isBuiltInPolicy(row.name)) return
-    dialog.error({
-      title: t("Warning"),
-      content: `${row.name}: ${t("Are you sure you want to delete this policy?")}`,
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: () => deleteItem(row),
-    })
+  const openPolicy = (row: DirectoryPolicy) => {
+    if (opening || (row.content === undefined && !canRead)) return
+    void openByName(row.name, row.builtIn || !canEditPolicy, row.content).catch((error) =>
+      message.error(t(policyWriteError(error, "Failed to get data"))),
+    )
   }
 
-  const columns: ColumnDef<PolicyItem>[] = [
+  const confirmDelete = async (row: DirectoryPolicy) => {
+    if (row.builtIn || opening) return
+    const version = ++detailVersion.current
+    setOpening(true)
+    try {
+      const remove = await admin.preparePolicyDeletion(row.name, canRead, row.etag)
+      if (version !== detailVersion.current) return
+      dialog.error({
+        title: t("Warning"),
+        content: `${row.name}: ${t("Are you sure you want to delete this policy?")}`,
+        positiveText: t("Confirm"),
+        negativeText: t("Cancel"),
+        onPositiveClick: () => {
+          if (version === detailVersion.current) return deleteItem(row, remove)
+        },
+      })
+    } catch (error) {
+      if (version === detailVersion.current) message.error(t(policyWriteError(error, "Failed to get data")))
+    } finally {
+      if (version === detailVersion.current) setOpening(false)
+    }
+  }
+
+  const columns: ColumnDef<DirectoryPolicy>[] = [
     {
       accessorKey: "name",
+      enableSorting: !page.server,
       header: () => t("Name"),
       cell: ({ row }) => <span className="break-all font-medium">{row.original.name}</span>,
     },
     {
       id: "type",
       header: () => t("Type"),
-      cell: ({ row }) => (
-        <Badge variant="secondary">{isBuiltInPolicy(row.original.name) ? t("Built-in") : t("Custom")}</Badge>
-      ),
+      cell: ({ row }) => <Badge variant="secondary">{row.original.builtIn ? t("Built-in") : t("Custom")}</Badge>,
     },
     {
       id: "statements",
@@ -131,18 +149,28 @@ export default function PoliciesPage() {
       meta: { width: 200 },
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          {canEditPolicy && !isBuiltInPolicy(row.original.name) ? (
-            <Button variant="outline" size="sm" onClick={() => handleEdit(row.original)}>
+          {canEditPolicy && !row.original.builtIn ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={opening || (page.server && !canRead)}
+              onClick={() => openPolicy(row.original)}
+            >
               <RiEdit2Line className="size-4" aria-hidden />
               <span>{t("Edit")}</span>
             </Button>
           ) : (
-            <Button variant="outline" size="sm" onClick={() => handleEdit(row.original)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={opening || (page.server && !canRead)}
+              onClick={() => openPolicy(row.original)}
+            >
               {t("View")}
             </Button>
           )}
-          {canDeletePolicy && !isBuiltInPolicy(row.original.name) ? (
-            <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+          {canDeletePolicy && !row.original.builtIn ? (
+            <Button variant="outline" size="sm" disabled={opening} onClick={() => confirmDelete(row.original)}>
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -152,15 +180,25 @@ export default function PoliciesPage() {
     },
   ]
 
-  const { table } = useDataTable<PolicyItem>({
+  const { table } = useDataTable<DirectoryPolicy>({
     data: filteredData,
-    columns,
+    columns: page.server ? columns.filter((column) => column.id !== "statements") : columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => row.name,
   })
 
-  const handleNew = () => {
-    setCurrentPolicy({ name: "", content: "{}" })
-    setShowPolicyForm(true)
+  const handleNew = async () => {
+    const version = ++detailVersion.current
+    setOpening(true)
+    try {
+      const save = await admin.getPolicyCreator()
+      if (version === detailVersion.current) handleEdit({ name: "", content: "{}", save })
+    } catch (error) {
+      if (version === detailVersion.current) message.error(t(policyWriteError(error, "Failed to get data")))
+    } finally {
+      if (version === detailVersion.current) setOpening(false)
+    }
   }
 
   const handleShowChange = (show: boolean) => {
@@ -168,30 +206,33 @@ export default function PoliciesPage() {
     if (!show) setCurrentPolicy(null)
   }
 
-  const deleteItem = async (row: PolicyItem) => {
+  const deleteItem = async (row: DirectoryPolicy, remove?: () => Promise<void>) => {
     try {
-      if (isBuiltInPolicy(row.name) || !(await checkAction("admin:DeletePolicy"))) {
+      if (row.builtIn || !(await checkAction("admin:DeletePolicy"))) {
         message.error(t("Access Denied"))
         return
       }
-      await removePolicy(row.name)
+      if (remove) await remove()
+      else await removePolicy(row.name)
       message.success(t("Delete Success"))
-      await listPolicies()
+      listPolicies()
     } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+      message.error(t(policyWriteError(error, "Delete Failed")))
+      if (remove && policyRevisionChanged(error)) {
+        detailVersion.current += 1
+        listPolicies()
+      }
     }
   }
 
   return (
     <Page>
       <PageHeader
-        count={!loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             {canCreatePolicy ? (
-              <Button onClick={handleNew}>
+              <Button disabled={opening} onClick={handleNew}>
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("New Policy")}</span>
               </Button>
@@ -224,7 +265,7 @@ export default function PoliciesPage() {
             emptyTitle={t("No Policies")}
             emptyDescription={t("Create a policy to manage access control templates.")}
           />
-          <DataTablePagination table={table} className="px-2 py-3" />
+          {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} className="px-2 py-3" />}
         </div>
       )}
 

@@ -12,6 +12,7 @@ import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { UserSelector } from "@/components/user/selector"
 import { useGroups } from "@/hooks/use-groups"
+import type { GroupEditor } from "@/lib/admin-client"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -19,18 +20,38 @@ interface MemberItem {
   name: string
 }
 
+type MemberOperation = Awaited<ReturnType<NonNullable<GroupEditor["batchModifyMembers"]>>>
+
 interface UserGroupMembersProps {
   group: { name: string; members?: string[] }
+  readOnly: boolean
   onSearch: () => void
+  editor?: GroupEditor
+  onEditingChange: (editing: boolean) => void
+  onEditError: (error: unknown) => void
 }
 
-export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
+export function UserGroupMembers({
+  group,
+  readOnly,
+  onSearch,
+  editor,
+  onEditingChange,
+  onEditError,
+}: UserGroupMembersProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
-  useActionChecks([{ action: "admin:AddUserToGroup" }, { action: "admin:RemoveUserFromGroup" }])
-  const canAdd = canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
-  const canRemove = canAction("admin:RemoveUserFromGroup")
+  useActionChecks([
+    { action: "admin:AddUserToGroup" },
+    { action: "admin:RemoveUserFromGroup" },
+    { action: "admin:ListUsers" },
+  ])
+  const mayAdd = !readOnly && canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
+  const mayRemove = !readOnly && canAction("admin:RemoveUserFromGroup")
+  const canMix = !!editor?.batchModifyMembers && mayAdd && mayRemove
+  const canAdd = mayAdd && (!editor || editor.canAdd || canMix)
+  const canRemove = mayRemove && (!editor || editor.canRemove || canMix)
   const canManageAction = canAdd || canRemove
   const { updateGroupMembers } = useGroups()
 
@@ -38,6 +59,27 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
   const [searchTerm, setSearchTerm] = React.useState("")
   const [members, setMembers] = React.useState<string[]>([])
   const [submitting, setSubmitting] = React.useState(false)
+  const busy = React.useRef(false)
+  const [operation, setOperation] = React.useState<MemberOperation>()
+  const [checkFailed, setCheckFailed] = React.useState(false)
+  const { addedMembers, removedMembers } = React.useMemo(() => {
+    const before = new Set(group.members)
+    const after = new Set(members)
+    const addedMembers = members.filter((item) => !before.has(item))
+    const removedMembers = (group.members ?? []).filter((item) => !after.has(item))
+    return { addedMembers, removedMembers }
+  }, [group.members, members])
+  const mixed = !!editor && addedMembers.length > 0 && removedMembers.length > 0
+  let warning = ""
+  if (mixed && !canMix) warning = t("Adding and removing members in one change is unavailable.")
+  else if (mixed && addedMembers.length + removedMembers.length > 100)
+    warning = t("Change at most 100 members at once.")
+  else if (
+    editor &&
+    !mixed &&
+    ((addedMembers.length && !editor.canAdd) || (removedMembers.length && !editor.canRemove))
+  )
+    warning = t("Add and remove members together.")
   const activeGroupRef = React.useRef(group.name)
   const editButtonRef = React.useRef<HTMLButtonElement>(null)
   const editHeadingRef = React.useRef<HTMLHeadingElement>(null)
@@ -74,7 +116,13 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
     setSearchTerm("")
     setEditStatus(false)
     setSubmitting(false)
+    busy.current = false
+    setOperation(undefined)
+    setCheckFailed(false)
     setMembers([...(group.members ?? [])])
+    return () => {
+      activeGroupRef.current = ""
+    }
   }, [group.members, group.name])
 
   const previousEditStatusRef = React.useRef<boolean | null>(null)
@@ -94,30 +142,58 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
     if (!canManageAction) return
     setMembers([...(group?.members ?? [])])
     setEditStatus(true)
+    onEditingChange(true)
   }
 
   const cancelEditing = () => {
     setMembers([...(group?.members ?? [])])
     setEditStatus(false)
+    onEditingChange(false)
   }
 
   const changeMembers = async () => {
-    if (submitting) return
+    if (busy.current || (!operation && (!canManageAction || warning))) return
     const targetName = group.name
-    const currentMembers = group?.members ?? []
-    const addedMembers = members.filter((item) => !currentMembers.includes(item))
-    const removedMembers = currentMembers.filter((item) => !members.includes(item))
     if (!addedMembers.length && !removedMembers.length) {
-      setEditStatus(false)
+      cancelEditing()
       return
     }
 
+    busy.current = true
     setSubmitting(true)
     try {
-      if (addedMembers.length && !(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
-      if (removedMembers.length && !(await checkAction("admin:RemoveUserFromGroup")))
+      if (!operation && addedMembers.length && (!canAdd || !(await checkAction("admin:AddUserToGroup"))))
         throw new Error(t("Access Denied"))
-      if (addedMembers.length) {
+      if (!operation && removedMembers.length && (!canRemove || !(await checkAction("admin:RemoveUserFromGroup"))))
+        throw new Error(t("Access Denied"))
+      if (activeGroupRef.current !== targetName) return
+      let pending = operation
+      if (!pending && mixed && editor?.batchModifyMembers)
+        pending = await editor.batchModifyMembers(addedMembers, removedMembers)
+      if (pending) {
+        if (activeGroupRef.current !== targetName) return
+        setOperation(pending)
+        setCheckFailed(false)
+        // Retain the receipt and draft on an inconclusive read. Refresh only checks this operation.
+        for (let attempt = 0; ; attempt++) {
+          if (activeGroupRef.current !== targetName) return
+          const status = await pending.check().catch(() => undefined)
+          if (activeGroupRef.current !== targetName) return
+          if (!status) {
+            setCheckFailed(true)
+            return
+          }
+          if (status.done) {
+            setOperation(undefined)
+            if (status.error) throw status.error
+            break
+          }
+          if (attempt === 5) return
+          await new Promise((resolve) => setTimeout(resolve, 500))
+        }
+      } else if (editor) {
+        await editor.changeMembers(addedMembers, removedMembers)
+      } else if (addedMembers.length) {
         await updateGroupMembers({
           group: targetName,
           members: addedMembers,
@@ -126,7 +202,7 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
         })
       }
 
-      if (removedMembers.length) {
+      if (!editor && removedMembers.length) {
         await updateGroupMembers({
           group: targetName,
           members: removedMembers,
@@ -141,12 +217,19 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
       onSearch()
     } catch (error) {
       if (activeGroupRef.current === targetName) {
+        if (editor) {
+          onEditError(error)
+          return
+        }
         message.error((error as Error).message || t("Edit Failed"))
         setEditStatus(false)
         onSearch()
       }
     } finally {
-      if (activeGroupRef.current === targetName) setSubmitting(false)
+      if (activeGroupRef.current === targetName) {
+        busy.current = false
+        setSubmitting(false)
+      }
     }
   }
 
@@ -187,11 +270,11 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
           <UserSelector
             value={members}
             onChange={setMembers}
-            knownUsers={canAdd ? undefined : group.members}
+            knownUsers={canAdd ? undefined : (group.members ?? [])}
             isDisabled={(name) => (group.members?.includes(name) ? !canRemove : !canAdd)}
             label={t("Select user group members")}
             placeholder={t("Select user group members")}
-            disabled={submitting}
+            disabled={!canManageAction || submitting || !!operation}
           />
 
           {members.length > 0 ? (
@@ -205,13 +288,30 @@ export function UserGroupMembers({ group, onSearch }: UserGroupMembersProps) {
             </div>
           ) : null}
 
+          {operation ? (
+            <p
+              role={checkFailed ? "alert" : "status"}
+              className={checkFailed ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
+            >
+              {checkFailed ? t("Failed to refresh status") : t("in progress")}{" "}
+              <span className="break-all font-mono text-xs">{operation.name}</span>
+            </p>
+          ) : warning && !readOnly ? (
+            <p role="alert" className="text-sm text-destructive">
+              {warning}
+            </p>
+          ) : null}
           <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
-            <Button type="button" variant="outline" onClick={cancelEditing} disabled={submitting}>
+            <Button type="button" variant="outline" onClick={cancelEditing} disabled={submitting || !!operation}>
               {t("Cancel")}
             </Button>
-            <Button type="button" onClick={changeMembers} disabled={!canManageAction || submitting}>
+            <Button
+              type="button"
+              onClick={changeMembers}
+              disabled={submitting || (!operation && (!canManageAction || !!warning))}
+            >
               {submitting ? <Spinner className="size-4" /> : null}
-              {t("Save")}
+              {operation ? t("Refresh Status") : t("Save")}
             </Button>
           </div>
         </div>

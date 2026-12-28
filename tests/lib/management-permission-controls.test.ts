@@ -6,6 +6,10 @@ import { createRoot } from "react-dom/client"
 import { Window, type HTMLInputElement as TestInputElement } from "happy-dom"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import type { GroupEditor } from "../../lib/admin-client"
+import { IamImportLookup, type IamImportPreview } from "../../lib/admin-iam-archive"
+import { groupMemberOperation } from "../../lib/admin-directory"
+import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 
 type Context = { bucket?: string; objectKey?: string; keyId?: string }
 type Check = { action: string; context?: Context }
@@ -25,14 +29,20 @@ function moduleUrl(path: string) {
     compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const rewritten = source
+    .replace('import Link from "next/link";', "const Link = () => null;")
+    .replace('import Image from "next/image";', "const Image = () => null;")
     .replace(/import\s+\{([^}]+)\}\s+from "([^"]+)"/g, (match, bindings: string, specifier: string) => {
       let url: string
       if (
         specifier.startsWith("@/components/") ||
-        specifier.startsWith("@/hooks/") ||
+        (specifier.startsWith("@/hooks/") &&
+          specifier !== "@/hooks/use-iam-batch" &&
+          specifier !== "@/hooks/use-directory-options") ||
         specifier === "react-i18next" ||
         specifier === "@/contexts/storage-unit-context" ||
+        specifier === "@/contexts/api-context" ||
         specifier === "@/lib/feedback/message" ||
+        specifier === "@/lib/feedback/dialog" ||
         (specifier.startsWith(".") && specifier !== "./permission-context")
       ) {
         const names = bindings
@@ -63,14 +73,23 @@ function moduleUrl(path: string) {
 }
 
 const { UserGroupNewForm } = await import(moduleUrl("components/user-group/new-form.tsx"))
+const { UserGroupEditForm } = await import(moduleUrl("components/user-group/edit-form.tsx"))
+const { UserGroupMembers } = await import(moduleUrl("components/user-group/members.tsx"))
+const { UserGroupPolicies } = await import(moduleUrl("components/user-group/policies.tsx"))
+const { UserGroupSetPoliciesMultiple } = await import(moduleUrl("components/user-group/set-policies-multiple.tsx"))
+const { IamBatchStatus } = await import(moduleUrl("components/iam-batch-status.tsx"))
 const { TiersChangeKey } = await import(moduleUrl("components/tiers/change-key.tsx"))
 const { TableDialog } = await import(moduleUrl("components/table-catalog/table-dialog.tsx"))
 const { NamespaceDialog } = await import(moduleUrl("components/table-catalog/namespace-dialog.tsx"))
 const { UserEditForm } = await import(moduleUrl("components/user/edit-form.tsx"))
+const { UserDetails } = await import(moduleUrl("components/user/details.tsx"))
+const { UserNewForm } = await import(moduleUrl("components/user/new-form.tsx"))
+const { MfaSetupDialog } = await import(moduleUrl("components/account/mfa-setup-dialog.tsx"))
 const { default: SsePage } = await import(moduleUrl("app/(dashboard)/sse/page.tsx"))
 const { TableCommitDialog } = await import(moduleUrl("components/table-catalog/table-commit-dialog.tsx"))
 const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dialog.tsx"))
 const { RekeyCard } = await import(moduleUrl("components/sse/rekey-card.tsx"))
+const { default: UserGroupsPage } = await import(moduleUrl("app/(dashboard)/user-groups/page.tsx"))
 const { default: ImportExportPage } = await import(moduleUrl("app/(dashboard)/import-export/page.tsx"))
 
 async function mount(
@@ -82,10 +101,32 @@ async function mount(
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
+    previewIamConfig?: (file: File) => Promise<IamImportPreview>
+    groupCreationError?: Error
+    groupEditor?: GroupEditor
+    groupPolicyMode?: "legacy" | "conditional"
+    groupPolicyError?: Error
+    groupOperationError?: number
+    groupOperationConflict?: boolean
+    groupDelete?: { etag?: string; unavailable?: boolean; populated?: boolean }
+    policyPage?: "loading" | "failed"
+    conditionalUser?: boolean
+    conditionalAccess?: "ready" | "unavailable" | "lose-on-refresh"
+    createUserV5?: boolean
+    initialAccess?: boolean
+    userDiscoveryError?: Error
+    revokeSessions?: boolean
+    loseResetOnRefresh?: boolean
+    userWriteError?: Error
+    mfaView?: "legacy" | "reset" | "read"
+    translations?: Record<string, string>
+    firstGroupReadError?: Error
     kmsStatusError?: Error
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
     kmsKeyList?: Record<string, unknown>
+    prepareKeyAction?: ReturnType<typeof import("../../hooks/use-sse").useSSE>["prepareKeyAction"]
+    hasFetchedPolicy?: boolean
   } = {},
 ) {
   const browser = new Window()
@@ -99,11 +140,21 @@ async function mount(
   const checks: Check[] = []
   const reads: string[] = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
+  let confirmGroupDelete: (() => Promise<void>) | undefined
   let selectUploadFile: ((file: File | null) => void) | undefined
+  let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
-  const translate = (value: string) => value
-  const feedback = { success: () => {}, warning: () => {}, error: (value: string) => errors.push(value) }
+  let translate = (value: string) => options.translations?.[value] ?? value
+  const warnings: string[] = []
+  const feedback = {
+    success: () => {},
+    warning: (value: string) => warnings.push(value),
+    error: (value: string) => errors.push(value),
+  }
   const permissions = {
+    userInfo: options.mfaView ? { account_name: "operator" } : undefined,
+    loadAction: async () => {},
+    hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
@@ -113,6 +164,7 @@ async function mount(
   }
   const api = {
     isLoading: false,
+    previewIamConfig: options.previewIamConfig,
     importIamConfig: async (...args: unknown[]) => {
       requests.push({ method: "importIamConfig", args })
       await options.importWait
@@ -169,6 +221,7 @@ async function mount(
       reads.push("keys")
       return options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] }
     },
+    prepareKeyAction: options.prepareKeyAction ?? (async () => undefined),
     enableKey: async (...args: unknown[]) => {
       requests.push({ method: "enableKey", args })
       return { success: true }
@@ -193,14 +246,144 @@ async function mount(
       requests.push({ method: "cancelKeyDeletion", args })
       return { success: true }
     },
-    getUser: async (name: string) => ({ accessKey: name, memberOf: [], policyName: "", status: "enabled" }),
-    listGroup: async () => [],
-    listPolicies: async () => ({}),
+    getUserCreator: async () => {
+      if (options.userDiscoveryError) throw options.userDiscoveryError
+      if (!options.createUserV5) return undefined
+      return {
+        initialAccess: options.initialAccess,
+        create: async (name: string, _secret: string, access?: unknown) => {
+          requests.push({ method: "CreateUser", args: access ? [name, access] : [name] })
+          if (options.userWriteError) throw options.userWriteError
+        },
+      }
+    },
+    createUser: async ({ accessKey, status }: { accessKey: string; status: string }) => {
+      requests.push({ method: "add-user", args: [accessKey, status] })
+    },
+    getUserForView: async (name: string, _signal: AbortSignal, forReset: boolean) => {
+      if (options.mfaView === "legacy") return undefined
+      const hidden = { state: "PERMISSION_DENIED" }
+      return {
+        status: "enabled",
+        policies: hidden,
+        groups: hidden,
+        keyCount: hidden,
+        mfa: { state: "AVAILABLE", value: { enabled: true } },
+        resetMfa:
+          options.mfaView === "reset" && forReset
+            ? async (reason: string) => {
+                requests.push({ method: "ResetUserMfa", args: [name, reason] })
+                if (options.userWriteError) throw options.userWriteError
+              }
+            : undefined,
+      }
+    },
+    getUserMfa: async (name: string) => ({ enabled: true, access_key: name }),
+    listAllUserServiceAccounts: async () => ({ accounts: [] }),
+    resetUserMfa: async (name: string) => {
+      requests.push({ method: "legacyReset", args: [name] })
+    },
+    getUser: async (name: string) => ({
+      accessKey: name,
+      memberOf: [],
+      policyName: "",
+      status: "enabled",
+    }),
+    getUserForEdit: async (name: string, pinned: boolean) => {
+      reads.push(name + ":" + pinned)
+      if (!options.conditionalUser) return undefined
+      return {
+        user: { status: "enabled", policies: [], memberOf: [] },
+        editor: {
+          canToggle: true,
+          access:
+            !options.conditionalAccess || (pinned && options.conditionalAccess === "lose-on-refresh")
+              ? undefined
+              : {
+                  save:
+                    options.conditionalAccess === "unavailable"
+                      ? undefined
+                      : async (change: unknown) => {
+                          requests.push({ method: "SetUserAccess", args: [name, change] })
+                          if (options.userWriteError) throw options.userWriteError
+                        },
+                },
+          resetSecret:
+            options.revokeSessions === undefined || (pinned && options.loseResetOnRefresh)
+              ? undefined
+              : async () => {
+                  requests.push({ method: "resetSecret", args: [name] })
+                  if (options.userWriteError) throw options.userWriteError
+                  return options.revokeSessions
+                },
+          async toggleStatus() {
+            requests.push({ method: "toggleStatus", args: [name] })
+            if (options.userWriteError) throw options.userWriteError
+          },
+        },
+      }
+    },
+    changeUserStatus: async (...args: unknown[]) => {
+      requests.push({ method: "changeUserStatus", args })
+    },
+    listGroup: async () => (options.initialAccess ? ["operators"] : []),
+    getGroupForEdit: async (name: string, pinned: boolean) => {
+      reads.push(`${name}:${pinned}`)
+      if (options.firstGroupReadError) {
+        if (reads.length === 1) throw options.firstGroupReadError
+        if (pinned) throw new Error("Group editing is unavailable")
+        return undefined
+      }
+      return { group: { name, status: "disabled", members: ["alice"] }, editor: options.groupEditor }
+    },
+    updateGroupStatus: async (...args: unknown[]) => {
+      requests.push({ method: "updateGroupStatus", args })
+    },
+    listPolicies: async () => (options.initialAccess ? { reader: {} } : {}),
+    prepareIamBatch: async (method: string, items: unknown[]) => async () => {
+      requests.push({ method, args: items })
+      return {
+        name: "operations/group-policy",
+        check: async () => {
+          requests.push({ method: "GetOperation", args: ["operations/group-policy"] })
+          if (options.groupOperationConflict)
+            return { done: true, unconfirmed: false, failedIndices: [1], conflictIndices: [1] }
+          throw Object.assign(new Error("Operation unavailable"), { status: options.groupOperationError })
+        },
+      }
+    },
+    preparePolicyReplacement: async (input: { etag: string }) => {
+      if (options.groupPolicyMode === "legacy") return undefined
+      if (!input.etag) throw new Error("Missing binding revision")
+      return async () => {
+        requests.push({ method: "ReplacePolicyBindings", args: [input] })
+        if (options.groupPolicyError) throw options.groupPolicyError
+      }
+    },
+    prepareGroupDeletion: async (name: string, _signal: AbortSignal, listed?: { etag: string }) => {
+      if (options.groupDelete?.unavailable) return undefined
+      return {
+        empty: undefined,
+        async remove() {
+          requests.push({ method: "DeleteGroup", args: [name, listed?.etag] })
+          if (options.groupDelete?.populated)
+            throw Object.assign(new Error(), { status: 412, reason: "GROUP_NOT_EMPTY" })
+        },
+      }
+    },
+    prepareGroupCreation: async () => ({
+      createOnly: true,
+      submit: async (...args: unknown[]) => {
+        requests.push({ method: "createGroup", args })
+        if (options.groupCreationError) throw options.groupCreationError
+      },
+    }),
     updateGroupMembers: async (...args: unknown[]) => {
       requests.push({ method: "updateGroupMembers", args })
     },
-    updateTiers: async (...args: unknown[]) => {
-      requests.push({ method: "updateTiers", args })
+    setUserOrGroupPolicy: async (...args: unknown[]) => {
+      requests.push({ method: "setUserOrGroupPolicy", args })
+      if (options.groupPolicyError) throw options.groupPolicyError
     },
     createTable: async (...args: unknown[]) => {
       requests.push({ method: "createTable", args })
@@ -217,6 +400,15 @@ async function mount(
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "usePermissions") return permissions
+      if (name === "useAdmin") return api
+      if (name === "Spinner") return null
+      if (name === "useAccount")
+        return {
+          enrollMfa: async () => {
+            requests.push({ method: "enroll", args: [] })
+            throw new Error("Enrollment unavailable")
+          },
+        }
       if (name === "useActionChecks") return
       if (name === "useMessage") return feedback
       if (name === "useFormatBytes") return createByteFormatter(undefined, "en-US")
@@ -228,6 +420,12 @@ async function mount(
       )
         return api
       const value = (args[0] ?? {}) as Props
+      if (name === "CommandItem" && options.initialAccess)
+        return React.createElement(
+          "button",
+          { type: "button", onClick: value.onSelect as () => void },
+          value.value as string,
+        )
       if (name === "Button" || name === "AlertDialogAction" || name === "AlertDialogCancel")
         return React.createElement(
           "button",
@@ -254,11 +452,97 @@ async function mount(
         selectUploadFile = value.onChange as (file: File | null) => void
         return React.createElement("div", { "data-upload-disabled": String(Boolean(value.disabled)) }, value.children)
       }
-      if (name === "UserSelector") return null
-      if (name === "UserEditSecretKey")
+      if (name === "UserGroupMembers") return React.createElement(UserGroupMembers, value)
+      if (name === "IamBatchStatus") return React.createElement(IamBatchStatus, value)
+      if (component === UserGroupSetPoliciesMultiple) {
+        if (name === "useDataTable") return { table: value }
+        if (name === "DataTable") {
+          const table = value.table as { columns: { cell: (input: unknown) => React.ReactNode }[]; data: unknown[] }
+          return table.columns[0].cell({ row: { original: table.data[0] } })
+        }
+        if (name === "Checkbox")
+          return React.createElement(
+            "button",
+            {
+              type: "button",
+              disabled: value.disabled,
+              onClick: () => (value.onCheckedChange as (next: boolean) => void)(true),
+            },
+            value["aria-label"] as string,
+          )
+      }
+      if (component === UserGroupsPage) {
+        if (name === "useDialog")
+          return {
+            error({ content, onPositiveClick }: { content: string; onPositiveClick: () => Promise<void> }) {
+              assert.equal(content, "team")
+              confirmGroupDelete = onPositiveClick
+              return { destroy: () => {} }
+            },
+          }
+        if (name === "useDirectoryPage")
+          return {
+            server: true,
+            rows: [{ name: "team", etag: options.groupDelete?.etag }],
+            refresh: () => reads.push("refresh"),
+          }
+        if (name === "useDataTable") return { table: { ...value, resetRowSelection: () => {} }, selectedRows: [] }
+        if (name === "DataTable") {
+          const { data, columns } = value.table as {
+            data: unknown[]
+            columns: { id: string; cell: (cell: { row: { original: unknown } }) => React.ReactNode }[]
+          }
+          return columns.find((column) => column.id === "actions")!.cell({ row: { original: data[0] } })
+        }
+      }
+      if (name === "useDataTable") return { table: { getColumn: () => undefined } }
+      if (component === UserGroupPolicies && name === "CommandInput")
+        return React.createElement("input", { ref: value.ref as React.Ref<HTMLInputElement>, type: "search" })
+      if (component === UserGroupPolicies && name === "CursorPagination")
+        return React.createElement("button", { type: "button", onClick: value.next as () => void }, "Next")
+      if (name === "useDirectoryPage")
+        return {
+          next: () => reads.push("next policy page"),
+          server: true,
+          rows: options.policyPage ? [] : [{ name: "reader" }],
+          pending: options.policyPage === "loading",
+          error: options.policyPage === "failed",
+        }
+      if (name === "MultiSelectCommandItem")
+        return React.createElement(
+          "button",
+          { type: "button", onClick: value.onSelect as () => void },
+          value.value as string,
+        )
+      if (name === "UserSelector") {
+        selectMembers = value.onChange as (members: string[]) => void
+        return null
+      }
+      if (name === "UserEditSecretKey") {
+        inputs.set("edit-user-secret-key", ({ target }) => (value.onChange as (key: string) => void)(target.value))
         return React.createElement("input", { "data-permission-field": "secret", disabled: value.disabled })
+      }
+      if (name === "UserEditGroups" || name === "UserEditPolicies") {
+        const id = name === "UserEditGroups" ? "operators" : "reader"
+        return React.createElement(
+          "button",
+          {
+            type: "button",
+            disabled: value.disabled,
+            onClick: () => (value.onChange as (ids: string[]) => void)([id]),
+          },
+          id,
+        )
+      }
       if (name === "Switch")
-        return React.createElement("input", { id: String(value.id), type: "checkbox", disabled: value.disabled })
+        return React.createElement("input", {
+          id: String(value.id),
+          checked: !!value.checked,
+          type: "checkbox",
+          disabled: value.disabled,
+          onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+            (value.onCheckedChange as ((checked: boolean) => void) | undefined)?.(event.target.checked),
+        })
       if (specifier.startsWith(".")) return null
       if (specifier.startsWith("@/components/")) return passthrough(value)
       throw new Error(`Unexpected mock ${specifier}:${name}`)
@@ -293,7 +577,24 @@ async function mount(
     container,
     checks,
     errors,
+    warnings,
     button,
+    confirmGroupDelete: async () => {
+      assert.ok(confirmGroupDelete)
+      await React.act(async () => confirmGroupDelete!())
+    },
+    finishPolicyLoad: async () => {
+      permissions.hasFetchedPolicy = true
+      await React.act(async () => root.render(React.createElement(component, props)))
+    },
+    changeLanguage: async (translations: Record<string, string>) => {
+      translate = (value: string) => translations[value] ?? value
+      await React.act(async () => root.render(React.createElement(component, props)))
+    },
+    selectMembers: async (members: string[]) => {
+      assert.ok(selectMembers)
+      await React.act(async () => selectMembers!(members))
+    },
     change: async (id: string, value: string) => {
       assert.ok(inputs.has(id))
       await React.act(async () => inputs.get(id)!({ target: { value } }))
@@ -312,6 +613,616 @@ async function mount(
   }
 }
 
+test("MFA reset requires both the name and a valid V5 reason, cleared on cancel and success", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "reset" })
+  await ui.click("Reset MFA")
+  await ui.change("confirm-reset-mfa", "alice")
+  for (const invalid of ["", "  ", "bad\tinput", "é".repeat(257)]) {
+    await ui.change("reset-mfa-reason", invalid)
+    assert.equal(ui.button("Reset MFA").disabled, true)
+  }
+  await ui.click("Cancel")
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("input#reset-mfa-reason")?.getAttribute("value"), "")
+  const reason = "é".repeat(256)
+  await ui.change("reset-mfa-reason", reason)
+  assert.equal(ui.button("Reset MFA").disabled, true)
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "ResetUserMfa", args: ["alice", reason] }])
+  assert.deepEqual(
+    ui.checks.map((x) => x.action),
+    ["admin:GetUser", "admin:EnableUser"],
+  )
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("input#reset-mfa-reason")?.getAttribute("value"), "")
+})
+
+test("a rejected conditional MFA reset never falls through to legacy", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "reset", userWriteError: new Error("stale") })
+  await ui.click("Reset MFA")
+  await ui.change("reset-mfa-reason", "device lost")
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "ResetUserMfa", args: ["alice", "device lost"] }])
+  assert.deepEqual(ui.errors, ["Failed to reset MFA"])
+  assert.equal(ui.container.querySelector("#reset-mfa-reason"), null)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Reset MFA/)
+  await ui.click("Retry")
+  assert.equal(ui.requests.length, 1)
+  assert.ok(ui.button("Reset MFA"))
+})
+
+test("MFA reset rechecks permissions after confirmation", async (t) => {
+  const ui = await mount(
+    t,
+    UserDetails,
+    { name: "alice" },
+    {
+      mfaView: "reset",
+      freshAllowed: (action) => action !== "admin:EnableUser",
+    },
+  )
+  await ui.click("Reset MFA")
+  await ui.change("reset-mfa-reason", "device lost")
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("legacy MFA reset binds the name and does not ask for a V5 reason", async (t) => {
+  const ui = await mount(t, UserDetails, { name: "alice" }, { mfaView: "legacy" })
+  await ui.click("Reset MFA")
+  assert.equal(ui.container.querySelector("#reset-mfa-reason"), null)
+  await ui.change("confirm-reset-mfa", "alice")
+  await ui.click("Reset MFA")
+  assert.deepEqual(ui.requests, [{ method: "legacyReset", args: ["alice"] }])
+})
+
+for (const [name, mfaView, denied] of [
+  ["operator", "reset", ""],
+  ["alice", "read", ""],
+  ["alice", "legacy", "admin:GetUser"],
+  ["alice", "reset", "admin:EnableUser"],
+] as const) {
+  test("MFA reset is hidden for " + [name, mfaView, denied].join("/"), async (t) => {
+    const ui = await mount(t, UserDetails, { name }, { mfaView, allowed: (action) => action !== denied })
+    assert.doesNotMatch(ui.container.textContent ?? "", /Reset MFA/)
+  })
+}
+
+const editGroup = { row: { name: "team", readOnly: false } }
+const groupEditor: GroupEditor = {
+  batchModifyMembers: undefined,
+  canToggle: true,
+  canAdd: true,
+  canRemove: true,
+  toggleStatus: async () => assert.fail("Unexpected status write"),
+  changeMembers: async () => assert.fail("Unexpected membership write"),
+}
+
+test("conditional group edits keep mixed drafts local and never send two membership writes", async (t) => {
+  const changes: string[][][] = []
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      changeMembers: async (...args) => {
+        changes.push(args)
+      },
+    },
+  })
+  await ui.click("Edit User")
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-status")?.disabled, true)
+  await ui.selectMembers(["bob"])
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Adding and removing/)
+  await ui.click("Save")
+  assert.deepEqual(changes, [])
+  await ui.selectMembers(["alice", "bob"])
+  await ui.click("Save")
+  assert.deepEqual(changes, [[["bob"], []]])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("legacy group edits still add before removing and submit only once on a double click", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup)
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.deepEqual(ui.requests, [
+    {
+      method: "updateGroupMembers",
+      args: [{ group: "team", members: ["bob"], isRemove: false, groupStatus: "enabled" }],
+    },
+    {
+      method: "updateGroupMembers",
+      args: [{ group: "team", members: ["alice"], isRemove: true, groupStatus: "enabled" }],
+    },
+  ])
+})
+
+test("a mixed draft keeps its operation after a status failure and refreshes without another mutation", async (t) => {
+  const changes: string[][][] = []
+  let lookups = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      canAdd: false,
+      canRemove: false,
+      batchModifyMembers: async (...args) => {
+        changes.push(args)
+        return {
+          name: "operations/group-edit",
+          async check() {
+            if (++lookups === 1) throw new Error("Offline")
+            return { done: true }
+          },
+        }
+      },
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["alice", "bob"])
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Add and remove members together/)
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.deepEqual(changes, [[["bob"], ["alice"]]])
+  assert.match(
+    ui.container.querySelector('[role="alert"]')?.textContent ?? "",
+    /Failed to refresh status.*operations\/group-edit/,
+  )
+  assert.match(ui.container.textContent, /bob/)
+  assert.equal(ui.button("Cancel").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh Status", true)
+  assert.equal(lookups, 2)
+  assert.equal(changes.length, 1)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup", "admin:RemoveUserFromGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("mixed edits reject oversized drafts locally and recheck both permissions before submission", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: { ...groupEditor, batchModifyMembers: async () => assert.fail("Unexpected membership write") },
+    freshAllowed: (action) => action !== "admin:RemoveUserFromGroup",
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(Array.from({ length: 100 }, (_, index) => "new-" + index))
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /at most 100/)
+  await ui.selectMembers(["bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Access Denied/)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AddUserToGroup", "admin:RemoveUserFromGroup"],
+  )
+  assert.deepEqual(ui.requests, [])
+})
+
+for (const [code, message, key] of [
+  [10, "Group changed. Refresh before retrying.", "Configuration changed. Refresh and try again."],
+  [7, "Permission denied.", "Access Denied"],
+] as const) {
+  test(`group RPC ${code} uses the localized edit alert and keeps the draft locked`, async (t) => {
+    const zh = JSON.parse(readFileSync(new URL("../../i18n/locales/zh-CN.json", import.meta.url), "utf8"))
+    const name = "operations/group-edit"
+    const error = { code, message, details: [] }
+    const ui = await mount(t, UserGroupEditForm, editGroup, {
+      translations: { [key]: zh[key] },
+      groupEditor: {
+        ...groupEditor,
+        batchModifyMembers: async () => ({
+          name,
+          check: async () =>
+            groupMemberOperation(name, {
+              name,
+              done: true,
+              error,
+              metadata: {
+                target: "groups",
+                state: "FAILED",
+                resultsAvailable: true,
+                cancelable: false,
+                totalCount: 1,
+                succeededCount: 0,
+                failedRequests: { 0: error },
+              },
+            }),
+        }),
+      },
+    })
+    await ui.click("Edit User")
+    await ui.selectMembers(["bob"])
+    await ui.click("Save")
+    assert.equal(ui.container.querySelector('[role="alert"] p')?.textContent, zh[key])
+    assert.equal(ui.container.querySelectorAll('[role="alert"]').length, 1)
+    assert.match(ui.container.textContent, /bob/)
+    assert.equal(ui.button("Save").disabled, true)
+    assert.deepEqual(ui.reads, ["team:false"])
+    assert.deepEqual(ui.requests, [])
+  })
+}
+
+test("a lost membership receipt preserves the draft and only an explicit refresh reads the group", async (t) => {
+  const key = "The membership change may have taken effect. Refresh to verify."
+  const zh = JSON.parse(readFileSync(new URL("../../i18n/locales/zh-CN.json", import.meta.url), "utf8"))
+  let submissions = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    translations: { [key]: zh[key] },
+    groupEditor: {
+      ...groupEditor,
+      batchModifyMembers: async () => {
+        submissions++
+        throw Object.assign(new TypeError("Failed to fetch"), { reason: "GROUP_CHANGE_UNCONFIRMED" })
+      },
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save", true)
+  assert.equal(ui.container.querySelector('[role="alert"] p')?.textContent, "成员变更可能已生效，请刷新核对。")
+  assert.match(ui.container.textContent, /bob/)
+  assert.equal(ui.button("Save").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.equal(submissions, 1)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a terminal operation failure preserves the draft until an explicit group reload", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      batchModifyMembers: async () => ({
+        name: "operations/group-edit",
+        check: async () => ({ done: true, error: new Error("Group changed") }),
+      }),
+    },
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers(["bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Group changed/)
+  assert.equal(ui.button("Save").disabled, true)
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a failed first conditional read never allows Refresh to reopen a legacy editor", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, { firstGroupReadError: new Error("Missing group revision") })
+  assert.match(ui.container.textContent, /Missing group revision/)
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.match(ui.container.textContent, /Group editing is unavailable/)
+  assert.equal(ui.container.querySelector("#user-group-status"), null)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a conflicting membership write preserves the draft until explicit refresh", async (t) => {
+  const changes: string[][][] = []
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      canAdd: false,
+      changeMembers: async (...args) => {
+        changes.push(args)
+        throw Object.assign(new Error("Group changed"), { status: 409, reason: "ETAG_MISMATCH" })
+      },
+    },
+    allowed: (action) => action !== "admin:ListUsers",
+  })
+  await ui.click("Edit User")
+  await ui.selectMembers([])
+  await ui.click("Save")
+  assert.deepEqual(changes, [[[], ["alice"]]])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:RemoveUserFromGroup"],
+  )
+  assert.equal(ui.button("Save").disabled, true)
+  assert.match(
+    ui.container.querySelector('[role="alert"]')?.textContent ?? "",
+    /Configuration changed. Refresh and try again./,
+  )
+  assert.deepEqual(ui.reads, ["team:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("group controls enforce the advertised method and recheck permissions before submitting", async (t) => {
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: { ...groupEditor, canToggle: false },
+    freshAllowed: () => false,
+  })
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-status")?.disabled, true)
+  await ui.click("Edit User")
+  await ui.selectMembers(["alice", "bob"])
+  await ui.click("Save")
+  assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /Access Denied/)
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.reads, ["team:false"])
+})
+
+test("a status change uses its own permission and refreshes the bound group", async (t) => {
+  let toggled = 0
+  const ui = await mount(t, UserGroupEditForm, editGroup, {
+    groupEditor: {
+      ...groupEditor,
+      toggleStatus: async () => {
+        toggled++
+      },
+    },
+    allowed: (action) => action === "admin:EnableGroup",
+  })
+  const toggle = ui.container.querySelector<TestInputElement>("#user-group-status")
+  assert.ok(toggle && !toggle.disabled)
+  await React.act(async () => toggle.click())
+  assert.equal(toggled, 1)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:EnableGroup"],
+  )
+  assert.deepEqual(ui.reads, ["team:false", "team:true"])
+  assert.deepEqual(ui.requests, [])
+})
+
+const groupPolicies = {
+  group: { name: "team", policies: ["off-page"], bindingEtag: '"' + "a".repeat(64) + '"' },
+  onSavingChange: () => {},
+  onSearch: () => {},
+}
+
+for (const status of [403, 404]) {
+  test(
+    "persistent operation lookup " + status + " permits closing and refreshing the groups without replay",
+    async (t) => {
+      const events: string[] = []
+      const ui = await mount(
+        t,
+        UserGroupSetPoliciesMultiple,
+        {
+          groups: [groupPolicies.group, { ...groupPolicies.group, name: "other" }],
+          onClose: () => events.push("close"),
+          onChangePoliciesSuccess: () => events.push("refresh"),
+        },
+        { groupOperationError: status },
+      )
+      await ui.click("Select reader")
+      await ui.click("Submit", true)
+      assert.equal(ui.button("Submit").disabled, true)
+      await ui.click("Refresh Status")
+      assert.equal(ui.button("Submit").disabled, true)
+      assert.equal(ui.button("Cancel").disabled, false)
+      await ui.click("Cancel")
+      assert.deepEqual(events, ["close", "refresh"])
+      assert.deepEqual(
+        ui.requests.map(({ method }) => method),
+        ["BatchReplacePolicyBindings", "GetOperation", "GetOperation"],
+      )
+    },
+  )
+}
+
+for (const status of [409, 412, 10]) {
+  test("group toolbar requires reloading the selected groups after revision conflict " + status, async (t) => {
+    const events: string[] = []
+    const batch = status === 10
+    const ui = await mount(
+      t,
+      UserGroupSetPoliciesMultiple,
+      {
+        groups: batch ? [groupPolicies.group, { ...groupPolicies.group, name: "other" }] : [groupPolicies.group],
+        onClose: () => events.push("close"),
+        onChangePoliciesSuccess: () => events.push("refresh"),
+      },
+      batch
+        ? { groupOperationConflict: true }
+        : { groupPolicyError: Object.assign(new Error("stale binding"), { status }) },
+    )
+    await ui.click("Select reader")
+    await ui.click("Submit", true)
+    assert.match(ui.container.textContent, /Configuration changed. Refresh and try again./)
+    if (batch) {
+      assert.match(ui.container.textContent, /other/)
+      assert.doesNotMatch(ui.container.textContent, /team/)
+    }
+    assert.equal(ui.button("Retry").disabled, true)
+    assert.equal(ui.button("Cancel").disabled, false)
+    await ui.click("Refresh")
+    assert.deepEqual(events, ["close", "refresh"])
+    assert.deepEqual(
+      ui.requests.map(({ method }) => method),
+      batch ? ["BatchReplacePolicyBindings", "GetOperation"] : ["ReplacePolicyBindings"],
+    )
+  })
+}
+
+test("legacy policy rejection retains its explicit retry without a conditional revision", async (t) => {
+  const ui = await mount(
+    t,
+    UserGroupSetPoliciesMultiple,
+    { groups: [groupPolicies.group], onClose: () => {}, onChangePoliciesSuccess: () => {} },
+    { groupPolicyMode: "legacy", groupPolicyError: Object.assign(new Error("rejected"), { status: 409 }) },
+  )
+  await ui.click("Select reader")
+  await ui.click("Submit", true)
+  assert.equal(ui.button("Retry").disabled, false)
+  assert.deepEqual(
+    ui.requests.map(({ method }) => method),
+    ["setUserOrGroupPolicy"],
+  )
+})
+
+for (const populated of [false, true]) {
+  test(
+    "group deletion with a private member count lets the server enforce emptiness, populated=" + populated,
+    async (t) => {
+      const etag = '"' + "b".repeat(64) + '"'
+      const allowed = (action: string) => ["admin:ListGroups", "admin:RemoveUserFromGroup"].includes(action)
+      const ui = await mount(
+        t,
+        UserGroupsPage,
+        {},
+        { groupDelete: { etag, populated }, allowed, freshAllowed: allowed },
+      )
+      assert.equal(ui.button("View").disabled, true)
+      assert.equal(ui.button("Delete").disabled, false)
+      await ui.click("Delete")
+      assert.deepEqual(ui.requests, [])
+      await ui.confirmGroupDelete()
+      assert.deepEqual(
+        ui.checks.map(({ action }) => action),
+        ["admin:RemoveUserFromGroup"],
+      )
+      assert.deepEqual(ui.requests, [{ method: "DeleteGroup", args: ["team", etag] }])
+      assert.deepEqual(ui.errors, populated ? ["Please remove members first"] : [])
+      assert.deepEqual(ui.reads, ["refresh"])
+    },
+  )
+}
+
+test("group deletion without a revision or detail permission cannot submit or fall back to legacy", async (t) => {
+  const ui = await mount(t, UserGroupsPage, {}, { groupDelete: {}, allowed: (action) => action !== "admin:GetGroup" })
+  assert.equal(ui.button("Delete").disabled, true)
+  await ui.click("Delete")
+  assert.deepEqual(ui.requests, [])
+})
+
+test("missing DeleteGroup capability never grants legacy group detail access", async (t) => {
+  const ui = await mount(
+    t,
+    UserGroupsPage,
+    {},
+    {
+      groupDelete: { etag: '"' + "b".repeat(64) + '"', unavailable: true },
+      allowed: (action) => action !== "admin:GetGroup",
+    },
+  )
+  await ui.click("Delete")
+  assert.deepEqual(ui.errors, ["Access Denied"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("paging group policies keeps focus inside the selector when the page button becomes disabled", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies)
+  await ui.click("Edit Policy")
+  await ui.click("reader")
+  ui.button("Next").focus()
+  await ui.click("Next")
+  assert.deepEqual(ui.reads, ["next policy page"])
+  assert.equal(ui.container.ownerDocument.activeElement, ui.container.querySelector('input[type="search"]'))
+  assert.equal(ui.button("Save").disabled, false)
+})
+
+test("a group edit keeps off-page policies, rechecks permissions and sends the binding revision once", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies, { groupPolicyMode: "conditional" })
+  await ui.click("Edit Policy")
+  assert.equal(ui.button("Save").disabled, true)
+  await ui.click("reader")
+  await ui.click("Save", true)
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    ["admin:AttachUserOrGroupPolicy", "admin:ListUserPolicies"],
+  )
+  assert.deepEqual(ui.requests, [
+    {
+      method: "ReplacePolicyBindings",
+      args: [
+        {
+          principal: "groups/team",
+          policies: ["policies/off-page", "policies/reader"],
+          etag: groupPolicies.group.bindingEtag,
+        },
+      ],
+    },
+  ])
+})
+
+for (const mode of ["conditional", "legacy"] as const) {
+  test("an explicit last policy removal can clear the " + mode + " assignment", async (t) => {
+    const group =
+      mode === "legacy" ? { name: "team", policy: "reader" } : { ...groupPolicies.group, policies: ["reader"] }
+    const ui = await mount(t, UserGroupPolicies, { ...groupPolicies, group }, { groupPolicyMode: mode })
+    await ui.click("Edit Policy")
+    await ui.click("reader")
+    await ui.click("Save", true)
+    assert.deepEqual(ui.requests, [
+      mode === "legacy"
+        ? { method: "setUserOrGroupPolicy", args: [{ userOrGroup: "team", policyName: [], isGroup: true }] }
+        : {
+            method: "ReplacePolicyBindings",
+            args: [{ principal: "groups/team", policies: [], etag: groupPolicies.group.bindingEtag }],
+          },
+    ])
+  })
+}
+
+for (const policyPage of ["loading", "failed"] as const) {
+  test("a " + policyPage + " group policy page cannot turn existing assignments into an empty write", async (t) => {
+    const ui = await mount(t, UserGroupPolicies, groupPolicies, { policyPage })
+    await ui.click("Edit Policy")
+    assert.equal(ui.button("Save").disabled, true)
+    assert.deepEqual(ui.requests, [])
+  })
+}
+
+test("a revoked group policy listing permission blocks both write protocols", async (t) => {
+  const ui = await mount(t, UserGroupPolicies, groupPolicies, {
+    freshAllowed: (action) => action !== "admin:ListUserPolicies",
+  })
+  await ui.click("Edit Policy")
+  await ui.click("reader")
+  await ui.click("Save")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+for (const [status, message] of [
+  [403, "Access Denied"],
+  [412, "Configuration changed. Refresh and try again."],
+  [503, "Unconfirmed"],
+] as const) {
+  test("group policy error " + status + " preserves the draft and permits only a refresh", async (t) => {
+    let refreshed = 0
+    const ui = await mount(
+      t,
+      UserGroupPolicies,
+      { ...groupPolicies, onSearch: () => refreshed++ },
+      {
+        groupPolicyMode: "conditional",
+        groupPolicyError: Object.assign(new Error("write failed"), { status }),
+      },
+    )
+    await ui.click("Edit Policy")
+    await ui.click("reader")
+    await ui.click("Save")
+    assert.ok(ui.container.textContent?.includes(message))
+    assert.equal(ui.button("Save").disabled, true)
+    await ui.click("Refresh")
+    assert.equal(refreshed, 1)
+    assert.deepEqual(
+      ui.requests.map(({ method }) => method),
+      ["ReplacePolicyBindings"],
+    )
+  })
+}
+
 test("query-only group permissions disable adding a group", async (t) => {
   const ui = await mount(t, UserGroupNewForm, {}, { allowed: (action) => action === "admin:GetGroup" })
   assert.equal(ui.button("Submit").disabled, true)
@@ -327,13 +1238,54 @@ test("group creation rechecks the membership endpoint action before mutation", a
   assert.deepEqual(ui.requests, [])
 })
 
+test("group creation submits once and retains the draft on conflict", async (t) => {
+  const ui = await mount(t, UserGroupNewForm, {}, { groupCreationError: new Error("The group already exists.") })
+  await ui.change("user-group-name", "team")
+  await ui.click("Submit", true)
+  assert.deepEqual(ui.requests, [{ method: "createGroup", args: ["team", []] }])
+  assert.deepEqual(ui.errors, ["The group already exists."])
+  assert.equal(ui.container.querySelector<TestInputElement>("#user-group-name")?.value, "team")
+  assert.equal(ui.button("Submit").disabled, false)
+})
+
 test("revoked tier credentials write permission prevents the update request", async (t) => {
-  const ui = await mount(t, TiersChangeKey, { tierName: "ARCHIVE" }, { freshAllowed: () => false })
+  const writes: unknown[] = []
+  const editor = {
+    name: "ARCHIVE",
+    json: false,
+    save: async (value: unknown) => {
+      writes.push(value)
+    },
+  }
+  const ui = await mount(t, TiersChangeKey, { editor, onClose: () => {} }, { freshAllowed: () => false })
   await ui.change("tier-change-access-key", "fixture-key")
   await ui.change("tier-change-secret-key", "fixture-secret")
   await ui.click("Submit")
+  assert.deepEqual(writes, [])
   assert.deepEqual(ui.requests, [])
   assert.equal(ui.checks[0]?.action, "admin:SetTier")
+})
+
+test("tier credential changes submit GCS JSON alone and block resubmission without a receipt", async (t) => {
+  const writes: unknown[] = []
+  const editor = {
+    name: "ARCHIVE",
+    json: true,
+    async save(value: unknown) {
+      writes.push(value)
+      throw new TierChangeError(tierWriteUnconfirmed)
+    },
+  }
+  const ui = await mount(t, TiersChangeKey, { editor, onClose: () => assert.fail("unconfirmed update closed") })
+  assert.equal(ui.container.querySelector("#tier-change-access-key"), null)
+  assert.equal(ui.container.querySelector("#tier-change-secret-key"), null)
+  const creds = '{"project_id":"fixture"}'
+  await ui.change("tier-change-credentials", creds)
+  await ui.click("Submit")
+  assert.deepEqual(writes, [{ creds }])
+  assert.equal(ui.checks[0]?.action, "admin:SetTier")
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.equal(ui.container.querySelector('[role="alert"]')?.textContent, tierWriteUnconfirmed)
 })
 
 test("a namespace-scoped create grant authorizes table creation on its actual parent resource", async (t) => {
@@ -377,6 +1329,65 @@ test("namespace creation authorizes the warehouse root rather than the new names
   assert.equal(ui.requests[0]?.method, "createNamespace")
 })
 
+const accessEditor = {
+  allowed: (action: string) =>
+    [
+      "admin:GetUser",
+      "admin:ListGroups",
+      "admin:AddUserToGroup",
+      "admin:AttachUserOrGroupPolicy",
+      "admin:ListUserPolicies",
+    ].includes(action),
+  conditionalUser: true,
+  conditionalAccess: "ready" as const,
+  initialAccess: true,
+}
+
+test("an access-only operator saves group and policy changes in one conditional call", async (t) => {
+  const ui = await mount(t, UserEditForm, { row: { accessKey: "alice" } }, accessEditor)
+  await ui.click("operators")
+  await ui.click("reader")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [
+    { method: "SetUserAccess", args: ["alice", { policies: ["reader"], addGroups: ["operators"], removeGroups: [] }] },
+  ])
+})
+
+test("an unreadable access partition disables assignment controls", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    { ...accessEditor, conditionalAccess: "unavailable" },
+  )
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.equal(ui.button("operators").disabled, true)
+  assert.equal(ui.button("reader").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("access conflicts pin the V5 editor on refresh without replaying legacy changes", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      ...accessEditor,
+      conditionalAccess: "lose-on-refresh",
+      userWriteError: Object.assign(new Error("stale"), { status: 409, reason: "ETAG_MISMATCH" }),
+    },
+  )
+  await ui.click("operators")
+  await ui.click("Submit")
+  assert.match(ui.container.textContent ?? "", /Configuration changed/)
+  assert.equal(ui.button("Submit").disabled, true)
+  await ui.click("Refresh")
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.deepEqual(ui.requests, [
+    { method: "SetUserAccess", args: ["alice", { addGroups: ["operators"], removeGroups: [] }] },
+  ])
+})
+
 test("user activation permission enables status but leaves credential editing read-only", async (t) => {
   const ui = await mount(
     t,
@@ -394,6 +1405,223 @@ test("user activation permission enables status but leaves credential editing re
   assert.equal(status.disabled, false)
 })
 
+test("an enable-only operator cannot disable an active user", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:EnableUser"].includes(action),
+      conditionalUser: true,
+    },
+  )
+  assert.equal(ui.container.querySelector<TestInputElement>("#edit-user-status")?.disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a user status change confirms only its direction and does not send a password change", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+    },
+  )
+  const control = ui.container.querySelector<TestInputElement>("#edit-user-status")!
+  const secret = ui.container.querySelector<TestInputElement>('[data-permission-field="secret"]')!
+  assert.equal(secret.disabled, false)
+  await React.act(async () => control.click())
+  assert.equal(secret.disabled, true)
+  assert.deepEqual(ui.requests, [])
+  await ui.click("Disable")
+  assert.deepEqual(
+    ui.checks.map((check) => check.action),
+    ["admin:DisableUser"],
+  )
+  assert.deepEqual(ui.requests, [{ method: "toggleStatus", args: ["alice"] }])
+})
+
+test("revoking DisableUser before confirmation blocks both v5 and legacy calls", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:DisableUser"].includes(action),
+      freshAllowed: (action) => action !== "admin:DisableUser",
+      conditionalUser: true,
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Disable")
+  assert.match(ui.container.textContent ?? "", /Access Denied/)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("opening MFA setup makes only one enrollment attempt across Strict Mode and translation changes", async (t) => {
+  const ui = await mount(
+    t,
+    (props) => React.createElement(React.StrictMode, null, React.createElement(MfaSetupDialog, props)),
+    { open: true, replacing: false },
+  )
+  assert.match(ui.container.textContent ?? "", /Enrollment unavailable/)
+  await ui.changeLanguage({ "Two-factor authentication": "Second factor" })
+  assert.match(ui.container.textContent ?? "", /Second factor/)
+  assert.deepEqual(ui.requests, [{ method: "enroll", args: [] }])
+})
+
+test("replacing a factor does not start enrollment before proof", async (t) => {
+  const ui = await mount(t, MfaSetupDialog, { open: true, replacing: true })
+  await ui.changeLanguage({})
+  assert.ok(ui.container.querySelector("#mfa-rebind-password"))
+  assert.deepEqual(ui.requests, [])
+})
+
+test("the native creation form allows no partial initial assignment and no legacy retry on failure", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { createUserV5: true, userWriteError: new Error("private value") })
+  assert.match(ui.container.textContent ?? "", /Assign groups and policies after creating this user/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Access Control/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "CreateUser", args: ["alice"] }])
+  assert.deepEqual(ui.errors, ["Add Failed"])
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.doesNotMatch(ui.container.textContent ?? "", /private value/)
+})
+
+test("initial access restores authorized choices and submits them in a single creation", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { createUserV5: true, initialAccess: true })
+  assert.doesNotMatch(ui.container.textContent ?? "", /Assign groups and policies after creating this user/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "test secret")
+  await ui.click("operators")
+  await ui.click("reader")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [
+    { method: "CreateUser", args: ["alice", { groups: ["operators"], policies: ["reader"] }] },
+  ])
+  assert.deepEqual(
+    ui.checks.map((row) => row.action),
+    ["admin:CreateUser", "admin:AddUserToGroup", "admin:AttachUserOrGroupPolicy"],
+  )
+})
+
+test("initial access only offers authorized lookups and refuses a revoked selection before creating the user", async (t) => {
+  const ui = await mount(
+    t,
+    UserNewForm,
+    {},
+    {
+      createUserV5: true,
+      initialAccess: true,
+      allowed: (action) =>
+        ["admin:CreateUser", "admin:ListGroups", "admin:AddUserToGroup", "admin:ListUserPolicies"].includes(action),
+      freshAllowed: (action) => action !== "admin:AddUserToGroup",
+    },
+  )
+  assert.doesNotMatch(ui.container.textContent ?? "", /reader/)
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "test secret")
+  await ui.click("operators")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [])
+  assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("user creation discovery failure does not fall back to legacy creation", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { userDiscoveryError: new Error("offline") })
+  assert.equal(ui.button("Submit").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a server without user creation retains the legacy creation flow", async (t) => {
+  const ui = await mount(t, UserNewForm, {}, { allowed: (action) => action === "admin:CreateUser" })
+  await ui.change("new-user-access-key", "alice")
+  await ui.change("new-user-password", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "add-user", args: ["alice", "enabled"] }])
+})
+
+test("password rotation blocks a status change and warns about unconfirmed session revocation", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+      revokeSessions: false,
+    },
+  )
+  await ui.change("edit-user-secret-key", "private value")
+  assert.equal(ui.container.querySelector<TestInputElement>("#edit-user-status")!.disabled, true)
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
+  assert.deepEqual(ui.warnings, ["Password changed. Session revocation could not be confirmed."])
+})
+
+test("a failed reset hides backend text and requires a refresh, never a legacy upsert", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:CreateUser"].includes(action),
+      conditionalUser: true,
+      revokeSessions: true,
+      loseResetOnRefresh: true,
+      userWriteError: new Error("private value"),
+    },
+  )
+  await ui.change("edit-user-secret-key", "private value")
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
+  assert.doesNotMatch(ui.container.textContent ?? "", /private value/)
+  assert.equal(ui.button("Submit").disabled, true)
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["alice:false", "alice:true"])
+  assert.match(ui.container.textContent ?? "", /Failed to get data/)
+  assert.deepEqual(ui.requests, [{ method: "resetSecret", args: ["alice"] }])
+})
+
+test("conditional user conflicts keep the intended status until an explicit pinned refresh", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" }, canDisable: true },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:DisableUser"].includes(action),
+      conditionalUser: true,
+      userWriteError: Object.assign(new Error("conflict"), { status: 409, reason: "ETAG_MISMATCH" }),
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Disable")
+  assert.match(ui.container.textContent ?? "", /Configuration changed/)
+  assert.equal(ui.button("Disable").disabled, true)
+  assert.deepEqual(ui.reads, ["alice:false"])
+  await ui.click("Refresh")
+  assert.deepEqual(ui.reads, ["alice:false", "alice:true"])
+  assert.deepEqual(ui.requests, [{ method: "toggleStatus", args: ["alice"] }])
+})
+
+test("without a user mutation capability the status change uses the original legacy hook", async (t) => {
+  const ui = await mount(
+    t,
+    UserEditForm,
+    { row: { accessKey: "alice" } },
+    {
+      allowed: (action) => ["admin:GetUser", "admin:EnableUser"].includes(action),
+    },
+  )
+  await React.act(async () => ui.container.querySelector<TestInputElement>("#edit-user-status")!.click())
+  await ui.click("Submit")
+  assert.deepEqual(ui.requests, [{ method: "changeUserStatus", args: ["alice", { status: "disabled" }] }])
+})
+
 test("key access does not require service control and omits unauthorized status requests", async (t) => {
   const ui = await mount(
     t,
@@ -409,6 +1637,78 @@ test("key access does not require service control and omits unauthorized status 
   await ui.click("Enable")
   await ui.click("Enable Key")
   assert.deepEqual(ui.requests, [{ method: "enableKey", args: ["key-1"] }])
+})
+
+test("a conditional key action submits only the version prepared before confirmation", async (t) => {
+  const events: string[] = []
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async (action, key) => {
+        events.push(action + " " + key.key_id)
+        return async () => {
+          events.push("conditional write")
+          throw new Error("stale revision")
+        }
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.deepEqual(events, ["enable key-1"])
+  await ui.click("Enable Key")
+  assert.deepEqual(events, ["enable key-1", "conditional write"])
+  assert.deepEqual(ui.requests, [])
+  assert.ok(ui.errors.includes("stale revision"))
+})
+
+test("a pending KMS detail keeps confirmation locked and cannot overwrite a newer selection", async (t) => {
+  const older = deferred<undefined>()
+  let reads = 0
+  let commits = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async () => {
+        if (++reads === 1) return older.promise
+        return async () => {
+          commits++
+          return { state: "SUCCEEDED" }
+        }
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.equal(ui.button("Enable Key").disabled, true)
+  await ui.click("Cancel")
+  await ui.click("Enable")
+  await React.act(async () => older.resolve(undefined))
+  await ui.click("Enable Key", true)
+  assert.equal(commits, 1)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a key detail error does not leave a usable legacy confirmation", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+      prepareKeyAction: async () => {
+        throw new Error("not allowed")
+      },
+    },
+  )
+  await ui.click("Enable")
+  assert.deepEqual(ui.requests, [])
+  assert.ok(ui.errors.includes("Failed to load key details"))
+  assert.doesNotMatch(ui.container.textContent ?? "", /Enable Key/)
 })
 
 test("service status failure preserves the list but keeps default-key deletion locked", async (t) => {
@@ -461,6 +1761,59 @@ test("KMS deletion confirmation rechecks the real key ID before mutation", async
     ui.requests.some(({ method }) => method === "deleteKey"),
     false,
   )
+})
+
+test("KMS waits for the initial policy before reading and a locale change does not repeat a failure", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      allowed: (action) => action === "kms:ServiceControl",
+      kmsStatusError: new Error("Unavailable"),
+      hasFetchedPolicy: false,
+    },
+  )
+  assert.deepEqual(ui.reads, [])
+  await ui.finishPolicyLoad()
+  assert.deepEqual(ui.reads, ["status"])
+  await ui.changeLanguage({ "KMS Status Overview": "KMS 状态概览" })
+  assert.match(ui.container.textContent ?? "", /KMS 状态概览/)
+  assert.deepEqual(ui.reads, ["status"])
+  assert.deepEqual(ui.requests, [])
+})
+
+test("a redacted KMS configuration never becomes a new default form or an editable key baseline", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: { status: "Running", backend_type: "AWS", healthy: true, config_summary: null },
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+    },
+  )
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /KMS Status Overview/)
+  assert.match(text, /Default SSE KeyUnknown/)
+  assert.doesNotMatch(text, /AWS KMS configuration|KMS Configuration/)
+  assert.equal(ui.container.querySelector("#kmsAwsRegion"), null)
+  assert.equal(ui.button("Disable").disabled, false)
+  assert.equal(ui.button("Schedule Deletion").disabled, true)
+  assert.deepEqual(ui.requests, [])
+})
+
+test("confirmed unconfigured KMS can still open a new configuration", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: { status: "NotConfigured", backend_type: null, healthy: null, config_summary: null },
+    },
+  )
+  assert.match(ui.container.textContent ?? "", /KMS Configuration/)
+  assert.deepEqual(ui.requests, [])
 })
 
 test("an AWS KMS backend renders its own configuration section instead of the unsupported fallback", async (t) => {
@@ -663,6 +2016,186 @@ function deferred<T>() {
   })
   return { promise, resolve, reject }
 }
+
+test("conditional IAM import confirms the current file once, rechecks permission and reports partial results", async (t) => {
+  const calls: string[] = []
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      previewIamConfig: async (file) => {
+        calls.push("preview " + file.name)
+        return {
+          name: "operations/preview-" + file.name,
+          counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+          async apply() {
+            calls.push("apply " + file.name)
+            return {
+              name: "operations/apply-" + file.name,
+              counts: { applied: 0, skipped: 0, failed: 0, unconfirmed: 1 },
+            }
+          },
+        }
+      },
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview", true)
+  assert.ok(ui.container.textContent.includes("Validated"))
+  await ui.chooseFile(new File(["two"], "two.zip"))
+  assert.equal(ui.container.textContent.includes("Validated"), false)
+  await ui.click("Preview")
+  await ui.click("Import Now", true)
+  assert.deepEqual(calls, ["preview one.zip", "preview two.zip", "apply two.zip"])
+  assert.deepEqual(
+    ui.checks.map(({ action }) => action),
+    Array(3).fill("admin:ImportIAM"),
+  )
+  assert.ok(ui.container.textContent.includes("Review the incomplete IAM import"))
+  assert.ok(ui.container.textContent.includes("Unconfirmed"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "importIamConfig"),
+    false,
+  )
+  assert.equal(ui.button("Preview").disabled, true)
+})
+
+test("a rejected IAM preview or withdrawn permission never applies or switches protocols", async (t) => {
+  let attempts = 0
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      freshAllowed: () => ++attempts < 3,
+      previewIamConfig: async (file) =>
+        file.name === "invalid.zip"
+          ? { name: "operations/invalid", counts: { applied: 0, skipped: 0, failed: 1, unconfirmed: 0 } }
+          : {
+              name: "operations/valid",
+              counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+              async apply() {
+                attempts++
+                throw new Error("unexpected apply")
+              },
+            },
+    },
+  )
+  await ui.chooseFile(new File(["one"], "invalid.zip"))
+  await ui.click("Preview")
+  assert.ok(ui.container.textContent.includes("Validation failed"))
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.chooseFile(new File(["two"], "valid.zip"))
+  await ui.click("Preview")
+  await ui.click("Import Now")
+  assert.equal(attempts, 3)
+  assert.equal(ui.button("Preview").disabled, false)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "importIamConfig"),
+    false,
+  )
+})
+
+test("IAM results are read only when expanded, recheck permission and clear old rows on denial", async (t) => {
+  const calls: string[] = []
+  let granted = true
+  let forbidden = false
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      freshAllowed: () => granted,
+      previewIamConfig: async () => ({
+        name: "operations/preview",
+        counts: { applied: 0, skipped: 2, failed: 0, unconfirmed: 0 },
+        async apply() {
+          throw new Error("not submitted while reviewing results")
+        },
+        async results() {
+          calls.push("first")
+          return {
+            items: [{ name: "operations/preview/results/0", sequence: "1", kind: "Group policies", state: "skipped" }],
+            async next() {
+              calls.push("second")
+              if (forbidden) throw Object.assign(new Error("undisclosed"), { status: 403 })
+              return {
+                items: [
+                  { name: "operations/preview/results/1", sequence: "2", kind: "User policies", state: "skipped" },
+                ],
+              }
+            },
+          }
+        },
+      }),
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview")
+  assert.deepEqual(calls, [])
+  await ui.click("Details", true)
+  assert.match(ui.container.textContent, /1 Group policies/)
+  await ui.click("Next", true)
+  assert.match(ui.container.textContent, /2 User policies/)
+  await ui.click("Previous")
+  assert.match(ui.container.textContent, /1 Group policies/)
+  assert.deepEqual(calls, ["first", "second"])
+  granted = false
+  await ui.click("Next")
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.button("Import Now").disabled, true)
+  assert.doesNotMatch(ui.container.textContent, /1 Group policies|2 User policies/)
+  granted = true
+  await ui.click("Refresh")
+  assert.equal(ui.button("Import Now").disabled, false)
+  forbidden = true
+  await ui.click("Next")
+  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.button("Import Now").disabled, true)
+  assert.doesNotMatch(ui.container.textContent, /1 Group policies|undisclosed/)
+  await ui.click("Refresh")
+  assert.equal(ui.button("Import Now").disabled, false)
+  assert.match(ui.container.textContent, /1 Group policies/)
+  assert.deepEqual(calls, ["first", "second", "first", "second", "first"])
+  assert.ok(ui.checks.every(({ action }) => action === "admin:ImportIAM"))
+  assert.equal(ui.requests.length, 0)
+})
+
+test("IAM operation receipt loss exposes only status refresh, even when the first lookup fails", async (t) => {
+  const calls: string[] = []
+  const ui = await mount(
+    t,
+    ImportExportPage,
+    {},
+    {
+      previewIamConfig: async () => ({
+        name: "operations/preview",
+        counts: { applied: 0, skipped: 1, failed: 0, unconfirmed: 0 },
+        async apply() {
+          calls.push("apply")
+          throw new IamImportLookup("operations/apply", async () => {
+            calls.push("read")
+            if (calls.length === 2) throw new Error("not ready")
+            return { name: "operations/apply", counts: { applied: 1, skipped: 0, failed: 0, unconfirmed: 0 } }
+          })
+        },
+      }),
+    },
+  )
+  await ui.chooseFile(new File(["one"], "one.zip"))
+  await ui.click("Preview")
+  await ui.click("Import Now", true)
+  assert.match(ui.container.textContent, /operations\/apply/)
+  assert.doesNotMatch(ui.container.textContent, /operations\/preview/)
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.click("Refresh Status", true)
+  assert.equal(ui.button("Preview").disabled, true)
+  await ui.click("Refresh Status")
+  assert.match(ui.container.textContent, /IAM import results/)
+  assert.deepEqual(calls, ["apply", "read", "read"])
+  assert.equal(ui.requests.length, 0)
+})
 
 test("IAM import synchronously locks permission checks and freezes the selected file", async (t) => {
   const permission = deferred<boolean>()

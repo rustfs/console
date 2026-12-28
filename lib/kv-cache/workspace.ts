@@ -1,6 +1,51 @@
-import type { KvClient } from "./client"
+import type { KvClient, KvEntry, KvPlacement } from "./client"
+import type { AdminClient } from "../admin-client"
 import { getBucketNameError } from "../bucket-name"
 import { BUCKET_WORKSPACE_ROUTES } from "../bucket-navigation"
+
+export type KvSample = { state: "AVAILABLE"; items: KvEntry[] } | { state: "PERMISSION_DENIED" | "UNAVAILABLE" }
+export type KvOverview = { placement: KvPlacement; bindingEtag?: string; sample?: KvSample }
+
+export function validatedPlacement(data: Omit<KvPlacement, "raw">) {
+  if (
+    typeof data?.version !== "string" ||
+    !/^(0|[1-9]\d{0,19})$/.test(data.version) ||
+    BigInt(data.version) > 18446744073709551615n ||
+    typeof data.hash !== "string" ||
+    !data.hash ||
+    !Number.isInteger(data.replicas) ||
+    data.replicas < 1 ||
+    data.replicas > 255 ||
+    !Array.isArray(data.nodes) ||
+    !data.nodes.length
+  )
+    throw new Error("Invalid KV placement")
+  const nodes = data.nodes.map((item: KvPlacement["nodes"][number]) => {
+    if (typeof item?.node !== "string" || !Number.isInteger(item.drives) || item.drives < 1 || item.drives > 65535)
+      throw new Error("Invalid KV placement node")
+    return { node: item.node, drives: item.drives }
+  })
+  return { version: data.version, hash: data.hash, replicas: data.replicas, nodes }
+}
+
+// Mutations still use the engine. Their existing binding preflight must reject a recreated bucket.
+export function bindKvClient<T extends Pick<KvClient, "placement">>(
+  client: T,
+  bucket: string,
+  bindingEtag: string | undefined,
+  admin: Pick<AdminClient, "getKvOverview">,
+) {
+  if (!bindingEtag) return client
+  return {
+    ...client,
+    async placement(name: string, signal?: AbortSignal) {
+      if (name !== bucket) throw new Error("KV binding changed")
+      const current = await admin.getKvOverview(client, bucket, false, signal)
+      if (current.bindingEtag !== bindingEtag) throw new Error("KV binding changed")
+      return current.placement
+    },
+  }
+}
 
 export const kvTabs = ["overview", "diagnosis", "entries", "nodes", "connect", "settings"] as const
 export type KvTab = (typeof kvTabs)[number]

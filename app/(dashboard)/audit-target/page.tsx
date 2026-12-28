@@ -6,12 +6,20 @@ import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine, RiDeleteBin5Line } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Spinner } from "@/components/ui/spinner"
 import { Button } from "@/components/ui/button"
-import { useTargetAccess, targetSummaryColumns, type TargetAccess } from "@/components/events-target/target-summary"
+import {
+  useTargetAccess,
+  useTargetPage,
+  targetSummaryColumns,
+  canEditTarget,
+  type TargetAccess,
+} from "@/components/events-target/target-summary"
 import { filterTargets, type TargetSummary as RowData } from "@/lib/event-target-api"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useAuditTarget } from "@/hooks/use-audit-target"
@@ -20,6 +28,7 @@ import { AuditTargetNewForm } from "@/components/audit-target/new-form"
 import { canManageAuditTargets } from "@/lib/audit-target-access"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
+import { targetErrorMessage } from "@/lib/target-form"
 import type { ColumnDef } from "@tanstack/react-table"
 
 function isConfigSource(source: string | undefined) {
@@ -27,11 +36,13 @@ function isConfigSource(source: string | undefined) {
 }
 
 export default function AuditTargetPage() {
-  const access = useTargetAccess()
+  const access = useTargetAccess("/audit-target")
+  if (access.pending) return <Spinner />
   return <Targets key={JSON.stringify(access)} {...access} />
 }
 
-function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
+function Targets(access: TargetAccess) {
+  const { canRead, canManageAction, canReadModules } = access
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
@@ -39,24 +50,29 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
   const { getAuditTargetList, deleteAuditTarget } = useAuditTarget()
   const { getModuleSwitches } = useModuleSwitches()
 
-  const [data, setData] = useState<RowData[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
+  const [legacyData, setData] = useState<RowData[]>([])
+  const [legacyLoading, setLoading] = useState(true)
+  const [legacyError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const [newFormOpen, setNewFormOpen] = useState(false)
-  const [auditEnabled, setAuditEnabled] = useState<boolean | undefined>(undefined)
+  const page = useTargetPage("listAuditTargets", access, searchTerm)
+  const loading = page.legacy ? legacyLoading : page.pending
+  const { changes, openEditor } = page
+  const [legacyEnabled, setAuditEnabled] = useState<boolean | undefined>(undefined)
 
-  const canManageTargets = canManageAuditTargets(auditEnabled) && !loading && !loadError
+  const data = page.legacy ? legacyData : page.rows
+  const loadError = page.legacy ? legacyError : page.error
+  const auditEnabled = page.legacy ? legacyEnabled : page.metadata?.enabled
+  const canManageTargets = page.legacy ? canManageAuditTargets(auditEnabled) && !loading && !loadError : !!changes
   const requestRef = React.useRef(0)
 
-  const loadData = useCallback(async () => {
+  const loadLegacy = useCallback(async () => {
     const current = ++requestRef.current
     setLoading(true)
     setLoadError(false)
     try {
       const [response, switches] = await Promise.allSettled([
         canRead ? getAuditTargetList() : Promise.resolve(null),
-        canReadModules ? getModuleSwitches({ suppress403Redirect: true }) : Promise.resolve(null),
+        canReadModules ? getModuleSwitches() : Promise.resolve(null),
       ])
 
       if (current !== requestRef.current) return
@@ -79,14 +95,19 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
     }
   }, [canRead, canReadModules, getAuditTargetList, getModuleSwitches])
 
+  const loadData = page.legacy ? loadLegacy : page.refresh
   useEffect(() => {
-    loadData()
+    if (!page.legacy) return
+    loadLegacy()
     return () => {
       requestRef.current += 1
     }
-  }, [loadData])
+  }, [page.legacy, loadLegacy])
 
-  const filteredData = useMemo(() => filterTargets(data, searchTerm), [data, searchTerm])
+  const filteredData = useMemo(
+    () => (page.legacy ? filterTargets(data, searchTerm) : data),
+    [data, page.legacy, searchTerm],
+  )
 
   const deleteItem = useCallback(
     async (row: RowData) => {
@@ -97,15 +118,17 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
 
       try {
         if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
-        await deleteAuditTarget(`audit_${row.service}`, row.account_id)
+        if (!page.legacy) {
+          if (!changes?.remove) throw new Error(t("Delete Failed"))
+          await changes.remove(row)
+        } else await deleteAuditTarget(`audit_${row.service}`, row.account_id)
         message.success(t("Delete Success"))
         loadData()
       } catch (error) {
-        const msg = (error as Error)?.message || t("Delete Failed")
-        message.error(msg)
+        message.error(targetErrorMessage(error, t("Delete Failed"), t))
       }
     },
-    [checkAction, canManageTargets, deleteAuditTarget, loadData, message, t],
+    [checkAction, canManageTargets, deleteAuditTarget, loadData, message, t, page.legacy, changes],
   )
 
   const confirmDelete = useCallback(
@@ -136,21 +159,28 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         header: () => t("Type"),
         cell: ({ row }) => <span>{row.original.service}</span>,
       },
-      ...targetSummaryColumns(t, auditEnabled),
+      ...targetSummaryColumns(t, page.legacy ? auditEnabled : undefined),
       {
         id: "actions",
         header: () => t("Actions"),
         enableSorting: false,
         enableHiding: false,
-        meta: { width: 90 },
+        meta: { width: changes?.update ? 160 : 90 },
         cell: ({ row }) =>
           isConfigSource(row.original.source) ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {changes?.update && canManageAction && canEditTarget(row.original) && (
+                <Button variant="outline" size="sm" onClick={() => openEditor(row.original)}>
+                  {t("Edit")}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => confirmDelete(row.original)}
-                disabled={!canManageAction || !canManageTargets}
+                disabled={
+                  !canManageAction || !canManageTargets || (!page.legacy && (!changes?.remove || !row.original.etag))
+                }
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
                 <span>{t("Delete")}</span>
@@ -161,27 +191,30 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
           ),
       },
     ],
-    [auditEnabled, canManageAction, canManageTargets, confirmDelete, t],
+    [page.legacy, auditEnabled, canManageAction, canManageTargets, confirmDelete, t, changes, openEditor],
   )
 
   const { table } = useDataTable<RowData>({
     data: filteredData,
-    columns,
+    columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
+    manualPagination: page.server,
+    manualSorting: page.server,
     getRowId: (row) => `${row.service}-${row.account_id}`,
   })
 
   return (
     <Page>
       <PageHeader
-        count={canRead && !loading && !loadError ? data.length : undefined}
+        description={page.description}
+        count={canRead && !page.previous && !page.next && !loading && !loadError ? data.length : undefined}
         actions={
           <div className="grid w-full shrink-0 gap-2 sm:grid-cols-[minmax(12rem,1fr)_auto] lg:w-auto">
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end lg:flex-nowrap">
               <Button
                 variant="outline"
                 className="h-11 w-full sm:h-8 sm:w-auto"
-                onClick={() => setNewFormOpen(true)}
-                disabled={!canManageAction || !canManageTargets}
+                onClick={() => openEditor()}
+                disabled={!canManageAction || !canManageTargets || (!page.legacy && !changes?.create)}
               >
                 <RiAddLine className="size-4" aria-hidden />
                 <span>{t("Add Audit Target")}</span>
@@ -204,7 +237,7 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         <h1 className="text-2xl font-bold">{t("Audit Targets")}</h1>
       </PageHeader>
 
-      {auditEnabled === false ? (
+      {page.legacy && auditEnabled === false ? (
         <Alert>
           <AlertTitle>{t("Audit is disabled")}</AlertTitle>
           <AlertDescription>{t("Enable audit in Settings before managing audit targets.")}</AlertDescription>
@@ -221,13 +254,13 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
             <SearchInput
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder={t("Search by target name or type")}
-              aria-label={t("Search by target name or type")}
+              placeholder={page.searchLabel}
+              aria-label={page.searchLabel}
               clearable
               className="w-full sm:w-80"
             />
           }
-          keepPreviousData
+          keepPreviousData={page.legacy}
           caption={t("Audit Targets")}
           errorTitle={loadError ? t("Failed to get data") : undefined}
           onRetry={() => void loadData()}
@@ -240,7 +273,17 @@ function Targets({ canRead, canManageAction, canReadModules }: TargetAccess) {
         />
       )}
 
-      <AuditTargetNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={loadData} />
+      {page.server && <CursorPagination {...page} />}
+
+      {page.form && (
+        <AuditTargetNewForm
+          open
+          onOpenChange={page.closeEditor}
+          onSuccess={loadData}
+          changes={page.form.changes}
+          editing={page.form.target}
+        />
+      )}
     </Page>
   )
 }

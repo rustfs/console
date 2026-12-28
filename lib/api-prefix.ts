@@ -70,7 +70,9 @@ export function consoleApiBase(serverHost: string): string {
 
 // The SDK signs the path the upstream receives. Keep the transport prefix
 // separate even when the Console host was inferred from a prefixed admin URL.
-export function resolveAwsEndpoint(serverHost: string, endpoint: string) {
+export function resolveAwsEndpoint(serverHost: string, endpoint: string, runtimeEndpoint = false) {
+  // The serving Console publishes complete data and STS URLs, even on a shared origin.
+  if (runtimeEndpoint) return { endpoint, prefix: "" }
   const prefix = normalizePrefix()
   if (!prefix) return { endpoint, prefix }
 

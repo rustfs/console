@@ -10,7 +10,8 @@ import { SearchInput } from "@/components/search-input"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
-import { useBucket } from "@/hooks/use-bucket"
+import { useBucketPage } from "@/hooks/use-bucket-page"
+import { BucketPages } from "@/components/buckets/pages"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
 import { getBucketNameError } from "@/lib/bucket-name"
 import { buildModuleBucketPath } from "@/lib/module-bucket-route"
@@ -22,43 +23,20 @@ const pageSize = 40
 export function BucketModulePicker({ route, title }: { route: ModuleRoute; title: string }) {
   const { t } = useTranslation()
   const router = useRouter()
-  const { listBuckets } = useBucket()
   const { canAction, checkAction, hasPendingChecks, permissionServiceStatus, retryPermissions } = usePermissions()
   const migration = route === "/on-demand-migration"
   const canView = !migration || canAction("admin:GetBucketOnDemandMigration")
   const canList = canView && canAction("s3:ListAllMyBuckets")
   const [query, setQuery] = React.useState("")
   const [page, setPage] = React.useState(0)
-  const [revision, setRevision] = React.useState(0)
-  const [result, setResult] = React.useState<{ names: string[] | null; source: typeof listBuckets; revision: number }>()
+  const bucketPage = useBucketPage({ view: "BASIC", enabled: canList, search: query, pageSize })
   const [directError, setDirectError] = React.useState("")
   const [opening, setOpening] = React.useState(false)
-  const names = canList && result?.source === listBuckets && result.revision === revision ? result.names : undefined
-  const loading = canList && names === undefined
-
-  React.useEffect(() => {
-    if (!canList) return
-    let current = true
-    void listBuckets({ force: revision > 0 }).then(
-      ({ Buckets }) => {
-        const names = (Buckets ?? []).flatMap(({ Name }) => (Name ? [Name] : [])).sort()
-        if (current) setResult({ names, source: listBuckets, revision })
-      },
-      () => {
-        if (current) setResult({ names: null, source: listBuckets, revision })
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [canList, listBuckets, revision])
-
-  const matches = React.useMemo(
-    () => (names ?? []).filter((name) => name.toLowerCase().includes(query.trim().toLowerCase())),
-    [names, query],
-  )
+  const names = bucketPage.error ? null : bucketPage.rows.map((row) => row.Name)
+  const loading = bucketPage.pending
   // Only pin checks for the visible page. Listing a bucket never grants permission to read its rules.
-  const candidates = matches.slice(page * pageSize, (page + 1) * pageSize)
+  const matches = names ?? []
+  const candidates = bucketPage.admin ? matches : matches.slice(page * pageSize, (page + 1) * pageSize)
   useActionChecks(
     migration ? [] : candidates.map((bucket) => ({ action: "s3:GetReplicationConfiguration", context: { bucket } })),
   )
@@ -103,7 +81,7 @@ export function BucketModulePicker({ route, title }: { route: ModuleRoute; title
             onClick={() => {
               retryPermissions()
               setPage(0)
-              setRevision((value) => value + 1)
+              bucketPage.refresh()
             }}
           >
             {loading ? <Spinner aria-hidden /> : <RiRefreshLine className="size-4" aria-hidden />}
@@ -160,7 +138,9 @@ export function BucketModulePicker({ route, title }: { route: ModuleRoute; title
                   : t("No selectable buckets on this page.")}
             </p>
           ) : null}
-          {matches.length > pageSize ? (
+          {bucketPage.admin ? (
+            <BucketPages {...bucketPage} />
+          ) : matches.length > pageSize ? (
             <div className="flex items-center justify-end gap-3 p-3 text-sm">
               <Button variant="outline" onClick={() => setPage(page - 1)} disabled={!page}>
                 {t("Previous")}

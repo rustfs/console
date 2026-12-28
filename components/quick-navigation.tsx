@@ -9,7 +9,8 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/
 import { Button } from "@/components/ui/button"
 import navs from "@/config/navs"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useBucket } from "@/hooks/use-bucket"
+import { useBucketPage } from "@/hooks/use-bucket-page"
+import { BucketPages } from "@/components/buckets/pages"
 import { useSystem } from "@/hooks/use-system"
 import { normalizeSystemInfo } from "@/lib/performance-data"
 import { bucketDestination, matchQuickLinks, pageLinks } from "@/lib/quick-navigation"
@@ -54,27 +55,18 @@ function QuickResults({ close }: { close: () => void }) {
   const router = useRouter()
   const pathname = usePathname()
   const { canAccessPath, canAction } = usePermissions()
-  const { listBuckets } = useBucket()
   const { getSystemInfo } = useSystem()
   const [query, setQuery] = useState("")
   const [revision, setRevision] = useState(0)
   const list = canAction("s3:ListAllMyBuckets")
   const info = canAction("admin:ServerInfo")
-  const [buckets, setBuckets] = useState<string[] | null>()
+  const bucketPage = useBucketPage({ view: "BASIC", enabled: list, search: query, pageSize: 12, forceOnMount: true })
+  const buckets = bucketPage.rows.map((row) => row.Name)
   const [nodes, setNodes] = useState<string[] | null>()
 
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    if (list) {
-      listBuckets({ force: true })
-        .then((data) => {
-          if (!cancelled) setBuckets(data?.Buckets?.flatMap((bucket) => (bucket.Name ? [bucket.Name] : [])) ?? [])
-        })
-        .catch(() => {
-          if (!cancelled) setBuckets(null)
-        })
-    }
     if (info) {
       getSystemInfo(controller.signal, { suppress403Redirect: true })
         .then((data) => {
@@ -89,7 +81,7 @@ function QuickResults({ close }: { close: () => void }) {
       cancelled = true
       controller.abort()
     }
-  }, [list, info, listBuckets, getSystemInfo, revision])
+  }, [info, getSystemInfo, revision])
 
   const pages = matchQuickLinks(pageLinks(navs, canAccessPath), query, (key) => t(key))
   const match = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase())
@@ -98,8 +90,8 @@ function QuickResults({ close }: { close: () => void }) {
     close()
     router.push(href)
   }
-  const pending = (list && buckets === undefined) || (info && nodes === undefined)
-  const failed = (list && buckets === null) || (info && nodes === null)
+  const pending = bucketPage.pending || (info && nodes === undefined)
+  const failed = !!bucketPage.error || (info && nodes === null)
   const activeRoute = pathname.replace(/\/$/, "")
   return (
     <Command label={t("Search pages or resources")} shouldFilter={false} loop>
@@ -129,7 +121,7 @@ function QuickResults({ close }: { close: () => void }) {
             )
           })}
         </CommandGroup>
-        {list && buckets && (
+        {list && (
           <CommandGroup heading={t("Buckets")}>
             {buckets
               .filter(match)
@@ -171,6 +163,7 @@ function QuickResults({ close }: { close: () => void }) {
           </CommandGroup>
         )}
       </CommandList>
+      {list && <BucketPages {...bucketPage} />}
       {pending && (
         <p className="border-t px-4 py-2 text-xs text-muted-foreground" role="status">
           {t("Loading…")}
@@ -183,9 +176,11 @@ function QuickResults({ close }: { close: () => void }) {
             size="sm"
             variant="outline"
             onClick={() => {
-              setBuckets(undefined)
-              setNodes(undefined)
-              setRevision((n) => n + 1)
+              if (bucketPage.error) bucketPage.refresh()
+              if (nodes === null) {
+                setNodes(undefined)
+                setRevision((n) => n + 1)
+              }
             }}
           >
             {t("Retry")}

@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Любой, у кого есть ссылка, может скачать этот файл. Если срок действия ваших учётных данных истечёт, ссылка может перестать работать раньше.",
   "Generate and copy link": "Создать и скопировать ссылку",
   "Link copied": "Ссылка скопирована",
-  "Copy failed. Select the link and copy it manually.": "Не удалось скопировать. Выделите ссылку и скопируйте её вручную."
+  "Copy failed. Select the link and copy it manually.": "Не удалось скопировать. Выделите ссылку и скопируйте её вручную.",
+  "Unreadable": "Нечитаемо",
+  "Unreadable KMS keys ({count})": "Нечитаемые ключи KMS ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Не удалось прочитать эти записи ключей, и для них нет доступных действий. Скопируйте ID ключа для проверки в журналах сервера или бэкенде KMS."
 }

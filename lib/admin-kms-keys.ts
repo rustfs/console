@@ -1,4 +1,4 @@
-import type { KmsKeyDetailResponse, KmsKeyInfo, KmsKeyListResponse, KmsKeyMarker } from "@/types/kms"
+import type { KmsConfigPayload, KmsKeyDetailResponse, KmsKeyInfo, KmsKeyListResponse, KmsKeyMarker } from "@/types/kms"
 import { kmsKeyId, kmsKeySegment, readKms, validKmsRevision } from "./admin-kms"
 import { readTags } from "./admin-values"
 import { randomUUID } from "./functions"
@@ -7,6 +7,8 @@ import {
   type ClearKmsCacheRequest,
   type ClearKmsCacheResponse,
   type DestroyKmsKeyRequest,
+  type ConfigureKmsRequest,
+  type ConfigureKmsResponse,
   type StartKmsRequest,
   type StartKmsResponse,
   type StopKmsRequest,
@@ -31,6 +33,8 @@ const actions = {
 } as const
 
 export const kmsKeyMethods = [
+  "ConfigureKms",
+  "ReconfigureKms",
   "StartKms",
   "StopKms",
   "ClearKmsCache",
@@ -141,9 +145,35 @@ function checkTagKeys(keys: string[]) {
 export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send) {
   const pendingPages = new Map<string, Promise<unknown>>()
 
-  async function startKms() {
+  async function configureKms(method: "ConfigureKms" | "ReconfigureKms", data: KmsConfigPayload, etag?: string) {
+    if (!(await supports(method))) return undefined
+    check(validRevision(etag))
+    if (data.backend_type === "Static") throw new Error("Unsupported KMS backend")
+    const configuration =
+      data.backend_type === "VaultKV2" || data.backend_type === "Vault"
+        ? {
+            ...data,
+            namespace: data.namespace ?? undefined,
+            kv_mount: data.kv_mount ?? undefined,
+            key_path_prefix: data.key_path_prefix ?? undefined,
+          }
+        : data.backend_type === "VaultTransit"
+          ? { ...data, namespace: data.namespace ?? undefined }
+          : data
+    const body = JSON.stringify({ configuration, etag, requestId: randomUUID() } satisfies ConfigureKmsRequest)
+    const result = readKms((await send(adminV5[method], { body })) as ConfigureKmsResponse)
+    check(
+      result.status === (method === "ConfigureKms" ? "Configured" : "Running") &&
+        result.service_etag &&
+        result.backend_type === (data.backend_type === "Vault" ? "VaultKV2" : data.backend_type),
+    )
+    return { success: true }
+  }
+
+  async function startKms(force = false, etag?: string) {
     if (!(await supports("StartKms"))) return undefined
-    const body = JSON.stringify({ requestId: randomUUID() } satisfies StartKmsRequest)
+    if (force) check(validRevision(etag))
+    const body = JSON.stringify({ requestId: randomUUID(), ...(force && { force, etag }) } satisfies StartKmsRequest)
     const result = readKms((await send(adminV5.StartKms, { body })) as StartKmsResponse)
     check(result.status === "Running" && result.service_etag)
     return { success: true }
@@ -307,6 +337,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
   }
 
   return {
+    configureKms,
     startKms,
     stopKms,
     clearKmsCache,

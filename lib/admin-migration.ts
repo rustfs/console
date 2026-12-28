@@ -1,12 +1,13 @@
 import type {
   GetBucketBackfillResponse,
   GetBucketMigrationStatusResponse,
+  GetBucketMigrationResponse,
   StartBucketBackfillResponse,
   UpdateBucketMigrationRequest,
   UpdateBucketMigrationResponse,
 } from "./admin-v5-contract"
 import { validEtag } from "./admin-values"
-import { migrationSourceChangeAllowed } from "./on-demand-migration"
+import { migrationSourceChangeAllowed, ON_DEMAND_MIGRATION_PROVIDERS } from "./on-demand-migration"
 import type {
   OnDemandMigrationConfig,
   OnDemandMigrationConfigView,
@@ -33,6 +34,36 @@ export function migrationEtag(
     throw new Error("Invalid migration revision")
   }
   return etag
+}
+
+export function migrationEditor(
+  bucket: string,
+  revision: MigrationRevision | undefined,
+  value: GetBucketMigrationResponse,
+) {
+  const config = value?.config as OnDemandMigrationConfig | null
+  if (
+    value?.name !== `buckets/${bucket}/migration` ||
+    !value.bucketIncarnationId ||
+    !validEtag(value.etag) ||
+    (revision &&
+      (revision.bucket !== bucket ||
+        revision.bucketIncarnationId !== value.bucketIncarnationId ||
+        (revision.configEtag !== undefined && revision.configEtag !== value.etag))) ||
+    value.configured !== true ||
+    !value.updatedAt ||
+    config?.version !== 1 ||
+    !ON_DEMAND_MIGRATION_PROVIDERS.includes(config.source?.provider) ||
+    !config.source.tls ||
+    !config.filter ||
+    !config.policy?.source_timeout ||
+    config.source.credentials != null ||
+    config.source.gcs != null ||
+    config.source.azure?.account_key != null ||
+    config.source.azure?.sas_token != null
+  )
+    throw new Error("Invalid migration configuration binding")
+  return { bucket, config, updated_at: value.updatedAt }
 }
 
 export function migrationUpdate(

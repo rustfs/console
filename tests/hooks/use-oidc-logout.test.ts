@@ -89,7 +89,7 @@ const config = {
   s3: { endpoint: "https://s3.example.test", region: "us-east-1" },
   stsEndpoint: "https://sts.example.test",
 }
-const logoutUrl = `${config.serverHost}/rustfs/admin/v3/oidc/logout?logout_token=test-logout-token`
+const logoutUrl = `${config.serverHost}/rustfs/admin/auth/v5/oidc/logout?logout_token=test-logout-token`
 const credentials = {
   AccessKeyId: "test-access",
   SecretAccessKey: "test-secret",
@@ -636,7 +636,7 @@ test("a legacy OIDC session from another tab is migrated before logout with its 
   assert.equal(await mounted.logout(), true)
   assert.deepEqual(
     mounted.navigate.mock.calls.map((call) => call.arguments),
-    [[logoutUrl], [`${config.serverHost}/rustfs/admin/v3/oidc/logout?logout_token=other-tab-token`]],
+    [[logoutUrl], [`${config.serverHost}/rustfs/admin/auth/v5/oidc/logout?logout_token=other-tab-token`]],
   )
   assert.equal(mounted.auth.isAuthenticated, false)
   assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
@@ -950,41 +950,33 @@ test("a late federated logout cannot redirect or erase a new login", async (t) =
   assert.equal(mounted.auth.getIsLoggingOut(), false)
 })
 
-for (const mode of ["legacy", "auto"] as const) {
-  test(`${mode} late session errors do not replace a pending federated logout or resend the read`, async (t) => {
-    const mounted = await mountDashboard(t)
-    const root = config.serverHost + "/gateway/rustfs/admin"
-    const started = Promise.withResolvers<void>()
-    const reply = Promise.withResolvers<Response>()
-    const { admin, requests } = managementRoute(
-      root,
-      mode,
-      "GetBucketQuota",
-      () => {
-        started.resolve()
-        return reply.promise
-      },
-      mounted.apiHandler,
-    )
-    const rejected = assert.rejects(admin.getBucketQuota("photos"), { status: 401 })
-    await started.promise
-    const pending = await pendingLogout(mounted)
-    reply.resolve(new Response(null, { status: 401 }))
-    await rejected
-    assert.deepEqual(
-      requests,
-      mode === "auto"
-        ? [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`]
-        : [`GET ${root}/v3/quota/photos`],
-    )
-    assert.equal(mounted.router.replace.mock.callCount(), 0)
-    await pending.finish()
-    assert.deepEqual(
-      mounted.navigate.mock.calls.map((call) => call.arguments),
-      [[logoutUrl]],
-    )
-  })
-}
+test(`V5 late session errors do not replace a pending federated logout or resend the read`, async (t) => {
+  const mounted = await mountDashboard(t)
+  const root = config.serverHost + "/gateway/rustfs/admin"
+  const started = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<Response>()
+  const { admin, requests } = managementRoute(
+    root,
+    "GetBucketQuota",
+    () => {
+      started.resolve()
+      return reply.promise
+    },
+    mounted.apiHandler,
+  )
+  const rejected = assert.rejects(admin.getBucketQuota("photos"), { status: 401 })
+  await started.promise
+  const pending = await pendingLogout(mounted)
+  reply.resolve(new Response(null, { status: 401 }))
+  await rejected
+  assert.deepEqual(requests, [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`])
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  await pending.finish()
+  assert.deepEqual(
+    mounted.navigate.mock.calls.map((call) => call.arguments),
+    [[logoutUrl]],
+  )
+})
 
 test("an existing session still expires when the browser refuses localStorage", async (t) => {
   const mounted = await mountDashboard(t, { token: null })

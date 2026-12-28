@@ -17,38 +17,33 @@ test("management redirects cannot be re-enabled by callers or bleed into data cl
   }
   const admin = new ApiClient(transport, {
     management: true,
-    baseUrl: "https://admin.example.test/front/rustfs/admin/v3",
+    baseUrl: "https://admin.example.test/front/rustfs/admin/v5",
   })
-  await admin.put("/update-group-members", {}, { redirect: "follow" })
-  await admin.get("https://admin.example.test/front/rustfs/admin/v4/runtime/capabilities")
+  await assert.rejects(admin.put("/update-group-members", {}, { redirect: "follow" }), /operation unavailable/)
+  await assert.rejects(
+    admin.get("https://admin.example.test/front/rustfs/admin/v4/runtime/capabilities"),
+    /operation unavailable/,
+  )
   await admin.post("https://data.example.test/kv", {}, { dataRequest: true, redirect: "manual" })
   await new ApiClient(transport).post("https://data.example.test/vectors", {})
-  // Even when the two addresses coincide, a data read cannot satisfy a management read.
-  await Promise.all([admin.get("/shared", { dataRequest: true }), admin.get("/shared")])
-  assert.deepEqual(redirects, ["error", "error", "manual", undefined, undefined, "error"])
+  await assert.rejects(admin.get("/shared"), /operation unavailable/)
+  assert.deepEqual(redirects, ["manual", undefined])
 })
 
-for (const mode of ["legacy", "auto"] as const) {
-  test(`${mode} quota reads stay on the selected management prefix after rejection or timeout`, async () => {
-    for (const [index, failure] of [403, 401, "timeout"].entries()) {
-      const root = `https://admin-${index}.example.test/front/rustfs/admin`
-      const { admin, requests } = managementRoute(root, mode, "GetBucketQuota", async () => {
-        if (failure === "timeout") throw new DOMException("timeout", "TimeoutError")
-        return Response.json({ error: { status: "REQUEST_FAILED" } }, { status: Number(failure) })
-      })
-      await assert.rejects(
-        admin.getBucketQuota("photos"),
-        failure === "timeout" ? { name: "TimeoutError" } : { status: failure },
-      )
-      assert.deepEqual(
-        requests,
-        mode === "auto"
-          ? [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`]
-          : [`GET ${root}/v3/quota/photos`],
-      )
-    }
-  })
-}
+test(`V5 quota reads stay on the selected management prefix after rejection or timeout`, async () => {
+  for (const [index, failure] of [403, 401, "timeout"].entries()) {
+    const root = `https://admin-${index}.example.test/front/rustfs/admin`
+    const { admin, requests } = managementRoute(root, "GetBucketQuota", async () => {
+      if (failure === "timeout") throw new DOMException("timeout", "TimeoutError")
+      return Response.json({ error: { status: "REQUEST_FAILED" } }, { status: Number(failure) })
+    })
+    await assert.rejects(
+      admin.getBucketQuota("photos"),
+      failure === "timeout" ? { name: "TimeoutError" } : { status: failure },
+    )
+    assert.deepEqual(requests, [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`])
+  }
+})
 
 test("permission bodies reach the transport while user tag values stay out of logs", async (t) => {
   const { ApiClient } = await loadApiClient()
@@ -133,7 +128,7 @@ test("ApiClient preserves an explicitly resolved same-origin admin path", async 
         return Response.json({ ok: true })
       },
     },
-    { baseUrl: "https://console.test/rustfs/admin/v3" },
+    { baseUrl: "https://console.test/rustfs/admin/v5" },
   )
 
   await client.get(client.resolveUrl("/rustfs/admin/v4/cluster/snapshot"))
@@ -248,7 +243,7 @@ test("v3 client tokens are not passed to request logging or session callbacks", 
   const unauthorized = t.mock.fn(async () => {})
   const api = new ApiClient(
     { fetch: async () => Response.json({}, { status: 401 }) },
-    { baseUrl: "https://admin.example.test/front/rustfs/admin/v3", errorHandler: { handle401: unauthorized } },
+    { baseUrl: "https://admin.example.test/front/rustfs/admin/v5", errorHandler: { handle401: unauthorized } },
   )
   await assert.rejects(api.post("/heal/", undefined, { params: { clientToken: "test-only-marker" } }), { status: 401 })
   assert.equal(unauthorized.mock.calls.length, 1)

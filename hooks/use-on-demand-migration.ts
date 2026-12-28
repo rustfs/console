@@ -20,7 +20,8 @@ export function useOnDemandMigration() {
 
   return React.useMemo(
     () => ({
-      getConfig: (bucket: string) => api.get(pathFor(bucket), requestOptions) as Promise<OnDemandMigrationGetResponse>,
+      getConfig: async (bucket: string, revision?: MigrationRevision): Promise<OnDemandMigrationGetResponse> =>
+        (await admin?.getBucketMigration(bucket, revision)) ?? api.get(pathFor(bucket), requestOptions),
       getStatus: async (bucket: string): Promise<MigrationStatus> => {
         const snapshot = await admin?.getBucketMigrationStatus(bucket, "BASIC")
         if (snapshot) return migrationStatus(bucket, snapshot).status

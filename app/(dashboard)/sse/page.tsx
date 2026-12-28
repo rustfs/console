@@ -205,6 +205,7 @@ export default function SSEPage() {
   const [capabilities, setCapabilities] = React.useState<KmsBackendCapabilities | null>(null)
   const statusRequestRef = React.useRef(0)
   const [formState, setFormState] = React.useState<ConfigFormState>(INITIAL_FORM_STATE)
+  const [baselineServiceEtag, setBaselineServiceEtag] = React.useState<string>()
   const [baselineFormState, setBaselineFormState] = React.useState<ConfigFormState>(INITIAL_FORM_STATE)
   const [configFormError, setConfigFormError] = React.useState<string | null>(null)
   const [configFormErrorField, setConfigFormErrorField] = React.useState<string | null>(null)
@@ -333,6 +334,7 @@ export default function SSEPage() {
       if (decision === "sync") {
         setFormState(nextFormState)
         setBaselineFormState(nextFormState)
+        setBaselineServiceEtag(nextStatus?.service_etag)
         setConfigBaselineConflict(null)
         return
       }
@@ -553,6 +555,7 @@ export default function SSEPage() {
     const nextFormState = buildFormStateFromStatus(status)
     setFormState(nextFormState)
     setBaselineFormState(nextFormState)
+    setBaselineServiceEtag(status?.service_etag)
     setConfigFormError(null)
     setConfigFormErrorField(null)
     setConfigBaselineConflict(null)
@@ -827,7 +830,10 @@ export default function SSEPage() {
       setConfigFormErrorField(null)
       try {
         if (!(await checkAction("kms:Configure"))) throw new Error(t("Access Denied"))
-        const response = statusKind === "NotConfigured" ? await configureKMS(payload) : await reconfigureKMS(payload)
+        const response =
+          statusKind === "NotConfigured"
+            ? await configureKMS(payload, baselineServiceEtag)
+            : await reconfigureKMS(payload, baselineServiceEtag)
 
         if (response.success) {
           if (source === "manual") {
@@ -881,6 +887,7 @@ export default function SSEPage() {
       message,
       mutationRef,
       reconfigureKMS,
+      baselineServiceEtag,
       statusError,
       statusKind,
       t,
@@ -919,12 +926,12 @@ export default function SSEPage() {
     }
   }
 
-  const handleStartKMS = async (force: boolean) => {
+  const handleStartKMS = async (force: boolean, etag?: string) => {
     if (statusError || loadingStatus || !beginMutation("start-kms")) return
     setStartingKMS(true)
     try {
       if (!(await checkAction("kms:ServiceControl"))) throw new Error(t("Access Denied"))
-      const res = await startKMS(force ? { force: true } : {})
+      const res = await startKMS(force ? { force: true } : {}, etag)
       if (res?.success) {
         message.success(force ? t("KMS service restarted successfully") : t("KMS service started successfully"))
         try {
@@ -977,7 +984,7 @@ export default function SSEPage() {
 
   const requestStartKMS = () => {
     if (!canControlKms || statusError || loadingStatus || mutationLocked) return
-    setPendingServiceAction({ action: isRunning ? "restart" : "start" })
+    setPendingServiceAction({ action: isRunning ? "restart" : "start", etag: status?.service_etag })
   }
 
   const requestStopKMS = () => {
@@ -992,7 +999,7 @@ export default function SSEPage() {
     if (action === "stop") {
       await handleStopKMS(serviceRequest?.etag)
     } else {
-      await handleStartKMS(action === "restart")
+      await handleStartKMS(action === "restart", serviceRequest?.etag)
     }
   }
 

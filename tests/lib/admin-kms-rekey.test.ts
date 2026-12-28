@@ -62,9 +62,8 @@ function client(results: unknown[], offer = methods, configured = methods, views
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const legacy = new ApiClient(transport, { baseUrl: root.replace(/v5\/$/, "v3"), errorHandler })
+  const legacy = new ApiClient(transport, { baseUrl: root, errorHandler })
   const api = createAdminClient(legacy, transport, {
-    mode: "auto",
     methods: configured.join(","),
     signal: new AbortController().signal,
     errorHandler,

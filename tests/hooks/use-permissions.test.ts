@@ -15,7 +15,7 @@ type Api = {
   get: (path: string, options?: { suppress403Redirect?: boolean }) => Promise<unknown>
   post?: (path: string, body: { checks: PermissionRequest[] }) => Promise<unknown>
   resolveUrl?: (path: string) => string
-  admin?: Pick<AdminClient, "supportsBucketQuotaEdits">
+  admin?: Pick<AdminClient, "supportsBucketQuotaEdits"> & Partial<Pick<AdminClient, "checkAccountPermissions">>
 }
 const mocksKey = Symbol.for("force-cleanup-permission-contexts")
 
@@ -270,17 +270,18 @@ test("a quota-only principal can reach the authorized bucket when conditional ed
   const checks: Pick<PermissionRequest, "action" | "bucket">[] = []
   const api: Api = {
     get: async () => ({ is_admin: false }),
-    resolveUrl: () => "https://fixture.invalid/rustfs/admin/v3",
-    async post(_path, { checks: batch }) {
-      checks.push(...batch.map(({ action, bucket }) => ({ action, bucket })))
-      return {
-        results: batch.map(({ id, action, bucket }) => ({
-          id,
-          decision: action === "admin:SetBucketQuota" && bucket === "photos" ? "allowed" : "denied",
-        })),
-      }
+    admin: {
+      supportsBucketQuotaEdits: async () => true,
+      async checkAccountPermissions(batch) {
+        checks.push(...batch.map(({ action, bucket }) => ({ action, bucket })))
+        return {
+          results: batch.map(({ id, action, bucket }) => ({
+            id,
+            decision: action === "admin:SetBucketQuota" && bucket === "photos" ? "ALLOWED" : "DENIED",
+          })),
+        }
+      },
     },
-    admin: { supportsBucketQuotaEdits: async () => true },
   }
   const mounted = await mountPermissions(t, api)
   await act(async () => {
@@ -295,7 +296,7 @@ test("a quota-only principal can reach the authorized bucket when conditional ed
   )
   await mounted.changeCredentials(
     { AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new-token" },
-    { ...api, admin: { supportsBucketQuotaEdits: async () => false } },
+    { ...api, admin: { ...api.admin, supportsBucketQuotaEdits: async () => false } },
   )
   await act(async () => {
     mounted.permissions.canAccessPath(photos)

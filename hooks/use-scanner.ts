@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import {
   SCANNER_ERROR_MESSAGES,
   normalizeScannerConfig,
@@ -50,6 +50,7 @@ function errorMessage(error: unknown, fallback: string): string {
 
 export function useScannerData(): ScannerDataState {
   const api = useApi()
+  const { selectScanner } = useAdmin()
   const [progress, setProgress] = useState<ScannerProgressSnapshot | null>(null)
   const [config, setConfig] = useState<ScannerConfigSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -91,11 +92,14 @@ export function useScannerData(): ScannerDataState {
     const request = (async () => {
       await Promise.resolve()
       try {
-        const response = await api.get("/scanner/progress", {
-          signal: controller.signal,
-          dedupe: false,
-          suppress403Redirect: true,
-        })
+        const read = await selectScanner()
+        const response = read
+          ? await read(controller.signal)
+          : await api.get("/scanner/progress", {
+              signal: controller.signal,
+              dedupe: false,
+              suppress403Redirect: true,
+            })
         if (!mountedRef.current || version !== progressVersionRef.current) return
         const normalized = normalizeScannerProgress(response)
         if (!normalized) throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
@@ -126,7 +130,7 @@ export function useScannerData(): ScannerDataState {
     })()
     progressPromiseRef.current = request
     return request
-  }, [api])
+  }, [api, selectScanner])
 
   const loadConfig = useCallback(async () => {
     if (!mountedRef.current || savingRef.current) return
@@ -141,6 +145,7 @@ export function useScannerData(): ScannerDataState {
       controller.abort()
     }, REQUEST_TIMEOUT_MS)
     try {
+      if (await selectScanner()) throw Object.assign(new Error(SCANNER_ERROR_MESSAGES.configFallback), { status: 501 })
       const response = await api.get("/scanner/config", {
         signal: controller.signal,
         dedupe: false,
@@ -164,7 +169,7 @@ export function useScannerData(): ScannerDataState {
       if (configAbortRef.current === controller) configAbortRef.current = null
       if (mountedRef.current && version === configVersionRef.current) setConfigLoading(false)
     }
-  }, [api])
+  }, [api, selectScanner])
 
   const refetch = useCallback(async () => {
     const lifecycle = lifecycleRef.current
@@ -203,6 +208,7 @@ export function useScannerData(): ScannerDataState {
         controller.abort()
       }, SAVE_TIMEOUT_MS)
       try {
+        if (await selectScanner()) throw new Error(SCANNER_ERROR_MESSAGES.configFallback)
         const response = await api.put("/scanner/config", update, {
           suppress403Redirect: true,
           signal: controller.signal,
@@ -225,7 +231,7 @@ export function useScannerData(): ScannerDataState {
         if (mountedRef.current) setSaving(false)
       }
     },
-    [api],
+    [api, selectScanner],
   )
 
   useEffect(() => {

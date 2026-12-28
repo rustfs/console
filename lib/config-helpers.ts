@@ -34,7 +34,7 @@ export interface ServerHealthCheckResult {
 
 const STORAGE_KEY = "rustfs-server-host"
 const DEFAULT_REGION = "us-east-1"
-const API_PATH = "/rustfs/admin/v3"
+const API_PATH = "/rustfs/admin/v5"
 const CONSOLE_BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "/rustfs/console"
 const VERSION_PATH = `${CONSOLE_BASE_PATH}/version`
 const REQUEST_TIMEOUT = 5000
@@ -147,7 +147,7 @@ export const fetchVersionConfigFromServer = async (config: SiteConfig): Promise<
     clearUnscopedSession()
 
     // A separate management listener can serve Admin without the embedded Console.
-    if (process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" && new URL(serverHost).origin !== window.location.origin) {
+    if (new URL(serverHost).origin !== window.location.origin) {
       return null
     }
     const scope = sessionScope(config)

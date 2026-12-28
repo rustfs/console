@@ -29,9 +29,8 @@ function fixture(responses: Response[], methods = method) {
       return next
     },
   }
-  const api = new ApiClient(transport, { baseUrl: base + "v3", management: true })
+  const api = new ApiClient(transport, { baseUrl: base + "v5", management: true })
   const admin = createAdminClient(api, transport, {
-    mode: "auto",
     methods,
     accessKeyId: "reader",
     signal: session.signal,

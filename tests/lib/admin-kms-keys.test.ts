@@ -40,9 +40,8 @@ function client(methods: string[], results: Array<unknown>, configured = methods
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const old = new ApiClient(transport, { baseUrl: root.replace(/v5\/$/, "v3"), errorHandler })
+  const old = new ApiClient(transport, { baseUrl: root, errorHandler })
   const api = createAdminClient(old, transport, {
-    mode: "auto",
     signal: new AbortController().signal,
     methods: configured.join(","),
     errorHandler,

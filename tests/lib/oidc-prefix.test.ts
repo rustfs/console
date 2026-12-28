@@ -18,11 +18,11 @@ test("OIDC login and logout URLs keep the configured API prefix", () => {
   withApiPrefix("/tools/rustfs/api/", () => {
     assert.equal(
       buildOidcLoginUrl("https://console.example.test/", "corp", "/browser/"),
-      "https://console.example.test/tools/rustfs/api/rustfs/admin/v3/oidc/authorize/corp?redirect_after=%2Fbrowser%2F",
+      "https://console.example.test/tools/rustfs/api/rustfs/admin/auth/v5/oidc/authorize/corp?redirect_after=%2Fbrowser%2F",
     )
     assert.equal(
       buildOidcLogoutUrl("https://console.example.test/", "logout-token"),
-      "https://console.example.test/tools/rustfs/api/rustfs/admin/v3/oidc/logout?logout_token=logout-token",
+      "https://console.example.test/tools/rustfs/api/rustfs/admin/auth/v5/oidc/logout?logout_token=logout-token",
     )
   })
 })
@@ -30,8 +30,8 @@ test("OIDC login and logout URLs keep the configured API prefix", () => {
 test("OIDC keeps a subpath Console host before the API prefix", () => {
   withApiPrefix("/proxy///", () => {
     const host = "https://console.example.test/tenant"
-    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/v3/oidc/authorize/corp`)
-    assert.equal(buildOidcLogoutUrl(host, "token"), `${host}/proxy/rustfs/admin/v3/oidc/logout?logout_token=token`)
+    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/auth/v5/oidc/authorize/corp`)
+    assert.equal(buildOidcLogoutUrl(host, "token"), `${host}/proxy/rustfs/admin/auth/v5/oidc/logout?logout_token=token`)
   })
 })
 
@@ -39,7 +39,7 @@ test("OIDC preserves an existing deployment path when no API prefix is configure
   for (const prefix of [undefined, ""]) {
     withApiPrefix(prefix, () => {
       const host = "https://console.example.test/proxy"
-      assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/rustfs/admin/v3/oidc/authorize/corp`)
+      assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/rustfs/admin/auth/v5/oidc/authorize/corp`)
     })
   }
 })
@@ -47,7 +47,7 @@ test("OIDC preserves an existing deployment path when no API prefix is configure
 test("OIDC matches complete path segments and normalizes trailing prefix slashes", () => {
   withApiPrefix("/proxy///", () => {
     const host = "https://console.example.test/proxy-old"
-    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/v3/oidc/authorize/corp`)
+    assert.equal(buildOidcLoginUrl(host, "corp"), `${host}/proxy/rustfs/admin/auth/v5/oidc/authorize/corp`)
   })
 })
 
@@ -83,9 +83,25 @@ test("OIDC provider discovery requests the prefixed admin path", async () => {
     await withApiPrefix("/tools/rustfs/api", () => fetchOidcProviders("https://console.example.test"))
     const host = "https://console.example.test/tools/rustfs/api"
     await withApiPrefix("/tools/rustfs/api", () => fetchOidcProviders(`${host}/`))
-    const expected = `${host}/rustfs/admin/v3/oidc/providers`
+    const expected = `${host}/rustfs/admin/auth/v5/oidc/providers`
     assert.deepEqual(requested, [expected, expected])
   } finally {
     globalThis.fetch = originalFetch
   }
 })
+
+for (const status of [404, 403, 501]) {
+  test(`OIDC discovery status ${status} does not downgrade login or logout`, async (t) => {
+    const host = "https://one.test/mount"
+    const calls: string[] = []
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      calls.push(url)
+      assert.equal(init.redirect, "error")
+      return new Response(null, { status })
+    })
+    assert.deepEqual(await fetchOidcProviders(host), [])
+    assert.equal(buildOidcLoginUrl(host, "corp"), host + "/rustfs/admin/auth/v5/oidc/authorize/corp")
+    assert.equal(buildOidcLogoutUrl(host, "token"), host + "/rustfs/admin/auth/v5/oidc/logout?logout_token=token")
+    assert.deepEqual(calls, [host + "/rustfs/admin/auth/v5/oidc/providers"])
+  })
+}

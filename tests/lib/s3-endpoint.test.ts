@@ -42,7 +42,7 @@ test("a legacy standalone S3-only setting preserves same-origin STS and manageme
   const config = await configManager.loadConfig()
   assert.equal(config.s3.endpoint, dataHost)
   assert.equal(config.stsEndpoint, consoleHost)
-  assert.equal(config.api.baseURL, consoleHost + "/rustfs/admin/v3")
+  assert.equal(config.api.baseURL, consoleHost + "/rustfs/admin/v5")
 })
 
 test("OIDC returns bind the initiating deployment and leave newer sessions intact", (t) => {
@@ -288,7 +288,7 @@ for (const mode of ["legacy", "auto"]) {
         const sts = `${site}-sts.example.test`
         buildEndpoints(child, {
           NEXT_PUBLIC_SERVER_HOST: admin,
-          NEXT_PUBLIC_API_BASE_URL: api + "/v3",
+          NEXT_PUBLIC_API_BASE_URL: api + "/v5",
           NEXT_PUBLIC_S3_ENDPOINT: s3,
           NEXT_PUBLIC_STS_ENDPOINT: "https://" + sts,
           NEXT_PUBLIC_ADMIN_API_MODE: mode,
@@ -300,9 +300,7 @@ for (const mode of ["legacy", "auto"]) {
         assert.equal(config.s3.endpoint, s3)
         assert.deepEqual(await fetchMfaChallenge(credentials, config), { required: false })
         await assert.rejects(getStsToken(credentials, "arn:aws:iam::*:role/Admin", config), /denied/)
-        if (mode === "auto")
-          expected.push("GET " + api + "/v5/apiCapabilities", "POST " + api + "/v5/account:beginMfaChallenge")
-        else expected.push("GET " + api + "/v3/mfa/challenge")
+        expected.push("GET " + api + "/v5/apiCapabilities", "POST " + api + "/v5/account:beginMfaChallenge")
         expected.push("STS " + sts + "/")
         assert.deepEqual(sent, expected)
       })
@@ -317,7 +315,7 @@ test("same-origin Console endpoint hints route S3 and STS independently without 
   let config = await configManager.loadConfig()
   assert.equal(config.s3.endpoint, dataHost + "/objects")
   assert.equal(config.stsEndpoint, consoleHost)
-  assert.equal(config.api.baseURL, consoleHost + "/management/rustfs/admin/v3")
+  assert.equal(config.api.baseURL, consoleHost + "/management/rustfs/admin/v5")
   assert.equal(config.s3.runtimeEndpoint, true)
   assert.ok(!config.runtimeStsEndpoint)
 

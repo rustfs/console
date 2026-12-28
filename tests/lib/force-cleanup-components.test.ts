@@ -486,7 +486,7 @@ test("negotiated ZIP submission skips row download checks and never falls back o
 for (const pinned of [true, false]) {
   test(
     "a prefix on a server with exact ZIP support only " +
-      (pinned ? "cannot drop a version" : "uses the original ZIP protocol before dispatch"),
+      (pinned ? "cannot drop a version" : "cannot fall back to another protocol"),
     async (t) => {
       const zip = t.mock.fn(async () => "")
       const ui = await mount(
@@ -507,24 +507,15 @@ for (const pinned of [true, false]) {
         { selectedKeys: ["file.txt", "nested/"], zip, legacyPrefixes: true },
       )
       await ui.settle()
-      if (pinned) {
-        assert.equal(Boolean(ui.findButton("Download")), false)
-        assert.equal(ui.legacyZip.mock.callCount(), 0)
-      } else {
-        await ui.click(ui.findButton("Download"))
-        assert.equal(ui.legacyZip.mock.callCount(), 1)
-        assert.deepEqual(ui.legacyZip.mock.calls[0].arguments, [
-          "/object-zip-downloads",
-          { bucket, prefix: "", objects: ["file.txt"], prefixes: ["nested/"], filename: bucket + ".zip" },
-        ])
-      }
+      assert.equal(Boolean(ui.findButton("Download")), false)
+      assert.equal(ui.legacyZip.mock.callCount(), 0)
       assert.equal(zip.mock.callCount(), 0)
     },
   )
 }
 
 test("issuing a ZIP ticket hands the transfer to the browser without reporting completion", async (t) => {
-  const url = "https://management.example.test/proxy/rustfs/admin/v3/object-zip-downloads/zip.zip?token=sample"
+  const url = "https://management.example.test/proxy/rustfs/admin/media/v5/objectZipDownloads/zip.zip?token=sample"
   const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], zip: async () => url })
   const view = ui.container.ownerDocument.defaultView
   assert.ok(view)
@@ -538,20 +529,12 @@ test("issuing a ZIP ticket hands the transfer to the browser without reporting c
   assert.deepEqual(ui.errors, [])
 })
 
-test("selected ZIP downloads pin header-auth checks separately from row signed downloads", async (t) => {
+test("missing ZIP support does not start legacy download permission checks", async (t) => {
   const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt", fullKey] })
   const checks = ui.prefetched.flat()
-  assert.ok(
-    checks.some(
-      ({ capability, context }) =>
-        capability === "objects.download" && context?.objectKey === "file.txt" && context.authType === "REST-HEADER",
-    ),
-  )
-  assert.ok(
-    checks.some(
-      ({ capability, context }) =>
-        capability === "objects.download" && context?.prefix === fullKey && context.authType === "REST-HEADER",
-    ),
+  assert.equal(
+    checks.some(({ capability, context }) => capability === "objects.download" && context?.authType === "REST-HEADER"),
+    false,
   )
   assert.ok(
     checks.some(({ capability, context }) => capability === "objects.bulkDelete" && context?.prefix === fullKey),

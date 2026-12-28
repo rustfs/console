@@ -1,7 +1,6 @@
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
-import { isLegacyAdminDiscovery, readCapabilities } from "./admin-capabilities"
-import { AwsClient } from "./aws4fetch"
+import { readCapabilities } from "./admin-capabilities"
 import { isSecretKeyValid } from "./secret-key"
 import type { UserAssignments } from "./user-assignments"
 import { accountChanges, accountWriteMethods } from "./admin-account-changes"
@@ -37,6 +36,7 @@ import {
   backfillProgress,
   backfillStarted,
   cancelledBackfill,
+  migrationEditor,
   migrationEtag,
   migrationSaved,
   migrationUpdate,
@@ -46,6 +46,9 @@ import type { OnDemandMigrationBackfillRequest, OnDemandMigrationConfig } from "
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
+  type GetScannerResponse,
+  type GetOidcRuntimeResponse,
+  type RegisterSiteAdminEndpointRequest,
   type GetAccountAdminStatusResponse,
   type CreateGroupRequest,
   type CreateGroupResponse,
@@ -95,12 +98,7 @@ import {
   type UpdateBucketSettingsRequest,
   type UpdateBucketSettingsResponse,
 } from "./admin-v5-contract"
-import {
-  normalizeRuntimeCapabilities,
-  readRuntimeFeatures,
-  type RuntimeCapabilitiesNormalization,
-} from "./runtime-capabilities"
-import { replicationDiscoveryDenied } from "./bucket-replication-rules"
+import { readRuntimeFeatures, type RuntimeCapabilitiesNormalization } from "./runtime-capabilities"
 import {
   bucketReplicationSnapshot,
   replicationOperation,
@@ -181,13 +179,7 @@ import {
 } from "./admin-tier-changes"
 import type { TierFormValues, TierProviderType } from "./tier-config"
 import { bucketLifecycle, tierChoicePage } from "./admin-lifecycle"
-import {
-  getHourlyLifecycle,
-  putHourlyLifecycle,
-  readHourlyResource,
-  hourlyResourceBody,
-  type HourlyLifecycleRule,
-} from "./hourly-lifecycle"
+import { readHourlyResource, hourlyResourceBody, type HourlyLifecycleRule } from "./hourly-lifecycle"
 import type { Scope as VectorScope } from "./vectors/client"
 import { checkName, indexScope, validVectorKey } from "./vectors/model"
 import { prepareKeyQuery, type KeyQueryInput } from "./admin-vector-query"
@@ -261,12 +253,13 @@ export class UnconfirmedQuotaWrite extends Error {
   }
 }
 
-// Generated routes alone do not opt new operations into the Console rollout.
+// Only operations with Console adapters are eligible for discovery.
 const autoMethods = [
   "GetBucketQuota",
   "GetStorageUnits",
   "GetKvOverview",
   "GetRuntimeCapabilities",
+  "GetScanner",
   "GetReleaseInfo",
   "GetClusterSnapshot",
   "GetCluster",
@@ -277,9 +270,7 @@ const autoMethods = [
   "GetBucketSettings",
   "InspectObject",
   "SearchObjectVersions",
-] as const satisfies readonly (keyof typeof adminV5)[]
 
-const optInMethods = [
   "DeleteBucket",
   "ModifyObjectTags",
   "CreateObjectZipDownload",
@@ -319,6 +310,7 @@ const optInMethods = [
   "GetAccessKey",
   "SearchAccessKeys",
   "GetTemporaryAccount",
+  "GetOidcRuntime",
   "ListIdentityProviders",
   "GetIdentityProvider",
   ...oidcMethods,
@@ -344,6 +336,7 @@ const optInMethods = [
   "GetBucketNotifications",
   "SaveBucketNotificationRule",
   "RemoveBucketNotificationRule",
+  "GetBucketMigration",
   "GetBucketMigrationStatus",
   "UpdateBucketMigration",
   "ResetBucketMigration",
@@ -385,6 +378,8 @@ const optInMethods = [
   "GetSiteResync",
   "GetSiteReplication",
   "GetSiteReplicationStatus",
+  "GetSiteAdminEndpoint",
+  "RegisterSiteAdminEndpoint",
   "AddReplicationSites",
   "RemoveReplicationSites",
   "UpdateReplicationSite",
@@ -396,12 +391,10 @@ const optInMethods = [
 const bucketSettingsWriteMethods = ["GetBucketSettings", "UpdateBucketSettings", "ClearBucketSetting"] as const
 type AdminMethod =
   | (typeof autoMethods)[number]
-  | (typeof optInMethods)[number]
   | (typeof fileActions)[number]
   | ReturnType<typeof poolMovementMethods>[number]
 
 interface AdminOptions {
-  mode: "legacy" | "auto"
   methods?: string
   accessKeyId?: string
   signal: AbortSignal
@@ -480,7 +473,7 @@ function shareRead<T>(load: () => Promise<T>) {
 export function createAdminClient(
   legacy: ApiClient,
   transport: ApiTransport,
-  { mode, methods, signal, errorHandler, accessKeyId }: AdminOptions,
+  { methods, signal, errorHandler, accessKeyId }: AdminOptions,
 ) {
   const pending = new Map<string, Promise<BucketQuota | null>>()
 
@@ -503,7 +496,8 @@ export function createAdminClient(
     } = {},
   ) {
     scope.throwIfAborted()
-    const expectsBody = route.method === "POST" || route.method === "PATCH"
+    const expectsBody =
+      route.method === "POST" || route.method === "PATCH" || route === adminV5.RegisterSiteAdminEndpoint
     if (expectsBody !== (body !== undefined)) throw new Error("Invalid Admin request body")
     const path = route.path
       .replace("{bucket}", encodeURIComponent(bucket ?? ""))
@@ -518,7 +512,12 @@ export function createAdminClient(
     const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // Allow the server to report incomplete work after its own deadline.
     let timeout = 10_000
-    if (route === adminV5.RemoveReplicationSites || route === adminV5.AddReplicationSites) timeout = 60_000
+    if (
+      route === adminV5.RemoveReplicationSites ||
+      route === adminV5.AddReplicationSites ||
+      route === adminV5.RegisterSiteAdminEndpoint
+    )
+      timeout = 60_000
     // Decommission writes serialize with the worker and persist a fenced pool transition.
     if (
       route === adminV5.CreateDecommission ||
@@ -552,16 +551,6 @@ export function createAdminClient(
     })
     requestSignal.throwIfAborted()
     if (!response.ok) {
-      if (
-        route === adminV5.GetApiCapabilities &&
-        transport instanceof AwsClient &&
-        accessKeyId &&
-        transport.accessKeyId === accessKeyId &&
-        (await isLegacyAdminDiscovery(response, url))
-      ) {
-        requestSignal.throwIfAborted()
-        return { name: "apiCapabilities", apiVersion: "v5", methods: [] } satisfies GetApiCapabilitiesResponse
-      }
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }
@@ -604,20 +593,12 @@ export function createAdminClient(
         ),
     }
   }
-  const configured = methods?.split(",").map((name) => name.trim())
-  const fileOptIn = configured?.includes("ListPools") && configured.includes("GetOperation") ? fileActions : []
-  const enabled: readonly AdminMethod[] =
-    mode !== "auto"
-      ? []
-      : configured
-        ? [...autoMethods, ...optInMethods, ...fileOptIn, ...poolMovementMethods(configured)].filter((method) =>
-            configured.includes(method),
-          )
-        : autoMethods
-  // Vector controls still need the original identity flow for scoped ARN hints.
-  // Select it before bootstrap, even if the vector calls later use native reads.
-  const useAccount =
-    enabled.includes("GetAccount") && !enabled.includes("CheckVectorKeys") && !enabled.includes("QueryVectorsByKey")
+  const configured = methods?.split(",").map((name) => name.trim()) ?? Object.keys(adminV5)
+  const fileOptIn = configured.includes("ListPools") && configured.includes("GetOperation") ? fileActions : []
+  const enabled: readonly AdminMethod[] = [...autoMethods, ...fileOptIn, ...poolMovementMethods(configured)].filter(
+    (method) => configured.includes(method),
+  )
+  const useAccount = enabled.includes("GetAccount")
   let discovery = enabled.length ? discover() : undefined
 
   async function capabilities() {
@@ -660,6 +641,26 @@ export function createAdminClient(
       enabled.includes(list) &&
       advertised(offer, list, view)
     )
+  }
+
+  async function selectScanner() {
+    if (!(await supports("GetScanner"))) return undefined
+    return async (scope: AbortSignal) => {
+      const value: GetScannerResponse = await sendV5(adminV5.GetScanner, { scope })
+      if (
+        value?.name !== "scanner" ||
+        !validEtag(value.etag) ||
+        !["DISABLED", "UNAVAILABLE", "IDLE", "RUNNING"].includes(value.state)
+      )
+        throw new Error("Invalid scanner status")
+      const cycle = value.cycleId === undefined ? undefined : Number(parseUint64(value.cycleId))
+      return {
+        enabled: value.state !== "DISABLED",
+        state: value.state === "RUNNING" ? "scanning" : value.state === "IDLE" ? "idle" : "unknown",
+        cycle: Number.isSafeInteger(cycle) ? cycle : undefined,
+        sampled_at: value.sampleTime,
+      }
+    }
   }
 
   async function loadAccount(view: "BASIC" | "SESSION") {
@@ -737,7 +738,7 @@ export function createAdminClient(
     })
   }
 
-  const legacyOptions = { suppress403Redirect: true, ...(mode === "auto" && { redirect: "error" as const }), signal }
+  const legacyOptions = { suppress403Redirect: true, redirect: "error" as const, signal }
 
   function targetReader(method: TargetMethod) {
     return async (
@@ -1096,6 +1097,13 @@ export function createAdminClient(
           throw new Error("Invalid MFA reset receipt")
       },
     }
+  }
+
+  async function getOidcRuntime(request: AbortSignal): Promise<GetOidcRuntimeResponse> {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("GetOidcRuntime"))) throw new Error("OIDC runtime unavailable")
+    return sendV5(adminV5.GetOidcRuntime, { scope })
   }
 
   async function listIdentityProviders(query: ProviderQuery, request?: AbortSignal) {
@@ -1524,13 +1532,13 @@ export function createAdminClient(
 
   async function getBucketHourlyLifecycle(bucket: string) {
     if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
-    if (!(await supports("GetHourlyLifecycle"))) return getHourlyLifecycle(legacy, bucket)
+    if (!(await supports("GetHourlyLifecycle"))) return null
     return readHourlyResource(bucket, await sendV5(adminV5.GetHourlyLifecycle, { bucket }))
   }
 
   async function putBucketHourlyLifecycle(bucket: string, revision: string, rules: HourlyLifecycleRule[]) {
     if (!validBucket(bucket)) throw new Error("Invalid lifecycle bucket")
-    if (!(await supports("UpdateHourlyLifecycle"))) return putHourlyLifecycle(legacy, bucket, revision, rules)
+    if (!(await supports("UpdateHourlyLifecycle"))) throw new Error("Hourly lifecycle unavailable")
     const body = hourlyResourceBody(bucket, revision, rules)
     const query = new URLSearchParams({ updateMask: "rules", requestId: randomUUID() })
     try {
@@ -1698,6 +1706,12 @@ export function createAdminClient(
       randomUUID,
     )
     return { ...check, retryCleanup }
+  }
+
+  async function getBucketMigration(bucket: string, revision?: MigrationRevision) {
+    if (!(await supports("GetBucketMigration"))) return undefined
+    if (!validBucket(bucket)) throw new Error("Invalid migration bucket")
+    return migrationEditor(bucket, revision, await sendV5(adminV5.GetBucketMigration, { bucket }))
   }
 
   async function getBucketMigrationStatus(
@@ -2418,16 +2432,7 @@ export function createAdminClient(
     if (await supports("GetRuntimeCapabilities")) {
       return { capabilities: readRuntimeFeatures(await sendV5(adminV5.GetRuntimeCapabilities)) }
     }
-    try {
-      const response = await legacy.get(legacy.resolveUrl("/rustfs/admin/v4/runtime/capabilities"), legacyOptions)
-      signal.throwIfAborted()
-      return normalizeRuntimeCapabilities(response)
-    } catch (error) {
-      signal.throwIfAborted()
-      // Only the original v4 denial allows the legacy forms to rely on separate S3 rights.
-      if (replicationDiscoveryDenied(error)) return { capabilities: null, discoveryDenied: true }
-      throw error
-    }
+    throw new Error("Runtime capabilities unavailable")
   })
 
   const getReleaseInfo = shareRead(async () => {
@@ -2492,6 +2497,26 @@ export function createAdminClient(
   const loadSiteHealth = shareRead(() =>
     sendV5(adminV5.GetSiteReplication, { query: new URLSearchParams({ view: "HEALTH" }) }),
   )
+
+  // Pin one transport for preflight, conditional writes and readback.
+  async function selectSiteBindings() {
+    if (!(await supports("GetSiteAdminEndpoint"))) return legacy
+    const writable = await supports("RegisterSiteAdminEndpoint")
+    const identity = await supports("GetCluster")
+    return {
+      async localDeployment() {
+        if (!identity) throw new Error("Site identity unavailable")
+        return clusterIdentity(await sendV5(adminV5.GetCluster)).deploymentId
+      },
+      async readBinding(deploymentId: string) {
+        return sendV5(adminV5.GetSiteAdminEndpoint, { query: new URLSearchParams({ deploymentId }) })
+      },
+      async registerBinding(input: RegisterSiteAdminEndpointRequest) {
+        if (!writable) throw new Error("Site registration unavailable")
+        return sendV5(adminV5.RegisterSiteAdminEndpoint, { body: JSON.stringify(input) })
+      },
+    }
+  }
 
   async function getSiteOverview(view: "BASIC" | "HEALTH" = "HEALTH") {
     if (!enabled.includes("GetSiteReplication")) return undefined
@@ -2810,6 +2835,7 @@ export function createAdminClient(
   }
 
   return {
+    selectScanner,
     accountChanges: accountChanges(supports, sendV5),
     getAccountSession: useAccount ? getAccountSession : undefined,
     getAccountInfo: useAccount ? getAccountInfo : undefined,
@@ -2838,6 +2864,7 @@ export function createAdminClient(
     listPolicies: directoryReader(policyDirectory),
     getUserForView,
     listIdentityProviders,
+    getOidcRuntime,
     getIdentityProvider,
     ...oidcClient(supports, sendV5, getIdentityProvider),
     ...iamBatchClient(supports, sendV5, signal),
@@ -2865,6 +2892,7 @@ export function createAdminClient(
     saveBucketObjectLock,
     getBucketVersioningSettings,
     saveBucketVersioning,
+    getBucketMigration,
     getBucketMigrationStatus,
     updateBucketMigration,
     resetBucketMigration,
@@ -2919,6 +2947,7 @@ export function createAdminClient(
     cancelSiteResync: getSiteResync.cancel,
     hasSiteWrite: (method: SiteWriteMethod) => supports(method),
     getSiteOverview,
+    selectSiteBindings,
     getKmsStatus,
     updateStorageUnits,
     getRuntimeCapabilities,

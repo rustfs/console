@@ -27,7 +27,7 @@ async function hook(file: string) {
   return import("data:text/javascript," + encodeURIComponent(code))
 }
 
-test("signed legacy identity management, archives and OIDC configuration never follow redirects", async (t) => {
+test("disabled identity management, archives and OIDC cannot dispatch legacy operations", async (t) => {
   const calls: string[] = []
   let forwarded = 0
   const server = createServer((request, response) => {
@@ -53,11 +53,11 @@ test("signed legacy identity management, archives and OIDC configuration never f
   const accessKeyId = randomUUID()
   const transport = new AwsClient({ accessKeyId, secretAccessKey: randomUUID(), service: "s3", region: "us-east-1" })
   const api = new ApiClient(transport, {
-    baseUrl: "http://127.0.0.1:" + address.port + "/rustfs/admin/v3",
+    baseUrl: "http://127.0.0.1:" + address.port + "/rustfs/admin/v5",
     management: true,
   })
   const admin = createAdminClient(api, transport, {
-    mode: "legacy",
+    methods: "",
     accessKeyId,
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler({}),
@@ -103,20 +103,7 @@ test("signed legacy identity management, archives and OIDC configuration never f
   }
   renderToStaticMarkup(createElement(Probe))
   const outcomes = await submit()
-  assert.deepEqual(
-    calls.sort(),
-    [
-      "DELETE /oidc/config/example",
-      "GET /export-iam",
-      "GET /oidc/config",
-      "POST /oidc/validate",
-      "PUT /add-canned-policy?name=example",
-      "PUT /add-user?accessKey=example",
-      "PUT /import-iam",
-      "PUT /oidc/config/example",
-      "PUT /update-group-members",
-    ].map((item) => item.replace(" /", " /rustfs/admin/v3/")),
-  )
+  assert.deepEqual(calls, [])
   assert.equal(forwarded, 0)
   // Only the export hook handles the error itself.
   assert.equal(outcomes.filter(({ status }) => status === "rejected").length, 8)

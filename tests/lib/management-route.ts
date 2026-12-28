@@ -4,7 +4,6 @@ import { ApiErrorHandler } from "../../lib/api-error-handler"
 
 export function managementRoute(
   root: string,
-  mode: "legacy" | "auto",
   method: string,
   reply: () => Promise<Response>,
   errorHandler = new ApiErrorHandler(),
@@ -19,8 +18,8 @@ export function managementRoute(
       return reply()
     },
   }
-  const api = new ApiClient(transport, { baseUrl: root + "/v3", errorHandler })
+  const api = new ApiClient(transport, { baseUrl: root + "/v5", errorHandler })
   const session = new AbortController()
-  const admin = createAdminClient(api, transport, { mode, methods: method, signal: session.signal, errorHandler })
+  const admin = createAdminClient(api, transport, { signal: session.signal, errorHandler })
   return { requests, api, admin, session }
 }

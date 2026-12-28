@@ -9,9 +9,9 @@ import type { OidcConfigProvider } from "@/types/oidc"
 const base = "https://admin.example.test:9043/proxy/rustfs/admin/"
 const path = base + "v5/identityProviders"
 const probe = base + "v5/apiCapabilities"
-const runtime = base + "v3/oidc/config"
+const runtime = base + "v5/identityProviders/oidcRuntime"
 const method = "ListIdentityProviders"
-const offered = () => Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: [method] })
+const offered = () => Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: [method, "GetOidcRuntime"] })
 const signal = new AbortController().signal
 const disabled: OidcConfigProvider = {
   provider_id: "default",
@@ -58,7 +58,7 @@ const config = (...providers: OidcConfigProvider[]) => Response.json({ providers
 const rows = (provider: OidcConfigProvider, nextPageToken?: string) =>
   Response.json({ identityProviders: [summary(provider)], nextPageToken })
 
-function fixture(responses: Response[], methods = method) {
+function fixture(responses: Response[], methods = method + ",GetOidcRuntime") {
   const requests: string[] = []
   const session = new AbortController()
   const transport: ApiTransport = {
@@ -69,16 +69,15 @@ function fixture(responses: Response[], methods = method) {
       return response
     },
   }
-  const api = new ApiClient(transport, { baseUrl: base + "v3", management: true })
+  const api = new ApiClient(transport, { baseUrl: base + "v5", management: true })
   const admin = createAdminClient(api, transport, {
-    mode: "auto",
     methods,
     accessKeyId: "reader",
     signal: session.signal,
     errorHandler: new ApiErrorHandler(),
   })
   const read = (request = signal) =>
-    readOidcDirectory(admin.listIdentityProviders, () => api.get("/oidc/config", { signal: request }), request)
+    readOidcDirectory(admin.listIdentityProviders, () => admin.getOidcRuntime(request), request)
   return { requests, read, session }
 }
 
@@ -108,15 +107,15 @@ test("OIDC pages keep disabled environment providers, runtime fields and a singl
   assert.equal(requests.filter((url) => url === runtime).length, 1)
 })
 
-test("an unselected OIDC list keeps the complete legacy response without discovery", async () => {
-  const { read, requests } = fixture([config(stored, disabled)], "")
-  const result = await read()
-  assert.deepEqual(result.providers, [stored, disabled])
-  assert.equal(result.next, undefined)
-  assert.deepEqual(requests, [runtime])
+test("an unavailable OIDC list cannot trigger a second read", async () => {
+  const { read, requests } = fixture([
+    Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: ["GetOidcRuntime"] }),
+  ])
+  await assert.rejects(read(), /directory unavailable/)
+  assert.deepEqual(requests, [probe])
 })
 
-test("a failed OIDC list cannot trigger the legacy runtime read", async () => {
+test("a failed OIDC list cannot trigger the runtime read", async () => {
   for (const status of [403, 503]) {
     const { read, requests } = fixture([offered(), new Response(null, { status })])
     await assert.rejects(read())

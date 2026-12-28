@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createAdminClient, UnconfirmedQuotaWrite, type AdminClient } from "@/lib/admin-client"
+import { localSiteDeployment, readSiteBinding, registerSiteBindings } from "@/lib/site-replication-bindings"
 import { readUserDetailView } from "@/lib/user-detail-view"
 import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
@@ -40,7 +41,7 @@ import {
 } from "./pool-file-fixture"
 
 const origin = "https://admin.example.test:9043/proxy"
-const baseUrl = `${origin}/rustfs/admin/v3`
+const baseUrl = `${origin}/rustfs/admin/v5`
 const probe = `${origin}/rustfs/admin/v5/apiCapabilities`
 const quota = `${origin}/rustfs/admin/v5/buckets/photos/quota`
 const legacyQuota = `${baseUrl}/quota/photos`
@@ -91,8 +92,7 @@ function fixture(
   })
   const api = new ApiClient(transport, { baseUrl: endpoint, errorHandler })
   const client = createAdminClient(api, transport, {
-    mode,
-    methods,
+    methods: mode === "legacy" ? "" : methods,
     accessKeyId: "alice",
     signal: session.signal,
     errorHandler,
@@ -103,7 +103,6 @@ function fixture(
 const hourlyMethods = "GetHourlyLifecycle,UpdateHourlyLifecycle"
 const hourlyOffer = { ...capabilities, methods: hourlyMethods.split(",") }
 const hourlyPath = origin + "/rustfs/admin/v5/buckets/photos/hourlyLifecycle"
-const oldHourlyPath = origin + "/rustfs/admin/v4/buckets/photos/lifecycle/hourly"
 const hourlyRevision = "06b666de-25ec-43de-88af-ac6ca3ab9f23"
 const hourlyRules = [
   {
@@ -153,22 +152,11 @@ test("hourly lifecycle sends one rules-only PATCH including the original revisio
   )
 })
 
-test("hourly lifecycle preserves the v4 conditional write on an old or disabled deployment", async () => {
-  const empty = { version: 1, revision: hourlyRevision, rules: [] }
-  for (const mode of ["auto", "legacy"] as const) {
-    const { client, requests, options } = fixture(
-      [...(mode === "legacy" ? [] : [Response.json(capabilities)]), Response.json(empty), Response.json(empty)],
-      mode,
-      baseUrl,
-      hourlyMethods,
-    )
-    const data = await client.getBucketHourlyLifecycle("photos")
-    assert.deepEqual(data, empty)
-    await client.putBucketHourlyLifecycle("photos", hourlyRevision, [])
-    assert.deepEqual(requests, [...(mode === "legacy" ? [] : [probe]), oldHourlyPath, oldHourlyPath])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.equal(new Headers(options.at(-1)?.headers).get("If-Match"), hourlyResource.etag)
-  }
+test("missing hourly lifecycle methods cannot read or write older routes", async () => {
+  const { client, requests } = fixture([Response.json(capabilities)])
+  assert.equal(await client.getBucketHourlyLifecycle("photos"), null)
+  await assert.rejects(client.putBucketHourlyLifecycle("photos", hourlyRevision, []), /unavailable/)
+  assert.deepEqual(requests, [probe])
 })
 
 test("hourly lifecycle clears the last rule without loading or changing standard lifecycle", async () => {
@@ -298,7 +286,7 @@ test("object jobs keep legacy S3 only before choosing a supported route", async 
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
-    fixture([Response.json(objectOffer)]),
+    fixture([Response.json(objectOffer)], "auto", baseUrl, "GetBucketQuota"),
   ]) {
     assert.equal(await client.getObjectTransfer(), undefined)
     assert.equal(await client.getObjectDeletion(), undefined)
@@ -434,7 +422,7 @@ test("KV deletion selects the legacy engine only before choosing a supported job
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
-    fixture([Response.json(objectOffer)]),
+    fixture([Response.json(objectOffer)], "auto", baseUrl, "GetBucketQuota"),
   ]) {
     assert.equal(await client.getKvEntryDeletion("photos", ["one"], undefined, signal), undefined)
     assert.ok(requests.every((request) => request === probe))
@@ -1362,6 +1350,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetSiteReplication: "/siteReplication",
     GetSiteReplicationStatus: "/siteReplication/status",
     GetSiteReplicationMetadata: "/siteReplication/metadata",
+    GetSiteAdminEndpoint: "/siteReplication/adminEndpoint",
+    RegisterSiteAdminEndpoint: "/siteReplication/adminEndpoint",
     GetSiteRepairStatus: "/siteReplication/repairStatus",
     GetSiteRemovalCapabilities: "/siteReplication/removalCapabilities",
     TestSiteNetwork: "/siteReplication:testNetwork",
@@ -1379,6 +1369,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ScheduleKmsKeyDeletion: "/kmsKeys/{key}:scheduleDeletion",
     CancelKmsKeyDeletion: "/kmsKeys/{key}:cancelDeletion",
     RotateKmsKey: "/kmsKeys/{key}:rotate",
+    ConfigureKms: "/kms:configure",
+    ReconfigureKms: "/kms:reconfigure",
     StartKms: "/kms:start",
     StopKms: "/kms:stop",
     ReloadKms: "/kms:reload",
@@ -1426,6 +1418,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetAccessKey: "/accessKeys/{key}",
     SearchAccessKeys: "/accessKeys:search",
     GetTemporaryAccount: "/temporaryAccounts/{temporaryAccount}",
+    GetOidcRuntime: "/identityProviders/oidcRuntime",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     CreateIdentityProvider: "/identityProviders",
@@ -1616,11 +1609,16 @@ test("generated routes use the selected management origin and reverse-proxy pref
     const api = new ApiClient(
       { fetch: async () => assert.fail("No request expected") },
       {
-        baseUrl: `${management}/rustfs/admin/v3/`,
+        baseUrl: `${management}/rustfs/admin/v5/`,
       },
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
+      if (name === "RegisterSiteAdminEndpoint") {
+        assert.equal(method, "PUT")
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
+        continue
+      }
       if (name === "WriteUpload" || name === "DownloadArtifact") {
         assert.equal(method, name === "WriteUpload" ? "PUT" : "GET")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
@@ -1690,6 +1688,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelIntegrityJob",
           "VerifyTier",
           "CreateTier",
+          "ConfigureKms",
+          "ReconfigureKms",
           "StartKms",
           "StopKms",
           "ReloadKms",
@@ -1844,10 +1844,6 @@ test("generated routes use the selected management origin and reverse-proxy pref
       )
       assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
     }
-    assert.equal(
-      api.resolveUrl("/rustfs/admin/v4/runtime/capabilities"),
-      `${management}/rustfs/admin/v4/runtime/capabilities`,
-    )
   }
   assert.deepEqual(Object.keys(adminV5).sort(), Object.keys(routes).sort())
   const invalid = new ApiClient(
@@ -1911,7 +1907,6 @@ function signedQuotaClient(signal = new AbortController().signal) {
     service: "s3",
   })
   return createAdminClient(new ApiClient(signer, { baseUrl, management: true }), signer, {
-    mode: "auto",
     methods: quotaEditMethods,
     accessKeyId: signer.accessKeyId,
     signal,
@@ -1919,7 +1914,7 @@ function signedQuotaClient(signal = new AbortController().signal) {
   })
 }
 
-test("only the signed 1.1.0 discovery fingerprint on the configured management endpoint selects legacy", async (t) => {
+test("a signed discovery failure cannot enable an older protocol", async (t) => {
   const requests: Request[] = []
   let response = oldDiscoveryResponse()
   t.mock.method(globalThis, "fetch", async (request: Request) => {
@@ -1929,11 +1924,10 @@ test("only the signed 1.1.0 discovery fingerprint on the configured management e
     return Response.json(legacy)
   })
   const client = signedQuotaClient()
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.equal(await client.supportsBucketQuotaEdits(), false)
+  await assert.rejects(client.getBucketQuota("photos"), { status: 501 })
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe, legacyQuota],
+    [probe],
   )
   for (const request of requests) {
     assert.equal(request.method, "GET")
@@ -1964,14 +1958,11 @@ test("only the signed 1.1.0 discovery fingerprint on the configured management e
   requests.length = 0
   response = oldDiscoveryResponse()
   const session = new AbortController()
-  t.mock.method(response, "text", async () => {
-    session.abort()
-    return oldDiscoveryXml
-  })
+  session.abort()
   await assert.rejects(signedQuotaClient(session.signal).getBucketQuota("photos"), { name: "AbortError" })
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe],
+    [],
   )
 })
 
@@ -2104,7 +2095,6 @@ test("late quota reads from a previous session are discarded even when the trans
     },
   }
   const client = createAdminClient(new ApiClient(transport, { baseUrl }), transport, {
-    mode: "auto",
     signal: session.signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -2119,7 +2109,7 @@ test("refuses ambiguous admin bases and bucket path segments before signing", as
   for (const invalid of [
     baseUrl + "?x=1",
     baseUrl + "#x",
-    "https://user@admin.test/rustfs/admin/v3",
+    "https://user@admin.test/rustfs/admin/v5",
     "https://admin.test/storage",
   ]) {
     const { client, requests } = fixture([], "auto", invalid)
@@ -2171,7 +2161,6 @@ test("signs the selected management address once with STS and never follows a re
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: Object.keys(adminV5).join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -2263,7 +2252,7 @@ test("CreateGroup sends one signed JSON write with literal member IDs and no rea
 test("group creation chooses the existing membership flow only before a write", async () => {
   for (const [mode, methods, discovery] of [
     ["legacy", "CreateGroup", undefined],
-    ["auto", undefined, creationOffer],
+    ["auto", "GetBucketQuota", creationOffer],
     ["auto", "CreateGroup", capabilities],
   ] as const) {
     const { client, requests, options } = fixture(
@@ -2696,10 +2685,10 @@ test("the same group revision cannot drive concurrent writes or survive withdraw
   }
 })
 
-test("IAM pages require explicit rollout and discovery, preserving complete legacy rows and local search", async () => {
+test("IAM pages respect rollout limits and discovery, preserving complete legacy rows and local search", async () => {
   for (const [mode, methods, advertised] of [
     ["legacy", directoryMethods, directoryCapabilities],
-    ["auto", undefined, directoryCapabilities],
+    ["auto", "GetBucketQuota", directoryCapabilities],
     ["auto", directoryMethods, capabilities],
   ] as const) {
     const alice = { status: "enabled", policyName: "test", memberOf: ["sales"] }
@@ -3127,10 +3116,10 @@ test("failed and inconsistent module receipts do not trigger another PATCH or a 
   }
 })
 
-test("module switch rollout requires explicit inclusion and discovery, otherwise the original read and PUT stay paired", async () => {
+test("module switch rollout respects rollout limits and discovery, otherwise the original read and PUT stay paired", async () => {
   for (const [mode, methods, discovered] of [
     ["legacy", "GetModuleSwitches", modulesCapabilities],
-    ["auto", undefined, modulesCapabilities],
+    ["auto", "GetBucketQuota", modulesCapabilities],
     ["auto", "GetStorageUnits", modulesCapabilities],
     ["auto", "GetModuleSwitches", capabilities],
   ] as const) {
@@ -3541,7 +3530,7 @@ test("site resync reads require rollout and explicit support, and never resend o
   for (const [mode, methods] of [
     ["legacy", "GetSiteResync"],
     ["auto", "GetBucketQuota"],
-    ["auto", undefined],
+    ["auto", "GetKvOverview,GetStorageUnits"],
   ] as const) {
     const { client, requests } = fixture([Response.json(offer)], mode, baseUrl, methods)
     assert.equal(await client.getSiteResync("remote", initial, "poll"), undefined)
@@ -3579,7 +3568,7 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
     ["auto", "GetBackgroundHeal,GetKmsBackupStatus,GetTlsCertificate"],
-    ["auto", "GetScanner,GetExpiryStatus,GetUsageRecoveryIntent"],
+    ["auto", "GetExpiryStatus,GetUsageRecoveryIntent"],
     ["auto", "GetHealSummary"],
     ["auto", "GetReplacementRecovery"],
     ["auto", "GetObjectDataCache"],
@@ -3857,16 +3846,15 @@ test("invalid runtime features, session failures and timeouts never imply permis
   }
 })
 
-test("a missing runtime method uses the original v4 denial semantics while release checks independently use v5", async () => {
+test("a missing runtime method fails closed while release checks independently use v5", async () => {
   const { client, requests, handled } = fixture([
     Response.json({ ...capabilities, methods: ["GetReleaseInfo"] }),
-    Response.json({ code: "AccessDenied", message: "not allowed" }, { status: 403 }),
     Response.json(release),
   ])
-  assert.deepEqual(await client.getRuntimeCapabilities(), { capabilities: null, discoveryDenied: true })
+  await assert.rejects(client.getRuntimeCapabilities(), /Runtime capabilities unavailable/)
   assert.equal(getVersionCheckDisplayState(await client.getReleaseInfo(), false), "unavailable")
   assert.deepEqual(handled, [])
-  assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v4/runtime/capabilities`, releaseUrl])
+  assert.deepEqual(requests, [probe, releaseUrl])
 })
 
 test("release checks distinguish an unchecked server, an up-to-date release and an available update", async () => {
@@ -3946,7 +3934,7 @@ test("native explicit reads still check placement when a verified binding or the
   for (const [mode, methods, available, binding] of [
     ["legacy", verifyMethods, verifyCapabilities, undefined],
     ["auto", "VerifyKvEntryRead", verifyCapabilities, undefined],
-    ["auto", undefined, verifyCapabilities, overview.bindingEtag],
+    ["auto", "GetKvOverview,GetStorageUnits", verifyCapabilities, overview.bindingEtag],
     ["auto", "GetKvOverview", verifyCapabilities, overview.bindingEtag],
     ["auto", verifyMethods, kvCapabilities, overview.bindingEtag],
   ] as const) {
@@ -4199,7 +4187,7 @@ const zipSelection = {
 }
 const zipTicket = {
   name: "objectZipDownloads/" + zipId,
-  artifact: "/rustfs/admin/v3/object-zip-downloads/" + zipId + ".zip?token=v2.a-b.abc_d",
+  artifact: "/rustfs/admin/media/v5/objectZipDownloads/" + zipId + ".zip?token=v2.a-b.abc_d",
   expireTime: "2099-01-01T00:00:00Z",
 }
 
@@ -4261,7 +4249,7 @@ test("ZIP negotiation only selects native before dispatch and never retries an e
       { artifact: "//other.example.test" + zipTicket.artifact },
       { artifact: zipTicket.artifact + "&token=again" },
       { artifact: zipTicket.artifact + "#download" },
-      { artifact: zipTicket.artifact.replace("/v3/", "/v4/") },
+      { artifact: zipTicket.artifact.replace("/v5/", "/v4/") },
     ].map((change) => Response.json({ ...zipTicket, ...change })),
   ]) {
     const f = fixture([Response.json(zipOffer), response], "auto", baseUrl, "CreateObjectZipDownload")
@@ -5404,7 +5392,6 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"].join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -5702,7 +5689,7 @@ test("self-service rejects incomplete proofs and invalid receipts and retains ex
   assert.deepEqual(handled, [401])
 })
 
-test("admin status requires opt-in and discovery and preserves a false result", async () => {
+test("admin status respects rollout limits and discovery and preserves a false result", async () => {
   const method = "GetAccountAdminStatus"
   const advertised = { ...capabilities, methods: [method] }
   const status = { name: "account/adminStatus", isAdmin: false }
@@ -5714,7 +5701,7 @@ test("admin status requires opt-in and discovery and preserves a false result", 
   assert.equal(await old.client.getAccountAdminStatus!(), undefined)
   assert.deepEqual(old.requests, [probe])
 
-  assert.equal(fixture([], "auto").client.getAccountAdminStatus, undefined)
+  assert.equal(fixture([], "auto", baseUrl, "").client.getAccountAdminStatus, undefined)
   assert.equal(fixture([], "legacy", baseUrl, method).client.getAccountAdminStatus, undefined)
 })
 
@@ -5738,10 +5725,10 @@ test("an advertised admin status rejects HTTP errors and malformed responses", a
   }
 })
 
-test("identity and preflight require explicit opt-in and independent server capabilities", async () => {
+test("identity and preflight respect restricted rollouts and independent server capabilities", async () => {
   for (const [mode, methods] of [
     ["legacy", accountMethods],
-    ["auto", undefined],
+    ["auto", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(accountCapabilities)], mode, baseUrl, methods)
     assert.equal(client.getAccountSession, undefined)
@@ -5760,19 +5747,22 @@ test("identity and preflight require explicit opt-in and independent server capa
   assert.deepEqual(account.requests, [probe])
 })
 
-test("mixed vector rollouts keep identity on its original channel before any account dispatch", async () => {
+test("mixed vector rollouts use the native session and keep permission checks independent", async () => {
   const vectorMethods = ["CheckVectorKeys", "QueryVectorsByKey"]
   for (const enabled of [[vectorMethods[0]], [vectorMethods[1]], vectorMethods]) {
     for (const advertised of [enabled, []]) {
       const available = { ...accountCapabilities, methods: [...accountCapabilities.methods, ...advertised] }
-      const responses = [Response.json(available), Response.json({ results: [{ id: "0", decision: "DENIED" }] })]
+      const responses = [
+        Response.json(available),
+        Response.json(currentAccount),
+        Response.json({ results: [{ id: "0", decision: "DENIED" }] }),
+      ]
       const methods = [accountMethods, ...enabled].join(", ")
       const { client, requests } = fixture(responses, "auto", baseUrl, methods)
-      assert.equal(client.getAccountSession, undefined)
-      assert.equal(client.getAccountInfo, undefined)
+      assert.equal((await client.getAccountSession!())?.profile.session_access_key, "alice")
       const result = await client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }])
       assert.equal(result?.results[0].decision, "DENIED")
-      const expected = [probe, accountUrl + ":checkPermissions"]
+      const expected = [probe, sessionUrl, accountUrl + ":checkPermissions"]
       if (advertised.includes("CheckVectorKeys")) {
         responses.push(Response.json({ present: [true] }))
         expected.push(vectorCheckUrl)
@@ -5904,7 +5894,6 @@ test("permission preflight signs the exact UTF-8 body and retains distinct absen
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: "CheckAccountPermissions",
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -6138,10 +6127,10 @@ const subscriptions = {
   targetChoices: [primaryChoice],
 }
 
-test("bucket subscriptions require explicit rollout and discovery before choosing one protocol", async () => {
+test("bucket subscriptions respect rollout limits and discovery before choosing one protocol", async () => {
   for (const [mode, methods, advertised, probes] of [
     ["legacy", subscriptionMethods, subscriptionCapabilities, 0],
-    ["auto", undefined, subscriptionCapabilities, 1],
+    ["auto", "GetBucketQuota", subscriptionCapabilities, 1],
     ["auto", "ListNotificationTargets", subscriptionCapabilities, 1],
     ["auto", subscriptionMethods, targetCapabilities, 1],
   ] as const) {
@@ -6384,10 +6373,10 @@ test("notification rule writes send one conditional request and use the returned
   assert.deepEqual(JSON.parse(options[2]?.body as string), body)
 })
 
-test("target lists are independently opt-in, require FULL and defer legacy selection to the page", async () => {
+test("target lists can be restricted independently, require FULL and defer legacy selection to the page", async () => {
   for (const [mode, methods] of [
     ["legacy", targetMethods],
-    ["auto", undefined],
+    ["auto", "GetBucketQuota"],
     ["auto", "GetModuleSwitches"],
     ["auto", ""],
   ] as const) {
@@ -7206,7 +7195,7 @@ test("user DETAIL reads only the authorized snapshot and preserves exact counts,
 test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use complete legacy reads before dispatch", async () => {
   for (const [mode, methods, advertised, canReset] of [
     ["legacy", identityMethods, detailCapabilities, false],
-    ["auto", undefined, detailCapabilities, false],
+    ["auto", "GetBucketQuota", detailCapabilities, false],
     ["auto", "ListIdentityProviders", detailCapabilities, false],
     ["auto", identityMethods, capabilities, false],
     ["auto", identityMethods, { ...detailCapabilities, supportedViews: undefined }, false],
@@ -7327,7 +7316,7 @@ test("provider reads preserve type-qualified IDs, server filters, redacted setti
 
 test("provider methods are opt-in independently and never retry a denied or malformed page", async () => {
   for (const [methods, advertised] of [
-    [undefined, detailCapabilities],
+    ["GetBucketQuota", detailCapabilities],
     [identityMethods, capabilities],
   ] as const) {
     const { client, requests } = fixture([Response.json(advertised)], "auto", baseUrl, methods)
@@ -7384,10 +7373,10 @@ const vectorScope = { vectorBucketName: "vector-data", indexName: "docs.v1" }
 const vectorCheckUrl = directoryBase + "vectorBuckets/vector-data/indexes/docs.v1/vectors:checkKeys"
 const vectorCapabilities = { ...capabilities, methods: ["CheckVectorKeys"] }
 
-test("CheckVectorKeys requires discovery and explicit activation before issuing one bounded POST", async () => {
+test("CheckVectorKeys requires discovery and respects rollout limits before issuing one bounded POST", async () => {
   for (const [mode, methods, discovery] of [
     ["legacy", "CheckVectorKeys", vectorCapabilities],
-    ["auto", undefined, vectorCapabilities],
+    ["auto", "GetBucketQuota", vectorCapabilities],
     ["auto", "GetUser", vectorCapabilities],
     ["auto", "CheckVectorKeys", capabilities],
   ] as const) {
@@ -7474,7 +7463,7 @@ const keyPage = { matches: [{ key: "result", distance: "Infinity" }], distanceMe
 test("by-key and preview rollouts are independent and require a discovered method", async () => {
   for (const [mode, methods, available] of [
     ["legacy", "QueryVectorsByKey", queryCapabilities],
-    ["auto", undefined, queryCapabilities],
+    ["auto", "GetBucketQuota", queryCapabilities],
     ["auto", "CheckVectorKeys", queryCapabilities],
     ["auto", "QueryVectorsByKey", vectorCapabilities],
   ] as const) {
@@ -7878,11 +7867,11 @@ test("FILE plans cannot cross clients or survive missing methods, a new session 
   assert.deepEqual(mixed.posts(), [])
 })
 
-test("pool methods require an explicit opt-in and the operations view before dispatch", async () => {
+test("pool methods respect rollout limits and require the operations view before dispatch", async () => {
   const signal = new AbortController().signal
   for (const old of [
     fixture([], "legacy", baseUrl, poolMethods),
-    fixture([Response.json(poolOffer)]),
+    fixture([Response.json(poolOffer)], "auto", baseUrl, "GetBucketQuota"),
     fixture([], "auto", baseUrl, ""),
   ]) {
     assert.equal(old.client.selectPoolReads, undefined)
@@ -8183,7 +8172,7 @@ test("managed access keys bind v5 pages and any v3 fallback to the selected user
   )
   assert.equal(old.requests.length, 2)
   assert.equal(new URL(old.requests[1]).searchParams.get("user"), user)
-  assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v3/list-service-accounts")
+  assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v5/list-service-accounts")
 })
 
 test("key editors only use an advertised policy preview and bind it to the expected user", async () => {
@@ -10696,4 +10685,154 @@ test("decommission binds creation to the displayed inventory and control to each
     assert.ok(value.requestId)
     assert.equal(value.etag, etag)
   }
+})
+
+test("default discovery uses native account, permissions, scanner and ZIP without a rollout list", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const methods = [...accountCapabilities.methods, "GetScanner", "CreateObjectZipDownload"]
+  const f = fixture([
+    Response.json({ ...accountCapabilities, methods, features: ["ZIP_PREFIX_SELECTION"] }),
+    Response.json(currentAccount),
+    Response.json({ results: [{ id: "0", decision: "ALLOWED" }] }),
+    Response.json({ name: "scanner", state: "RUNNING", cycleId: "7", etag: '"v1"' }),
+    Response.json(zipTicket),
+  ])
+  assert.equal((await f.client.getAccountSession!())?.profile.session_access_key, "alice")
+  assert.equal(
+    (await f.client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }]))?.results[0].decision,
+    "ALLOWED",
+  )
+  const read = await f.client.selectScanner()
+  assert.ok(read)
+  assert.deepEqual(await read(f.session.signal), { enabled: true, state: "scanning", cycle: 7, sampled_at: undefined })
+  const create = await f.client.getObjectZipDownload(true)
+  assert.ok(create)
+  assert.equal(await create(zipSelection), origin + zipTicket.artifact)
+  assert.deepEqual(f.requests, [
+    probe,
+    sessionUrl,
+    accountUrl + ":checkPermissions",
+    origin + "/rustfs/admin/v5/scanner",
+    origin + "/rustfs/admin/v5/objectZipDownloads?requestId=" + zipId,
+  ])
+})
+
+test("previously issued ZIP paths cannot be served as new media tickets", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const artifact = "/rustfs/admin/v3/object-zip-downloads/" + zipId + ".zip?token=old.ticket"
+  const f = fixture([Response.json(zipOffer), Response.json({ ...zipTicket, artifact })])
+  const create = await f.client.getObjectZipDownload(true)
+  assert.ok(create)
+  await assert.rejects(create(zipSelection), /Invalid or expired ZIP/)
+  assert.equal(f.requests.length, 2)
+})
+
+test("opening the migration editor reads the matching redacted native revision only", async () => {
+  const config = { ...migrationInput, source: { ...migrationInput.source, credentials: null } }
+  const response = {
+    name: "buckets/photos/migration",
+    configured: true,
+    config,
+    updatedAt: "2026-12-24T00:00:00Z",
+    etag: migrationRevision.configEtag,
+    bucketIncarnationId: migrationRevision.bucketIncarnationId,
+  }
+  const f = fixture([
+    Response.json({ ...capabilities, methods: ["GetBucketMigration"] }),
+    Response.json(response),
+    Response.json({ ...response, etag: '"changed"' }),
+    Response.json({ ...response, config: migrationInput }),
+  ])
+  assert.deepEqual(await f.client.getBucketMigration("photos", migrationRevision), {
+    bucket: "photos",
+    config,
+    updated_at: response.updatedAt,
+  })
+  await assert.rejects(f.client.getBucketMigration("photos", migrationRevision), /Invalid migration/)
+  await assert.rejects(f.client.getBucketMigration("photos", migrationRevision), /Invalid migration/)
+  assert.deepEqual(f.requests, [probe, ...Array(3).fill(origin + "/rustfs/admin/v5/buckets/photos/migration")])
+})
+
+const bindingOffer = { ...capabilities, methods: ["GetCluster", "GetSiteAdminEndpoint", "RegisterSiteAdminEndpoint"] }
+const bindingId = "11111111-1111-4111-8111-111111111111"
+const bindingPath = origin + "/rustfs/admin/v5/siteReplication/adminEndpoint"
+const bindingSite = {
+  deploymentId: bindingId,
+  name: "west",
+  endpoint: "https://data.example.test",
+  adminEndpoint: "https://admin.example.test",
+  adminCaCertPem: "",
+  caCertPem: "",
+  accessKey: "test",
+  secretKey: "fixture",
+  skipTlsVerify: false,
+}
+const missingBinding = () =>
+  Response.json(
+    {
+      error: {
+        status: "NOT_FOUND",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            domain: "admin.rustfs.com",
+            reason: "SITE_ADMIN_ENDPOINT_NOT_FOUND",
+          },
+        ],
+      },
+    },
+    { status: 404 },
+  )
+
+test("a site registration uses one signed protocol for lookup, conditional write and verification", async () => {
+  const binding = {
+    deploymentId: bindingId,
+    revision: 1,
+    dataEndpoint: bindingSite.endpoint,
+    adminEndpoint: bindingSite.adminEndpoint,
+  }
+  const f = fixture([
+    Response.json(bindingOffer),
+    Response.json({
+      name: "cluster",
+      deploymentId: bindingId,
+      version: "1.1",
+      state: "ONLINE",
+      etag: '"rev"',
+      nodes: [],
+    }),
+    missingBinding(),
+    Response.json({ deploymentId: bindingId, revision: 1 }),
+    Response.json(binding),
+  ])
+  const api = await f.client.selectSiteBindings()
+  assert.equal(await localSiteDeployment(api), bindingId)
+  assert.deepEqual(await registerSiteBindings(api, [bindingSite], null), [binding])
+  const lookup = bindingPath + "?deploymentId=" + bindingId
+  assert.deepEqual(f.requests, [probe, origin + "/rustfs/admin/v5/cluster", lookup, bindingPath, lookup])
+  assert.equal(f.options[3]?.method, "PUT")
+  const body = String(f.options[3]?.body)
+  assert.equal(JSON.parse(body).expectedRevision, 0)
+  assert.equal(
+    new Headers(f.options[3]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("only known missing site registrations permit creation and conflicts are never replayed", async () => {
+  const f = fixture([
+    Response.json(bindingOffer),
+    Response.json({ error: { status: "NOT_FOUND" } }, { status: 404 }),
+    missingBinding(),
+    Response.json({ error: { status: "ABORTED" } }, { status: 409 }),
+  ])
+  const api = await f.client.selectSiteBindings()
+  await assert.rejects(readSiteBinding(api, bindingId), { status: 404 })
+  await assert.rejects(registerSiteBindings(api, [bindingSite], null), { status: 409 })
+  assert.deepEqual(f.requests, [
+    probe,
+    bindingPath + "?deploymentId=" + bindingId,
+    bindingPath + "?deploymentId=" + bindingId,
+    bindingPath,
+  ])
 })

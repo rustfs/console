@@ -28,32 +28,33 @@ export function useSSE() {
   const getKMSStatus = useCallback(() => admin.getKms(), [admin])
 
   const configureKMS = useCallback(
-    async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
+    async (data: KmsConfigPayload, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.configureKms("ConfigureKms", data, etag)
+      if (result) return result
       return (await api.post("/kms/configure", data, {
         suppress403Redirect: true,
         suppressBodyLogging: true,
       })) as KmsMutationResponse
     },
-    [api],
+    [admin, api],
   )
 
   const reconfigureKMS = useCallback(
-    async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
+    async (data: KmsConfigPayload, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.configureKms("ReconfigureKms", data, etag)
+      if (result) return result
       return (await api.post("/kms/reconfigure", data, {
         suppress403Redirect: true,
         suppressBodyLogging: true,
       })) as KmsMutationResponse
     },
-    [api],
+    [admin, api],
   )
 
   const startKMS = useCallback(
-    async (data: KmsStartRequest = {}): Promise<KmsMutationResponse> => {
-      // The start endpoint only accepts a stopped service. A forced restart is a distinct legacy operation.
-      if (!data.force) {
-        const result = await admin.startKms()
-        if (result) return result
-      }
+    async (data: KmsStartRequest = {}, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.startKms(data.force, etag)
+      if (result) return result
       return (await api.post("/kms/start", data, { suppress403Redirect: true })) as KmsMutationResponse
     },
     [admin, api],

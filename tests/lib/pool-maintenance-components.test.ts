@@ -1648,9 +1648,8 @@ async function mountFile(
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v3", errorHandler })
+  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v5", errorHandler })
   const admin = createAdminClient(api, transport, {
-    mode: "auto",
     methods: methods.join(","),
     errorHandler,
     signal: new AbortController().signal,

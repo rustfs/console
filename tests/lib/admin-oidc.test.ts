@@ -102,9 +102,8 @@ function fixture(responses: unknown[], advertised = methods) {
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const old = new ApiClient(transport, { baseUrl: base.replace("/v5/", "/v3"), errorHandler })
+  const old = new ApiClient(transport, { baseUrl: base, errorHandler })
   const api = createAdminClient(old, transport, {
-    mode: "auto",
     accessKeyId: "alice",
     signal: new AbortController().signal,
     methods: methods.join(","),

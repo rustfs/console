@@ -149,6 +149,8 @@ const kmsKeyWrites = {
   RotateKmsKey: ":rotate",
 }
 const kmsControls = {
+  ConfigureKms: ["/kms:configure", ["configuration", "etag", "requestId"], "Kms"],
+  ReconfigureKms: ["/kms:reconfigure", ["configuration", "etag", "requestId"], "Kms"],
   StartKms: ["/kms:start", [], "Kms"],
   StopKms: ["/kms:stop", ["etag"], "Kms"],
   ReloadKms: ["/kms:reload", ["etag"], "Operation"],
@@ -267,6 +269,8 @@ const operationNames = [
   "GetSiteReplication",
   "GetSiteReplicationStatus",
   "GetSiteReplicationMetadata",
+  "GetSiteAdminEndpoint",
+  "RegisterSiteAdminEndpoint",
   "GetSiteRepairStatus",
   "GetSiteRemovalCapabilities",
   "TestSiteNetwork",
@@ -310,6 +314,7 @@ const operationNames = [
   "GetAccessKey",
   "SearchAccessKeys",
   "GetTemporaryAccount",
+  "GetOidcRuntime",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "DeleteIdentityProvider",
@@ -589,30 +594,31 @@ for (const name of operationNames) {
     name === "CreateGroup" ||
     name === "CreatePolicy" ||
     name === "CheckAccountPermissions"
-  const verb = writeUpload
-    ? "put"
-    : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
-      ? "delete"
-      : quotaUpdate ||
-          settingsUpdate ||
-          migrationUpdate ||
-          configUpdate ||
-          name === "UpdateConfigSection" ||
-          name === "UpdateKmsConfig" ||
-          name === "UpdateKmsKey" ||
-          name === "UpdateServiceAccount" ||
-          name === "UpdateIdentityProvider" ||
-          name === "UpdateConfiguration" ||
-          name === "UpdatePolicy" ||
-          name === "UpdatePluginInstance" ||
-          updateTarget ||
-          preferenceUpdate ||
-          name === "UpdateTier" ||
-          writePatch
-        ? "patch"
-        : usesPost
-          ? "post"
-          : "get"
+  const verb =
+    writeUpload || name === "RegisterSiteAdminEndpoint"
+      ? "put"
+      : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
+        ? "delete"
+        : quotaUpdate ||
+            settingsUpdate ||
+            migrationUpdate ||
+            configUpdate ||
+            name === "UpdateConfigSection" ||
+            name === "UpdateKmsConfig" ||
+            name === "UpdateKmsKey" ||
+            name === "UpdateServiceAccount" ||
+            name === "UpdateIdentityProvider" ||
+            name === "UpdateConfiguration" ||
+            name === "UpdatePolicy" ||
+            name === "UpdatePluginInstance" ||
+            updateTarget ||
+            preferenceUpdate ||
+            name === "UpdateTier" ||
+            writePatch
+          ? "patch"
+          : usesPost
+            ? "post"
+            : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
@@ -927,6 +933,22 @@ for (const name of operationNames) {
     assert.equal(queries[0].schema.maxLength, 1024)
     if (usage) assert.deepEqual(queries[1].schema, { type: "integer", minimum: 1, maximum: 10000, default: 1000 })
   }
+  if (name === "GetSiteAdminEndpoint" || name === "RegisterSiteAdminEndpoint") {
+    assert.equal(path, "/siteReplication/adminEndpoint")
+    if (verb === "get") {
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in, p.required]),
+        [["deploymentId", "query", true]],
+      )
+      assert.equal(operation.requestBody, undefined)
+    } else {
+      assert.equal(operation.requestBody.required, true)
+      assert.equal(
+        operation.requestBody.content["application/json"].schema.$ref,
+        "#/components/schemas/RegisterSiteAdminEndpointRequest",
+      )
+    }
+  }
   if (name === "GetIntegrityReadiness") {
     assert.equal(path, "/integrityReadiness")
     assert.deepEqual(operation.parameters ?? [], [])
@@ -1029,6 +1051,17 @@ for (const name of operationNames) {
       [["includeImpact", false]],
     )
     assert.deepEqual(queries[0].schema, { type: "boolean", default: false })
+  }
+  if (name === "GetOidcRuntime") {
+    assert.equal(path, "/identityProviders/oidcRuntime")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/OidcRuntime")
+  }
+  if (name === "GetKmsConfig") {
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.schema.enum]),
+      [["view", ["REVISION_ONLY"]]],
+    )
+    assert.deepEqual(operation.responses["200"].content["application/json"].schema.oneOf[1].required, ["etag"])
   }
   if (name === "ListIdentityProviders") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
@@ -1250,7 +1283,12 @@ for (const name of operationNames) {
     assert.equal(path, route)
     assert.equal(operation.requestBody.required, required.length !== 0)
     const request = operation.requestBody.content["application/json"].schema
-    const input = name === "StopKms" || name === "ReloadKms" ? "KmsServiceEtagRequest" : name + "Request"
+    const input =
+      name === "ReconfigureKms"
+        ? "ConfigureKmsRequest"
+        : name === "StopKms" || name === "ReloadKms"
+          ? "KmsServiceEtagRequest"
+          : name + "Request"
     assert.equal(request.$ref, "#/components/schemas/" + input)
     const schema = spec.components.schemas[input]
     assert.equal(schema.additionalProperties, false)
@@ -2149,6 +2187,17 @@ for (const name of operationNames) {
       assert.equal(check.properties.present.minItems, 1)
       assert.equal(check.properties.present.maxItems, 500)
       assert.equal(check.properties.present.items.type, "boolean")
+    } else if (name === "RegisterSiteAdminEndpoint") {
+      assert.deepEqual(schema.required, [
+        "dataEndpoint",
+        "adminEndpoint",
+        "expectedDeploymentId",
+        "expectedRevision",
+        "accessKey",
+        "secretKey",
+      ])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.secretKey.writeOnly, true)
     } else {
       assert.deepEqual(schema.required, ["checks"])
       assert.equal(schema.properties.checks.minItems, 1)

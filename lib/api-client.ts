@@ -72,19 +72,20 @@ export class ApiClient {
   }
 
   resolveUrl(url: string): string {
-    if (this.config?.baseUrl && (url.startsWith("/rustfs/admin/v4/") || isAdminV5Path(url))) {
+    if (this.config?.baseUrl && isAdminV5Path(url)) {
       return adminEndpoint(this.config.baseUrl, url)
     }
     return new URL(url, this.config?.baseUrl).toString()
   }
 
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
+    // Admin requests use the typed v5 transport. This shared client only sends data-plane calls.
+    if (this.config?.management && !options.dataRequest) throw new Error("Admin API operation unavailable")
     url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
     const { params, suppressBodyLogging, dataRequest, ...providedOptions } = options
     const direct = dataRequest && this.directDataEndpoint
     const requestOptions: RequestOptions = {
       ...providedOptions,
-      ...(this.config?.management && !dataRequest && { redirect: "error" as const }),
       ...(direct && { aws: { apiPrefix: "" } }),
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }

@@ -32,18 +32,19 @@ export interface OidcLogoutSession {
 }
 
 function oidcAdminBase(serverHost: string): string {
-  return `${consoleApiBase(serverHost)}/rustfs/admin/v3/oidc`
+  return consoleApiBase(serverHost) + "/rustfs/admin/auth/v5/oidc"
 }
 
-/**
- * Fetch configured OIDC providers from the server.
- */
 export async function fetchOidcProviders(serverHost: string): Promise<OidcProvider[]> {
   try {
-    const url = `${oidcAdminBase(serverHost)}/providers`
-    const response = await fetch(url, { method: "GET" })
+    const response = await fetch(oidcAdminBase(serverHost) + "/providers", {
+      redirect: "error",
+      cache: "no-store",
+      credentials: "omit",
+    })
     if (!response.ok) return []
-    return await response.json()
+    const providers = await response.json()
+    return Array.isArray(providers) ? providers : []
   } catch {
     return []
   }

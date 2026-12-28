@@ -474,23 +474,23 @@ export function useSiteReplication() {
   const getSiteBinding = useCallback(
     async (deploymentId: string) => {
       await requireAction("configure")
-      return readSiteBinding(api, deploymentId)
+      return readSiteBinding(await admin.selectSiteBindings(), deploymentId)
     },
-    [api, requireAction],
+    [admin, requireAction],
   )
 
   const getLocalSiteId = useCallback(async () => {
     await requireAction("read")
-    return localSiteDeployment(api)
-  }, [api, requireAction])
+    return localSiteDeployment(await admin.selectSiteBindings())
+  }, [admin, requireAction])
 
   const registerEndpoints = useCallback(
     async (sites: RegisteredSite[], previous?: SiteBinding | null) => {
       await requireAction("configure")
       if (previous === undefined) await requireAction("read")
-      return registerSiteBindings(api, sites, previous)
+      return registerSiteBindings(await admin.selectSiteBindings(), sites, previous)
     },
-    [api, requireAction],
+    [admin, requireAction],
   )
 
   const getSiteReplicationStatus = useCallback(
@@ -524,14 +524,14 @@ export function useSiteReplication() {
       await requireAction("configure")
       if (separateEndpoints) {
         await requireAction("read")
-        await verifySiteBindings(api, sites)
+        await verifySiteBindings(await admin.selectSiteBindings(), sites)
       }
       const response = await api.put(`/site-replication/add${query}`, payload, requestOptions)
       const result = normalizeAddResponse(response)
       if (separateEndpoints && result.success) verifySiteTopology(sites, (await getSiteReplicationInfo()).sites)
       return result
     },
-    [api, getSiteReplicationInfo, requireAction, requireLegacyWrite],
+    [admin, api, getSiteReplicationInfo, requireAction, requireLegacyWrite],
   )
 
   const editSiteReplication = useCallback(

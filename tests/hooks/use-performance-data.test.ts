@@ -98,9 +98,13 @@ async function mountStatus(
   }
   const connect = () =>
     createAdminClient(
-      Object.assign(new ApiClient(transport, { baseUrl: "https://management.example.test/rustfs/admin/v3" }), api),
+      Object.assign(new ApiClient(transport, { baseUrl: "https://management.example.test/rustfs/admin/v5" }), api),
       transport,
-      { mode, signal: new AbortController().signal, errorHandler: new ApiErrorHandler() },
+      {
+        methods: mode === "legacy" ? "" : undefined,
+        signal: new AbortController().signal,
+        errorHandler: new ApiErrorHandler(),
+      },
     )
   const state = {
     api,

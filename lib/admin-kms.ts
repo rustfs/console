@@ -148,7 +148,7 @@ export function readKms(value: GetKmsResponse): KmsServiceStatusResponse {
 
 // Configure-only readers get a redacted summary, never a reconfiguration baseline.
 export function readKmsConfig(value: GetKmsConfigResponse): KmsConfigResponse {
-  expect(value?.name === "kms/config" && validEtag(value.etag))
+  expect(value && "name" in value && value.name === "kms/config" && validEtag(value.etag))
   expect(typeof value.provider === "string" && Object.hasOwn(providers, value.provider))
   expect(typeof value.credentialsConfigured === "boolean" && typeof value.settings?.cacheEnabled === "boolean")
   expect(value.defaultKey === undefined || text(value.defaultKey))

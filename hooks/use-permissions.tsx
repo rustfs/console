@@ -19,10 +19,8 @@ import {
   EffectivePermissionClient,
   type ActionPermissionCheck,
   type PermissionDecision,
-  type PermissionRequest,
   type PermissionServiceStatus,
 } from "@/lib/effective-permissions"
-import { permissionEndpoint } from "@/lib/permission-endpoint"
 import { toBucketArn, type PermissionResourceContext } from "@/lib/permission-resources"
 import { validCacheBucket } from "@/lib/kv-cache/workspace"
 import { CONSOLE_SCOPES, dashboardActions, PAGE_PERMISSIONS } from "@/lib/console-permissions"
@@ -35,6 +33,7 @@ type CapabilityState = PermissionDecision | "pending"
 
 interface PermissionsContextValue {
   userPolicy: ConsolePolicy | null
+  vectorPolicy: ConsolePolicy | null
   userInfo: Record<string, unknown> | null
   isLoading: boolean
   hasResolvedAdmin: boolean
@@ -198,16 +197,11 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   ])
   const permissionClient = useMemo(() => {
     const [authenticated] = JSON.parse(identityKey) as [boolean]
-    const transport =
-      authenticated && api && typeof api.post === "function"
-        ? (checks: PermissionRequest[]) =>
-            api.post(
-              permissionEndpoint(api.resolveUrl("")),
-              { checks },
-              { suppress403Redirect: true, suppressBodyLogging: true },
-            )
-        : null
-    return new EffectivePermissionClient(transport, () => setPermissionRevision((revision) => revision + 1), admin)
+    return new EffectivePermissionClient(
+      null,
+      () => setPermissionRevision((revision) => revision + 1),
+      authenticated && api ? admin : null,
+    )
   }, [admin, api, identityKey])
   const activePermissionClient = useRef<EffectivePermissionClient | null>(permissionClient)
   const legacyPolicy = useRef({ client: permissionClient, userPolicy, isAdmin, isOwner })
@@ -491,17 +485,37 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     [legacyAction, permissionClient],
   )
 
+  // Vector controls use scoped ARN hints only. Never promote this projection into action authorization.
+  const vectorPolicy = useMemo(() => {
+    if (!sessionIdentity) return userPolicy
+    const policy = userInfo?.policy as ConsolePolicy | undefined
+    if (
+      !Array.isArray(policy?.Statement) ||
+      !policy.Statement.every(
+        (row) =>
+          row &&
+          (row.Effect === "Allow" || row.Effect === "Deny") &&
+          [row.Action, row.NotAction, row.Resource, row.NotResource].every(
+            (field) =>
+              field === undefined || (Array.isArray(field) && field.every((entry) => typeof entry === "string")),
+          ),
+      )
+    )
+      return null
+    return policy
+  }, [sessionIdentity, userInfo, userPolicy])
+
   const hasPermission = useCallback(
     (action: string | string[], matchAll: boolean = true) => {
       const actions = Array.isArray(action) ? action : [action]
       const allowed = (item: string) => {
         if (!item.startsWith("console:") && item !== CONSOLE_SCOPES.CONSOLE_ADMIN) return canAction(item)
-        const privileged = item === CONSOLE_SCOPES.VIEW_VECTORS ? isOwner : isAdmin
-        return privileged || hasConsoleScopes(userPolicy ?? undefined, [item])
+        if (item === CONSOLE_SCOPES.VIEW_VECTORS) return isOwner || hasConsoleScopes(vectorPolicy ?? undefined, [item])
+        return isAdmin || hasConsoleScopes(userPolicy ?? undefined, [item])
       }
       return matchAll ? actions.every(allowed) : actions.some(allowed)
     },
-    [isAdmin, isOwner, userPolicy, canAction],
+    [isAdmin, isOwner, userPolicy, vectorPolicy, canAction],
   )
 
   const capabilityState = useCallback(
@@ -724,6 +738,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const value = useMemo(
     () => ({
       userPolicy,
+      vectorPolicy,
       userInfo,
       sessionIdentity,
       isLoading,
@@ -755,6 +770,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     }),
     [
       userPolicy,
+      vectorPolicy,
       userInfo,
       sessionIdentity,
       isLoading,

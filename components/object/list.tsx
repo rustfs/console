@@ -69,7 +69,7 @@ import { useBucket } from "@/hooks/use-bucket"
 import { useLocalStorage } from "@/hooks/use-local-storage"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { isForceCleanupTarget, type CapabilityCheck } from "@/lib/permission-capabilities"
-import { useAdmin, useApi } from "@/contexts/api-context"
+import { useAdmin } from "@/contexts/api-context"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import { ObjectJobDialog } from "@/components/object/job-dialog"
 import type { ObjectJob } from "@/lib/admin-object-jobs"
@@ -100,12 +100,7 @@ import {
   OBJECT_LIST_PAGE_SIZE_OPTIONS,
   resolveObjectListPageSize,
 } from "@/lib/object-list-pagination"
-import {
-  buildObjectZipDownloadPayload,
-  normalizeObjectZipDownloadUrl,
-  type CreateObjectZipDownloadResponse,
-  type ObjectZipCreator,
-} from "@/lib/object-zip-download"
+import { type ObjectZipCreator } from "@/lib/object-zip-download"
 import {
   buildRenamedObjectKey,
   getObjectBaseName,
@@ -193,7 +188,6 @@ export function ObjectList({
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const api = useApi()
   const { getObjectDeletion, getObjectTransfer } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
   const bucketUrl = useS3Location(bucket)?.url
@@ -1012,17 +1006,10 @@ export function ObjectList({
     }
   }, [getObjectZipDownload, zipPrefixes])
   const zip = zipOffer?.source === getObjectZipDownload && zipOffer.prefixes === zipPrefixes ? zipOffer : undefined
-  const legacyZip = zip && !zip.create && !zip.failed
-  const unsupportedVersion = legacyZip && checkedKeys.some((key) => rowsByKey.get(key)?.VersionId !== undefined)
   useCapabilityChecks(
     checkedKeys.flatMap<CapabilityCheck>((key) => {
       const folder = rowsByKey.get(key)?.type === "prefix"
       const checks: CapabilityCheck[] = []
-      if (legacyZip && !unsupportedVersion)
-        checks.push({
-          capability: "objects.download",
-          context: { bucket, ...(folder ? { prefix: key } : { objectKey: key }), authType: "REST-HEADER" },
-        })
       if (folder) checks.push({ capability: "objects.bulkDelete", context: { bucket, prefix: key } })
       return checks
     }),
@@ -1035,16 +1022,7 @@ export function ObjectList({
         : canCapability("objects.delete", { bucket, objectKey: key }),
     )
   const canBulkDownload =
-    checkedKeys.length > 0 &&
-    zip &&
-    !unsupportedVersion &&
-    (legacyZip
-      ? checkedKeys.every((key) =>
-          rowsByKey.get(key)?.type === "prefix"
-            ? mayCapability("objects.download", { bucket, prefix: key, authType: "REST-HEADER" })
-            : canCapability("objects.download", { bucket, objectKey: key, authType: "REST-HEADER" }),
-        )
-      : checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false))
+    checkedKeys.length > 0 && !!zip?.create && checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false)
   const hasFolder = deleteDialogKeys.some((key) => rowsByKey.get(key)?.type === "prefix")
   const legacyFolder = deleteDialogForVersionedBucket && hasFolder && removal && !removal.failed && !removal.submit
   const canDeleteAllVersions =
@@ -1111,7 +1089,7 @@ export function ObjectList({
 
   const downloadMultiple = async () => {
     if (!zip || preparingZip.current) return
-    if (zip.failed) {
+    if (!zip.create) {
       message.error(t("Download Failed"))
       return
     }
@@ -1136,42 +1114,14 @@ export function ObjectList({
     const loadingMsg = message.loading(t("Preparing download"), { duration: 0 })
 
     try {
-      if (zip.create) {
-        const url = await zip.create({ bucket, basePrefix: prefix, rows: selectedRows })
-        if (requestId !== requestIdRef.current) return
-        // The browser streams the archive. Issuing a ticket cannot confirm its redemption.
-        const link = document.createElement("a")
-        link.href = url
-        link.download = ""
-        link.rel = "noreferrer"
-        link.click()
-        return
-      }
-      const checks = await Promise.all(
-        selectedRows.map((row) =>
-          row.type === "prefix"
-            ? Promise.resolve(mayCapability("objects.download", { bucket, prefix: row.Key, authType: "REST-HEADER" }))
-            : checkCapability("objects.download", { bucket, objectKey: row.Key, authType: "REST-HEADER" }),
-        ),
-      )
-      if (!checks.every(Boolean)) {
-        message.error(t("Access Denied"))
-        return
-      }
-      const payload = buildObjectZipDownloadPayload({
-        bucket,
-        basePrefix: prefix,
-        rows: selectedRows,
-      })
-      const response = (await api.post("/object-zip-downloads", payload)) as CreateObjectZipDownloadResponse
-
-      if (!response.download_url) {
-        throw new Error(t("Download Failed"))
-      }
-
-      window.location.href = normalizeObjectZipDownloadUrl(response.download_url, api.resolveUrl("/"))
-      table.resetRowSelection()
-      message.success(t("Download ready"))
+      const url = await zip.create({ bucket, basePrefix: prefix, rows: selectedRows })
+      if (requestId !== requestIdRef.current) return
+      // The browser streams the archive. Issuing a ticket cannot confirm its redemption.
+      const link = document.createElement("a")
+      link.href = url
+      link.download = ""
+      link.rel = "noreferrer"
+      link.click()
     } catch (err) {
       if (requestId === requestIdRef.current)
         message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Download Failed"))

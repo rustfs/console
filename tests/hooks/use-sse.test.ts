@@ -73,7 +73,8 @@ async function mountSse(
         assert.ok(body)
         calls.push({ method: route.method, path: route.path, body: JSON.parse(body) })
         if (postError) throw postError
-        assert.equal(route, adminV5.StopKms)
+        if (route === adminV5.StartKms || route === adminV5.ReconfigureKms) return running
+        assert.ok(route === adminV5.StopKms || route === adminV5.ConfigureKms)
         return { ...running, state: "CONFIGURED", etag: '"' + "b".repeat(64) + '"' }
       },
     ),
@@ -135,7 +136,65 @@ test("service and detailed reads negotiate independently while unsupported contr
   ])
 })
 
-test("StopKms requires the displayed service revision and a forced restart keeps its distinct legacy route", async (t) => {
+test("configuration writes use the displayed service revision and never retry a failed write", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t)
+  const data = { backend_type: "Local", key_dir: "/test/keys" } as const
+  await sse.configureKMS(data)
+  enabled.add("ConfigureKms")
+  enabled.add("ReconfigureKms")
+  await assert.rejects(sse.configureKMS(data), /Invalid KMS key or revision/)
+  assert.deepEqual(await sse.configureKMS(data, running.etag), { success: true })
+  assert.deepEqual(await sse.reconfigureKMS(data, running.etag), { success: true })
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    ["/kms/configure", "/rustfs/admin/v5/kms:configure", "/rustfs/admin/v5/kms:reconfigure"],
+  )
+  for (const { body } of calls.slice(1)) {
+    const { requestId } = body as { requestId: string }
+    assert.match(requestId, /^[a-f0-9-]{36}$/)
+    assert.deepEqual(body, { configuration: data, etag: running.etag, requestId })
+  }
+})
+
+test("V5 accepts AWS and omits blank Vault options without switching transports", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t, new Error("offline"))
+  enabled.add("ConfigureKms")
+  const aws = { backend_type: "AWS", region: "eu-west-1" } as const
+  await assert.rejects(sse.configureKMS(aws, running.etag), /offline/)
+  const vault = {
+    backend_type: "VaultKV2",
+    address: "https://vault.example.test",
+    mount_path: "transit",
+    auth_method: { Token: { token: "" } },
+  } as const
+  await assert.rejects(
+    sse.configureKMS({ ...vault, namespace: null, kv_mount: null, key_path_prefix: null }, running.etag),
+    /offline/,
+  )
+  await assert.rejects(
+    sse.configureKMS({ backend_type: "Static", key_id: "example", secret_key: "" }, running.etag),
+    /Unsupported KMS backend/,
+  )
+  assert.deepEqual(
+    calls.map(({ body }) => (body as { configuration: unknown }).configuration),
+    [aws, vault],
+  )
+})
+
+test("configuration conflicts stay on the selected API", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t, new Error("stale service"))
+  enabled.add("ReconfigureKms")
+  await assert.rejects(
+    sse.reconfigureKMS({ backend_type: "Local", key_dir: "/test/keys" }, running.etag),
+    /stale service/,
+  )
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    ["/rustfs/admin/v5/kms:reconfigure"],
+  )
+})
+
+test("stop and forced restart require the displayed service revision", async (t) => {
   const { sse, calls, enabled } = await mountSse(t)
   enabled.add("StopKms")
   enabled.add("StartKms")
@@ -143,13 +202,20 @@ test("StopKms requires the displayed service revision and a forced restart keeps
   assert.equal(shown.service_etag, running.etag)
   await assert.rejects(sse.stopKMS(), /Invalid KMS key or revision/)
   assert.deepEqual(await sse.stopKMS(shown.service_etag), { success: true })
-  await sse.startKMS({ force: true })
+  await assert.rejects(sse.startKMS({ force: true }), /Invalid KMS key or revision/)
+  await sse.startKMS({ force: true }, shown.service_etag)
+  const restartId = (calls[2].body as { requestId: string }).requestId
+  assert.match(restartId, /^[a-f0-9-]{36}$/)
   const { requestId } = calls[1].body as { requestId: string }
   assert.match(requestId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
   assert.deepEqual(calls, [
     { method: "admin", path: "GetKms" },
     { method: "POST", path: "/rustfs/admin/v5/kms:stop", body: { etag: running.etag, requestId } },
-    { method: "post", path: "/kms/start", body: { force: true } },
+    {
+      method: "POST",
+      path: "/rustfs/admin/v5/kms:start",
+      body: { force: true, etag: running.etag, requestId: restartId },
+    },
   ])
 })
 
@@ -274,4 +340,15 @@ test("disableKey posts the key id to the disable endpoint", async (t) => {
     await sse.disableKey("key-1")
   })
   assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/disable", body: { key_id: "key-1" } }])
+})
+
+test("a stale restart never replays on the previous service route", async (t) => {
+  const stale = Object.assign(new Error("stale"), { status: 409 })
+  const { sse, calls, enabled } = await mountSse(t, stale)
+  enabled.add("StartKms")
+  await assert.rejects(sse.startKMS({ force: true }, running.etag), (error) => error === stale)
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/rustfs/admin/v5/kms:start"],
+  )
 })

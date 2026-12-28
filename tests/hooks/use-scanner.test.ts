@@ -16,7 +16,7 @@ const source = ts
   })
   .outputText.replace(/from "([^"]+)"/g, (_, specifier: string) => {
     if (specifier === "@/contexts/api-context") {
-      const stub = `export const useApi = () => globalThis[Symbol.for("use-scanner-hook-fixture")].api;`
+      const stub = `export const useAdmin = () => globalThis[Symbol.for("use-scanner-hook-fixture")].admin; export const useApi = () => globalThis[Symbol.for("use-scanner-hook-fixture")].api;`
       return `from "data:text/javascript,${encodeURIComponent(stub)}"`
     }
     if (specifier === "@/lib/scanner") {
@@ -76,7 +76,7 @@ interface PendingRequest {
   signal?: AbortSignal
 }
 
-async function mount(t: TestContext) {
+async function mount(t: TestContext, native = false) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
@@ -98,7 +98,11 @@ async function mount(t: TestContext) {
     get: (path: string, options?: Record<string, unknown>) => request("GET", path, options),
     put: (path: string, body: unknown, options?: Record<string, unknown>) => request("PUT", path, options, body),
   }
-  Reflect.set(globalThis, mocksKey, { api })
+  const admin = {
+    selectScanner: async () =>
+      native ? (signal: AbortSignal) => request("GET", "/v5/scanner", { signal }) : undefined,
+  }
+  Reflect.set(globalThis, mocksKey, { api, admin })
   let latest!: ScannerDataState
   function Probe() {
     latest = useScannerData()
@@ -383,4 +387,17 @@ test("useScannerData aborts pending requests on unmount", async (t) => {
   await mounted.cleanup()
   assert.equal(progress.signal?.aborted, true)
   assert.equal(config.signal?.aborted, true)
+})
+
+test("native scanner reads summary without inventing runtime settings or using legacy writes", async (t) => {
+  const mounted = await mount(t, true)
+  assert.equal(mounted.state.configUnavailable, true)
+  assert.equal(mounted.requests[0].path, "/v5/scanner")
+  await mounted.resolve(mounted.requests[0], { enabled: true, state: "idle", cycle: 9 })
+  assert.equal(mounted.state.progress?.cycle, 9)
+  assert.equal(mounted.state.progress?.checkpoint, undefined)
+  await act(async () => {
+    await assert.rejects(mounted.state.saveConfig({ speed: "fast" }))
+  })
+  assert.equal(mounted.requests.length, 1)
 })

@@ -8,7 +8,7 @@ import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
 import { buildRunningStatusView, capacityUsedPercent, nodeCapacity } from "@/lib/performance-data"
 
 const management = "https://management.example:9043/prefix/rustfs/admin"
-const baseUrl = management + "/v3"
+const baseUrl = management + "/v5"
 const probe = management + "/v5/apiCapabilities"
 const snapshot = management + "/v5/clusterSnapshot"
 const requested: StatusSection[] = ["system", "usage", "storage"]
@@ -100,7 +100,6 @@ function setup(responses: Array<unknown>, methods?: string) {
     },
   })
   const client = createAdminClient(new ApiClient(transport, { baseUrl, errorHandler }), transport, {
-    mode: "auto",
     methods,
     signal: session.signal,
     errorHandler,
@@ -131,7 +130,6 @@ test("one signed request preserves all requested sections, independent logical a
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })

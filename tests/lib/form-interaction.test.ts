@@ -688,7 +688,7 @@ const vectorShared = await load("../../components/vectors/shared.tsx")
 const indexArn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
 
 function indexMocks(...actions: string[]) {
-  const userPolicy = {
+  const vectorPolicy = {
     Version: "2012-10-17",
     Statement: [{ Effect: "Allow", Action: actions.map((action) => "s3vectors:" + action), Resource: [indexArn] }],
   }
@@ -697,7 +697,7 @@ function indexMocks(...actions: string[]) {
     IndexSettings,
     VectorQuery,
     useAdmin: () => ({}),
-    usePermissions: () => ({ isOwner: false, userPolicy, canAccessPath: () => true }),
+    usePermissions: () => ({ isOwner: false, vectorPolicy, canAccessPath: () => true }),
     useRouter: () => ({}),
     useDelete: () => () => {},
   }

@@ -105,6 +105,8 @@ export const adminV5 = {
   GetSiteReplication: { method: "GET", path: "/rustfs/admin/v5/siteReplication" },
   GetSiteReplicationStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/status" },
   GetSiteReplicationMetadata: { method: "GET", path: "/rustfs/admin/v5/siteReplication/metadata" },
+  GetSiteAdminEndpoint: { method: "GET", path: "/rustfs/admin/v5/siteReplication/adminEndpoint" },
+  RegisterSiteAdminEndpoint: { method: "PUT", path: "/rustfs/admin/v5/siteReplication/adminEndpoint" },
   GetSiteRepairStatus: { method: "GET", path: "/rustfs/admin/v5/siteReplication/repairStatus" },
   GetSiteRemovalCapabilities: { method: "GET", path: "/rustfs/admin/v5/siteReplication/removalCapabilities" },
   TestSiteNetwork: { method: "POST", path: "/rustfs/admin/v5/siteReplication:testNetwork" },
@@ -122,6 +124,8 @@ export const adminV5 = {
   ScheduleKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:scheduleDeletion" },
   CancelKmsKeyDeletion: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:cancelDeletion" },
   RotateKmsKey: { method: "POST", path: "/rustfs/admin/v5/kmsKeys/{key}:rotate" },
+  ConfigureKms: { method: "POST", path: "/rustfs/admin/v5/kms:configure" },
+  ReconfigureKms: { method: "POST", path: "/rustfs/admin/v5/kms:reconfigure" },
   StartKms: { method: "POST", path: "/rustfs/admin/v5/kms:start" },
   StopKms: { method: "POST", path: "/rustfs/admin/v5/kms:stop" },
   ReloadKms: { method: "POST", path: "/rustfs/admin/v5/kms:reload" },
@@ -167,6 +171,7 @@ export const adminV5 = {
   GetAccessKey: { method: "GET", path: "/rustfs/admin/v5/accessKeys/{key}" },
   SearchAccessKeys: { method: "POST", path: "/rustfs/admin/v5/accessKeys:search" },
   GetTemporaryAccount: { method: "GET", path: "/rustfs/admin/v5/temporaryAccounts/{temporaryAccount}" },
+  GetOidcRuntime: { method: "GET", path: "/rustfs/admin/v5/identityProviders/oidcRuntime" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
   GetIdentityProvider: { method: "GET", path: "/rustfs/admin/v5/identityProviders/{provider}" },
   DeleteIdentityProvider: { method: "DELETE", path: "/rustfs/admin/v5/identityProviders/{provider}" },
@@ -1815,6 +1820,8 @@ export type CheckAccountPermissionsResponse = {
 
 export type ListPoolsResponse = {
   pools: Array<{
+    poolIndex?: number
+    endpointSetHash?: string
     name: string
     state: "CONFIGURED" | "DECOMMISSIONING" | "DECOMMISSIONED" | "BLOCKED" | "UNKNOWN"
     totalBytes?: string
@@ -1828,6 +1835,10 @@ export type ListPoolsResponse = {
       name: string
       pools: Array<string>
       progress: {
+        startTime?: string
+        objectsDecommissioned?: string
+        objectsDecommissionedFailed?: string
+        bytesDecommissionedFailed?: string
         state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
         completed?: string
         total?: string
@@ -1890,6 +1901,8 @@ export type ListPoolsResponse = {
 }
 
 export type GetPoolResponse = {
+  poolIndex?: number
+  endpointSetHash?: string
   name: string
   state: "CONFIGURED" | "DECOMMISSIONING" | "DECOMMISSIONED" | "BLOCKED" | "UNKNOWN"
   totalBytes?: string
@@ -1903,6 +1916,10 @@ export type GetPoolResponse = {
     name: string
     pools: Array<string>
     progress: {
+      startTime?: string
+      objectsDecommissioned?: string
+      objectsDecommissionedFailed?: string
+      bytesDecommissionedFailed?: string
       state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
       completed?: string
       total?: string
@@ -2105,6 +2122,10 @@ export type CreateDecommissionResponse = {
   name: string
   pools: Array<string>
   progress: {
+    startTime?: string
+    objectsDecommissioned?: string
+    objectsDecommissionedFailed?: string
+    bytesDecommissionedFailed?: string
     state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
     completed?: string
     total?: string
@@ -2120,6 +2141,10 @@ export type CancelDecommissionResponse = {
   name: string
   pools: Array<string>
   progress: {
+    startTime?: string
+    objectsDecommissioned?: string
+    objectsDecommissionedFailed?: string
+    bytesDecommissionedFailed?: string
     state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
     completed?: string
     total?: string
@@ -2373,6 +2398,10 @@ export type ListDecommissionsResponse = {
     name: string
     pools: Array<string>
     progress: {
+      startTime?: string
+      objectsDecommissioned?: string
+      objectsDecommissionedFailed?: string
+      bytesDecommissionedFailed?: string
       state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
       completed?: string
       total?: string
@@ -2614,6 +2643,26 @@ export type GetSiteReplicationMetadataResponse = {
   sampleTime?: string
 }
 
+export type GetSiteAdminEndpointResponse = {
+  deploymentId: string
+  dataEndpoint: string
+  adminEndpoint: string
+  revision: number
+}
+
+export type RegisterSiteAdminEndpointRequest = {
+  dataEndpoint: string
+  adminEndpoint: string
+  dataCaCertPem?: string
+  adminCaCertPem?: string
+  accessKey: string
+  secretKey: string
+  expectedDeploymentId: string
+  expectedRevision: number
+}
+
+export type RegisterSiteAdminEndpointResponse = { deploymentId: string; revision: number }
+
 export type GetSiteRepairStatusResponse = {
   name: "siteReplication/repairStatus"
   progress: {
@@ -2706,14 +2755,16 @@ export type GetKmsStatusResponse = {
   clusterConfig: { consistent: boolean }
 }
 
-export type GetKmsConfigResponse = {
-  name: "kms/config"
-  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
-  settings: { cacheEnabled: boolean; cacheMaxKeys: string; cacheTtlSeconds: string }
-  credentialsConfigured: boolean
-  etag: string
-  defaultKey?: string
-}
+export type GetKmsConfigResponse =
+  | {
+      name: "kms/config"
+      provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+      settings: { cacheEnabled: boolean; cacheMaxKeys: string; cacheTtlSeconds: string }
+      credentialsConfigured: boolean
+      etag: string
+      defaultKey?: string
+    }
+  | { etag: string }
 
 export type ListKmsKeysResponse = {
   kmsKeys: Array<{
@@ -2974,7 +3025,285 @@ export type RotateKmsKeyRequest = { etag: string; requestId?: string }
 
 export type RotateKmsKeyResponse = GetOperationResponse
 
-export type StartKmsRequest = { requestId?: string }
+export type ConfigureKmsRequest = {
+  etag: string
+  requestId: string
+  configuration:
+    | {
+        backend_type: "AWS" | "AwsKms" | "aws" | "aws-kms" | "aws_kms"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        region: string
+        endpoint_url?: string
+      }
+    | {
+        backend_type: "Local" | "local"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        key_dir: string
+        file_permissions?: number
+        master_key?: string
+      }
+    | {
+        backend_type: "VaultKV2" | "Vault" | "vault" | "vault-kv2" | "vault_kv2"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        address: string
+        namespace?: string
+        mount_path?: string
+        ca_cert_path?: string
+        client_cert_path?: string
+        client_key_path?: string
+        skip_tls_verify?: boolean
+        auth_method:
+          | { Token: { token: string } }
+          | {
+              AppRole: {
+                role_id: string
+                secret_id?: string
+                secret_id_file?: string
+                mount?: string
+                refresh_safety_window_secs?: number
+              }
+            }
+          | { Kubernetes: { role: string; mount?: string; jwt_path?: string; refresh_safety_window_secs?: number } }
+          | { TokenFile: { path: string; poll_interval_secs?: number; refresh_safety_window_secs?: number } }
+        kv_mount?: string
+        key_path_prefix?: string
+      }
+    | {
+        backend_type: "VaultTransit" | "vault-transit" | "vault_transit"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        address: string
+        namespace?: string
+        mount_path?: string
+        ca_cert_path?: string
+        client_cert_path?: string
+        client_key_path?: string
+        skip_tls_verify?: boolean
+        auth_method:
+          | { Token: { token: string } }
+          | {
+              AppRole: {
+                role_id: string
+                secret_id?: string
+                secret_id_file?: string
+                mount?: string
+                refresh_safety_window_secs?: number
+              }
+            }
+          | { Kubernetes: { role: string; mount?: string; jwt_path?: string; refresh_safety_window_secs?: number } }
+          | { TokenFile: { path: string; poll_interval_secs?: number; refresh_safety_window_secs?: number } }
+      }
+}
+
+export type ConfigureKmsResponse = {
+  name: "kms"
+  state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  etag: string
+  healthy?: boolean
+  configuration?: {
+    timeoutSeconds: string
+    retryAttempts: number
+    enableCache: boolean
+    maxCachedKeys: string
+    cacheTtlSeconds: string
+    cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+    backendSummary:
+      | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+      | { backendType: "static"; keyId: string }
+      | {
+          backendType: "vault-kv2"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+          kvMount: string
+          keyPathPrefix: string
+        }
+      | {
+          backendType: "vault-transit"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+        }
+      | { backendType: "aws"; region?: string; endpointUrl?: string }
+  }
+  configEtag?: string
+  defaultKey?: string
+}
+
+export type ReconfigureKmsRequest = {
+  etag: string
+  requestId: string
+  configuration:
+    | {
+        backend_type: "AWS" | "AwsKms" | "aws" | "aws-kms" | "aws_kms"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        region: string
+        endpoint_url?: string
+      }
+    | {
+        backend_type: "Local" | "local"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        key_dir: string
+        file_permissions?: number
+        master_key?: string
+      }
+    | {
+        backend_type: "VaultKV2" | "Vault" | "vault" | "vault-kv2" | "vault_kv2"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        address: string
+        namespace?: string
+        mount_path?: string
+        ca_cert_path?: string
+        client_cert_path?: string
+        client_key_path?: string
+        skip_tls_verify?: boolean
+        auth_method:
+          | { Token: { token: string } }
+          | {
+              AppRole: {
+                role_id: string
+                secret_id?: string
+                secret_id_file?: string
+                mount?: string
+                refresh_safety_window_secs?: number
+              }
+            }
+          | { Kubernetes: { role: string; mount?: string; jwt_path?: string; refresh_safety_window_secs?: number } }
+          | { TokenFile: { path: string; poll_interval_secs?: number; refresh_safety_window_secs?: number } }
+        kv_mount?: string
+        key_path_prefix?: string
+      }
+    | {
+        backend_type: "VaultTransit" | "vault-transit" | "vault_transit"
+        default_key_id?: string
+        timeout_seconds?: number
+        retry_attempts?: number
+        max_cached_keys?: number
+        cache_ttl_seconds?: number
+        enable_cache?: boolean
+        allow_insecure_dev_defaults?: boolean
+        address: string
+        namespace?: string
+        mount_path?: string
+        ca_cert_path?: string
+        client_cert_path?: string
+        client_key_path?: string
+        skip_tls_verify?: boolean
+        auth_method:
+          | { Token: { token: string } }
+          | {
+              AppRole: {
+                role_id: string
+                secret_id?: string
+                secret_id_file?: string
+                mount?: string
+                refresh_safety_window_secs?: number
+              }
+            }
+          | { Kubernetes: { role: string; mount?: string; jwt_path?: string; refresh_safety_window_secs?: number } }
+          | { TokenFile: { path: string; poll_interval_secs?: number; refresh_safety_window_secs?: number } }
+      }
+}
+
+export type ReconfigureKmsResponse = {
+  name: "kms"
+  state: "NOT_CONFIGURED" | "CONFIGURED" | "RUNNING" | "ERROR"
+  provider: "unknown" | "local" | "static" | "vault-kv2" | "vault-transit" | "aws"
+  etag: string
+  healthy?: boolean
+  configuration?: {
+    timeoutSeconds: string
+    retryAttempts: number
+    enableCache: boolean
+    maxCachedKeys: string
+    cacheTtlSeconds: string
+    cacheSummary?: { maxKeys: string; ttlSeconds: string; enableMetrics: boolean }
+    backendSummary:
+      | { backendType: "local"; keyDir: string; hasMasterKey: boolean; filePermissions?: number }
+      | { backendType: "static"; keyId: string }
+      | {
+          backendType: "vault-kv2"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+          kvMount: string
+          keyPathPrefix: string
+        }
+      | {
+          backendType: "vault-transit"
+          address: string
+          authMethodType: string
+          hasStoredCredentials: boolean
+          namespace?: string
+          mountPath: string
+          skipTlsVerify: boolean
+          hasCustomCa: boolean
+          hasClientIdentity: boolean
+        }
+      | { backendType: "aws"; region?: string; endpointUrl?: string }
+  }
+  configEtag?: string
+  defaultKey?: string
+}
+
+export type StartKmsRequest = { force?: boolean; etag?: string; requestId?: string }
 
 export type StartKmsResponse = {
   name: "kms"
@@ -3735,6 +4064,35 @@ export type SearchAccessKeysResponse = {
 }
 
 export type GetTemporaryAccountResponse = { name: string; parent: string; expireTime: string }
+
+export type GetOidcRuntimeResponse = {
+  providers: Array<{
+    provider_id: string
+    source: "env" | "persisted"
+    editable: boolean
+    enabled: boolean
+    display_name: string
+    config_url: string
+    issuer: string | null
+    client_id: string
+    client_secret_configured: boolean
+    scopes: Array<string>
+    other_audiences: Array<string>
+    redirect_uri: string | null
+    redirect_uri_dynamic: boolean
+    claim_name: string
+    claim_prefix: string
+    role_policy: string
+    groups_claim: string
+    allowed_groups: Array<string>
+    allowed_groups_claim: string
+    roles_claim: string
+    email_claim: string
+    username_claim: string
+    hide_from_ui: boolean
+  }>
+  restart_required: boolean
+}
 
 export type ListIdentityProvidersResponse = {
   identityProviders: Array<{
@@ -4776,7 +5134,15 @@ export type GetBucketReplicationResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean; adminEndpoint?: string }
+    options?: {
+      replicationSync: boolean
+      healthCheckDuration?: string
+      storageClass?: string
+      bandwidthLimit?: number
+      disableProxy?: boolean
+      path?: string
+      adminEndpoint?: string
+    }
   }>
   referencedTargets?: Array<{
     name: string
@@ -4785,7 +5151,15 @@ export type GetBucketReplicationResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean; adminEndpoint?: string }
+    options?: {
+      replicationSync: boolean
+      healthCheckDuration?: string
+      storageClass?: string
+      bandwidthLimit?: number
+      disableProxy?: boolean
+      path?: string
+      adminEndpoint?: string
+    }
   }>
   role?: string
   replicationCapabilities?: Record<string, unknown>
@@ -4820,6 +5194,8 @@ export type SaveBucketReplicationRuleRequest = {
       credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
       options?: {
         replicationSync?: boolean
+        healthCheckDuration?: string
+        storageClass?: string
         bandwidthLimit?: number
         disableProxy?: boolean
         skipTlsVerify?: boolean
@@ -4833,6 +5209,8 @@ export type SaveBucketReplicationRuleRequest = {
       credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
       options?: {
         replicationSync?: boolean
+        healthCheckDuration?: string
+        storageClass?: string
         bandwidthLimit?: number
         disableProxy?: boolean
         skipTlsVerify?: boolean
@@ -4864,7 +5242,15 @@ export type ListReplicationTargetsResponse = {
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
-    options?: { replicationSync: boolean; adminEndpoint?: string }
+    options?: {
+      replicationSync: boolean
+      healthCheckDuration?: string
+      storageClass?: string
+      bandwidthLimit?: number
+      disableProxy?: boolean
+      path?: string
+      adminEndpoint?: string
+    }
   }>
   nextPageToken?: string
 }
@@ -4876,6 +5262,8 @@ export type CreateReplicationTargetRequest = {
   credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
   options?: {
     replicationSync?: boolean
+    healthCheckDuration?: string
+    storageClass?: string
     bandwidthLimit?: number
     disableProxy?: boolean
     skipTlsVerify?: boolean
@@ -4892,13 +5280,23 @@ export type CreateReplicationTargetResponse = {
   state: "UNKNOWN"
   etag: string
   referenceCount?: number
-  options?: { replicationSync: boolean; adminEndpoint?: string }
+  options?: {
+    replicationSync: boolean
+    healthCheckDuration?: string
+    storageClass?: string
+    bandwidthLimit?: number
+    disableProxy?: boolean
+    path?: string
+    adminEndpoint?: string
+  }
 }
 
 export type UpdateReplicationTargetRequest = {
   source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
   credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
   options?: {
+    healthCheckDuration?: string
+    storageClass?: string
     replicationSync?: boolean
     bandwidthLimit?: number
     disableProxy?: boolean
@@ -4918,7 +5316,15 @@ export type UpdateReplicationTargetResponse = {
   state: "UNKNOWN"
   etag: string
   referenceCount?: number
-  options?: { replicationSync: boolean; adminEndpoint?: string }
+  options?: {
+    replicationSync: boolean
+    healthCheckDuration?: string
+    storageClass?: string
+    bandwidthLimit?: number
+    disableProxy?: boolean
+    path?: string
+    adminEndpoint?: string
+  }
 }
 
 export type CreateSiteResyncRequest = { site: string; buckets?: Array<string> }
@@ -5997,6 +6403,7 @@ export type RemoveBucketLifecycleRuleResponse = {
 
 export type ListTiersResponse = {
   tiers: Array<{
+    credentialEtag?: string
     name: string
     provider: string
     endpoint?: string
@@ -6019,6 +6426,7 @@ export type ListTiersResponse = {
 }
 
 export type CreateTierRequest = {
+  force?: boolean
   source: {
     provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
     bucket: string
@@ -6031,6 +6439,7 @@ export type CreateTierRequest = {
 }
 
 export type CreateTierResponse = {
+  credentialEtag?: string
   name: string
   source: {
     provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
@@ -6060,6 +6469,7 @@ export type UpdateTierRequest = {
 }
 
 export type UpdateTierResponse = {
+  credentialEtag?: string
   name: string
   source: {
     provider: "s3" | "rustfs" | "minio" | "wasabi" | "azure" | "aliyun" | "gcs" | "r2" | "tencent" | "huaweicloud"
@@ -6384,6 +6794,8 @@ export type GetClusterSnapshotResponse = {
     onlineDisks?: number
     offlineDisks?: number
     drives?: Array<{
+      poolIndex?: number
+      setIndex?: number
       id?: string
       state: "ONLINE" | "OFFLINE" | "UNKNOWN"
       healing?: boolean

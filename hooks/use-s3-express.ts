@@ -209,8 +209,9 @@ export function useBucketKind(bucketName: string) {
       return
     }
     if (!client) {
-      setInfo(resolveBucketKindInfo(bucketName, getCachedBucketKind(bucketName)))
-      setLoading(false)
+      const cached = getCachedBucketKind(bucketName)
+      setInfo(resolveBucketKindInfo(bucketName, cached))
+      setLoading(!cached)
       return
     }
     const requestId = ++requestIdRef.current
@@ -253,11 +254,16 @@ export function useBucketKind(bucketName: string) {
       if (existing.bucketKind === "directory" && (!existing.bucketArn || !existing.zoneId)) {
         void reload()
       }
-      return
+      return () => {
+        requestIdRef.current += 1
+      }
     }
     setInfo(resolveBucketKindInfo(bucketName, undefined))
     setLoading(Boolean(bucketName))
     void reload()
+    return () => {
+      requestIdRef.current += 1
+    }
   }, [bucketName, reload])
 
   const currentInfo =

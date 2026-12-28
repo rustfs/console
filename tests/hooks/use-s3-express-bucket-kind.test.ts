@@ -7,7 +7,7 @@ import { Window } from "happy-dom"
 import ts from "typescript"
 import type { HeadBucketCommandOutput } from "@aws-sdk/client-s3"
 import type { useBucketKind as UseBucketKind } from "../../hooks/use-s3-express"
-import { clearBucketKindCache } from "../../lib/s3-express"
+import { clearBucketKindCache, getCachedBucketKind } from "../../lib/s3-express"
 
 const mocksKey = Symbol.for("use-s3-express-bucket-kind-fixture")
 
@@ -70,10 +70,16 @@ function setup(t: TestContext) {
     latest = useBucketKind(bucketName)
     return null
   }
+  let mounted = true
+  const unmount = async () => {
+    if (!mounted) return
+    mounted = false
+    await act(async () => root.unmount())
+  }
   t.after(async () => {
     clearBucketKindCache()
     Reflect.deleteProperty(globalThis, mocksKey)
-    await act(async () => root.unmount())
+    await unmount()
     await browser.happyDOM.close()
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
@@ -86,6 +92,7 @@ function setup(t: TestContext) {
         root.render(createElement(Probe, { bucketName }))
       })
     },
+    unmount,
     latest: () => latest,
   }
 }
@@ -142,4 +149,35 @@ test("cold bucket kind stays unknown when HeadBucket fails instead of assuming g
   assert.equal(hook.latest()?.bucketKindKnown, false)
   assert.equal(hook.latest()?.loading, false)
   assert.equal(hook.latest()?.isDirectoryBucket, false)
+})
+
+test("cold bucket kind stays loading while the S3 client is still initializing", async (t) => {
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, writable: true, value: { client: undefined } })
+  const hook = setup(t)
+  const bucketName = "initializing--use1-az4--x-s3"
+  await hook.render(bucketName)
+  assert.equal(hook.latest()?.bucketKind, "unknown")
+  assert.equal(hook.latest()?.bucketKindKnown, false)
+  assert.equal(hook.latest()?.loading, true)
+})
+
+test("a HeadBucket response after unmount does not populate the bucket kind cache", async (t) => {
+  const pending = Promise.withResolvers<HeadBucketCommandOutput>()
+  const client = { send: () => pending.promise }
+  Object.defineProperty(globalThis, mocksKey, { configurable: true, writable: true, value: { client } })
+  const hook = setup(t)
+  const bucketName = "unmounted--use1-az4--x-s3"
+  await hook.render(bucketName)
+  await hook.unmount()
+  await act(async () => {
+    pending.resolve({
+      $metadata: {},
+      BucketLocationType: "AvailabilityZone",
+      BucketLocationName: "use1-az4",
+      BucketArn: `arn:aws:s3express:us-east-1:123456789012:bucket/${bucketName}`,
+      BucketRegion: "us-east-1",
+    })
+    await Promise.resolve()
+  })
+  assert.equal(getCachedBucketKind(bucketName), undefined)
 })

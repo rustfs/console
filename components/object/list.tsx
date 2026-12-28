@@ -186,9 +186,15 @@ export function ObjectList({
         bucketKind?: "general" | "directory" | "unknown"
         isDirectoryBucket?: boolean
         loading?: boolean
+        reload?: () => Promise<void>
       }
     | null
     | undefined
+  const reloadBucketKind = bucketKindInfo?.reload
+  const reloadBucketKindRef = React.useRef(reloadBucketKind)
+  React.useEffect(() => {
+    reloadBucketKindRef.current = reloadBucketKind
+  }, [reloadBucketKind])
   const hookBucketKind =
     bucketKindInfo?.bucketKind ??
     (bucketKindInfo?.isDirectoryBucket === true
@@ -466,6 +472,12 @@ export function ObjectList({
     void fetchObjects({ resetPagination: true })
   }, [fetchObjects])
 
+  const handleRefresh = () => {
+    void reloadBucketKind?.()
+    if (onRefresh) onRefresh()
+    else resetAndFetchObjects()
+  }
+
   const prevRefreshTriggerRef = React.useRef(refreshTrigger)
 
   React.useEffect(() => {
@@ -479,6 +491,7 @@ export function ObjectList({
     prevRefreshTriggerRef.current = refreshTrigger
 
     if (isRefresh || shouldResetPagination) {
+      if (isRefresh) void reloadBucketKindRef.current?.()
       resetAndFetchObjects()
     } else {
       void fetchObjects({ resetPagination: true })
@@ -1217,12 +1230,7 @@ export function ObjectList({
                 </span>
               </Button>
             ) : null}
-            <Button
-              ref={refreshButtonRef}
-              type="button"
-              variant="outline"
-              onClick={() => (onRefresh ? onRefresh() : resetAndFetchObjects())}
-            >
+            <Button ref={refreshButtonRef} type="button" variant="outline" onClick={handleRefresh}>
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
@@ -1531,11 +1539,16 @@ export function ObjectList({
                   {t("Loading…")}
                 </p>
               ) : (
-                <Alert variant="destructive" role="alert">
-                  <AlertDescription>
-                    {t("Unable to load this setting. Refresh before making changes.")}
-                  </AlertDescription>
-                </Alert>
+                <div className="space-y-2">
+                  <Alert variant="destructive" role="alert">
+                    <AlertDescription>
+                      {t("Unable to load this setting. Refresh before making changes.")}
+                    </AlertDescription>
+                  </Alert>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void reloadBucketKind?.()}>
+                    {t("Retry")}
+                  </Button>
+                </div>
               )
             ) : null}
             {renameError ? (

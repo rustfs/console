@@ -270,9 +270,172 @@ export interface KmsKeyMetadata {
   version?: number | null
 }
 
+export type KmsKeyImpactScope =
+  | "bucket-default-encryption"
+  | "service-default-key"
+  | "object-envelopes"
+  | "in-progress-multipart-uploads"
+
+export type KmsKeyReferenceKind =
+  | "bucket-default-encryption"
+  | "service-default-key"
+  | "unreadable-source"
+  | "unreadable-resource"
+
+export type KmsKeyImpactCompleteness = "exact" | "observed-only" | "unavailable"
+
+export interface KmsKeyImpactReference {
+  kind: KmsKeyReferenceKind
+  id: string
+  detail?: string
+}
+
+export interface KmsKeyImpactCoverage {
+  scanned: KmsKeyImpactScope[]
+  not_scanned: KmsKeyImpactScope[]
+}
+
+export interface KmsKeyImpactReport {
+  key_id?: string
+  completeness: KmsKeyImpactCompleteness
+  coverage: KmsKeyImpactCoverage
+  references: KmsKeyImpactReference[]
+}
+
 export interface KmsKeyDetailResponse extends KmsMutationResponse {
   key_metadata?: KmsKeyMetadata | null
   etag?: string
+  impact?: KmsKeyImpactReport | null
+}
+
+export interface KmsKeyMetadataMutationResponse extends KmsMutationResponse {
+  key_id?: string
+  key_metadata?: KmsKeyMetadata | null
+  etag?: string
+}
+
+export type KmsBackupResponsibility = "full-material" | "reference-only" | "metadata-plus-external-root"
+
+export interface KmsBackupStatusResponse {
+  service_status: string
+  backend: string | null
+  responsibility: KmsBackupResponsibility | null
+  export_supported: boolean
+  deployment_identity: string | null
+  backup_root: string | null
+  backup_kek_configured: boolean
+  backup_kek_id: string | null
+  backup_kek_version: number | null
+  target_key_dir: string | null
+  unavailable_reason?: string | null
+}
+
+export interface KmsBackupRequest {
+  backup_id?: string
+}
+
+export interface KmsBackupResponse {
+  backup_id: string
+  snapshot_generation: number | string
+  deployment_identity: string
+  artifact_count: number
+  manifest_digest: string
+  backup_kek_id: string
+  backup_kek_version: number
+  sanitized_config_included: boolean
+}
+
+export type KmsRestoreBlockerCode =
+  | "bundle-corrupted"
+  | "bundle-truncated"
+  | "unknown-format-version"
+  | "wrong-backup-kek"
+  | "missing-artifact"
+  | "incomplete-bundle"
+  | "unsupported-backend"
+  | "deployment-mismatch"
+  | "external-dependency-unavailable"
+
+export interface KmsRestoreBlocker {
+  code: KmsRestoreBlockerCode
+  detail: string
+}
+
+export type KmsRestoreConflictKind =
+  | "key-already-exists"
+  | "version-regression"
+  | "generation-regression"
+  | "state-regression"
+
+export interface KmsRestoreConflict {
+  key_id: string
+  kind: KmsRestoreConflictKind
+  detail: string
+}
+
+export interface KmsRestoreExternalMismatch {
+  dependency: string
+  expected: string
+  observed: string
+}
+
+export interface KmsRestoreDryRunReport {
+  backup_id: string
+  target_deployment_identity: string
+  blockers: KmsRestoreBlocker[]
+  conflicts: KmsRestoreConflict[]
+  external_mismatches: KmsRestoreExternalMismatch[]
+}
+
+export interface KmsSanitizedConfig {
+  format_version: number
+  backend: string
+  default_key_id?: string | null
+  allow_insecure_dev_defaults: boolean
+  timeout_secs: number
+  retry_attempts: number
+  enable_cache: boolean
+  backend_reference: Record<string, unknown>
+}
+
+export interface KmsRestoreConfigComparison {
+  bundle: KmsSanitizedConfig
+  current: KmsSanitizedConfig
+  identical: boolean
+}
+
+export interface KmsRestoreDryRunRequest {
+  bundle: string
+  observed_generation?: number
+}
+
+export interface KmsRestoreDryRunResponse {
+  report: KmsRestoreDryRunReport
+  config_comparison?: KmsRestoreConfigComparison | null
+}
+
+export type KmsRestoreConflictPolicy = "fail" | "restore-into-empty-target"
+
+export interface KmsRestoreRequest extends KmsRestoreDryRunRequest {
+  confirm_backup_id: string
+  confirm_conflict_policy: KmsRestoreConflictPolicy
+}
+
+export interface KmsRestoreReport {
+  backup_id: string
+  snapshot_generation: number | string
+  restored_key_ids: string[]
+  salt_restored: boolean
+  resumed: boolean
+}
+
+export interface KmsRestoreAbortRequest {
+  confirm_target_key_dir: string
+}
+
+export interface KmsRestoreAbortResponse {
+  target_key_dir: string
+  aborted: boolean
 }
 
 export interface KmsDeleteKeyOptions {

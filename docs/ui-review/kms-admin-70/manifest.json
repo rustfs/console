@@ -1,0 +1,204 @@
+{
+  "evidence_key": "kms-admin-70",
+  "date": "2026-12-28",
+  "before_commit": "38f6d69630576d4cb24e0ad6adfcbfc18f8d56c8",
+  "route": "/sse/",
+  "evidence": "Chrome rendered production static exports of the running Next.js Console with controlled local Admin API responses at 1440x1000 (light and dark) and 390x844 (mobile, including German long translations and the mobile restore confirmation dialog). Before captures use the 38f6d69630576d4cb24e0ad6adfcbfc18f8d56c8 baseline (no KMS backup/restore section and read-only key description/tags); after captures cover KMS backup status and create form while KMS is running (restore execution blocked with the stop-KMS warning), restore preflight with blockers/conflicts/external mismatches and configuration diff (Restore from Bundle disabled), dual-confirmation restore dialog with the target deployment, target key directory and KMS stopped, key description/tag editors, on-demand and deletion-dialog configuration impact reports, and the warning that an empty or incomplete report never proves a key is unused. The browser run asserted the issue preflight disables Restore from Bundle and checked mobile horizontal overflow. These captures prove Console rendering and interaction with controlled responses, not live RustFS KMS backup/restore execution; server contracts and authorization are verified by unit tests and the KMS admin contract.",
+  "captures": [
+    {
+      "file": "before-sse-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "encryption-keys-loaded",
+      "version": "before",
+      "sha256": "91103ab2401eeb0f8796498bd1789c0196f1ad3cf85935feb3b21f05f1820dc2"
+    },
+    {
+      "file": "before-key-drawer.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-details-without-editors",
+      "version": "before",
+      "sha256": "7906ea69b54bbe0ac82c39d7a804aa60b6541ef56c729c23b1ec0bcd814eb1bf"
+    },
+    {
+      "file": "after-sse-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "encryption-keys-loaded",
+      "version": "after",
+      "sha256": "79431fdedf4e9849250f2d76ffcfbb8f8084e3c723ac329f38641e87524329af"
+    },
+    {
+      "file": "after-backup-restore-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "backup-status-running-restore-blocked",
+      "version": "after",
+      "sha256": "f6efb9af07ec3f6e248b17821e3c9aef3cf18918f8347850812ede05f2e82e3d"
+    },
+    {
+      "file": "after-restore-preflight-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "restore-preflight-issues-config-diff-and-disabled-restore",
+      "version": "after",
+      "sha256": "5577aa705ece1b19381e7585f24fb86c2604ea35abf8df8ebf04cc66d2ae348a"
+    },
+    {
+      "file": "after-restore-dialog-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "restore-dual-confirmation-stopped-service",
+      "version": "after",
+      "sha256": "105d5e373f63aa3038c53a3edbb12a9242bf2de51b43814c0162255343c0e45a"
+    },
+    {
+      "file": "after-key-drawer-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-details-metadata-editors",
+      "version": "after",
+      "sha256": "3796badba896312891c17910e3399c839b2df88c8df8914720ecfceb6655448e"
+    },
+    {
+      "file": "after-key-drawer-impact-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-details-impact-report",
+      "version": "after",
+      "sha256": "2038374da466be1594acfb14e52312b285ad5563ed1b8871506a312afa07f839"
+    },
+    {
+      "file": "after-delete-impact-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-deletion-impact-confirmation",
+      "version": "after",
+      "sha256": "4a6798937e2cdd6d7567e11338e0ec41b10f56a6414ceb1322fd28d2d473108a"
+    },
+    {
+      "file": "after-backup-dark-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "backup-and-restore",
+      "version": "after",
+      "sha256": "74afc68809ef24decb0360729cf98c5762cf55f753ebd12669ac73449cce3184"
+    },
+    {
+      "file": "after-backup-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "backup-status-mobile",
+      "version": "after",
+      "sha256": "2a9c708cf1d0a3e36a539923b8a72404b76e3770a1ce1a3001f11b5a2a51dfdc"
+    },
+    {
+      "file": "after-key-drawer-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-metadata-editors-mobile",
+      "version": "after",
+      "sha256": "5add1a2b0d646b44d3f55ca3151b1f5ce316fded011e54621fe3ce2878f319f2"
+    },
+    {
+      "file": "after-key-drawer-impact-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "key-impact-report-mobile",
+      "version": "after",
+      "sha256": "f2be8eaf3e046ad45bba76dbe13ec1d184d9aa678238d446f03763eb99221063"
+    },
+    {
+      "file": "after-backup-mobile-de.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "de-DE",
+      "theme": "light",
+      "state": "backup-status-mobile-german",
+      "version": "after",
+      "sha256": "3635e69d55ab6b06ab5e2496a4739a18f18831b0ffc09ed68cc5b8e0740cab34"
+    },
+    {
+      "file": "after-restore-dialog-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "restore-dual-confirmation-stopped-service-mobile",
+      "version": "after",
+      "sha256": "fdc96ba534b465eb1b7a47fe603630fb7c594f8d236fe0c52004f5f3042a9fbe"
+    }
+  ]
+}

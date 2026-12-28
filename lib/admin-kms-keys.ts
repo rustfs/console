@@ -1,4 +1,13 @@
-import type { KmsKeyDetailResponse, KmsKeyInfo, KmsKeyListResponse, KmsKeyMarker } from "@/types/kms"
+import type {
+  KmsKeyDetailResponse,
+  KmsKeyImpactCompleteness,
+  KmsKeyImpactReport,
+  KmsKeyImpactScope,
+  KmsKeyInfo,
+  KmsKeyListResponse,
+  KmsKeyMarker,
+  KmsKeyReferenceKind,
+} from "@/types/kms"
 import { kmsKeyId, kmsKeySegment, readKms, validKmsRevision } from "./admin-kms"
 import { readTags } from "./admin-values"
 import { randomUUID } from "./functions"
@@ -61,6 +70,19 @@ const states = {
   UNAVAILABLE: "Unavailable",
 } as const
 const usage = { ENCRYPT_DECRYPT: "EncryptDecrypt", SIGN_VERIFY: "SignVerify" }
+const impactCompleteness = new Set<KmsKeyImpactCompleteness>(["exact", "observed-only", "unavailable"])
+const impactScopes = new Set<KmsKeyImpactScope>([
+  "bucket-default-encryption",
+  "service-default-key",
+  "object-envelopes",
+  "in-progress-multipart-uploads",
+])
+const referenceKinds = new Set<KmsKeyReferenceKind>([
+  "bucket-default-encryption",
+  "service-default-key",
+  "unreadable-source",
+  "unreadable-resource",
+])
 
 function check(test: unknown): asserts test {
   if (!test) throw new Error("Invalid KMS key or revision")
@@ -68,6 +90,44 @@ function check(test: unknown): asserts test {
 
 function validRevision(value: unknown): value is string {
   return validKmsRevision(value) && value === value.toLowerCase()
+}
+
+function validScopes(value: unknown): value is KmsKeyImpactScope[] {
+  return (
+    Array.isArray(value) &&
+    value.every((scope) => typeof scope === "string" && impactScopes.has(scope as KmsKeyImpactScope))
+  )
+}
+
+function readImpact(value: unknown): KmsKeyImpactReport {
+  check(value && typeof value === "object" && !Array.isArray(value))
+  const row = value as Record<string, unknown>
+  check(typeof row.completeness === "string" && impactCompleteness.has(row.completeness as KmsKeyImpactCompleteness))
+  check(row.coverage && typeof row.coverage === "object" && !Array.isArray(row.coverage))
+  const coverage = row.coverage as Record<string, unknown>
+  const notScanned = coverage.notScanned === undefined ? coverage.not_scanned : coverage.notScanned
+  check(validScopes(coverage.scanned) && validScopes(notScanned))
+  check(Array.isArray(row.references))
+  const references = row.references.map((entry) => {
+    check(entry && typeof entry === "object" && !Array.isArray(entry))
+    const reference = entry as Record<string, unknown>
+    check(typeof reference.kind === "string" && referenceKinds.has(reference.kind as KmsKeyReferenceKind))
+    check(typeof reference.id === "string" && reference.id.trim())
+    check(reference.detail === undefined || typeof reference.detail === "string")
+    return {
+      kind: reference.kind as KmsKeyReferenceKind,
+      id: reference.id,
+      ...(typeof reference.detail === "string" ? { detail: reference.detail } : {}),
+    }
+  })
+  return {
+    completeness: row.completeness as KmsKeyImpactCompleteness,
+    coverage: {
+      scanned: coverage.scanned,
+      not_scanned: notScanned,
+    },
+    references,
+  }
 }
 
 function summary(row: GetKmsKeyResponse) {
@@ -206,11 +266,13 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     }
   }
 
-  async function getKmsKey(id: string): Promise<KmsKeyDetailResponse | undefined> {
+  async function getKmsKey(id: string, options: { impact?: boolean } = {}): Promise<KmsKeyDetailResponse | undefined> {
     if (!(await supports("GetKmsKey"))) return undefined
-    const row = (await send(adminV5.GetKmsKey, { id })) as GetKmsKeyResponse
+    const query = options.impact ? new URLSearchParams({ includeImpact: "true" }) : undefined
+    const row = (await send(adminV5.GetKmsKey, query ? { id, query } : { id })) as GetKmsKeyResponse
     const { key_id, status, usage, description, tags } = summary(row)
     check(key_id === id && (row.etag === undefined || validRevision(row.etag)))
+    const impact = row.impact === undefined || row.impact === null ? undefined : readImpact(row.impact)
     return {
       etag: row.etag,
       key_metadata: {
@@ -221,6 +283,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
         tags,
         deletion_date: deletionTime(row.deleteTime),
       },
+      ...(impact ? { impact } : {}),
     }
   }
 
@@ -271,7 +334,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
   }
 
   async function updateKmsKey({ key_id: id, etag }: Revision, description: string) {
-    check(await supports("UpdateKmsKey"))
+    if (!(await supports("UpdateKmsKey"))) return undefined
     check(
       validRevision(etag) && typeof description === "string" && new TextEncoder().encode(description).length <= 8192,
     )
@@ -285,7 +348,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
   }
 
   async function addKmsKeyTags({ key_id: id, etag }: Revision, tags: AddKmsKeyTagsRequest["tags"]) {
-    check(await supports("AddKmsKeyTags"))
+    if (!(await supports("AddKmsKeyTags"))) return undefined
     check(validRevision(etag) && Array.isArray(tags))
     checkTagKeys(tags.map((t) => t.key))
     for (const { value } of tags)
@@ -299,7 +362,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
   }
 
   async function removeKmsKeyTags({ key_id: id, etag }: Revision, tagKeys: string[]) {
-    check(await supports("RemoveKmsKeyTags"))
+    if (!(await supports("RemoveKmsKeyTags"))) return undefined
     check(validRevision(etag) && Array.isArray(tagKeys))
     checkTagKeys(tagKeys)
     const body = JSON.stringify({ etag, tagKeys, requestId: randomUUID() } satisfies RemoveKmsKeyTagsRequest)

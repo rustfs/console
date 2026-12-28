@@ -10,19 +10,31 @@ interface UnreadableKmsKeysProps {
   ids: readonly string[]
 }
 
+const MAX_RENDERED_IDS = 100
+
 export function UnreadableKmsKeys({ ids }: UnreadableKmsKeysProps) {
   const { t } = useTranslation()
   const headingId = React.useId()
+  const summary = t("Unreadable KMS keys ({count})", { count: ids.length })
+  // Populate the live region after mount so screen readers announce it;
+  // content present at insertion is generally not announced.
+  const [announcement, setAnnouncement] = React.useState("")
+  React.useEffect(() => {
+    setAnnouncement(ids.length > 0 ? summary : "")
+  }, [ids.length, summary])
 
   if (ids.length === 0) return null
 
+  const visibleIds = ids.slice(0, MAX_RENDERED_IDS)
+  const hiddenCount = ids.length - visibleIds.length
+
   return (
     <section aria-labelledby={headingId} className="border-s-2 border-warning bg-warning/10 p-4">
-      <div role="status" className="flex items-start gap-2.5">
+      <div className="flex items-start gap-2.5">
         <RiErrorWarningLine className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 space-y-1">
           <h3 id={headingId} className="text-sm font-semibold text-foreground">
-            {t("Unreadable KMS keys ({count})", { count: ids.length })}
+            {summary}
           </h3>
           <p className="text-xs/relaxed text-muted-foreground">
             {t(
@@ -33,7 +45,7 @@ export function UnreadableKmsKeys({ ids }: UnreadableKmsKeysProps) {
       </div>
 
       <ul className="-mx-1 mt-3 max-h-80 divide-y divide-border overflow-y-auto px-1 py-1">
-        {ids.map((id) => (
+        {visibleIds.map((id) => (
           <li key={id} className="flex items-start justify-between gap-3 py-2.5">
             <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:gap-2">
               <Badge variant="outline" className="border-destructive/40 bg-background text-destructive">
@@ -43,10 +55,16 @@ export function UnreadableKmsKeys({ ids }: UnreadableKmsKeysProps) {
                 {id}
               </code>
             </div>
-            <CopyButton value={id} iconOnly label={t("Copy {label}", { label: id })} />
+            <CopyButton value={id} iconOnly label={t("Copy {label}", { label: t("Key ID") })} />
           </li>
         ))}
       </ul>
+      {hiddenCount > 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">{t("and {count} more", { count: hiddenCount })}</p>
+      ) : null}
+      <span role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </span>
     </section>
   )
 }

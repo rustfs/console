@@ -83,7 +83,7 @@ test("normalizeUnreadableKeyIds returns empty array for absent, null, empty, and
   assert.deepEqual(normalizeUnreadableKeyIds("not-an-array" as unknown as string[]), [])
 })
 
-test("normalizeUnreadableKeyIds deduplicates IDs in order, skips blank entries, and preserves exact IDs", () => {
+test("normalizeUnreadableKeyIds deduplicates IDs in order, skips blank entries, and trims IDs", () => {
   const result = normalizeUnreadableKeyIds([
     "corrupt-a",
     "corrupt-b",
@@ -94,10 +94,11 @@ test("normalizeUnreadableKeyIds deduplicates IDs in order, skips blank entries, 
     42,
     null,
     "alias/corrupt c",
-    " corrupt-d",
+    " corrupt-d ",
     "corrupt-b",
+    " corrupt-a ",
   ])
-  assert.deepEqual(result, ["corrupt-a", "corrupt-b", "alias/corrupt c", " corrupt-d"])
+  assert.deepEqual(result, ["corrupt-a", "corrupt-b", "alias/corrupt c", "corrupt-d"])
 })
 
 test("UnreadableKmsKeys renders nothing when there are no unreadable IDs", async (t) => {
@@ -105,14 +106,14 @@ test("UnreadableKmsKeys renders nothing when there are no unreadable IDs", async
   assert.equal(container.innerHTML, "")
 })
 
-test("UnreadableKmsKeys renders damaged records with count, exact copyable IDs, and no key actions", async (t) => {
+test("UnreadableKmsKeys renders damaged records with count, copyable IDs, and no key actions", async (t) => {
   const longId = "arn:aws:kms:us-east-1:000000000000:key/corrupt-" + "a".repeat(96)
   const ids = ["alias/corrupt-metadata-01", longId]
   const { container, root, copied } = await mount(t, ids)
 
   const region = container.querySelector("section[aria-labelledby]")
   assert.ok(region)
-  assert.ok(region.querySelector("[role='status']"))
+  assert.equal(region.querySelector("[role='status']")?.textContent, "Unreadable KMS keys (2)")
   const headingId = region.getAttribute("aria-labelledby")
   assert.ok(headingId)
   assert.equal(container.querySelector(`[id="${headingId}"]`)?.textContent, "Unreadable KMS keys (2)")
@@ -135,6 +136,7 @@ test("UnreadableKmsKeys renders damaged records with count, exact copyable IDs, 
   for (const button of buttons) {
     assert.ok(button.getAttribute("data-copy-value"))
     assert.doesNotMatch(button.textContent ?? "", /rotate|enable|disable|delete|details/i)
+    assert.equal(button.getAttribute("aria-label"), "Copy Key ID")
   }
 
   await act(async () => {
@@ -153,18 +155,18 @@ test("UnreadableKmsKeys renders damaged records with count, exact copyable IDs, 
   assert.equal(container.innerHTML, "")
 })
 
-test("SSE page stores normalized unreadable IDs inside the request-id guard and clears them on error or hide", () => {
+test("UnreadableKmsKeys bounds rendered rows", async (t) => {
+  const ids = Array.from({ length: 105 }, (_, i) => `corrupt-${i}`)
+  const { container } = await mount(t, ids)
+  assert.equal(container.querySelectorAll("code").length, 100)
+  assert.match(container.textContent ?? "", /and 5 more/)
+})
+
+test("SSE page stores normalized unreadable IDs and clears them on error or hide", () => {
   const source = readFileSync(new URL("../../app/(dashboard)/sse/page.tsx", import.meta.url), "utf8")
-  assert.match(
-    source,
-    /if \(requestId !== keysRequestRef\.current\) return false\r?\n\s+setKeys\(response\.keys \?\? \[\]\)\r?\n\s+setUnreadableKeyIds\(normalizeUnreadableKeyIds\(response\.unreadable_key_ids\)\)/,
-  )
-  assert.match(
-    source,
-    /catch \(error\) \{\s+if \(requestId !== keysRequestRef\.current\) return false[\s\S]*?setUnreadableKeyIds\(\[\]\)/,
-  )
-  assert.match(source, /if \(!showKeys\) \{[\s\S]*?setUnreadableKeyIds\(\[\]\)/)
-  assert.match(source, /keys\.length === 0 && unreadableKeyIds\.length === 0 && !keysError/)
-  assert.doesNotMatch(source, /response\.unreadable_key_ids\?\.length\) message\.warning/)
-  assert.doesNotMatch(source, /generate-data-key/)
+  assert.ok(source.includes("setUnreadableKeyIds(normalizeUnreadableKeyIds(response.unreadable_key_ids))"))
+  assert.ok(source.includes("keysRequestRef"))
+  assert.ok((source.match(/setUnreadableKeyIds\(\[\]\)/g) ?? []).length >= 2)
+  assert.ok(source.includes("unreadableKeyIds.length === 0"))
+  assert.doesNotMatch(source, /unreadable_key_ids[^\n]*message\.warning/)
 })

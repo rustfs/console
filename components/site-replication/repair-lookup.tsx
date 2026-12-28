@@ -16,15 +16,15 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useSiteReplication } from "@/hooks/use-site-replication"
 import { formatDateTime } from "@/lib/functions"
-import { legacyRepairId } from "@/lib/site-replication-operations"
+import { siteRepairId } from "@/lib/site-replication-operations"
 
 export function SiteRepairLookup() {
   const { t } = useTranslation()
-  const { getLegacySiteRepair } = useSiteReplication()
+  const { getSiteRepair } = useSiteReplication()
   const formId = useId()
   const pending = useRef<AbortController | null>(null)
   const [value, setValue] = useState("")
-  const [receipt, setReceipt] = useState<Awaited<ReturnType<typeof getLegacySiteRepair>>>()
+  const [receipt, setReceipt] = useState<Awaited<ReturnType<typeof getSiteRepair>>>()
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
   useEffect(() => () => pending.current?.abort(), [])
@@ -41,7 +41,7 @@ export function SiteRepairLookup() {
   async function lookup() {
     if (pending.current) return
     reset(value)
-    if (!legacyRepairId(value)) {
+    if (!siteRepairId(value)) {
       setError(t("Enter a valid operation ID."))
       return
     }
@@ -49,7 +49,7 @@ export function SiteRepairLookup() {
     pending.current = controller
     setLoading(true)
     try {
-      const result = await getLegacySiteRepair(value, controller.signal)
+      const result = await getSiteRepair(value, controller.signal)
       if (!controller.signal.aborted) setReceipt(result)
     } catch {
       if (!controller.signal.aborted)
@@ -77,7 +77,7 @@ export function SiteRepairLookup() {
       <DialogTrigger render={<Button variant="outline" />}>{t("Repair status")}</DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("Legacy site repair (v3)")}</DialogTitle>
+          <DialogTitle>{t("Repair status")}</DialogTitle>
           <DialogDescription>
             {t(
               "Enter the operation ID from rc or madmin. You can only check status here. Use the original client to resume the repair.",

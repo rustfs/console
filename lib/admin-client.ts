@@ -47,6 +47,7 @@ import {
   adminV5,
   type GetApiCapabilitiesResponse,
   type GetScannerResponse,
+  type GetOperationResponse,
   type GetOidcRuntimeResponse,
   type RegisterSiteAdminEndpointRequest,
   type GetAccountAdminStatusResponse,
@@ -2481,6 +2482,13 @@ export function createAdminClient(
     }
   }
 
+  async function getSiteRepairOperation(id: string, request: AbortSignal): Promise<GetOperationResponse> {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("GetOperation"))) throw new Error("Site repair operation unavailable")
+    return sendV5(adminV5.GetOperation, { id: "repair-site-replication-" + directoryId(id), scope })
+  }
+
   async function getSiteOverview(view: "BASIC" | "HEALTH" = "HEALTH") {
     if (!enabled.includes("GetSiteReplication")) return undefined
     const offer = await capabilities()
@@ -2864,6 +2872,7 @@ export function createAdminClient(
     cancelSiteResync: getSiteResync.cancel,
     hasSiteWrite: (method: SiteWriteMethod) => supports(method),
     getSiteOverview,
+    getSiteRepairOperation,
     selectSiteBindings,
     getKmsStatus,
     updateStorageUnits,

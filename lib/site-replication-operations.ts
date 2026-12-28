@@ -27,8 +27,11 @@ export function sitePermissions(allows: (action: string) => boolean) {
   }
 }
 
-export function legacyRepairId(value: string) {
-  const id = value.trim().toLowerCase()
+export function siteRepairId(value: string) {
+  const id = value
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:operations\/)?repair-site-replication-/, "")
   return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : ""
 }
 

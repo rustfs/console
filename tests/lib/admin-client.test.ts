@@ -10735,3 +10735,16 @@ test("only known missing site registrations permit creation and conflicts are ne
     bindingPath,
   ])
 })
+
+test("a stored site repair UUID resolves through its named V5 operation only", async () => {
+  const id = "bfd32e9b-a9b2-43b5-a500-9a92200864ea"
+  const name = "operations/repair-site-replication-" + id
+  const f = fixture([
+    Response.json({ ...capabilities, methods: ["GetOperation"] }),
+    Response.json({ name, done: false, metadata: { target: "siteReplication/repairStatus", state: "RUNNING" } }),
+    new Response(null, { status: 404 }),
+  ])
+  assert.equal((await f.client.getSiteRepairOperation(id, f.session.signal)).name, name)
+  await assert.rejects(f.client.getSiteRepairOperation(id, f.session.signal), { status: 404 })
+  assert.deepEqual(f.requests, [probe, ...Array(2).fill(origin + "/rustfs/admin/v5/" + name)])
+})

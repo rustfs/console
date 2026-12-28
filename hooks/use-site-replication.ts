@@ -4,7 +4,7 @@ import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
 import {
-  legacyRepairId,
+  siteRepairId,
   normalizeResyncResponse,
   resyncActivity,
   siteActions,
@@ -445,30 +445,30 @@ export function useSiteReplication() {
     return normalizeInfo(response)
   }, [api, t])
 
-  const getLegacySiteRepair = useCallback(
+  const getSiteRepair = useCallback(
     async (value: string, signal: AbortSignal) => {
-      const operationId = legacyRepairId(value)
+      const operationId = siteRepairId(value)
       if (!operationId) throw new Error(t("Enter a valid operation ID."))
       await requireAction("repair")
       signal.throwIfAborted()
-      const receipt = asRecord(
-        await api.get("/site-replication/repair/status", {
-          ...requestOptions,
-          signal,
-          params: { "operation-id": operationId },
-        }),
-      )
-      const { mode, status } = receipt
+      const receipt = await admin.getSiteRepairOperation(operationId, signal)
+      signal.throwIfAborted()
+      const { state, target, updateTime } = receipt.metadata
       if (
-        mode !== "execute" ||
-        receipt.operationId !== operationId ||
-        (status !== "running" && status !== "partial" && status !== "success" && status !== "failed")
-      ) {
+        receipt.name !== "operations/repair-site-replication-" + operationId ||
+        target !== "siteReplication/repairStatus" ||
+        !["RUNNING", "PARTIAL", "SUCCEEDED", "FAILED"].includes(state) ||
+        receipt.done !== (state !== "RUNNING") ||
+        (state === "FAILED") !== !!receipt.error ||
+        (state === "SUCCEEDED" || state === "PARTIAL") !== !!receipt.response ||
+        (updateTime !== undefined && (typeof updateTime !== "string" || !Number.isFinite(Date.parse(updateTime))))
+      )
         throw new Error(t("Load Failed"))
-      }
-      return { operationId, status, updatedAt: asString(receipt.updatedAt) } as const
+      const status =
+        state === "RUNNING" ? "running" : state === "PARTIAL" ? "partial" : state === "SUCCEEDED" ? "success" : "failed"
+      return { operationId, status, updatedAt: updateTime } as const
     },
-    [api, requireAction, t],
+    [admin, requireAction, t],
   )
 
   const getSiteBinding = useCallback(
@@ -661,7 +661,7 @@ export function useSiteReplication() {
   )
 
   return {
-    getLegacySiteRepair,
+    getSiteRepair,
     getLocalSiteId,
     getSiteBinding,
     registerEndpoints,

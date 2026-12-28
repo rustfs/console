@@ -104,12 +104,12 @@ function setupDom(t: TestContext) {
   return { browser, container, root }
 }
 
-test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and clears expiration with epoch-0 sentinel", async (t) => {
+test("AccessKeysEditItem preserves an untouched implied policy and recognizes an epoch-zero expiration", async (t) => {
   const { browser, container, root } = setupDom(t)
   const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
   const inputs = new Map<string, (value: unknown) => void>()
   let capturedExpiryValue: unknown = "unset"
-  let native = false
+  let stale = false
   const patches: unknown[] = []
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
 
@@ -117,20 +117,22 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const permissions = {
     userInfo: { account_name: "alice" },
-    canCapability: () => native,
-    checkAction: async () => native,
+    canCapability: () => true,
+    checkAction: async () => true,
   }
   const accessKeysApi = {
-    getServiceAccount: async () => ({
-      ...(native && {
-        changes: {
-          update: async (patch: unknown) => {
-            patches.push(patch)
-            throw Object.assign(new Error("stale"), { status: 409 })
-          },
-          rotate: async () => {},
+    getServiceAccount: async (accessKey: string) => ({
+      changes: {
+        update: async (patch: Record<string, unknown>) => {
+          if (!stale) {
+            updates.push({ accessKey, payload: patch })
+            return
+          }
+          patches.push(patch)
+          throw Object.assign(new Error("stale"), { status: 409 })
         },
-      }),
+        rotate: async () => {},
+      },
       impliedPolicy: true,
       policy: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3:GetObject"] }] },
       expiration: "1970-01-01T00:00:00Z",
@@ -138,9 +140,7 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
       description: "old-desc",
       accountStatus: "on",
     }),
-    updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
-      updates.push({ accessKey, payload })
-    },
+    updateServiceAccount: async () => assert.fail("Unexpected legacy key update"),
   }
 
   const mocks = {
@@ -148,6 +148,7 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
       if (name === "useTranslation") return translation
       if (name === "useMessage") return feedback
       if (name === "usePermissions") return permissions
+      if (name === "useIamActions") return { has: () => true }
       if (name === "useAccessKeys") return accessKeysApi
       const props = (args[0] ?? {}) as Props
       if (name === "Dialog") return props.open ? passthrough(props) : null
@@ -216,14 +217,16 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
 
   assert.equal(updates.length, 1)
   assert.equal(updates[0].accessKey, "AKIA_SVC_1")
-  assert.equal("newPolicy" in updates[0].payload, false, "must omit newPolicy when impliedPolicy is true and untouched")
-  assert.equal(updates[0].payload.newExpiration, "1970-01-01T00:00:00Z")
-  assert.equal(updates[0].payload.newDescription, "new-desc")
+  assert.deepEqual(updates[0].payload, { description: "new-desc" }, "an untouched policy and expiry must be omitted")
 
   // Editing the policy text explicitly must include newPolicy in the update payload.
   const policyHandler = inputs.get("edit-access-key-policy")
   assert.ok(policyHandler)
-  const customPolicy = JSON.stringify({ Version: "2012-10-17", Statement: [] }, null, 2)
+  const customPolicy = JSON.stringify(
+    { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["s3:ListBucket"] }] },
+    null,
+    2,
+  )
   await React.act(async () => {
     policyHandler({ target: { value: customPolicy } })
   })
@@ -231,10 +234,10 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
     form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }))
   })
   assert.equal(updates.length, 2)
-  assert.equal(updates[1].payload.newPolicy, customPolicy)
+  assert.deepEqual(updates[1].payload.policy, JSON.parse(customPolicy))
 
   // A different account binds the fresh detail result. A rejected conditional edit must not call the legacy API.
-  native = true
+  stale = true
   await React.act(async () =>
     root.render(
       React.createElement(AccessKeysEditItem, {
@@ -255,7 +258,7 @@ test("AccessKeysEditItem preserves impliedPolicy when policy is untouched and cl
   assert.match(container.textContent ?? "", /Refresh/)
 })
 
-test("UserEditAccessKeys preserves legacy edits and discards list requests when switching users", async (t) => {
+test("UserEditAccessKeys sends conditional edits and discards list requests when switching users", async (t) => {
   const { browser, container, root } = setupDom(t)
   const updates: Array<{ accessKey: string; payload: Record<string, unknown> }> = []
   const inputs = new Map<string, (value: unknown) => void>()
@@ -291,10 +294,10 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
   }
   const permissions = {
     userInfo: { account_name: "alice" },
-    canCapability: () => false,
+    canCapability: (cap: string) => cap === "accessKeys.edit",
     mayCapability: () => false,
     canAction: (action: string) => action === "admin:ListServiceAccounts",
-    checkAction: async () => false,
+    checkAction: async (action: string) => action === "admin:UpdateServiceAccount",
     checkCapability: async () => false,
   }
   const usersApi = {
@@ -310,22 +313,28 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
         })
       return { server: true, rows: [{ ...rows[0], accessKey: "KEY_CHARLIE" }] }
     },
-    getManagedServiceAccount: async () => undefined,
-    getServiceAccount: async () => ({
-      impliedPolicy: true,
-      policy: null,
-      expiration: "2030-06-01T00:00:00Z",
-      name: "k3",
-      description: "d3",
-      accountStatus: "on",
+    getManagedServiceAccount: async (accessKey: string) => ({
+      parentPolicy: { Version: "2012-10-17", Statement: [] },
+      account: {
+        changes: {
+          update: async (payload: Record<string, unknown>) => {
+            updates.push({ accessKey, payload })
+          },
+        },
+        impliedPolicy: true,
+        policy: null,
+        expiration: "2030-06-01T00:00:00Z",
+        name: "k3",
+        description: "d3",
+        accountStatus: "on",
+      },
     }),
-    updateServiceAccount: async (accessKey: string, payload: Record<string, unknown>) => {
-      updates.push({ accessKey, payload })
-    },
-    prepareServiceAccountDeletion: async () => undefined,
-    deleteServiceAccount: async (key: string) => {
-      deletes.push(key)
-    },
+    updateServiceAccount: async () => assert.fail("Unexpected legacy update"),
+    prepareServiceAccountDeletion:
+      async ([key]: string[]) =>
+      async () => {
+        deletes.push(key)
+      },
   }
 
   const mocks = {
@@ -343,6 +352,7 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
         }
       if (name === "useUsers") return usersApi
       if (name === "usePolicies") return policiesApi
+      if (name === "useIamActions") return { has: () => true }
       if (name === "useAccessKeys") return accessKeysApi
       if (name === "useDataTable") {
         tableRef.current = args[0] as MockTableProps
@@ -442,8 +452,7 @@ test("UserEditAccessKeys preserves legacy edits and discards list requests when 
 
   assert.equal(updates.length, 1)
   assert.equal(updates[0].accessKey, "KEY_FUTURE")
-  assert.equal("newPolicy" in updates[0].payload, false, "must omit newPolicy when impliedPolicy is true")
-  assert.equal(updates[0].payload.newExpiration, "1970-01-01T00:00:00Z")
+  assert.deepEqual(updates[0].payload, { expireTime: "1970-01-01T00:00:00Z" })
 
   await renderUser("alice")
   const deleteButton = Array.from(container.querySelectorAll('[data-row="KEY_FUTURE"] button')).find(
@@ -593,10 +602,11 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
   }
   const accessKeysApi = {
     listServiceAccounts: async () => ({ rows: accounts, server: false }),
-    prepareServiceAccountDeletion: async () => undefined,
-    deleteServiceAccount: async (key: string) => {
-      deleted.push(key)
-    },
+    prepareServiceAccountDeletion:
+      async ([key]: string[]) =>
+      async () => {
+        deleted.push(key)
+      },
   }
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
@@ -604,6 +614,7 @@ test("AccessKeysPage displays epoch-0/9999 as '-' and lets regular IAM users rev
       if (name === "useMessage") return feedback
       if (name === "useDialog") return dialog
       if (name === "usePermissions") return permissions
+      if (name === "useIamActions") return { has: () => true }
       if (name === "useAccessKeys") return accessKeysApi
       if (name === "useDirectoryPage") return { rows: accounts, server: false, refresh: () => {} }
       if (name === "useDataTable") {
@@ -674,6 +685,7 @@ for (const result of [
   "unknown",
   "denied",
   "unsupported",
+  "read only",
   "changed",
   "mixed",
   "stale",
@@ -751,6 +763,8 @@ for (const result of [
             },
           }
         if (name === "useAccessKeys") return api
+        if (name === "useIamActions")
+          return { has: (method: string) => result !== "read only" || method === "ListServiceAccounts" }
         if (name === "usePermissions")
           return {
             userInfo: { account_name: "alice", is_service_account: result === "denied" },
@@ -765,6 +779,7 @@ for (const result of [
           return { table, selectedRows, selectedRowIds: selectedRows.map((row) => row.accessKey) }
         }
         const props = (args[0] ?? {}) as Props
+        if (name === "PageHeader") return props.actions
         if (name === "DataTable") return props.toolbar
         if (name === "Button")
           return React.createElement("button", { disabled: props.disabled, onClick: props.onClick }, props.children)
@@ -777,6 +792,12 @@ for (const result of [
     const button = Array.from(container.querySelectorAll("button")).find(
       (node) => node.textContent === "Delete Selected",
     )
+    if (result === "read only") {
+      assert.ok(!button)
+      assert.doesNotMatch(container.textContent ?? "", /Add Access Key/)
+      assert.deepEqual(calls, [])
+      return
+    }
     assert.ok(button)
     await React.act(async () => button.click())
     if (result === "changed" || result === "mixed") {

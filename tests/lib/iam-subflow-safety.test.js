@@ -37,13 +37,14 @@ test("user selector distinguishes loading, failure, and empty states", () => {
   )
 })
 
-test("member editor applies additive changes before destructive removals and locks submission", () => {
+test("member editor sends one conditional change and locks submission", () => {
   const source = read("components/user-group/members.tsx")
 
   assert.match(source, /const \[submitting, setSubmitting\] = React\.useState\(false\)/)
   assert.match(source, /const addedMembers =/)
   assert.match(source, /const removedMembers =/)
-  assert.ok(source.indexOf("members: addedMembers") < source.indexOf("members: removedMembers"))
+  assert.match(source, /await editor\.changeMembers\(addedMembers, removedMembers\)/)
+  assert.doesNotMatch(source, /updateGroupMembers\(/)
   assert.match(source, /onClick=\{cancelEditing\} disabled=\{submitting \|\| !!operation\}/)
   assert.match(source, /setSearchTerm\(""\)/)
   assert.match(source, /\{!editStatus \? <DataTable table=\{table\} caption=\{t\("Members"\)\} \/> : null\}/)

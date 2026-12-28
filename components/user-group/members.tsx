@@ -11,7 +11,6 @@ import { SearchInput } from "@/components/search-input"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { UserSelector } from "@/components/user/selector"
-import { useGroups } from "@/hooks/use-groups"
 import type { GroupEditor } from "@/lib/admin-client"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -50,10 +49,9 @@ export function UserGroupMembers({
   const mayAdd = !readOnly && canAction("admin:AddUserToGroup") && canAction("admin:ListUsers")
   const mayRemove = !readOnly && canAction("admin:RemoveUserFromGroup")
   const canMix = !!editor?.batchModifyMembers && mayAdd && mayRemove
-  const canAdd = mayAdd && (!editor || editor.canAdd || canMix)
-  const canRemove = mayRemove && (!editor || editor.canRemove || canMix)
+  const canAdd = mayAdd && (!!editor?.canAdd || canMix)
+  const canRemove = mayRemove && (!!editor?.canRemove || canMix)
   const canManageAction = canAdd || canRemove
-  const { updateGroupMembers } = useGroups()
 
   const [editStatus, setEditStatus] = React.useState(false)
   const [searchTerm, setSearchTerm] = React.useState("")
@@ -152,7 +150,7 @@ export function UserGroupMembers({
   }
 
   const changeMembers = async () => {
-    if (busy.current || (!operation && (!canManageAction || warning))) return
+    if (!editor || busy.current || (!operation && (!canManageAction || warning))) return
     const targetName = group.name
     if (!addedMembers.length && !removedMembers.length) {
       cancelEditing()
@@ -191,24 +189,8 @@ export function UserGroupMembers({
           if (attempt === 5) return
           await new Promise((resolve) => setTimeout(resolve, 500))
         }
-      } else if (editor) {
+      } else {
         await editor.changeMembers(addedMembers, removedMembers)
-      } else if (addedMembers.length) {
-        await updateGroupMembers({
-          group: targetName,
-          members: addedMembers,
-          isRemove: false,
-          groupStatus: "enabled",
-        })
-      }
-
-      if (!editor && removedMembers.length) {
-        await updateGroupMembers({
-          group: targetName,
-          members: removedMembers,
-          isRemove: true,
-          groupStatus: "enabled",
-        })
       }
 
       if (activeGroupRef.current !== targetName) return
@@ -216,15 +198,7 @@ export function UserGroupMembers({
       setEditStatus(false)
       onSearch()
     } catch (error) {
-      if (activeGroupRef.current === targetName) {
-        if (editor) {
-          onEditError(error)
-          return
-        }
-        message.error((error as Error).message || t("Edit Failed"))
-        setEditStatus(false)
-        onSearch()
-      }
+      if (activeGroupRef.current === targetName) onEditError(error)
     } finally {
       if (activeGroupRef.current === targetName) {
         busy.current = false

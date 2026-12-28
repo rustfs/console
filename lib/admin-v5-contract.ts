@@ -1822,7 +1822,7 @@ export type GetAccountMfaResponse = {
 
 export type ChangeAccountPasswordRequest = { currentSecretKey: string; newSecretKey: string }
 
-export type ChangeAccountPasswordResponse = { sessionsRevoked: boolean; propagationState?: string }
+export type ChangeAccountPasswordResponse = { etag?: string; sessionsRevoked: boolean; propagationState?: string }
 
 export type EnrollAccountMfaRequest = { currentSecretKey?: string; code?: string }
 
@@ -3888,9 +3888,9 @@ export type CreateUserResponse = {
   policies?: Array<string>
 }
 
-export type ResetUserSecretRequest = { newSecretKey: string; etag: string }
+export type ResetUserSecretRequest = { newSecretKey: string; requestId?: string; etag: string }
 
-export type ResetUserSecretResponse = { sessionsRevoked: boolean; propagationState?: string }
+export type ResetUserSecretResponse = { etag?: string; sessionsRevoked: boolean; propagationState?: string }
 
 export type ResetUserMfaRequest = { etag: string; reason: string }
 

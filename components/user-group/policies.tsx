@@ -17,7 +17,8 @@ import { useAdmin } from "@/contexts/api-context"
 import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { groupPolicyBinding } from "@/lib/admin-group-policies"
 import { useDataTable } from "@/hooks/use-data-table"
-import { usePolicies } from "@/hooks/use-policies"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { useMessage } from "@/lib/feedback/message"
 import { cn } from "@/lib/utils"
 import { MultiSelectCommandItem } from "@/components/user/multi-select-command-item"
@@ -39,9 +40,15 @@ export function UserGroupPolicies({ group, readOnly, onSearch, onSavingChange }:
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:AttachUserOrGroupPolicy" }, { action: "admin:ListUserPolicies" }])
-  const canManageAction = !readOnly && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const { has, retry: retryActions } = useIamActions(!readOnly)
+  const canManageAction =
+    !readOnly &&
+    has("ListPolicies") &&
+    has("ReplacePolicyBindings") &&
+    !!group.bindingEtag &&
+    canAction("admin:AttachUserOrGroupPolicy") &&
+    canAction("admin:ListUserPolicies")
   const admin = useAdmin()
-  const { setUserOrGroupPolicy } = usePolicies()
 
   const [searchTerm, setSearchTerm] = React.useState("")
   const [editStatus, setEditStatus] = React.useState(false)
@@ -175,11 +182,11 @@ export function UserGroupPolicies({ group, readOnly, onSearch, onSavingChange }:
         return
       }
       if (signal.aborted) return
-      const replace = await admin.preparePolicyReplacement(groupPolicyBinding(group, selectedPolicies))
+      const replace = await admin.preparePolicyReplacement(groupPolicyBinding(group, selectedPolicies), signal)
       if (signal.aborted || activeGroupRef.current !== targetName) return
+      if (!replace) throw new Error("Group policy editing is unavailable")
       dispatched = true
-      if (replace) await replace()
-      else await setUserOrGroupPolicy({ policyName: selectedPolicies, userOrGroup: targetName, isGroup: true })
+      await replace()
       if (signal.aborted || activeGroupRef.current !== targetName) return
       message.success(t("Edit Success"))
       setEditStatus(false)
@@ -206,6 +213,7 @@ export function UserGroupPolicies({ group, readOnly, onSearch, onSavingChange }:
 
   return (
     <div className="space-y-4">
+      {retryActions && <IamActionsError onRetry={retryActions} />}
       {!editStatus ? (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="w-full sm:max-w-xs">

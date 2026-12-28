@@ -6461,6 +6461,30 @@ const accessOffer = { ...detailCapabilities, methods: accessMethods.split(",") }
 const accessEtag = '"' + "b".repeat(64) + '"'
 const accessDetail = { ...userDetail, etag: userRevision, accessEtag }
 
+test("distributed access edits offer only direct policies and reject mixed changes before sending", async () => {
+  const { client, requests, options } = fixture(
+    [
+      Response.json({ ...accessOffer, features: ["USER_ACCESS_POLICIES_ONLY"] }),
+      Response.json(accessDetail),
+      Response.json({ ...userRow, status: "ENABLED", accessEtag: '"' + "c".repeat(64) + '"' }),
+    ],
+    "auto",
+    baseUrl,
+    accessMethods,
+  )
+  const snapshot = await client.getUserForEdit(directoryName)
+  assert.ok(snapshot?.editor.access?.save)
+  assert.equal(snapshot.editor.access.policiesOnly, true)
+  await assert.rejects(snapshot.editor.access.save({ policies: [], addGroups: ["ops"] }))
+  await assert.rejects(snapshot.editor.access.save({ removeGroups: ["ops"] }))
+  assert.deepEqual(requests, [probe, userDetailUrl])
+  await snapshot.editor.access.save({ policies: [] })
+  assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":setAccess"])
+  const { requestId, ...body } = JSON.parse(String(options[2]?.body))
+  assert.match(requestId, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(body, { etag: accessEtag, policies: [] })
+})
+
 test("one conditional user access change keeps direct policy clearing distinct from group-only edits", async () => {
   for (const policies of [undefined, [], ["reader"]]) {
     const { client, requests, options } = fixture(
@@ -6894,7 +6918,7 @@ const ldapProvider = {
   settings: {},
 }
 
-function userView(client: AdminClient, canReset = false, canListKeys = true) {
+function userView(client: AdminClient, canReset = false) {
   const calls: string[] = []
   const readers = {
     getUserForView: client.getUserForView,
@@ -6912,7 +6936,7 @@ function userView(client: AdminClient, canReset = false, canListKeys = true) {
     },
   }
   const controller = new AbortController()
-  const load = () => readUserDetailView(directoryName, readers, { canReset, canListKeys }, controller.signal)
+  const load = () => readUserDetailView(directoryName, readers, { canReset }, controller.signal)
   return { load, calls, controller }
 }
 
@@ -6920,6 +6944,41 @@ const mfaResetMethods = "GetUser,ResetUserMfa"
 const mfaResetOffer = { ...detailCapabilities, methods: mfaResetMethods.split(",") }
 const mfaRevision = '"' + "b".repeat(64) + '"'
 const mfaDetail = { ...userDetail, etag: userRevision, mfa: { ...userDetail.mfa, etag: mfaRevision } }
+
+test("IAM controls respect both configured methods and advertised read views", async () => {
+  const tx = fixture(
+    [
+      Response.json({
+        ...detailCapabilities,
+        methods: ["ListGroups", "AddGroupMembers", "GetUser", "GetServiceAccount", "UpdateServiceAccount"],
+        supportedViews: [...detailCapabilities.supportedViews, { method: "GetServiceAccount", views: ["BASIC"] }],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    "GetUser,GetServiceAccount,UpdateServiceAccount,ListGroups,DeleteServiceAccount",
+  )
+  const has = await tx.client.getIamActions()
+  assert.equal(has("ListGroups"), true)
+  assert.equal(has("GetUser", "DETAIL"), true)
+  assert.equal(has("GetServiceAccount", "BASIC"), true)
+  assert.equal(has("GetServiceAccount", "WITH_PARENT_POLICY"), false)
+  assert.equal(has("AddGroupMembers"), false)
+  assert.equal(has("DeleteServiceAccount"), false)
+  assert.deepEqual(tx.requests, [probe])
+  const unavailable = fixture([], "legacy")
+  assert.equal((await unavailable.client.getIamActions())("ListGroups"), false)
+  assert.deepEqual(unavailable.requests, [])
+})
+
+test("distributed user detail survives a missing MFA reset capability without sending any legacy reads", async () => {
+  const tx = fixture([Response.json(detailCapabilities), Response.json(userDetail)], "auto", baseUrl, mfaResetMethods)
+  const view = userView(tx.client, true)
+  const detail = await view.load()
+  assert.ok(detail.kind === "detail" && !detail.user.resetMfa)
+  assert.deepEqual(view.calls, [])
+  assert.deepEqual(tx.requests, [probe, userDetailUrl])
+})
 
 test("administrator MFA reset signs the displayed enrollment revision and reason exactly once", async () => {
   const tx = fixture(
@@ -7084,7 +7143,7 @@ test("user DETAIL reads only the authorized snapshot and preserves exact counts,
   assert.deepEqual(requests, [probe, userDetailUrl, userDetailUrl, userDetailUrl])
 })
 
-test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use complete legacy reads before dispatch", async () => {
+test("legacy, BASIC-only, missing or unselected DETAIL never issue retired profile, MFA or service account reads", async () => {
   for (const [mode, methods, advertised, canReset] of [
     ["legacy", identityMethods, detailCapabilities, false],
     ["auto", "GetBucketQuota", detailCapabilities, false],
@@ -7097,21 +7156,11 @@ test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use compl
       { ...detailCapabilities, supportedViews: [{ method: "GetUser", views: ["BASIC"] }] },
       false,
     ],
-    ["auto", identityMethods, detailCapabilities, true],
   ] as const) {
     const { client, requests } = fixture([Response.json(advertised)], mode, baseUrl, methods)
     const view = userView(client, canReset)
-    assert.deepEqual(await view.load(), {
-      kind: "legacy",
-      user: { status: "enabled", policyName: "viewer" },
-      mfa: { access_key: directoryName, enabled: true, recovery_codes_remaining: 2 },
-      keyCount: 2,
-    })
-    assert.deepEqual(view.calls, ["profile", "mfa", "keys"])
-    const noKeys = userView(client, canReset, false)
-    const legacy = await noKeys.load()
-    assert.ok(legacy.kind === "legacy" && legacy.keyCount === null)
-    assert.deepEqual(noKeys.calls, ["profile", "mfa"])
+    await assert.rejects(view.load(), /User details are unavailable/)
+    assert.deepEqual(view.calls, [])
     assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })

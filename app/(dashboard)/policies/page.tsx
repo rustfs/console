@@ -19,7 +19,8 @@ import { Badge } from "@/components/ui/badge"
 import { ResourceLookup } from "@/components/resource-lookup"
 import { countPolicyStatements, isBuiltInPolicy } from "@/lib/user-policy"
 import { PolicyForm, type PolicyItem } from "@/components/policies/form"
-import { usePolicies } from "@/hooks/use-policies"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type { DirectoryPolicy } from "@/lib/admin-directory"
@@ -30,13 +31,13 @@ export default function PoliciesPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { removePolicy, getPolicy, viewPolicy } = usePolicies()
+  const { has, retry: retryActions } = useIamActions()
   const { canCapability, canAction, checkAction } = usePermissions()
   const canList = canAction("admin:ListUserPolicies")
-  const canRead = canAction("admin:GetPolicy")
-  const canCreatePolicy = canCapability("policies.create")
-  const canEditPolicy = canCapability("policies.edit")
-  const canDeletePolicy = canCapability("policies.delete")
+  const canRead = has("GetPolicy") && canAction("admin:GetPolicy")
+  const canCreatePolicy = has("CreatePolicy") && canCapability("policies.create")
+  const canEditPolicy = has("UpdatePolicy") && canCapability("policies.edit")
+  const canDeletePolicy = has("DeletePolicy") && canCapability("policies.delete")
 
   const [searchTerm, setSearchTerm] = useState("")
   const admin = useAdmin()
@@ -80,12 +81,8 @@ export default function PoliciesPage() {
       if (listed === undefined && !canFetch) throw new Error("Access denied")
       const edit = readOnly ? undefined : await admin.getPolicyForEdit(name, canFetch)
       if (version !== detailVersion.current) return
-      // Only legacy listings include the document. A conditional edit must use
-      // the document and revision from a single GetPolicy response.
-      const content =
-        edit?.policy ??
-        listed ??
-        ((await (readOnly ? viewPolicy(name) : getPolicy(name))) as { policy: object })?.policy
+      if (!readOnly && !edit) throw new Error("Policy editing is unavailable")
+      const content = edit?.policy ?? listed ?? (await admin.getPolicyForView(name))?.policy
       if (version !== detailVersion.current) return
       if (!content) throw new Error("Missing policy")
       handleEdit({ name, content, readOnly, save: edit?.save })
@@ -107,6 +104,7 @@ export default function PoliciesPage() {
     setOpening(true)
     try {
       const remove = await admin.preparePolicyDeletion(row.name, canRead, row.etag)
+      if (!remove) throw new Error("Policy deletion is unavailable")
       if (version !== detailVersion.current) return
       dialog.error({
         title: t("Warning"),
@@ -193,6 +191,7 @@ export default function PoliciesPage() {
     setOpening(true)
     try {
       const save = await admin.getPolicyCreator()
+      if (!save) throw new Error("Policy creation is unavailable")
       if (version === detailVersion.current) handleEdit({ name: "", content: "{}", save })
     } catch (error) {
       if (version === detailVersion.current) message.error(t(policyWriteError(error, "Failed to get data")))
@@ -206,19 +205,18 @@ export default function PoliciesPage() {
     if (!show) setCurrentPolicy(null)
   }
 
-  const deleteItem = async (row: DirectoryPolicy, remove?: () => Promise<void>) => {
+  const deleteItem = async (row: DirectoryPolicy, remove: () => Promise<void>) => {
     try {
       if (row.builtIn || !(await checkAction("admin:DeletePolicy"))) {
         message.error(t("Access Denied"))
         return
       }
-      if (remove) await remove()
-      else await removePolicy(row.name)
+      await remove()
       message.success(t("Delete Success"))
       listPolicies()
     } catch (error) {
       message.error(t(policyWriteError(error, "Delete Failed")))
-      if (remove && policyRevisionChanged(error)) {
+      if (policyRevisionChanged(error)) {
         detailVersion.current += 1
         listPolicies()
       }
@@ -242,6 +240,7 @@ export default function PoliciesPage() {
       >
         <h1 className="text-2xl font-bold">{t("IAM Policies")}</h1>
       </PageHeader>
+      {retryActions && <IamActionsError onRetry={retryActions} />}
 
       {!canList && canRead && <ResourceLookup id="policy-lookup" label={t("Policy Name")} onOpen={openByName} />}
       {canList && (

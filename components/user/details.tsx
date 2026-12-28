@@ -9,7 +9,6 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useUsers } from "@/hooks/use-users"
 import { useAdmin } from "@/contexts/api-context"
 import { readUserDetailView, validMfaResetReason, type UserDetailView } from "@/lib/user-detail-view"
 import { buildRoute } from "@/lib/routes"
@@ -27,21 +26,17 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
   const message = useMessage()
   const { userInfo, canAction, checkAction, loadAction } = usePermissions()
   const { getUserForView } = useAdmin()
-  const { getUser, getUserMfa, resetUserMfa, listAllUserServiceAccounts } = useUsers()
   const [view, setView] = useState<UserDetailView>()
   const loading = !view
   const detail = view?.kind === "detail" ? view.user : undefined
-  const legacy = view?.kind === "legacy" ? view : undefined
-  const user = detail ?? legacy?.user
-  const mfa = detail?.mfa.value ?? legacy?.mfa
-  const activatedAt = detail?.mfa.value?.activatedAt ?? legacy?.mfa?.activated_at
+  const mfa = detail?.mfa.value
+  const activatedAt = mfa?.activatedAt
   const [version, setVersion] = useState(0)
   const [confirm, setConfirm] = useState<string | null>(null)
   const [reason, setReason] = useState("")
   const [saving, setSaving] = useState(false)
   const caller = userInfo?.account_name
   const self = name === caller
-  const canListKeys = self || canAction("admin:ListServiceAccounts")
   const canReset =
     typeof caller === "string" &&
     caller.length > 0 &&
@@ -49,8 +44,8 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
     canAction("admin:GetUser") &&
     canAction("admin:EnableUser") &&
     mfa?.enabled &&
-    (!!detail?.resetMfa || (legacy?.user && legacy.mfa?.access_key === name))
-  const validReason = !detail?.resetMfa || validMfaResetReason(reason)
+    !!detail?.resetMfa
+  const validReason = validMfaResetReason(reason)
   const ready = !saving && !loading && canReset && confirm === name && validReason
 
   function clearConfirmation() {
@@ -64,22 +59,9 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
     setView(undefined)
     clearConfirmation()
     const load = async () => {
-      // Wait for the same preflight batch before choosing a read path, including on direct lookup.
-      if (!self)
-        await Promise.all([
-          loadAction({ action: "admin:EnableUser" }),
-          loadAction({ action: "admin:ListServiceAccounts" }),
-        ])
+      if (!self) await loadAction({ action: "admin:EnableUser" })
       signal.throwIfAborted()
-      return readUserDetailView(
-        name,
-        { getUserForView, getUser, getUserMfa, listAllUserServiceAccounts },
-        {
-          canReset: !self && canAction("admin:EnableUser"),
-          canListKeys: self || canAction("admin:ListServiceAccounts"),
-        },
-        signal,
-      )
+      return readUserDetailView(name, { getUserForView }, { canReset: !self && canAction("admin:EnableUser") }, signal)
     }
     void load().then(
       (result) => {
@@ -90,7 +72,7 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
       },
     )
     return () => controller.abort()
-  }, [name, self, canAction, loadAction, getUserForView, getUser, getUserMfa, listAllUserServiceAccounts, version])
+  }, [name, self, canAction, loadAction, getUserForView, version])
 
   function sectionLabel(state: string) {
     if (state === "AVAILABLE") return "—"
@@ -107,29 +89,25 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
         ? [detail.policies, detail.groups, detail.keyCount, detail.mfa].some(
             (section) => section.state === "UNAVAILABLE",
           )
-        : legacy && (!legacy.user || !legacy.mfa || (canListKeys && legacy.keyCount === null))
+        : false
 
   const reset = async () => {
-    if (!ready) return
+    if (!ready || !detail?.resetMfa) return
     setSaving(true)
     try {
       if (!(await checkAction("admin:GetUser")) || !(await checkAction("admin:EnableUser"))) {
         message.error(t("Access Denied"))
         return
       }
-      if (detail?.resetMfa) await detail.resetMfa(reason)
-      else if (legacy) await resetUserMfa(name)
-      else return
+      await detail.resetMfa(reason)
       setView(undefined)
       clearConfirmation()
       message.success(t("MFA reset successfully"))
       setVersion((v) => v + 1)
     } catch {
       message.error(t("Failed to reset MFA"))
-      if (detail?.resetMfa) {
-        clearConfirmation()
-        setView({ kind: "detail", user: { ...detail, resetMfa: undefined, mfa: { state: "UNAVAILABLE" } } })
-      }
+      clearConfirmation()
+      setView({ kind: "detail", user: { ...detail, resetMfa: undefined, mfa: { state: "UNAVAILABLE" } } })
     } finally {
       setSaving(false)
     }
@@ -155,38 +133,24 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
             </p>
           ) : (
             <>
-              {user ? (
+              {detail ? (
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm">
                   <dt className="text-muted-foreground">{t("Status")}</dt>
                   <dd>
-                    {user.status === "enabled"
+                    {detail.status === "enabled"
                       ? t("Enabled")
-                      : user.status === "disabled"
+                      : detail.status === "disabled"
                         ? t("Disabled")
                         : t("Unknown")}
                   </dd>
                   <dt className="text-muted-foreground">{t("Policies")}</dt>
                   <dd className="break-all">
-                    {detail
-                      ? detail.policies.value?.join(", ") || sectionLabel(detail.policies.state)
-                      : legacy?.user?.policyName?.split(",").join(", ") || "—"}
+                    {detail.policies.value?.join(", ") || sectionLabel(detail.policies.state)}
                   </dd>
                   <dt className="text-muted-foreground">{t("Groups")}</dt>
-                  <dd className="break-all">
-                    {detail
-                      ? detail.groups.value?.join(", ") || sectionLabel(detail.groups.state)
-                      : legacy?.user?.memberOf?.join(", ") || "—"}
-                  </dd>
-                  {(detail || canListKeys) && (
-                    <>
-                      <dt className="text-muted-foreground">{t("Access Keys")}</dt>
-                      <dd className="tabular-nums">
-                        {detail
-                          ? (detail.keyCount.value ?? sectionLabel(detail.keyCount.state))
-                          : (legacy?.keyCount ?? t("Unavailable"))}
-                      </dd>
-                    </>
-                  )}
+                  <dd className="break-all">{detail.groups.value?.join(", ") || sectionLabel(detail.groups.state)}</dd>
+                  <dt className="text-muted-foreground">{t("Access Keys")}</dt>
+                  <dd className="tabular-nums">{detail.keyCount.value ?? sectionLabel(detail.keyCount.state)}</dd>
                 </dl>
               ) : (
                 <p role="alert" className="text-sm text-destructive">
@@ -207,20 +171,10 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
                           : t("Disabled")}
                     </span>
                   </div>
-                  {mfa?.enabled && (activatedAt || legacy) && (
+                  {mfa?.enabled && activatedAt && (
                     <dl className="grid grid-cols-[auto_1fr] gap-2">
-                      {activatedAt && (
-                        <>
-                          <dt className="text-muted-foreground">{t("Activated at")}</dt>
-                          <dd className="text-end">{formatDateTime(activatedAt)}</dd>
-                        </>
-                      )}
-                      {legacy?.mfa && (
-                        <>
-                          <dt className="text-muted-foreground">{t("Recovery codes remaining")}</dt>
-                          <dd className="text-end tabular-nums">{legacy.mfa.recovery_codes_remaining}</dd>
-                        </>
-                      )}
+                      <dt className="text-muted-foreground">{t("Activated at")}</dt>
+                      <dd className="text-end">{formatDateTime(activatedAt)}</dd>
                     </dl>
                   )}
                   {self && (
@@ -300,7 +254,7 @@ export function UserDetails({ name, onClose, onEdit }: UserDetailsProps) {
                   {t("Retry")}
                 </Button>
               )}
-              {user && onEdit && (
+              {detail && onEdit && (
                 <Button type="button" onClick={onEdit}>
                   {t("Edit")}
                 </Button>

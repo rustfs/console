@@ -2,8 +2,7 @@ import type { DirectoryGroup } from "./admin-directory"
 import type { iamBatchClient } from "./admin-iam-batches"
 
 type Client = Pick<ReturnType<typeof iamBatchClient>, "prepareIamBatch" | "preparePolicyReplacement">
-type LegacyAssignment = (input: { policyName: string[]; userOrGroup: string; isGroup: true }) => Promise<unknown>
-export type GroupPolicyMode = "single" | "batch" | "legacy"
+export type GroupPolicyMode = "single" | "batch"
 
 export function groupPolicyBinding(group: DirectoryGroup, policies: string[]) {
   return {
@@ -19,7 +18,6 @@ export async function prepareGroupPolicies(
   admin: Client,
   groups: DirectoryGroup[],
   policies: string[],
-  legacy: LegacyAssignment,
   signal: AbortSignal,
   mode?: GroupPolicyMode,
 ) {
@@ -30,23 +28,19 @@ export async function prepareGroupPolicies(
   if (mode === "batch" || (!mode && groups.length > 1)) {
     const submit = await admin.prepareIamBatch("BatchReplacePolicyBindings", requests, signal)
     if (submit) return { mode: "batch" as const, submit }
-  } else if (mode !== "legacy") {
-    const replace = await admin.preparePolicyReplacement(requests[0])
-    if (replace) return { mode: "single" as const, submit: () => settle([replace], signal) }
+    if (mode === "batch") throw new Error("Group policy capability changed")
   }
-  if (mode && mode !== "legacy") throw new Error("Group policy capability changed")
-  return {
-    mode: "legacy" as const,
-    submit: () =>
-      settle(
-        groups.map(
-          ({ name }) =>
-            () =>
-              legacy({ policyName: policies, userOrGroup: name, isGroup: true }),
-        ),
-        signal,
-      ),
+  const writes = await Promise.all(requests.map((request) => admin.preparePolicyReplacement(request, signal)))
+  signal.throwIfAborted()
+  const prepared = writes.filter((write) => write !== undefined)
+  if (prepared.length !== requests.length) {
+    if (!mode && groups.length === 1) {
+      const submit = await admin.prepareIamBatch("BatchReplacePolicyBindings", requests, signal)
+      if (submit) return { mode: "batch" as const, submit }
+    }
+    throw new Error("Group policy capability changed")
   }
+  return { mode: "single" as const, submit: () => settle(prepared, signal) }
 }
 
 async function settle(writes: (() => Promise<unknown>)[], signal: AbortSignal) {

@@ -960,6 +960,7 @@ export function createAdminClient(
     const offer = actions.length || enabled.includes("SetUserAccess") ? await capabilities() : undefined
     const canReset = actions.includes("ResetUserSecret") && !!offer && advertised(offer, "ResetUserSecret")
     const access = !!offer && enabled.includes("SetUserAccess") && advertised(offer, "SetUserAccess")
+    const policiesOnly = offer?.features?.includes("USER_ACCESS_POLICIES_ONLY") === true
     const account = !!offer && actions.some((action) => advertised(offer, action))
     if (!offer || !enabled.includes("GetUser") || !advertised(offer, "GetUser", "DETAIL") || (!account && !access)) {
       if (requireV5 || canReset || access) throw new Error("User editing is unavailable")
@@ -983,6 +984,7 @@ export function createAdminClient(
           }: Pick<SetUserAccessRequest, "policies" | "addGroups" | "removeGroups">) => {
             const changes = addGroups.length + removeGroups.length
             if (
+              (policiesOnly && changes > 0) ||
               changes > 100 ||
               (policies === undefined && !changes) ||
               addGroups.some((id) => removeGroups.includes(id))
@@ -1020,7 +1022,7 @@ export function createAdminClient(
       editor: {
         canToggle,
         accessOnly: !account,
-        access: access ? { save: saveAccess } : undefined,
+        access: access ? { save: saveAccess, policiesOnly } : undefined,
         resetSecret: canReset
           ? async (newSecretKey: string) => {
               if (!isSecretKeyValid(newSecretKey) || /\p{Cs}/u.test(newSecretKey))
@@ -1066,7 +1068,7 @@ export function createAdminClient(
   ): Promise<UserDetailsSnapshot | undefined> {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (forReset && !(await supports("ResetUserMfa"))) return undefined
+    const canReset = forReset && (await supports("ResetUserMfa"))
     const supported = await supports("GetUser", "DETAIL")
     scope.throwIfAborted()
     if (!supported && forReset) throw new Error("User MFA reset requires user details")
@@ -1074,7 +1076,7 @@ export function createAdminClient(
     const query = new URLSearchParams({ view: "DETAIL" })
     const value = await sendV5(adminV5.GetUser, { id: name, query, scope })
     const detail = userDetails(name, value)
-    if (!forReset || name === accessKeyId || !detail.mfa.value?.enabled) return detail
+    if (!canReset || name === accessKeyId || !detail.mfa.value?.enabled) return detail
     // The enrollment can change independently of the user's profile.
     const etag: unknown = value.mfa.etag
     if (!userRevision(etag)) throw new Error("Missing MFA revision")
@@ -2783,6 +2785,11 @@ export function createAdminClient(
     listUsers,
     getUserCreator,
     getUserForEdit,
+    async getIamActions() {
+      if (!enabled.length) return () => false
+      const offer = await capabilities()
+      return (method: AdminMethod, view?: string) => enabled.includes(method) && advertised(offer, method, view)
+    },
     hasUserDisable: async () => (await supports("DisableUser")) && (await supports("GetUser", "DETAIL")),
     listServiceAccounts: directoryReader(serviceAccountDirectory),
     listUserServiceAccounts,

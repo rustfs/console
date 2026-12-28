@@ -1742,7 +1742,11 @@ for (const name of operationNames) {
           assert.equal(property.uniqueItems, true)
         }
         assert.equal(spec.components.schemas.ApiCapabilities.properties.features.items.type, "string")
-      } else assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      } else {
+        assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+        assertOptionalBodyId(schema)
+        assert.equal(spec.components.schemas.PasswordChange.properties.etag.pattern, schema.properties.etag.pattern)
+      }
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/" + (create ? "User" : "PasswordChange"),

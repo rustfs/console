@@ -95,7 +95,7 @@ test("disabled identity management, archives and OIDC cannot dispatch legacy ope
         admin.getIamImporter().then((preview) => assert.equal(preview, undefined)),
         iam.exportIamConfig(),
         users.createUser({ accessKey: "example", status: "enabled" }),
-        groups.updateGroupMembers({ group: "readers", members: ["example"], isRemove: false }),
+        groups.prepareGroupCreation(),
         policies.addPolicy("example", { Statement: [] }),
       ])
     return null

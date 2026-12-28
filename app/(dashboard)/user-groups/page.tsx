@@ -19,7 +19,8 @@ import { ResourceLookup } from "@/components/resource-lookup"
 import { UserGroupNewForm } from "@/components/user-group/new-form"
 import { UserGroupEditForm } from "@/components/user-group/edit-form"
 import { UserGroupSetPoliciesMultiple } from "@/components/user-group/set-policies-multiple"
-import { useGroups } from "@/hooks/use-groups"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -30,7 +31,7 @@ export default function UserGroupsPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { getGroup, removeGroup } = useGroups()
+  const { has, retry: retryActions } = useIamActions()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([
     { action: "admin:GetGroup" },
@@ -41,22 +42,30 @@ export default function UserGroupsPage() {
     { action: "admin:AttachUserOrGroupPolicy" },
     { action: "admin:ListUserPolicies" },
   ])
-  const canCreateGroup = canAction("admin:AddUserToGroup")
-  const canList = canAction("admin:ListGroups")
-  const canViewGroup = canAction("admin:GetGroup")
+  const canCreateGroup = has("CreateGroup") && canAction("admin:AddUserToGroup")
+  const canList = has("ListGroups") && canAction("admin:ListGroups")
+  const canViewGroup = has("GetGroup") && canAction("admin:GetGroup")
   const canRemoveFromGroup = canAction("admin:RemoveUserFromGroup")
+  const canModifyMembers = has("BatchModifyGroupMembers") && has("GetOperation")
+  const canDelete = has("DeleteGroup")
+  const canReplace = has("ReplacePolicyBindings")
+  const canBulkReplace = has("BatchReplacePolicyBindings") && has("GetOperation")
   const canEditGroup =
     canViewGroup &&
-    (canCreateGroup ||
-      canRemoveFromGroup ||
-      canAction("admin:EnableGroup") ||
-      canAction("admin:DisableGroup") ||
-      canAction("admin:AttachUserOrGroupPolicy"))
+    (((has("AddGroupMembers") || canModifyMembers) && canAction("admin:AddUserToGroup")) ||
+      ((has("RemoveGroupMembers") || canModifyMembers) && canRemoveFromGroup) ||
+      (has("EnableGroup") && canAction("admin:EnableGroup")) ||
+      (has("DisableGroup") && canAction("admin:DisableGroup")) ||
+      (canReplace && has("ListPolicies") && canAction("admin:AttachUserOrGroupPolicy")))
   const canDeleteGroup = React.useCallback(
-    (row: GroupRow) => canRemoveFromGroup && (canViewGroup || !!row.etag),
-    [canRemoveFromGroup, canViewGroup],
+    (row: GroupRow) => canDelete && canRemoveFromGroup && (canViewGroup || !!row.etag),
+    [canDelete, canRemoveFromGroup, canViewGroup],
   )
-  const canAssignPolicies = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+  const canAssignPolicies =
+    (canReplace || canBulkReplace) &&
+    has("ListPolicies") &&
+    canAction("admin:AttachUserOrGroupPolicy") &&
+    canAction("admin:ListUserPolicies")
 
   const [searchTerm, setSearchTerm] = useState("")
   const admin = useAdmin()
@@ -96,11 +105,11 @@ export default function UserGroupsPage() {
       try {
         const prepared = await admin.prepareGroupDeletion(row.name, signal, listed)
         if (signal.aborted) return
-        if (!prepared && !canViewGroup) {
+        if (!prepared) {
           message.error(t("Access Denied"))
           return
         }
-        if (prepared?.empty === false) {
+        if (prepared.empty === false) {
           message.error(t("Please remove members first"))
           getDataList()
           return
@@ -114,25 +123,14 @@ export default function UserGroupsPage() {
             try {
               if (signal.aborted) return
               if (
-                ((!prepared || !listed) && !(await checkAction("admin:GetGroup"))) ||
+                (!listed && !(await checkAction("admin:GetGroup"))) ||
                 !(await checkAction("admin:RemoveUserFromGroup"))
               ) {
                 if (!signal.aborted) message.error(t("Access Denied"))
                 return
               }
               if (signal.aborted) return
-              if (prepared) {
-                await prepared.remove()
-              } else {
-                const info = (await getGroup(row.name)) as { name: string; members: string[] }
-                if (signal.aborted) return
-                if (info?.name !== row.name || !Array.isArray(info.members)) throw new Error("Invalid group detail")
-                if (info.members.length) {
-                  message.error(t("Please remove members first"))
-                  return
-                }
-                await removeGroup(row.name)
-              }
+              await prepared.remove()
               if (!signal.aborted) message.success(t("Delete Success"))
             } catch (error) {
               if (signal.aborted) return
@@ -152,7 +150,7 @@ export default function UserGroupsPage() {
         if (!signal.aborted) message.error(t("Failed to get data"))
       }
     },
-    [admin, canDeleteGroup, canViewGroup, checkAction, dialog, getGroup, getDataList, message, removeGroup, t],
+    [admin, canDeleteGroup, checkAction, dialog, getDataList, message, t],
   )
 
   const columns: ColumnDef<GroupRow>[] = React.useMemo(
@@ -215,7 +213,7 @@ export default function UserGroupsPage() {
     manualPagination: page.server,
     manualSorting: page.server,
     getRowId: (row) => row.name,
-    enableRowSelection: true,
+    enableRowSelection: canAssignPolicies,
   })
 
   React.useEffect(() => {
@@ -237,6 +235,7 @@ export default function UserGroupsPage() {
       >
         <h1 className="text-2xl font-bold">{t("User Groups")}</h1>
       </PageHeader>
+      {retryActions && <IamActionsError onRetry={retryActions} />}
 
       <div className="space-y-4">
         {!canList && canViewGroup && (
@@ -259,7 +258,12 @@ export default function UserGroupsPage() {
                       type="button"
                       variant="outline"
                       disabled={
-                        !canAssignPolicies || !selectedRows.length || selectedRows.length > 100 || loading || loadError
+                        !canAssignPolicies ||
+                        !selectedRows.length ||
+                        selectedRows.length > 100 ||
+                        selectedRows.some((row) => !row.bindingEtag) ||
+                        loading ||
+                        loadError
                       }
                       onClick={() => setPolicySelection({ admin, groups: selectedRows })}
                     >
@@ -283,7 +287,7 @@ export default function UserGroupsPage() {
           </>
         )}
 
-        <UserGroupNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
+        <UserGroupNewForm open={canCreateGroup && newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
         <UserGroupEditForm
           open={canViewGroup && editFormOpen}
           onOpenChange={setEditFormOpen}

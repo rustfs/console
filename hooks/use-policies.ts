@@ -114,9 +114,12 @@ export function usePolicies() {
   )
 
   const getUserPolicyPreview = useCallback(
-    async (name: string, signal: AbortSignal) =>
-      (await admin.getUserPolicyPreview(name, signal)) ?? getPolicyByUserName(name),
-    [admin, getPolicyByUserName],
+    async (name: string, signal: AbortSignal) => {
+      const preview = await admin.getUserPolicyPreview(name, signal)
+      if (!preview) throw new Error("User policy preview is unavailable")
+      return preview
+    },
+    [admin],
   )
 
   return {

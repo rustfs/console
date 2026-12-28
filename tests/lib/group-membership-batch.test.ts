@@ -121,7 +121,17 @@ type Picker = {
 }
 async function openForm(
   t: TestContext,
-  outcome: "partial" | "conflict" | "unconfirmed" | "legacy" | "minimal" | "binding-only",
+  outcome:
+    | "partial"
+    | "conflict"
+    | "unconfirmed"
+    | "single-conflict"
+    | "single-unknown"
+    | "single-partial"
+    | "single"
+    | "unsupported"
+    | "minimal"
+    | "binding-only",
 ) {
   const browser = new Window()
   const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true }
@@ -139,10 +149,27 @@ async function openForm(
   })
   const writes: BatchModifyGroupMembersRequest[] = []
   const legacy: string[] = []
-  const state = { allowed: true, available: outcome !== "legacy", closed: false, refreshed: 0 }
+  const singles: Array<{ id?: string; body: unknown }> = []
+  const state = {
+    allowed: true,
+    available: !outcome.startsWith("single") && outcome !== "unsupported",
+    closed: false,
+    refreshed: 0,
+    lists: 0,
+  }
   const admin = iamBatchClient(
-    async () => state.available,
-    async (route, { body }) => {
+    async (name) =>
+      state.available || (outcome.startsWith("single") && (name === "AddGroupMembers" || name === "ListGroups")),
+    async (route, { body, id }) => {
+      if (route.path === adminV5.AddGroupMembers.path) {
+        singles.push({ id, body: JSON.parse(body!) })
+        if (singles.length === 2 && outcome === "single-conflict")
+          throw Object.assign(new Error("Conflict"), { status: 409 })
+        if (singles.length === 2 && outcome === "single-unknown") throw new Error("Response lost")
+        if (singles.length === 2 && outcome === "single-partial")
+          throw Object.assign(new Error("Denied"), { status: 403 })
+        return { name: "groups/" + id, status: "ENABLED" }
+      }
       assert.equal(route, adminV5.BatchModifyGroupMembers)
       const item = JSON.parse(body!) as BatchModifyGroupMembersRequest
       writes.push(item)
@@ -170,7 +197,10 @@ async function openForm(
     },
     signal,
   )
-  const listGroup = async () => groups.map(({ name }) => name)
+  const listGroup = async () => {
+    state.lists++
+    return groups.map(({ name }) => name)
+  }
   const page = {
     ...groupDirectory.page({
       groups: groups.map(({ name, etag, bindingEtag }) => ({
@@ -216,6 +246,7 @@ async function openForm(
     Badge: children,
     Button: (props: React.ComponentProps<"button">) => React.createElement("button", props),
     Spinner: () => null,
+    RiRefreshLine: () => null,
   })
   const { UserAddToGroupForm } = await loadComponent("user/add-to-group-form")
   const render = async (open: boolean) =>
@@ -246,6 +277,7 @@ async function openForm(
     state,
     writes,
     legacy,
+    singles,
     save,
     page,
     picker: () => picker,
@@ -330,13 +362,17 @@ test("an unconfirmed membership result prevents another save", async (t) => {
   assert.equal(view.state.closed, false)
 })
 
-test("a legacy dialog stays on v3 for a retry and does not repeat a confirmed success", async (t) => {
-  const view = await openForm(t, "legacy")
+test("conditional adds pin their protocol for a retry and do not repeat a confirmed success", async (t) => {
+  const view = await openForm(t, "single-partial")
   await view.save()
   assert.deepEqual(view.picker().value, [groups[1].name])
   view.state.available = true
   await view.save()
-  assert.deepEqual(view.legacy, [groups[0].name, groups[1].name, groups[1].name])
+  assert.deepEqual(
+    view.singles.map(({ id }) => id),
+    [groups[0].name, groups[1].name, groups[1].name],
+  )
+  assert.deepEqual(view.legacy, [])
   assert.deepEqual(view.writes, [])
 })
 
@@ -359,3 +395,69 @@ test("a policy binding revision cannot authorize a membership change", async (t)
   assert.deepEqual(view.writes, [])
   assert.deepEqual(view.legacy, [])
 })
+
+test("an unsupported Add to Group never loads the retired directory or dispatches a write", async (t) => {
+  const view = await openForm(t, "unsupported")
+  await view.save()
+  assert.equal(view.state.lists, 0)
+  assert.ok(view.button().disabled)
+  assert.deepEqual(view.legacy, [])
+  assert.deepEqual(view.writes, [])
+})
+
+test("without a batch method the form keeps each selected revision for conditional V5 adds", async (t) => {
+  const view = await openForm(t, "single")
+  view.page.rows = [{ ...groups[1], etag: groups[0].etag }]
+  await view.save()
+  assert.deepEqual(
+    view.singles,
+    groups.map(({ name, etag }) => ({ id: name, body: { etag, members: users.map((user) => "users/" + user) } })),
+  )
+  assert.equal(view.state.lists, 0)
+  assert.deepEqual(view.legacy, [])
+  assert.ok(view.state.closed)
+})
+
+test("conditional additions require their own revision, remain one-shot and stop when support is lost", async () => {
+  const writes: string[] = []
+  let supported = true
+  const client = iamBatchClient(
+    async (name) => supported && (name === "AddGroupMembers" || name === "ListGroups"),
+    async (route, { id }) => {
+      assert.equal(route, adminV5.AddGroupMembers)
+      writes.push(id!)
+      return { name: "groups/" + id, status: "DISABLED" }
+    },
+    signal,
+  )
+  const group = { ...groups[0], status: "disabled" }
+  assert.throws(() => client.prepareGroupAddition({ ...group, etag: undefined }, users, signal))
+  assert.throws(() => client.prepareGroupAddition(group, ["alice", "alice"], signal))
+  const submit = client.prepareGroupAddition(group, users, signal)
+  supported = false
+  await assert.rejects(submit())
+  assert.deepEqual(writes, [])
+  supported = true
+  const next = client.prepareGroupAddition(group, users, signal)
+  await next()
+  await assert.rejects(next())
+  assert.deepEqual(writes, [group.name])
+})
+
+for (const outcome of ["single-conflict", "single-unknown"] as const) {
+  test("conditional membership " + outcome + " requires reconciliation instead of another write", async (t) => {
+    const view = await openForm(t, outcome)
+    view.state.allowed = false
+    await view.save()
+    assert.deepEqual(view.singles, [])
+    view.state.allowed = true
+    await view.save()
+    assert.equal(view.singles.length, 2)
+    assert.deepEqual(view.picker().value, [groups[1].name])
+    assert.ok(view.button().disabled)
+    assert.ok(view.picker().disabled)
+    await view.save()
+    assert.equal(view.singles.length, 2)
+    assert.deepEqual(view.legacy, [])
+  })
+}

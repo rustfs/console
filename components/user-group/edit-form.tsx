@@ -9,7 +9,6 @@ import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
-import { useMessage } from "@/lib/feedback/message"
 import { useGroups } from "@/hooks/use-groups"
 import type { GroupEditor } from "@/lib/admin-client"
 import { UserGroupMembers } from "./members"
@@ -33,10 +32,9 @@ interface UserGroupEditFormProps {
 
 export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGroupEditFormProps) {
   const { t } = useTranslation()
-  const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:EnableGroup" }, { action: "admin:DisableGroup" }])
-  const { viewGroup, getGroupForEdit, updateGroupStatus } = useGroups()
+  const { viewGroup, getGroupForEdit } = useGroups()
   const readOnly = !!row?.readOnly
   const [editor, setEditor] = React.useState<GroupEditor>()
   const [editingMembers, setEditingMembers] = React.useState(false)
@@ -52,7 +50,9 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   const canChangeStatus =
     !readOnly &&
     !savingPolicies &&
-    (!editor || (editor.canToggle && !editingMembers && !editError)) &&
+    !!editor?.canToggle &&
+    !editingMembers &&
+    !editError &&
     canAction(group.status === "enabled" ? "admin:DisableGroup" : "admin:EnableGroup")
   const [activeTab, setActiveTab] = React.useState("users")
   const [statusBoolean, setStatusBoolean] = React.useState(true)
@@ -95,7 +95,9 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
         }
       }
       if (cancelled) return
-      return { group: await viewGroup(targetName), editor: undefined }
+      const group = await viewGroup(targetName)
+      if (!group) throw new Error(t("Failed to get data"))
+      return { group, editor: undefined }
     }
     load()
       .then((snapshot) => {
@@ -134,7 +136,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
   }
 
   const handleStatusToggle = async (checked: boolean) => {
-    if (!canChangeStatus || !isCurrentGroup || loading || loadError || statusUpdating) return
+    if (!editor || !canChangeStatus || !isCurrentGroup || loading || loadError || statusUpdating) return
     const nextStatus = checked ? "enabled" : "disabled"
     if (nextStatus === group.status) return
     const targetName = group.name
@@ -145,16 +147,13 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
     try {
       if (!(await checkAction(checked ? "admin:EnableGroup" : "admin:DisableGroup")))
         throw new Error(t("Access Denied"))
-      if (editor) await editor.toggleStatus()
-      else await updateGroupStatus(targetName, { ...group, status: nextStatus })
+      await editor.toggleStatus()
       if (activeNameRef.current !== targetName) return
-      if (editor) refreshGroup()
-      else setGroup((current) => ({ ...current, status: nextStatus }))
+      refreshGroup()
       onSuccess()
     } catch (error) {
       if (activeNameRef.current === targetName) {
-        if (editor) reportEditError(error)
-        else message.error((error as Error)?.message || t("Edit Failed"))
+        reportEditError(error)
         setStatusBoolean(previousStatus === "enabled")
       }
     } finally {
@@ -238,7 +237,7 @@ export function UserGroupEditForm({ open, onOpenChange, row, onSuccess }: UserGr
                 <TabsContent value="users" className="mt-0">
                   <UserGroupMembers
                     group={group}
-                    readOnly={readOnly || (!!editor && (statusUpdating || !!editError))}
+                    readOnly={readOnly || !editor || statusUpdating || !!editError}
                     onSearch={refreshAfterChange}
                     editor={editor}
                     onEditingChange={setEditingMembers}

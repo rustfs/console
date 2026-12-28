@@ -10,11 +10,10 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { Spinner } from "@/components/ui/spinner"
 import { useAdmin } from "@/contexts/api-context"
 import { useDirectoryOptions } from "@/hooks/use-directory-options"
-import { useUsers } from "@/hooks/use-users"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
 import type { UserStatusEditor } from "@/lib/admin-client"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
-import { usePolicies } from "@/hooks/use-policies"
-import { useGroups } from "@/hooks/use-groups"
 import { useMessage } from "@/lib/feedback/message"
 import { isSecretKeyValid } from "@/lib/secret-key"
 import { userKeyCreationCapability } from "@/lib/user-service-account-api"
@@ -52,7 +51,9 @@ interface UserDetail {
 export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }: UserEditFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { getUser, getUserForEdit, changeUserStatus, createUser } = useUsers()
+  const admin = useAdmin()
+  const { getUserForEdit } = admin
+  const { has, retry: retryActions, loading: discovering } = useIamActions(open)
   const { canAction, checkAction, mayCapability, userInfo } = usePermissions()
   useActionChecks([
     { action: "admin:GetUser" },
@@ -69,21 +70,29 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     { action: "admin:UpdateServiceAccount" },
     { action: "admin:RemoveServiceAccount" },
   ])
-  const { setUserOrGroupPolicy } = usePolicies()
-  const { updateGroupMembers } = useGroups()
-  const canChangeSecret = canAction("admin:CreateUser")
-  const canEditAccount = canAction("admin:GetUser") && (canChangeSecret || canAction("admin:EnableUser") || canDisable)
-  const canListGroups = canAction("admin:ListGroups")
+  const canChangeSecret = has("ResetUserSecret") && canAction("admin:CreateUser")
+  const canEditAccount =
+    has("GetUser", "DETAIL") &&
+    canAction("admin:GetUser") &&
+    (canChangeSecret || (has("EnableUser") && canAction("admin:EnableUser")) || canDisable)
+  const canListGroups = has("ListGroups") && canAction("admin:ListGroups")
   const canAddGroup = canListGroups && canAction("admin:AddUserToGroup")
   const canRemoveGroup = canAction("admin:RemoveUserFromGroup")
-  const canAssignGroups = canAction("admin:GetUser") && (canAddGroup || canRemoveGroup)
+  const hasGroupPermission =
+    has("SetUserAccess") && has("GetUser", "DETAIL") && canAction("admin:GetUser") && (canAddGroup || canRemoveGroup)
   const canEditPolicies =
-    canAction("admin:GetUser") && canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
+    has("SetUserAccess") &&
+    has("GetUser", "DETAIL") &&
+    has("ListPolicies") &&
+    canAction("admin:GetUser") &&
+    canAction("admin:AttachUserOrGroupPolicy") &&
+    canAction("admin:ListUserPolicies")
   const canManageAccessKeys =
     !!row &&
-    (row.accessKey === userInfo?.account_name ||
-      canAction("admin:ListServiceAccounts") ||
-      mayCapability(userKeyCreationCapability(row.accessKey, userInfo?.account_name)))
+    ((has("ListServiceAccounts") &&
+      (row.accessKey === userInfo?.account_name || canAction("admin:ListServiceAccounts"))) ||
+      ((has("CreateServiceAccount") || has("IssueServiceAccount")) &&
+        mayCapability(userKeyCreationCapability(row.accessKey, userInfo?.account_name))))
 
   const [user, setUser] = React.useState<{
     accessKey: string
@@ -102,7 +111,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const [originalMemberOf, setOriginalMemberOf] = React.useState<string[]>([])
   const [secretKey, setSecretKey] = React.useState("")
   const [errors, setErrors] = React.useState({ secretKey: "" })
-  const [activeTab, setActiveTab] = React.useState("account")
+  const [selectedTab, setActiveTab] = React.useState("")
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState("")
   const [loadVersion, setLoadVersion] = React.useState(0)
@@ -112,6 +121,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
 
   const conditionalUser = React.useRef<{ name: string; reset: boolean; access: boolean } | undefined>(undefined)
   const [editor, setEditor] = React.useState<UserStatusEditor>()
+  const canAssignGroups = hasGroupPermission && !!editor?.access && !editor.access.policiesOnly
   const [statusError, setStatusError] = React.useState("")
   const statusBoolean = user.status === "enabled"
   const statusChanged = user.status !== originalStatus
@@ -125,30 +135,29 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
   const separateSecret = (!!editor?.resetSecret || !!editor?.access) && !!secretKey
   const canRotateSecret =
     canChangeSecret &&
+    !!editor?.resetSecret &&
     !separateAccess &&
-    (!editor?.resetSecret ||
-      (user.accessKey !== userInfo?.account_name && !policiesChanged && !removedGroups.length && !addedGroups.length))
-  // The released v3 handler uses EnableUser for either direction.
-  const statusAction =
-    editor && !editor.accessOnly && originalStatus === "enabled" ? "admin:DisableUser" : "admin:EnableUser"
+    user.accessKey !== userInfo?.account_name &&
+    !policiesChanged &&
+    !removedGroups.length &&
+    !addedGroups.length
+  const statusAction = originalStatus === "enabled" ? "admin:DisableUser" : "admin:EnableUser"
   const canChangeStatus =
     canAction(statusAction) &&
-    (!editor ||
-      ((editor.accessOnly || editor.canToggle) &&
-        !secretKey &&
-        !policiesChanged &&
-        !removedGroups.length &&
-        !addedGroups.length &&
-        !statusError))
+    !!editor?.canToggle &&
+    !secretKey &&
+    !policiesChanged &&
+    !removedGroups.length &&
+    !addedGroups.length &&
+    !statusError
   const isCurrentUserLoaded = loadedAccessKey === user.accessKey && user.accessKey === row?.accessKey
-  const availableTabs = React.useMemo(() => {
-    return getAvailableUserEditTabs({
-      canEditAccount,
-      canAssignGroups,
-      canEditPolicies,
-      canManageAccessKeys,
-    })
-  }, [canAssignGroups, canEditAccount, canEditPolicies, canManageAccessKeys])
+  const availableTabs = getAvailableUserEditTabs({
+    canEditAccount,
+    canAssignGroups,
+    canEditPolicies,
+    canManageAccessKeys,
+  })
+  const activeTab = availableTabs.find((tab) => tab === selectedTab) ?? availableTabs[0] ?? "account"
 
   React.useEffect(() => {
     if (!open || conditionalUser.current?.name !== row?.accessKey) conditionalUser.current = undefined
@@ -174,12 +183,12 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     setOriginalStatus(initialStatus)
     setSecretKey("")
     setErrors({ secretKey: "" })
-    setActiveTab(availableTabs[0] ?? "account")
+    setActiveTab("")
     setLoadedAccessKey("")
     setLoadError("")
     setLoading(true)
 
-    const needsUserDetail = canEditAccount || canAssignGroups || canEditPolicies
+    const needsUserDetail = canEditAccount || hasGroupPermission || canEditPolicies
     const loadUser = async () => {
       if (!needsUserDetail) return null
       if (getUserForEdit) {
@@ -202,7 +211,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
           throw error
         }
       }
-      return { user: await getUser(targetAccessKey), editor: undefined }
+      throw new Error(t("Failed to get data"))
     }
     loadUser()
       .then((latest) => {
@@ -213,7 +222,7 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
         const latestMemberOf = latestInfo.memberOf ?? []
         const directPolicies = latestInfo.policies ?? latestInfo.policyName?.split(",").filter(Boolean) ?? []
         setOriginalPolicies(directPolicies)
-        const unavailable = !!latest?.editor?.access && !latest.editor.access.save
+        const unavailable = !latest?.editor?.access?.save
         setGroupUnavailable(unavailable || (!!latest?.editor && !latestInfo.memberOf))
         setPolicyUnavailable(unavailable || (!!latest?.editor && !latestInfo.policies))
         const latestStatus = latestInfo.status ?? initialStatus
@@ -241,21 +250,8 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     return () => {
       cancelled = true
     }
-  }, [
-    availableTabs,
-    canAssignGroups,
-    canEditAccount,
-    canEditPolicies,
-    getUser,
-    getUserForEdit,
-    loadVersion,
-    message,
-    open,
-    row,
-    t,
-  ])
+  }, [hasGroupPermission, canEditAccount, canEditPolicies, getUserForEdit, loadVersion, message, open, row, t])
 
-  const admin = useAdmin()
   const groupOptions = useDirectoryOptions(admin.listGroups, {
     enabled: open && isCurrentUserLoaded && canAssignGroups && !groupUnavailable,
     owner: row?.accessKey,
@@ -323,56 +319,9 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
         onSuccess()
         return
       }
-      if (canChangeSecret && secretKey) {
-        await createUser(
-          {
-            accessKey: user.accessKey,
-            secretKey,
-            status: user.status,
-          },
-          { suppress403Redirect: true },
-        )
-        setSecretKey("")
-        setOriginalStatus(user.status)
-      } else if (statusChanged) {
-        if (editor && !editor.accessOnly) await editor.toggleStatus()
-        else await changeUserStatus(user.accessKey, { status: user.status })
-        setOriginalStatus(user.status)
-      }
-
-      if (policiesChanged) {
-        await setUserOrGroupPolicy({
-          policyName: user.policy,
-          userOrGroup: user.accessKey,
-          isGroup: false,
-        })
-        setOriginalPolicies(user.policy)
-      }
-
-      const updates = [
-        ...addedGroups.map((group) => ({ group, isRemove: false })),
-        ...removedGroups.map((group) => ({ group, isRemove: true })),
-      ]
-      if (updates.length) {
-        const results = await Promise.allSettled(
-          updates.map((update) => updateGroupMembers({ ...update, members: [user.accessKey], groupStatus: "enabled" })),
-        )
-        const completed = new Set(originalMemberOf)
-        const failed: string[] = []
-        results.forEach((result, index) => {
-          const { group, isRemove } = updates[index]
-          if (result.status === "rejected") failed.push(group)
-          else if (isRemove) completed.delete(group)
-          else completed.add(group)
-        })
-        setOriginalMemberOf([...completed])
-        if (failed.length) {
-          message.error(t("Group updates failed for {groups}", { groups: failed.join(", ") }))
-          onSuccess()
-          return
-        }
-      }
-
+      if (!statusChanged || !editor?.canToggle) return
+      await editor.toggleStatus()
+      setOriginalStatus(user.status)
       message.success(t("Edit Success"))
       onOpenChange(false)
       onSuccess()
@@ -406,14 +355,15 @@ export function UserEditForm({ open, onOpenChange, row, onSuccess, canDisable }:
     <Dialog open={open} onOpenChange={handleOpenChange} disablePointerDismissal>
       <DialogContent
         className="max-h-[min(90dvh,52rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-5xl"
-        aria-busy={loading || submitting}
+        aria-busy={discovering || loading || submitting}
       >
         <DialogHeader>
           <DialogTitle>{row?.accessKey || t("Account")}</DialogTitle>
         </DialogHeader>
 
         <DialogBody className="min-h-0 overflow-y-auto overscroll-contain">
-          {loading ? (
+          {retryActions && <IamActionsError onRetry={retryActions} />}
+          {discovering || loading ? (
             <div
               className="flex min-h-72 items-center justify-center gap-2 text-sm text-muted-foreground"
               role="status"

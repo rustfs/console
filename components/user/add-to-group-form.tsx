@@ -12,10 +12,8 @@ import { useAdmin } from "@/contexts/api-context"
 import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { useIamBatch } from "@/hooks/use-iam-batch"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useGroups } from "@/hooks/use-groups"
 import type { DirectoryGroup } from "@/lib/admin-directory"
 import { useMessage } from "@/lib/feedback/message"
-import { buildAddUsersToGroupsRequests } from "@/lib/user-group-memberships"
 import { UserEditGroups } from "./edit/groups"
 
 interface UserAddToGroupFormProps {
@@ -29,14 +27,12 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
   const { t } = useTranslation()
   const message = useMessage()
   const { checkAction } = usePermissions()
-  const { listGroup, updateGroupMembers } = useGroups()
   const admin = useAdmin()
   const session = React.useMemo(() => ({ admin, open }), [admin, open])
   const batch = useIamBatch(session)
   const active = React.useRef<AbortController | null>(null)
   const [groups, setGroups] = React.useState<DirectoryGroup[]>([])
-  const [groupsList, setGroupsList] = React.useState<DirectoryGroup[]>([])
-  const [mode, setMode] = React.useState<"batch" | "legacy">()
+  const [mode, setMode] = React.useState<"batch" | "single">()
   const [search, setSearch] = React.useState("")
   const [loadError, setLoadError] = React.useState("")
   const [loadVersion, setLoadVersion] = React.useState(0)
@@ -44,12 +40,12 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
   const [submitting, setSubmitting] = React.useState(false)
   const [retry, setRetry] = React.useState(false)
   const [unconfirmed, setUnconfirmed] = React.useState(false)
+  const [conflict, setConflict] = React.useState(false)
 
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
     setGroups([])
-    setGroupsList([])
     setMode(undefined)
     setSearch("")
     setLoadError("")
@@ -57,21 +53,11 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
     setSubmitting(false)
     setRetry(false)
     setUnconfirmed(false)
+    setConflict(false)
     async function load() {
-      if (await admin.hasIamBatch("BatchModifyGroupMembers")) {
-        if (!cancelled) setMode("batch")
-        return
-      }
-      if (cancelled) return
-      const names = (await listGroup()) as string[] | undefined
-      if (cancelled) return
-      setGroupsList(
-        (names ?? [])
-          .slice()
-          .sort((a, b) => a.localeCompare(b))
-          .map((name) => ({ name })),
-      )
-      setMode("legacy")
+      const next = await admin.groupMembershipMode()
+      if (!next) throw new Error("Group membership editing is unavailable")
+      if (!cancelled) setMode(next)
     }
     void load().catch(() => {
       if (!cancelled) setLoadError("Failed to get data")
@@ -81,15 +67,14 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
       active.current?.abort()
       active.current = null
     }
-  }, [admin, listGroup, loadVersion, open])
+  }, [admin, loadVersion, open])
 
-  const native = mode === "batch"
-  const page = useDirectoryPage(admin.listGroups, { enabled: open && native, search })
-  const choices = native ? page.rows : groupsList
+  const page = useDirectoryPage(admin.listGroups, { enabled: open && !!mode, search })
+  const choices = page.rows
   const loading = !mode && !loadError
-  const pageError = native && !page.pending && (!page.server || page.error)
+  const pageError = !!mode && !page.pending && (!page.server || page.error)
   const busy = submitting || batch.busy
-  const locked = busy || batch.pending || unconfirmed
+  const locked = busy || batch.pending || unconfirmed || conflict
   const disabled =
     locked ||
     loading ||
@@ -98,7 +83,9 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
     page.pending ||
     !selectedUsers.length ||
     !groups.length ||
-    (native && selectedUsers.length > 100)
+    selectedUsers.length > 100 ||
+    groups.length > 100 ||
+    groups.some((group) => !group.etag)
 
   function select(names: string[]) {
     // Preserve the revision seen at selection time across searches, pages and partial results.
@@ -114,7 +101,7 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (busy) return
-    if (!nextOpen && (batch.pending || unconfirmed)) return reconcile()
+    if (!nextOpen && (batch.pending || unconfirmed || conflict)) return reconcile()
     onOpenChange(nextOpen)
   }
 
@@ -143,7 +130,7 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
     try {
       if (!(await checkAction("admin:AddUserToGroup"))) throw new Error(t("Access Denied"))
       if (signal.aborted) return
-      if (native) {
+      if (mode === "batch") {
         const add = selectedUsers.map((user) => "users/" + user)
         const requests = groups.map((group) => ({ name: "groups/" + group.name, etag: group.etag ?? "", add }))
         const submit = await admin.prepareIamBatch("BatchModifyGroupMembers", requests, signal)
@@ -153,17 +140,16 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
         return
       }
 
-      const requests = buildAddUsersToGroupsRequests(
-        selectedUsers,
-        groups.map((group) => group.name),
-      )
-      if (requests.length !== groups.length) throw new Error(t("Please select at least one item"))
-      const results = await Promise.allSettled(requests.map((request) => updateGroupMembers(request)))
+      if (mode !== "single") return
+      const writes = groups.map((group) => admin.prepareGroupAddition(group, selectedUsers, signal))
+      if (signal.aborted) return
+      const results = await Promise.allSettled(writes.map((submit) => submit()))
       if (signal.aborted) return
       const failures = results.flatMap((result, index) => {
         if (result.status === "fulfilled") return []
         const status = result.reason?.status
-        if (!(typeof status === "number" && status >= 400 && status < 500 && status !== 408)) setUnconfirmed(true)
+        if (status === 409 || status === 412) setConflict(true)
+        else if (!(typeof status === "number" && status >= 400 && status < 500 && status !== 408)) setUnconfirmed(true)
         return [index]
       })
       complete(failures)
@@ -220,15 +206,14 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
               options={choices.map(({ name }) => ({ label: name, value: name }))}
               disabled={loading || Boolean(loadError) || locked || retry}
               isDisabled={(name) =>
-                native &&
                 !groups.some((group) => group.name === name) &&
                 (groups.length >= 100 || !choices.find((group) => group.name === name)?.etag)
               }
               onChange={select}
-              page={native ? { ...page, search, onSearch: setSearch, error: pageError } : undefined}
+              page={{ ...page, search, onSearch: setSearch, error: pageError }}
             />
             <IamBatchStatus batch={batch} onReconcile={reconcile} />
-            {native && choices.some((group) => !group.etag) && (
+            {choices.some((group) => !group.etag) && (
               <p role="alert" className="text-sm text-destructive">
                 {t("Access Denied")}
               </p>
@@ -257,7 +242,11 @@ export function UserAddToGroupForm({ open, onOpenChange, selectedUsers, onSucces
 
             {submitError ? (
               <p className="text-sm text-destructive" role="alert">
-                {unconfirmed ? t("Unconfirmed") : submitError}
+                {unconfirmed
+                  ? t("Unconfirmed")
+                  : conflict
+                    ? t("Configuration changed. Refresh and try again.")
+                    : submitError}
               </p>
             ) : null}
           </DialogBody>

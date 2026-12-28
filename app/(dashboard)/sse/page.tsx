@@ -1797,7 +1797,7 @@ export default function SSEPage() {
                     </Button>
                   )}
 
-                  {hasConfiguration && (
+                  {(hasConfiguration || (canControlKms && !statusError)) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         render={

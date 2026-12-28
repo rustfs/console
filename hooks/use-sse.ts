@@ -151,6 +151,7 @@ export function useSSE() {
       if (detail) return detail
       const query = options.impact ? "?impact=true" : ""
       return (await api.get(`/kms/keys/${encodeURIComponent(keyId)}${query}`, {
+        dedupe: false,
         suppress403Redirect: true,
       })) as KmsKeyDetailResponse
     },
@@ -293,7 +294,10 @@ export function useSSE() {
   )
 
   const getKmsBackupStatus = useCallback(async (): Promise<KmsBackupStatusResponse> => {
-    return (await api.get("/kms/backup", { suppress403Redirect: true })) as KmsBackupStatusResponse
+    return (await api.get("/kms/backup", {
+      dedupe: false,
+      suppress403Redirect: true,
+    })) as KmsBackupStatusResponse
   }, [api])
 
   const createKmsBackup = useCallback(

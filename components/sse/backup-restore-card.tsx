@@ -53,6 +53,21 @@ const RESPONSIBILITY_LABELS: Record<NonNullable<KmsBackupStatusResponse["respons
   "metadata-plus-external-root": "Metadata plus external root",
 }
 
+function restoreTargetCoordinates(status: KmsBackupStatusResponse): string {
+  return JSON.stringify([
+    status.backend,
+    status.responsibility,
+    status.export_supported,
+    status.deployment_identity,
+    status.backup_root,
+    status.backup_kek_configured,
+    status.backup_kek_id,
+    status.backup_kek_version,
+    status.target_key_dir,
+    status.unavailable_reason ?? null,
+  ])
+}
+
 function responsibilityLabel(value: KmsBackupStatusResponse["responsibility"]): string {
   if (!value) return "Not available"
   return RESPONSIBILITY_LABELS[value] ?? value
@@ -106,6 +121,8 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
   const [statusLoading, setStatusLoading] = React.useState(false)
   const [statusError, setStatusError] = React.useState<string | null>(null)
   const statusRequestRef = React.useRef(0)
+  const dryRunRequestRef = React.useRef(0)
+  const previousBackupStatusRef = React.useRef<{ coordinates: string; serviceStatus: string } | null>(null)
 
   const [backupId, setBackupId] = React.useState("")
   const [creatingBackup, setCreatingBackup] = React.useState(false)
@@ -130,6 +147,18 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
   const [abortError, setAbortError] = React.useState<string | null>(null)
   const [abortResult, setAbortResult] = React.useState<KmsRestoreAbortResponse | null>(null)
 
+  const clearDryRunState = React.useCallback(() => {
+    dryRunRequestRef.current += 1
+    setDryRunLoading(false)
+    setDryRunResult(null)
+    setDryRunError(null)
+    setRestoreResult(null)
+    setRestoreError(null)
+    setRestoreDialogOpen(false)
+    setConfirmBackupId("")
+    setConfirmConflictPolicy("")
+  }, [])
+
   const loadBackupStatus = React.useCallback(async () => {
     if (!canBackup) return null
     const requestId = ++statusRequestRef.current
@@ -138,21 +167,39 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
     try {
       const response = await getKmsBackupStatus()
       if (requestId !== statusRequestRef.current) return null
+      const coordinates = restoreTargetCoordinates(response)
+      const previous = previousBackupStatusRef.current
+      if (previous) {
+        const serviceStatus = response.service_status.toLowerCase()
+        const serviceTransitionAllowed =
+          previous.serviceStatus.toLowerCase() === "running" && serviceStatus === "configured"
+        if (
+          previous.coordinates !== coordinates ||
+          (previous.serviceStatus.toLowerCase() !== serviceStatus && !serviceTransitionAllowed)
+        ) {
+          clearDryRunState()
+        }
+      }
+      previousBackupStatusRef.current = { coordinates, serviceStatus: response.service_status }
       setStatus(response)
       return response
     } catch (error) {
       if (requestId !== statusRequestRef.current) return null
+      previousBackupStatusRef.current = null
+      clearDryRunState()
       const description = (error as Error).message || t("Failed to load KMS backup status")
       setStatusError(description)
       return null
     } finally {
       if (requestId === statusRequestRef.current) setStatusLoading(false)
     }
-  }, [canBackup, getKmsBackupStatus, t])
+  }, [canBackup, clearDryRunState, getKmsBackupStatus, t])
 
   React.useEffect(() => {
     if (!canBackup || !hasFetchedPolicy) {
       statusRequestRef.current += 1
+      previousBackupStatusRef.current = null
+      clearDryRunState()
       setStatus(null)
       setStatusError(null)
       setStatusLoading(false)
@@ -163,7 +210,7 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
     return () => {
       statusRequestRef.current += 1
     }
-  }, [canBackup, hasFetchedPolicy, loadBackupStatus])
+  }, [canBackup, clearDryRunState, hasFetchedPolicy, loadBackupStatus])
 
   const previousStatusKeyRef = React.useRef(statusKey)
   React.useEffect(() => {
@@ -204,13 +251,6 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
   const statusKnownUnavailable = Boolean(canBackup && (statusLoading || !status || restoreUnavailableReason))
   const restoreExecutionBlocked = statusKnownUnavailable || (canBackup && serviceRunning)
 
-  const clearDryRunState = () => {
-    setDryRunResult(null)
-    setDryRunError(null)
-    setRestoreResult(null)
-    setRestoreError(null)
-  }
-
   const handleCreateBackup = async () => {
     if (!backupAvailable || creatingBackup || dryRunLoading || restoring || aborting || backupIdInvalid) return
     setCreatingBackup(true)
@@ -243,21 +283,25 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
       statusKnownUnavailable
     )
       return
+    const requestId = ++dryRunRequestRef.current
     setDryRunLoading(true)
     setDryRunError(null)
     setDryRunResult(null)
     setRestoreResult(null)
     try {
       if (!(await checkAction("kms:Restore"))) throw new Error(t("Access Denied"))
+      if (requestId !== dryRunRequestRef.current) return
       const request = buildKmsRestoreDryRunRequest(trimmedBundle, parsedGeneration.generation)
       const response = await dryRunKmsRestore(request)
+      if (requestId !== dryRunRequestRef.current) return
       setDryRunResult({ request, response })
     } catch (error) {
+      if (requestId !== dryRunRequestRef.current) return
       const description = (error as Error).message || t("Failed to preview KMS restore")
       setDryRunError(description)
       message.error(description)
     } finally {
-      setDryRunLoading(false)
+      if (requestId === dryRunRequestRef.current) setDryRunLoading(false)
     }
   }
 
@@ -345,6 +389,7 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
     try {
       if (!(await checkAction("kms:Restore"))) throw new Error(t("Access Denied"))
       const result = await abortKmsRestore(confirmTargetKeyDir)
+      clearDryRunState()
       setAbortResult(result)
       setConfirmTargetKeyDir("")
       message.success(t("KMS restore aborted"))

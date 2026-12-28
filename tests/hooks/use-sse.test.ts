@@ -347,6 +347,33 @@ test("KMS metadata, impact, reload and backup routes use the legacy contract whe
   )
 })
 
+test("KMS restore-adjacent status reads opt out of GET coalescing", async (t) => {
+  const { sse, apiOptions } = await mountSse(t)
+  await sse.getKeyDetails("alias/key", { impact: true })
+  await sse.getKmsBackupStatus()
+  await sse.getRekeyStatus()
+  assert.deepEqual(
+    apiOptions.filter(({ method }) => method === "get"),
+    [
+      {
+        method: "get",
+        path: "/kms/keys/alias%2Fkey?impact=true",
+        options: { dedupe: false, suppress403Redirect: true },
+      },
+      {
+        method: "get",
+        path: "/kms/backup",
+        options: { dedupe: false, suppress403Redirect: true },
+      },
+      {
+        method: "get",
+        path: "/kms/keys/rekey/status",
+        options: { dedupe: false, suppress403Redirect: true },
+      },
+    ],
+  )
+})
+
 test("KMS metadata writes prefer the native revision when the server advertises it", async (t) => {
   const { sse, calls, enabled } = await mountSse(t)
   enabled.add("UpdateKmsKey")

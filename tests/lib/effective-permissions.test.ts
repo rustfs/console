@@ -516,6 +516,11 @@ test("the corresponding narrow actions provide management page entry hints", () 
     ["admin:GetBucketTarget", "console:EventDestinations"],
     ["admin:ExportIAM", "console:ImportExport"],
     ["kms:ListKeys", "console:SSESettings"],
+    ["kms:Backup", "console:SSESettings"],
+    ["kms:Restore", "console:SSESettings"],
+    ["kms:UpdateKeyDescription", "console:SSESettings"],
+    ["kms:TagResource", "console:SSESettings"],
+    ["kms:UntagResource", "console:SSESettings"],
   ]) {
     const policy = {
       Version: "2012-10-17",

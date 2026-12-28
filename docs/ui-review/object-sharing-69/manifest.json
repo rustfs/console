@@ -4,7 +4,7 @@
   "before_commit": "dbe19316601e945456db98997bf026816658b3d4",
   "implementation_tree_before_evidence": "a77a4cafb40d03c557af7349f13f07d67d44041a",
   "route": "/browser/?bucket=project-assets; /browser/?bucket=project-assets&key=release%20notes.md; /buckets/?bucket=project-assets",
-  "evidence": "Chrome rendered production Console exports against the same local RustFS 1.1.0 server and private bucket. A separate client received 403 for the unsigned object URL, downloaded the exact bytes with signed URLs and received 403 after the one-minute link expired. The screenshots show the share form before signing. No signed URLs are included.",
+  "evidence": "Chrome rendered English (en-US) production Console exports against the same local RustFS 1.1.0 server and private bucket. A separate client received 403 for the unsigned object URL, downloaded the exact bytes with signed URLs and received 403 after the one-minute link expired. The screenshots show the share form before signing. No signed URLs are included.",
   "captures": [
     {
       "file": "before-drawer.png",
@@ -13,11 +13,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "drawer",
       "version": "before",
-      "sha256": "9ce1a639b954958856fa99b487441686f92639b0c6c1eb529e91b3d4c259beb5"
+      "sha256": "9ab17d86c8f86269f96a89da8ff77dd87d15cbbf32a20d1a74b17250b22fa48f"
     },
     {
       "file": "after-drawer.png",
@@ -26,11 +26,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "drawer",
       "version": "after",
-      "sha256": "323bc4c51a214fdc2c3d8bb8dc1f2ebb077c501115d7c207ef9ed7e92a7e2ee4"
+      "sha256": "82fa71412af615f86a71c84e1694d940deea4ab5a1a585dfe89a2eff334eb118"
     },
     {
       "file": "before-drawer-mobile.png",
@@ -39,11 +39,11 @@
         "height": 844
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "drawer",
       "version": "before",
-      "sha256": "51b3ff82b4264fa56546887db46e20cbd4fbb3306eb6c90fc56441a98d22d0f5"
+      "sha256": "c90195ed55dafd8a95e4162154f840efa4f7bc88ec44eb151da80ce382483e15"
     },
     {
       "file": "after-drawer-mobile.png",
@@ -52,11 +52,11 @@
         "height": 844
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "drawer",
       "version": "after",
-      "sha256": "6d73c665da0fd053939f37b2b259020ea2437759f107d729d39da20c1f7cc2bb"
+      "sha256": "594ad8b8ac4fa80425120947c139ad9454645930bdece7af1a75268f73cb1aca"
     },
     {
       "file": "before-direct.png",
@@ -65,11 +65,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "direct",
       "version": "before",
-      "sha256": "fd30442d83023176203c98b75f2f41eac5097b0afee3567e6e78a6c6964156d4"
+      "sha256": "0c607d888a13b2597228da579fca18ce15e5ed960162dc7c94c5de484b41788d"
     },
     {
       "file": "after-direct.png",
@@ -78,11 +78,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "direct",
       "version": "after",
-      "sha256": "8854f6f2329a5ec69c6c94ff47865cecef67c14567cdfc3662669d23b1c5b937"
+      "sha256": "381c4eab8d2d45223b879db724e045784ea2bea087675213aac778c6469a20ed"
     },
     {
       "file": "before-objects.png",
@@ -91,11 +91,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "objects",
       "version": "before",
-      "sha256": "277282f7d8557bea283b3dfc6af6bc6b6c7f99af5dd553ec3f82acbf84629139"
+      "sha256": "6667dc7b539279fb284527b7e5458a4a0c2d56a133994b29a8a15f1b78b03e59"
     },
     {
       "file": "after-objects.png",
@@ -104,11 +104,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "objects",
       "version": "after",
-      "sha256": "459333c14d2a0f3d1e0b6f7a3462db1001f525de452022b7effde9480351f299"
+      "sha256": "80405a6432a87700865c70c93c031ac353ad60cde4ef34a1ea05aecb798d27ed"
     },
     {
       "file": "before-settings.png",
@@ -117,11 +117,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "settings",
       "version": "before",
-      "sha256": "f5d10042cc3f797b44bf88bdc5dbac16751eaa3416e2b2df5ca75f5a4262d61f"
+      "sha256": "a32c1efbcc1d24e04c335d51acead616b1d1831e3c43aa87215ae560d02e0377"
     },
     {
       "file": "after-settings.png",
@@ -130,11 +130,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "settings",
       "version": "after",
-      "sha256": "53c9baf26ba02100061b0b397030ecf04995f36800c7bbf8a8e25ac2efcf1f28"
+      "sha256": "34a39db1cfb0dac17f15f1a9c7538f7354a268893340916681235a35f8eaa98f"
     },
     {
       "file": "after-share.png",
@@ -143,11 +143,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "share",
       "version": "after",
-      "sha256": "772784e84347eda771534df9ddcecab0bbe4fb17fe72f307557c1f9c08233979"
+      "sha256": "4de5eee66309d6978975ff90b3fcb13d704bfedd4c4a42a72af3517987f2658e"
     },
     {
       "file": "after-share-mobile.png",
@@ -156,11 +156,11 @@
         "height": 844
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "share",
       "version": "after",
-      "sha256": "59b7b957db82fe87ac883fe36c17e6ad8ea519cf388b21da9b33419960584ed2"
+      "sha256": "f3bca2ade68c480f4a208d77f987690264778b777860c80e9d3109aca3f31a1e"
     },
     {
       "file": "after-share-dark.png",
@@ -169,11 +169,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "dark",
       "state": "share",
       "version": "after",
-      "sha256": "45a436458fb96d11bc3fb9f81355d832528fa5091cb38c4b299e89cec4d195df"
+      "sha256": "50d8c43b278606ab88356a2cdbd4b4b9c6adfefec58b48a07432d16e73bc6a35"
     },
     {
       "file": "after-bucket-info.png",
@@ -182,11 +182,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "bucket-info",
       "version": "after",
-      "sha256": "294692caafcc4173a25cc099c9418fe4c7bd653096fd2e72782d50f0bce2a4cb"
+      "sha256": "609806b9d63920ca3eb7466ff132455bf4591ba9e00e5c8bc4cfee41857203e0"
     },
     {
       "file": "after-bucket-menu.png",
@@ -195,11 +195,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "bucket-menu",
       "version": "after",
-      "sha256": "dca534a9836be6502d4e0397741015372b705e0295bfbd1b62e21df94f0f55bc"
+      "sha256": "4cc70d746d6b4a2d403a4190d8877dc27ffbd15dd05e3e7d51e5acc1573b5d4f"
     },
     {
       "file": "after-object-menu.png",
@@ -208,11 +208,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "object-menu",
       "version": "after",
-      "sha256": "40fafdf6c9be5cf8f33f6bd4cb224e31e560377458cba45f181ba0c36fcc6667"
+      "sha256": "46ce82db0b555f25c666859f4d5ae46406ed9e509b25c3acf741f75d3cb240d6"
     },
     {
       "file": "after-custom.png",
@@ -221,11 +221,11 @@
         "height": 970
       },
       "fullPage": false,
-      "locale": "zh-CN",
+      "locale": "en-US",
       "theme": "light",
       "state": "custom",
       "version": "after",
-      "sha256": "aa4ae95e291f3413bef6648b8292757e9746b13eb6a64c8844f84712394319bb"
+      "sha256": "4ee06cc7784a846ae5fe27f35ba553b203eca0c9d663b304dc8090ea2f65327a"
     }
   ]
 }

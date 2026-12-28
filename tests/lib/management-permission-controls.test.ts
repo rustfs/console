@@ -101,6 +101,7 @@ async function mount(
   options: {
     allowed?: (action: string, context?: Context) => boolean
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
+    capabilityState?: (capability: string, context?: Context) => "allowed" | "denied" | "unknown" | "pending"
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
     previewIamConfig?: (file: File) => Promise<IamImportPreview>
@@ -179,6 +180,11 @@ async function mount(
     loadAction: async () => {},
     hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
+    capabilityState: (capability: string, context?: Context) =>
+      options.capabilityState?.(capability, context) ??
+      (capability === "kms.describe" && !(options.allowed?.("kms:DescribeKey", context) ?? true)
+        ? "denied"
+        : "allowed"),
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
       checks.push({ action, context })
@@ -3992,6 +3998,113 @@ test("KMS restore preflight ignores a stale dry-run response after target coordi
   assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
   assert.equal(ui.button("Preview Restore").disabled, false)
 })
+
+test("KMS restore preflight is cleared when sanitized configuration changes for restore-only users", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Configured:first", configKey: "config-a" },
+    { allowed: (action) => action === "kms:Restore" },
+  )
+  await React.act(async () => {})
+  await ui.change("kms-restore-bundle", "backup-1")
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-b" })
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.equal(
+    Array.from(ui.container.querySelectorAll("button")).some(
+      (button) => button.textContent?.trim() === "Restore from Bundle",
+    ),
+    false,
+  )
+})
+
+test("KMS restore preflight survives Running to Configured with identical sanitized configuration", async (t) => {
+  let currentStatus: Record<string, unknown> = {
+    ...stoppedBackupStatus,
+    service_status: "Running",
+  }
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Running:first", configKey: "config-a" },
+    { kmsBackupStatus: () => currentStatus },
+  )
+  await React.act(async () => {})
+  await ui.change("kms-restore-bundle", "backup-1")
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  currentStatus = stoppedBackupStatus
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-a" })
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+})
+
+test("KMS restore rechecks dry-run validity after permission confirmation", async (t) => {
+  const pendingRestoreCheck = deferred<boolean>()
+  let deferRestoreCheck = false
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Configured:first", configKey: "config-a" },
+    {
+      kmsBackupStatus: stoppedBackupStatus,
+      freshAllowed: (action) => (action === "kms:Restore" && deferRestoreCheck ? pendingRestoreCheck.promise : true),
+    },
+  )
+  await React.act(async () => {})
+  await ui.change("kms-restore-bundle", "backup-1")
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "restore-into-empty-target")
+  deferRestoreCheck = true
+  await ui.click("Restore KMS")
+  assert.equal(ui.button("Refresh").disabled, true)
+
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-b" })
+  await React.act(async () => {})
+  await React.act(async () => {
+    pendingRestoreCheck.resolve(true)
+  })
+  assert.equal(
+    ui.requests.some(({ method }) => method === "restoreKms"),
+    false,
+  )
+  assert.equal(ui.button("Refresh").disabled, false)
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+})
+
+for (const describeState of ["pending", "unknown"] as const) {
+  test(`KMS deletion impact gate fails closed while DescribeKey is ${describeState}`, async (t) => {
+    const ui = await mount(
+      t,
+      SsePage,
+      {},
+      {
+        kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+        allowed: (action) => action !== "kms:DescribeKey",
+        capabilityState: (capability) => (capability === "kms.describe" ? describeState : "allowed"),
+      },
+    )
+    await React.act(async () => {})
+    await ui.click("Schedule Deletion")
+    await React.act(async () => {})
+    assert.equal(
+      ui.requests.some(({ method }) => method === "getKeyDetails"),
+      false,
+    )
+    assert.match(ui.container.textContent ?? "", /Checking configuration references/)
+    assert.equal(ui.button("Schedule Key Deletion").disabled, true)
+  })
+}
 
 test("KMS backup creation blocks restore and abort until it settles", async (t) => {
   const pendingBackup = deferred<Record<string, unknown>>()

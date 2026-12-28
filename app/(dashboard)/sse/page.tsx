@@ -182,7 +182,8 @@ function KmsPanel({ visible, ...props }: React.ComponentProps<typeof Card> & { v
 export default function SSEPage() {
   const { t } = useTranslation()
   const message = useMessage()
-  const { canAction, checkAction, mayCapability, hasFetchedPolicy, permissionVersion } = usePermissions()
+  const { canAction, checkAction, capabilityState, mayCapability, hasFetchedPolicy, permissionVersion } =
+    usePermissions()
   useActionChecks([
     { action: "kms:Configure" },
     { action: "kms:ServiceControl" },
@@ -1627,9 +1628,13 @@ export default function SSEPage() {
   }
 
   const selectedKeyDescribeAllowed = selectedKeyId ? canAction("kms:DescribeKey", { keyId: selectedKeyId }) : false
-  const pendingDeleteDescribeAllowed = pendingDeleteKeyId
-    ? canAction("kms:DescribeKey", { keyId: pendingDeleteKeyId })
-    : false
+  const pendingDeleteDescribeState = pendingDeleteKeyId
+    ? capabilityState("kms.describe", { keyId: pendingDeleteKeyId })
+    : "denied"
+  const pendingDeleteDescribeAllowed = pendingDeleteDescribeState === "allowed"
+  const pendingDeleteDescribeDenied = pendingDeleteDescribeState === "denied"
+  const pendingDeleteDescribeBlocked =
+    Boolean(pendingDeleteKeyId) && !pendingDeleteDescribeAllowed && !pendingDeleteDescribeDenied
   const pendingDeleteImpactPending = Boolean(
     pendingDeleteDescribeAllowed && keyImpactKey !== pendingDeleteKeyId && !keyImpactError,
   )
@@ -1658,6 +1663,42 @@ export default function SSEPage() {
           kmsBackendSummary?.region ?? "",
           kmsBackendSummary?.endpoint_url ?? "",
         ].join(":")
+      : statusKind
+  const kmsRestoreConfigKey =
+    statusKind === "Running" || statusKind === "Configured"
+      ? JSON.stringify([
+          status?.backend_type ?? kmsSummary?.backend_type ?? null,
+          status?.config_etag ?? null,
+          kmsSummary?.default_key_id ?? null,
+          kmsSummary?.timeout_seconds ?? null,
+          kmsSummary?.retry_attempts ?? null,
+          kmsSummary?.enable_cache ?? null,
+          kmsSummary?.max_cached_keys ?? null,
+          kmsSummary?.cache_ttl_seconds ?? null,
+          kmsSummary?.cache_summary?.enable_metrics ?? null,
+          kmsSummary?.cache_summary?.enabled ?? null,
+          kmsSummary?.cache_summary?.max_keys ?? null,
+          kmsSummary?.cache_summary?.max_cached_keys ?? null,
+          kmsSummary?.cache_summary?.cache_ttl_seconds ?? null,
+          kmsSummary?.cache_summary?.ttl_seconds ?? null,
+          kmsBackendSummary?.backend_type ?? null,
+          kmsBackendSummary?.key_dir ?? null,
+          kmsBackendSummary?.file_permissions ?? null,
+          kmsBackendSummary?.has_master_key ?? null,
+          kmsBackendSummary?.address ?? null,
+          kmsBackendSummary?.auth_method_type ?? null,
+          kmsBackendSummary?.has_stored_credentials ?? null,
+          kmsBackendSummary?.namespace ?? null,
+          kmsBackendSummary?.mount_path ?? null,
+          kmsBackendSummary?.kv_mount ?? null,
+          kmsBackendSummary?.key_path_prefix ?? null,
+          kmsBackendSummary?.skip_tls_verify ?? null,
+          kmsBackendSummary?.has_custom_ca ?? null,
+          kmsBackendSummary?.has_client_identity ?? null,
+          kmsBackendSummary?.key_id ?? null,
+          kmsBackendSummary?.region ?? null,
+          kmsBackendSummary?.endpoint_url ?? null,
+        ])
       : statusKind
 
   return (
@@ -2985,7 +3026,7 @@ export default function SSEPage() {
             ) : null}
             {canBackupKms || canRestoreKms ? (
               <section id="kms-backup" className="scroll-mt-24">
-                <KmsBackupRestoreCard statusKey={kmsBackupStatusKey} />
+                <KmsBackupRestoreCard statusKey={kmsBackupStatusKey} configKey={kmsRestoreConfigKey} />
               </section>
             ) : null}
           </div>
@@ -3487,10 +3528,15 @@ export default function SSEPage() {
                     error={keyImpactError}
                     onRetry={() => void loadKeyImpact(pendingKeyAction.key.key_id)}
                   />
-                ) : (
+                ) : pendingDeleteDescribeDenied ? (
                   <p className="text-xs text-muted-foreground">
                     {t("DescribeKey permission is required to display configuration impact before deletion.")}
                   </p>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+                    <Spinner className="size-4" />
+                    {t("Checking configuration references…")}
+                  </div>
                 )}
               </div>
             ) : null}
@@ -3540,7 +3586,10 @@ export default function SSEPage() {
                 Boolean(
                   pendingKeyAction &&
                   (pendingKeyAction.type === "scheduleDelete" || pendingKeyAction.type === "forceDelete") &&
-                  (pendingDeleteImpactPending || loadingKeyImpact || Boolean(keyImpactError && !keyImpactMissing)),
+                  (pendingDeleteDescribeBlocked ||
+                    pendingDeleteImpactPending ||
+                    loadingKeyImpact ||
+                    Boolean(keyImpactError && !keyImpactMissing)),
                 )
               }
               className={pendingKeyAction?.type === "forceDelete" ? DANGER_BUTTON_CLASS : undefined}

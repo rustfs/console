@@ -108,7 +108,7 @@ function ComparisonRow({
   )
 }
 
-export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {}) {
+export function KmsBackupRestoreCard({ statusKey, configKey }: { statusKey?: string; configKey?: string } = {}) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction, hasFetchedPolicy } = usePermissions()
@@ -219,10 +219,21 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
       previousStatusKeyRef.current = statusKey
       return
     }
-    if (!canBackup || !hasFetchedPolicy) return
     previousStatusKeyRef.current = statusKey
+    if (!canBackup || !hasFetchedPolicy) return
     void loadBackupStatus()
   }, [statusKey, canBackup, hasFetchedPolicy, loadBackupStatus])
+
+  const previousConfigKeyRef = React.useRef(configKey)
+  React.useEffect(() => {
+    const previousConfigKey = previousConfigKeyRef.current
+    if (previousConfigKey === undefined || previousConfigKey === configKey) {
+      previousConfigKeyRef.current = configKey
+      return
+    }
+    previousConfigKeyRef.current = configKey
+    clearDryRunState()
+  }, [configKey, clearDryRunState])
 
   const trimmedBackupId = backupId.trim()
   const backupIdInvalid = trimmedBackupId.length > 0 && !isValidKmsBundleName(trimmedBackupId)
@@ -250,6 +261,7 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
     : null
   const statusKnownUnavailable = Boolean(canBackup && (statusLoading || !status || restoreUnavailableReason))
   const restoreExecutionBlocked = statusKnownUnavailable || (canBackup && serviceRunning)
+  const mutationInFlight = creatingBackup || dryRunLoading || restoring || aborting
 
   const handleCreateBackup = async () => {
     if (!backupAvailable || creatingBackup || dryRunLoading || restoring || aborting || backupIdInvalid) return
@@ -342,10 +354,12 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
       restoreExecutionBlocked
     )
       return
+    const requestVersion = dryRunRequestRef.current
     setRestoring(true)
     setRestoreError(null)
     try {
       if (!(await checkAction("kms:Restore"))) throw new Error(t("Access Denied"))
+      if (requestVersion !== dryRunRequestRef.current) return
       const result = await restoreKms({
         ...dryRunResult.request,
         confirm_backup_id: confirmBackupId,
@@ -421,7 +435,7 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={statusLoading}
+                disabled={statusLoading || mutationInFlight}
                 onClick={() => void loadBackupStatus()}
               >
                 {statusLoading ? <Spinner className="size-4" /> : <RiRefreshLine className="size-4" aria-hidden />}
@@ -443,7 +457,7 @@ export function KmsBackupRestoreCard({ statusKey }: { statusKey?: string } = {})
                     variant="outline"
                     size="sm"
                     className="mt-3"
-                    disabled={statusLoading}
+                    disabled={statusLoading || mutationInFlight}
                     onClick={() => void loadBackupStatus()}
                   >
                     {t("Refresh")}

@@ -45,6 +45,10 @@ function isUnavailableError(error: unknown): boolean {
   return status === 404 || status === 405 || status === 501 || (error as { code?: unknown }).code === "NotImplemented"
 }
 
+function isTimeoutError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "TimeoutError"
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
@@ -110,7 +114,7 @@ export function useScannerData(): ScannerDataState {
         progressUnavailableRef.current = unavailable
         setProgressUnavailable(unavailable)
         setProgressError(
-          timedOut
+          timedOut || isTimeoutError(error)
             ? SCANNER_ERROR_MESSAGES.requestTimeout
             : errorMessage(error, SCANNER_ERROR_MESSAGES.progressFallback),
         )
@@ -159,7 +163,9 @@ export function useScannerData(): ScannerDataState {
         return
       setConfigUnavailable(isUnavailableError(error))
       setConfigError(
-        timedOut ? SCANNER_ERROR_MESSAGES.requestTimeout : errorMessage(error, SCANNER_ERROR_MESSAGES.configFallback),
+        timedOut || isTimeoutError(error)
+          ? SCANNER_ERROR_MESSAGES.requestTimeout
+          : errorMessage(error, SCANNER_ERROR_MESSAGES.configFallback),
       )
     } finally {
       window.clearTimeout(timeout)
@@ -207,7 +213,7 @@ export function useScannerData(): ScannerDataState {
         controller.signal.throwIfAborted()
         return applyConfig(response)
       } catch (error) {
-        const failure = timedOut ? new Error(SCANNER_ERROR_MESSAGES.saveTimeout) : error
+        const failure = timedOut || isTimeoutError(error) ? new Error(SCANNER_ERROR_MESSAGES.saveTimeout) : error
         // A rejected draft can be corrected in place. Re-read permissions and uncertain writes before another save.
         if (saveAbortRef.current === controller && errorStatus(failure) !== 400) {
           setConfigError(errorMessage(failure, SCANNER_ERROR_MESSAGES.configFallback))
@@ -229,6 +235,7 @@ export function useScannerData(): ScannerDataState {
     let cancelled = false
     lifecycleRef.current += 1
     mountedRef.current = true
+    setSaving(false)
     const interval = window.setInterval(() => {
       if (!cancelled && document.visibilityState === "visible" && !progressUnavailableRef.current) void loadProgress()
     }, POLL_INTERVAL_MS)

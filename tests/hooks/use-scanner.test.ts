@@ -93,12 +93,12 @@ async function mount(t: TestContext) {
     signal.addEventListener("abort", () => deferred.reject(signal.reason))
     return deferred.promise
   }
-  const admin = {
+  const createAdmin = () => ({
     getScannerProgress: (signal: AbortSignal) => request("GET", "/v5/scanner/progress", signal),
     getScannerConfig: (signal: AbortSignal) => request("GET", "/v5/scanner/config", signal),
     updateScannerConfig: (body: unknown, signal: AbortSignal) => request("PUT", "/v5/scanner/config", signal, body),
-  }
-  Reflect.set(globalThis, mocksKey, { admin })
+  })
+  Reflect.set(globalThis, mocksKey, { admin: createAdmin() })
   let latest!: ScannerDataState
   function Probe() {
     latest = useScannerData()
@@ -140,6 +140,12 @@ async function mount(t: TestContext) {
       await act(async () => {
         request.deferred.reject(error)
         await Promise.resolve()
+      })
+    },
+    async swapAdmin() {
+      Reflect.set(globalThis, mocksKey, { admin: createAdmin() })
+      await act(async () => {
+        root.render(createElement(Probe))
       })
     },
   }
@@ -458,4 +464,92 @@ test("useScannerData aborts an outstanding write on unmount", async (t) => {
   await rejected
   assert.equal(mounted.requests.at(-1)?.signal.aborted, true)
   assert.equal(mounted.requests.filter((item) => item.method === "PUT").length, 1)
+})
+
+test("useScannerData maps client TimeoutError rejections to localized scanner timeout messages", async (t) => {
+  const mounted = await mount(t)
+  const initialProgress = mounted.requests.find((item) => item.path === "/v5/scanner/progress")!
+  const initialConfig = mounted.requests.find((item) => item.path === "/v5/scanner/config")!
+  await mounted.resolve(initialProgress, progressResponse("scanning", 5))
+  await mounted.resolve(initialConfig, configResponse())
+
+  await act(async () => {
+    void mounted.state.refetch()
+  })
+  const progress = mounted.requests.filter((item) => item.path === "/v5/scanner/progress").at(-1)!
+  const config = mounted.requests.filter((item) => item.path === "/v5/scanner/config").at(-1)!
+  await mounted.reject(progress, new DOMException("signal timed out", "TimeoutError"))
+  await mounted.reject(config, Object.assign(new Error("signal timed out"), { name: "TimeoutError" }))
+  assert.equal(mounted.state.progress?.cycle, 5)
+  assert.equal(mounted.state.progressError, SCANNER_ERROR_MESSAGES.requestTimeout)
+  assert.equal(mounted.state.progressUnavailable, false)
+  assert.equal(mounted.state.configError, SCANNER_ERROR_MESSAGES.requestTimeout)
+  assert.equal(mounted.state.configUnavailable, false)
+  assert.equal(mounted.state.configLoading, false)
+
+  await act(async () => {
+    void mounted.state.reloadConfig()
+  })
+  await mounted.resolve(mounted.requests.at(-1)!, configResponse())
+  assert.equal(mounted.state.configError, null)
+
+  let save!: ReturnType<ScannerDataState["saveConfig"]>
+  await act(async () => {
+    save = mounted.state.saveConfig({ speed: "fast" })
+    await Promise.resolve()
+  })
+  const put = mounted.requests.find((item) => item.method === "PUT")!
+  const rejected = assert.rejects(save, (error: Error) => error.message === SCANNER_ERROR_MESSAGES.saveTimeout)
+  await mounted.reject(put, new DOMException("signal timed out", "TimeoutError"))
+  await rejected
+  assert.equal(mounted.state.configError, SCANNER_ERROR_MESSAGES.saveTimeout)
+  assert.equal(mounted.state.saving, false)
+  await assert.rejects(mounted.state.saveConfig({ speed: "fast" }))
+  assert.equal(mounted.requests.filter((item) => item.method === "PUT").length, 1)
+})
+
+test("useScannerData aborts an in-flight save and resets saving when admin changes", async (t) => {
+  const mounted = await mount(t)
+  const initialProgress = mounted.requests.find((item) => item.path === "/v5/scanner/progress")!
+  const initialConfig = mounted.requests.find((item) => item.path === "/v5/scanner/config")!
+  await mounted.resolve(initialProgress, progressResponse())
+  await mounted.resolve(initialConfig, configResponse())
+
+  let save!: Promise<unknown>
+  await act(async () => {
+    save = mounted.state.saveConfig({ speed: "fast" })
+    await Promise.resolve()
+  })
+  const put = mounted.requests.find((item) => item.method === "PUT")!
+  assert.equal(mounted.state.saving, true)
+  const rejected = assert.rejects(save, { name: "AbortError" })
+
+  await mounted.swapAdmin()
+  await rejected
+  assert.equal(put.signal.aborted, true)
+  assert.equal(mounted.state.saving, false)
+  assert.equal(mounted.state.configError, null)
+
+  const nextProgress = mounted.requests.filter((item) => item.path === "/v5/scanner/progress").at(-1)!
+  const nextConfig = mounted.requests.filter((item) => item.path === "/v5/scanner/config").at(-1)!
+  assert.notEqual(nextProgress, initialProgress)
+  assert.notEqual(nextConfig, initialConfig)
+  await mounted.resolve(nextProgress, progressResponse("idle", 8))
+  await mounted.resolve(nextConfig, configResponse(true, "slow"))
+  assert.equal(mounted.state.saving, false)
+  assert.equal(mounted.state.config?.speed.value, "slow")
+
+  let nextSave!: ReturnType<ScannerDataState["saveConfig"]>
+  await act(async () => {
+    nextSave = mounted.state.saveConfig({ speed: "fastest" })
+    await Promise.resolve()
+  })
+  const nextPut = mounted.requests.filter((item) => item.method === "PUT").at(-1)!
+  assert.notEqual(nextPut, put)
+  assert.equal(mounted.state.saving, true)
+  await mounted.resolve(nextPut, configResponse(true, "fastest"))
+  const updated = await nextSave
+  assert.equal(updated.speed.value, "fastest")
+  assert.equal(mounted.state.saving, false)
+  assert.equal(mounted.state.config?.speed.value, "fastest")
 })

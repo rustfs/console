@@ -8,11 +8,11 @@ const backfillSource = fs.readFileSync("components/on-demand-migration/backfill-
 const managementSource = fs.readFileSync("components/on-demand-migration/management.tsx", "utf8")
 const settingsRowSource = fs.readFileSync("components/on-demand-migration/settings-row.tsx", "utf8")
 
-test("on-demand migration keeps legacy reads and start but never cancels a bucket by name", () => {
-  assert.match(hookSource, /`\/on-demand-migration\/\$\{encodeURIComponent\(bucket\)\}`/)
-  assert.match(hookSource, /params: dryRun \? \{ "dry-run": "true" \}/)
-  assert.match(hookSource, /params: \{ op: "start" \}/)
-  assert.doesNotMatch(hookSource, /op: "cancel"/)
+test("on-demand migration binds updates and backfill to a V5 revision", () => {
+  assert.match(hookSource, /admin\.updateBucketMigration\(bucket, config, dryRun, revision\)/)
+  assert.match(hookSource, /admin\.startBucketBackfill\(bucket, request, revision\)/)
+  assert.match(hookSource, /admin\.cancelBucketBackfill\(bucket, runId, incarnation\)/)
+  assert.doesNotMatch(hookSource, /api\.(get|put|post|delete)\(/)
   assert.doesNotMatch(backfillSource, /cancelBackfillLegacy/)
   assert.match(backfillSource, /The legacy API cannot cancel a backfill by job ID/)
 })

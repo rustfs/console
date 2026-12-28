@@ -1207,7 +1207,7 @@ test("quota editing requires configuration reads and both mutation capabilities"
   }
 })
 
-test("read-only quota rollout starts an independent legacy edit without borrowing the v5 revision", async () => {
+test("read-only quota rollout cannot start an unversioned edit", async () => {
   for (const omitted of ["UpdateBucketQuota", "ClearBucketQuota", "client"] as const) {
     const offer = {
       ...quotaEditCapabilities,
@@ -1221,56 +1221,28 @@ test("read-only quota rollout starts an independent legacy edit without borrowin
     )
     assert.equal((await client.getBucketQuota("photos"))?.etag, measured.etag)
     assert.deepEqual(requests, [probe, quota])
-    assert.equal((await client.getLegacyBucketQuotaForEdit("photos")).quota, legacy.quota)
-    assert.deepEqual(requests, [probe, quota, legacyQuota])
+    await assert.rejects(client.getBucketQuotaConfig("photos"))
+    assert.deepEqual(requests, [probe, quota])
   }
 })
 
-test("the legacy quota editor stops at an unknown or complete offer and rejects an unusable snapshot", async () => {
-  for (const first of [
-    Response.json(quotaEditCapabilities),
-    new Response(null, { status: 403 }),
-    new Response(null, { status: 503 }),
-  ]) {
-    const { client, requests } = fixture([first], "auto", baseUrl, quotaEditMethods)
-    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
-    assert.deepEqual(requests, [probe])
-  }
-  for (const response of [
-    new Response(null, { status: 403 }),
-    new Response(null, { status: 404 }),
-    new Response(null, { status: 503 }),
-    Response.json({ ...legacy, bucket: "other" }),
-    Response.json({ ...legacy, quota: Number.MAX_SAFE_INTEGER + 1 }),
-    Response.json({ ...legacy, quota: -1 }),
-    Response.json({ ...legacy, quota: "1024" }),
-    Response.json({ ...legacy, etag: measured.etag }),
-    Response.json({}),
-  ]) {
-    const { client, requests } = fixture([Response.json(capabilities), response], "auto", baseUrl, quotaEditMethods)
-    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
-    assert.deepEqual(requests, [probe, legacyQuota])
-  }
-})
-
-test("legacy mode never probes and keeps the old missing-quota behavior", async () => {
-  const { client, requests } = fixture([Response.json(legacy), new Response(null, { status: 404 })], "legacy")
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.equal(await client.getBucketQuota("photos"), null)
-  assert.deepEqual(requests, [legacyQuota, legacyQuota])
+test("a disabled quota method makes no business requests", async () => {
+  const { client, requests } = fixture([], "legacy")
+  await assert.rejects(client.getBucketQuota("photos"))
+  await assert.rejects(client.getBucketQuotaConfig("photos"))
+  assert.deepEqual(requests, [])
 })
 
 test("the Rust legacy quota fixture and its v5 equivalent agree on fractional limits and unmeasured usage", async () => {
   const raw = readFileSync(new URL("../contracts/golden/bucket_quota_unmeasured.json", import.meta.url), "utf8")
-  const old = fixture([new Response(raw)], "legacy")
+  const old = JSON.parse(raw)
   const v5 = readFileSync(new URL("../contracts/golden/v5/bucket_quota_unmeasured.json", import.meta.url), "utf8")
   const current = fixture([
     Response.json(capabilities),
     new Response(v5, { headers: { "Content-Type": "application/json" } }),
   ])
   const format = createByteFormatter("binary", "en-US")
-  for (const { client } of [old, current]) {
-    const value = await client.getBucketQuota("analytics-lake")
+  for (const value of [old, await current.client.getBucketQuota("analytics-lake")]) {
     assert.equal(format(value?.quota), "1.5 GiB")
     assert.equal(value?.size, null)
   }
@@ -1880,14 +1852,14 @@ test("auto probes once per session, deduplicates reads, and retains exact uint64
   assert.deepEqual(requests, [probe, quota, quota, quota])
 })
 
-test("an unavailable method or unsupported full view selects legacy before any business request", async () => {
+test("an unavailable method or unsupported full view fails closed before any business request", async () => {
   for (const partial of [
     { ...capabilities, methods: ["GetApiCapabilities"] },
     { ...capabilities, supportedViews: [{ method: "GetBucketQuota", views: ["CONFIG"] }] },
   ]) {
     const { client, requests } = fixture([Response.json(partial), Response.json(legacy)])
-    assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-    assert.deepEqual(requests, [probe, legacyQuota])
+    await assert.rejects(client.getBucketQuota("photos"))
+    assert.deepEqual(requests, [probe])
   }
 })
 
@@ -2015,8 +1987,8 @@ test("a manual retry can recover from failed discovery, and a new capability set
   assert.deepEqual(requests, [probe])
   assert.equal((await client.getBucketQuota("photos"))?.size, 0n)
   now += 60_000
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.deepEqual(requests, [probe, probe, quota, probe, legacyQuota])
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe, probe, quota, probe])
 })
 
 test("invalid quota fields never turn into an unlimited bucket or zero usage", async () => {
@@ -2249,29 +2221,20 @@ test("CreateGroup sends one signed JSON write with literal member IDs and no rea
   }
 })
 
-test("group creation chooses the existing membership flow only before a write", async () => {
+test("group creation fails without a create method", async () => {
   for (const [mode, methods, discovery] of [
     ["legacy", "CreateGroup", undefined],
     ["auto", "GetBucketQuota", creationOffer],
     ["auto", "CreateGroup", capabilities],
   ] as const) {
-    const { client, requests, options } = fixture(
+    const { client, requests } = fixture(
       [...(discovery ? [Response.json(discovery)] : []), new Response(null, { status: 204 })],
       mode,
       baseUrl,
       methods,
     )
-    const creation = await client.prepareGroupCreation()
-    assert.equal(creation.createOnly, false)
-    await creation.submit("team", ["alice"])
-    assert.deepEqual(requests, [...(discovery ? [probe] : []), baseUrl + "/update-group-members"])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.deepEqual(JSON.parse(String(options.at(-1)?.body)), {
-      group: "team",
-      members: ["alice"],
-      isRemove: false,
-      groupStatus: "enabled",
-    })
+    await assert.rejects(client.prepareGroupCreation())
+    assert.deepEqual(requests, discovery ? [probe] : [])
   }
 })
 
@@ -2685,39 +2648,20 @@ test("the same group revision cannot drive concurrent writes or survive withdraw
   }
 })
 
-test("IAM pages respect rollout limits and discovery, preserving complete legacy rows and local search", async () => {
+test("IAM pages never list an entire directory when a method is unavailable", async () => {
   for (const [mode, methods, advertised] of [
     ["legacy", directoryMethods, directoryCapabilities],
     ["auto", "GetBucketQuota", directoryCapabilities],
     ["auto", directoryMethods, capabilities],
   ] as const) {
-    const alice = { status: "enabled", policyName: "test", memberOf: ["sales"] }
-    const { client, requests } = fixture(
-      [
-        ...(mode === "auto" ? [Response.json(advertised)] : []),
-        Response.json({ alice }),
-        Response.json(["sales"]),
-        Response.json({ readonly: policyDetail.document }),
-      ],
-      mode,
-      baseUrl,
-      methods,
-    )
+    const { client, requests } = fixture(mode === "auto" ? [Response.json(advertised)] : [], mode, baseUrl, methods)
     const query = { pageSize: 50, search: "sales" }
-    assert.deepEqual(await client.listUsers(query), { rows: [{ ...alice, accessKey: "alice" }], server: false })
-    assert.deepEqual(await client.listGroups(query), { rows: [{ name: "sales" }], server: false })
-    assert.deepEqual(await client.listPolicies(query), {
-      rows: [{ name: "readonly", content: policyDetail.document, builtIn: true }],
-      server: false,
-    })
+    await assert.rejects(client.listUsers(query))
+    await assert.rejects(client.listGroups(query))
+    await assert.rejects(client.listPolicies(query))
     assert.equal(await client.getGroupForView(directoryName), undefined)
     assert.equal(await client.getPolicyForView(directoryName), undefined)
-    assert.deepEqual(requests, [
-      ...(mode === "auto" ? [probe] : []),
-      baseUrl + "/list-users",
-      baseUrl + "/groups",
-      baseUrl + "/list-canned-policies",
-    ])
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })
 
@@ -2794,14 +2738,14 @@ test("directory view reads bind the exact raw ID and retain full group and polic
   assert.deepEqual(requests, [probe, groupDetailUrl, policyDetailUrl])
 })
 
-test("each directory operation rolls back independently before dispatch, never between cursor pages", async (t) => {
+test("each directory operation checks support independently before dispatch, never between cursor pages", async (t) => {
   let now = 0
   t.mock.method(Date, "now", () => now)
   const { client, requests } = fixture(
     [
       Response.json({ ...capabilities, methods: ["ListUsers", "GetGroup"] }),
       Response.json({ users: [], nextPageToken: "next" }),
-      Response.json(["sales"]),
+
       Response.json(groupDetail),
       Response.json(capabilities),
     ],
@@ -2810,12 +2754,12 @@ test("each directory operation rolls back independently before dispatch, never b
     directoryMethods,
   )
   const first = await client.listUsers({ pageSize: 50 })
-  assert.deepEqual((await client.listGroups({ pageSize: 50 })).rows, [{ name: "sales" }])
+  await assert.rejects(client.listGroups({ pageSize: 50 }))
   assert.equal((await client.getGroupForView(directoryName))?.members[0], "alice")
   assert.equal(await client.getPolicyForView(directoryName), undefined)
   now += 60_000
   await assert.rejects(client.listUsers({ pageSize: 50, pageToken: first.nextPageToken }), /capability changed/)
-  assert.deepEqual(requests, [probe, directoryBase + "users?pageSize=50", baseUrl + "/groups", groupDetailUrl, probe])
+  assert.deepEqual(requests, [probe, directoryBase + "users?pageSize=50", groupDetailUrl, probe])
 })
 
 test("access errors, protocol failures and timeouts do not replay directory reads or cross sessions", async () => {
@@ -2906,7 +2850,7 @@ test("missing, contradictory or repeated directory values are not empty pages or
 })
 
 const modulesUrl = origin + "/rustfs/admin/v5/moduleSwitches"
-const legacyModulesUrl = baseUrl + "/module-switches"
+
 const modulesCapabilities = { ...capabilities, methods: ["GetModuleSwitches"] }
 const notify = {
   module: "NOTIFY",
@@ -3116,57 +3060,21 @@ test("failed and inconsistent module receipts do not trigger another PATCH or a 
   }
 })
 
-test("module switch rollout respects rollout limits and discovery, otherwise the original read and PUT stay paired", async () => {
+test("unsupported module switches never read or save an unversioned configuration", async () => {
   for (const [mode, methods, discovered] of [
     ["legacy", "GetModuleSwitches", modulesCapabilities],
     ["auto", "GetBucketQuota", modulesCapabilities],
     ["auto", "GetStorageUnits", modulesCapabilities],
     ["auto", "GetModuleSwitches", capabilities],
   ] as const) {
-    const responses = [
-      ...(mode === "auto" ? [Response.json(discovered)] : []),
-      Response.json(legacyModules),
-      Response.json({
-        ...legacyModules,
-        notify_enabled: true,
-        persisted_notify_enabled: true,
-        notify_source: "console",
-      }),
-    ]
-    const { client, requests, options } = fixture(responses, mode, baseUrl, methods)
+    const { client, requests } = fixture(mode === "auto" ? [Response.json(discovered)] : [], mode, baseUrl, methods)
+    await assert.rejects(client.getModuleSwitches())
     await assert.rejects(client.saveModuleSwitches(legacyModules, changes))
-    const current = await client.getModuleSwitches()
-    const next = await client.saveModuleSwitches(current, { ...legacyModules, ...changes })
-    assert.ok("notify_enabled" in next)
-    assert.equal(next.notify_enabled, true)
-    await assert.rejects(client.saveModuleSwitches(current, changes))
-    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), legacyModulesUrl, legacyModulesUrl])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.equal(options.at(-1)?.body, JSON.stringify(changes))
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })
 
-test("legacy module saves require a current session, verified values and unchanged environment overrides", async () => {
-  const old = fixture([Response.json({ ...legacyModules, notify_source: "env" })], "legacy")
-  const other = fixture(
-    [Response.json(legacyModules), Response.json({ ...legacyModules, notify_source: "unexpected" })],
-    "legacy",
-  )
-  const prior = await old.client.getModuleSwitches()
-  const active = await other.client.getModuleSwitches()
-  await assert.rejects(old.client.saveModuleSwitches(prior, changes))
-  await assert.rejects(other.client.saveModuleSwitches(prior, changes))
-  await assert.rejects(other.client.getModuleSwitches())
-  await assert.rejects(other.client.saveModuleSwitches(active, changes))
-  old.session.abort()
-  await assert.rejects(old.client.saveModuleSwitches(prior, { notify_enabled: false, audit_enabled: true }), {
-    name: "AbortError",
-  })
-  assert.deepEqual(old.requests, [legacyModulesUrl])
-  assert.deepEqual(other.requests, [legacyModulesUrl, legacyModulesUrl])
-})
-
-test("a denied, timed out or malformed v5 module read cannot reopen an earlier v3 write path", async (t) => {
+test("a denied, timed out or malformed v5 module read cannot reopen an earlier write path", async (t) => {
   let now = 0
   t.mock.method(Date, "now", () => now)
   for (const failure of [
@@ -3188,8 +3096,8 @@ test("a denied, timed out or malformed v5 module read cannot reopen an earlier v
     ].map((change) => Response.json({ ...moduleSwitches, ...change })),
   ]) {
     const responses: Array<Response | Promise<Response>> = [
-      Response.json(capabilities),
-      Response.json(legacyModules),
+      Response.json(modulesCapabilities),
+      Response.json(moduleSwitches),
       Response.json(modulesCapabilities),
     ]
     const { client, requests, handled } = fixture(responses, "auto", baseUrl, "GetModuleSwitches")
@@ -3199,7 +3107,7 @@ test("a denied, timed out or malformed v5 module read cannot reopen an earlier v
     await assert.rejects(client.getModuleSwitches())
     await assert.rejects(client.saveModuleSwitches(baseline, changes))
     assert.deepEqual(handled, failure instanceof Response && failure.status === 401 ? [401] : [])
-    assert.deepEqual(requests, [probe, legacyModulesUrl, probe, modulesUrl])
+    assert.deepEqual(requests, [probe, modulesUrl, probe, modulesUrl])
   }
 })
 
@@ -3387,24 +3295,23 @@ const kmsRuntime = {
 
 test("KMS overview, diagnostics and configure-only summary select their management routes independently", async () => {
   const legacyService = { status: "Running", backend_type: "Local", healthy: false, config_summary: null }
-  const legacyRuntime = { backend_type: "local", backend_status: "unhealthy" }
+
   const service = { name: "kms", state: "RUNNING", provider: "local", healthy: false, etag: '"v1"' }
   for (const method of ["GetKms", "GetKmsStatus", "GetKmsConfig"]) {
     const { client, requests } = fixture(
       [
         Response.json({ ...capabilities, methods: ["GetApiCapabilities", method] }),
-        Response.json(method === "GetKms" ? service : legacyService),
-        Response.json(method === "GetKmsStatus" ? kmsRuntime : legacyRuntime),
-        Response.json(method === "GetKmsConfig" ? kmsConfig : legacyKmsConfig),
+        Response.json(method === "GetKms" ? service : method === "GetKmsStatus" ? kmsRuntime : kmsConfig),
       ],
       "auto",
       baseUrl,
       kmsMethods,
     )
-    assert.deepEqual(await client.getKms(), legacyService)
-    const runtime = await client.getKmsStatus()
-    assert.equal(runtime.backend_status, "unhealthy")
+    if (method === "GetKms") assert.deepEqual(await client.getKms(), legacyService)
+    else await assert.rejects(client.getKms())
     if (method === "GetKmsStatus") {
+      const runtime = await client.getKmsStatus()
+      assert.equal(runtime.backend_status, "unhealthy")
       assert.equal(runtime.capabilities?.enable_disable, true)
       assert.equal(runtime.capabilities?.schedule_deletion, false)
       assert.equal(runtime.capabilities?.production_supported, false)
@@ -3412,32 +3319,22 @@ test("KMS overview, diagnostics and configure-only summary select their manageme
       assert.equal(runtime.cache_enabled, false)
       assert.equal(runtime.cluster_config?.consistent, false)
       assert.deepEqual(runtime.checks, kmsRuntime.checks)
-    } else assert.deepEqual(runtime, legacyRuntime)
-    assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
+    } else await assert.rejects(client.getKmsStatus())
+    if (method === "GetKmsConfig") assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
+    else await assert.rejects(client.getKmsConfig())
     assert.deepEqual(requests, [
       probe,
-      method === "GetKms" ? `${origin}/rustfs/admin/v5/kms` : `${baseUrl}/kms/service-status`,
-      method === "GetKmsStatus" ? `${origin}/rustfs/admin/v5/kms/status` : `${baseUrl}/kms/status`,
-      method === "GetKmsConfig" ? `${origin}/rustfs/admin/v5/kms/config` : `${baseUrl}/kms/config`,
+      origin + "/rustfs/admin/v5/kms" + (method === "GetKms" ? "" : method === "GetKmsStatus" ? "/status" : "/config"),
     ])
   }
 })
 
-test("legacy and locally disabled KMS reads keep their original routes", async () => {
-  for (const mode of ["legacy", "auto"] as const) {
-    const service = { status: "Configured" }
-    const runtime = { backend_type: "aws" }
-    const { client, requests } = fixture(
-      [Response.json(service), Response.json(runtime), Response.json(legacyKmsConfig)],
-      mode,
-      baseUrl,
-      mode === "legacy" ? kmsMethods : "",
-    )
-    assert.deepEqual(await client.getKms(), service)
-    assert.deepEqual(await client.getKmsStatus(), runtime)
-    assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
-    assert.deepEqual(requests, [`${baseUrl}/kms/service-status`, `${baseUrl}/kms/status`, `${baseUrl}/kms/config`])
-  }
+test("disabled KMS reads make no management requests", async () => {
+  const { client, requests } = fixture([], "legacy")
+  await assert.rejects(client.getKms())
+  await assert.rejects(client.getKmsStatus())
+  await assert.rejects(client.getKmsConfig())
+  assert.deepEqual(requests, [])
 })
 
 test("KMS probe failures, rejected reads and malformed responses cannot fall through to v3", async () => {
@@ -3491,14 +3388,14 @@ const unitsUrl = `${origin}/rustfs/admin/v5/storageUnits`
 
 test("an operator can roll back one method before dispatch without changing other v5 reads", async () => {
   const { client, requests } = fixture(
-    [Response.json({ ...capabilities, methods: Object.keys(adminV5) }), Response.json(legacy), Response.json(units)],
+    [Response.json({ ...capabilities, methods: Object.keys(adminV5) }), Response.json(units)],
     "auto",
     baseUrl,
     " GetStorageUnits,GetKvOverview, GetRuntimeCapabilities,GetReleaseInfo ",
   )
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  await assert.rejects(client.getBucketQuota("photos"))
   assert.deepEqual(await client.getStorageUnits(), { mode: "decimal", can_update: false })
-  assert.deepEqual(requests, [probe, legacyQuota, unitsUrl])
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 test("site resync refresh reads the named RustFS job through the selected management origin", async () => {
@@ -3563,7 +3460,7 @@ test("site resync reads require rollout and explicit support, and never resend o
   }
 })
 
-test("empty and unknown rollout lists do not enable v5, and legacy mode always wins", async () => {
+test("a missing quota method never enables a different protocol", async () => {
   for (const [mode, methods] of [
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
@@ -3589,8 +3486,8 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["legacy", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)
-    assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-    assert.deepEqual(requests, [legacyQuota])
+    await assert.rejects(client.getBucketQuota("photos"))
+    assert.deepEqual(requests, [])
   }
 })
 
@@ -3599,21 +3496,17 @@ test("target subscription opt-in probes capabilities without enabling quota or b
   const { client, requests } = fixture(
     [
       Response.json({ ...capabilities, methods: [...capabilities.methods, "ListTargetSubscriptions"] }),
-      Response.json(legacy),
+
       Response.json({ subscriptions: [] }),
     ],
     "auto",
     baseUrl,
     methods,
   )
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  await assert.rejects(client.getBucketQuota("photos"))
   const list = client.listTargetSubscriptions("webhook", "photos")
   assert.deepEqual((await list({ pageSize: 50 }, new AbortController().signal))?.rows, [])
-  assert.deepEqual(requests, [
-    probe,
-    legacyQuota,
-    directoryBase + "notificationTargets/webhook%3Aphotos/subscriptions?pageSize=50",
-  ])
+  assert.deepEqual(requests, [probe, directoryBase + "notificationTargets/webhook%3Aphotos/subscriptions?pageSize=50"])
 })
 
 test("storage preferences share discovery with quota but select their own method and preserve viewer rights", async () => {
@@ -3622,8 +3515,8 @@ test("storage preferences share discovery with quota but select their own method
   await Promise.all([store.refresh(), store.refresh(), store.refresh()])
   assert.deepEqual(store.getSnapshot(), { status: "ready", mode: "decimal", canUpdate: false, saving: false })
   await assert.rejects(store.save("binary"))
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.deepEqual(requests, [probe, unitsUrl, legacyQuota])
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 const unitWriteMethods = "GetStorageUnits,UpdateStorageUnits"
@@ -3710,62 +3603,44 @@ test("losing the native storage update method cannot turn a pending edit into a 
   assert.deepEqual(requests, [probe, unitsUrl, probe])
 })
 
-test("authorized storage changes use the existing v3 PUT once even after a v5 read", async () => {
-  const { client, requests, options } = fixture([
-    Response.json(unitCapabilities),
-    Response.json({ ...units, canUpdate: true }),
-    Response.json({ mode: "binary", can_update: true }),
-  ])
+test("storage changes require a write method and revision", async () => {
+  const { client, requests } = fixture([Response.json(unitCapabilities), Response.json({ ...units, canUpdate: true })])
   const store = createStorageUnitStore(client)
   await store.refresh()
-  await store.save("binary")
-  assert.equal(store.getSnapshot().mode, "binary")
-  assert.deepEqual(requests, [probe, unitsUrl, `${baseUrl}/storage-units`])
-  assert.equal(options.at(-1)?.method, "PUT")
-  assert.equal(options.at(-1)?.body, JSON.stringify({ mode: "binary" }))
+  await assert.rejects(store.save("binary"))
+  assert.equal(store.getSnapshot().mode, "decimal")
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 test("an unconfirmed storage update is never replayed and requires a fresh read", async () => {
   for (const failure of [new Response(null, { status: 403 }), new DOMException("timeout", "TimeoutError")]) {
-    const responses: Array<Response | Promise<Response>> = [
-      Response.json(unitCapabilities),
-      Response.json({ ...units, canUpdate: true }),
-    ]
+    const responses: Array<Response | Promise<Response>> = [Response.json(unitWriteOffer), Response.json(editableUnits)]
     const { client, requests, options, handled } = fixture(responses)
     const store = createStorageUnitStore(client)
     await store.refresh()
     responses.push(failure instanceof Response ? failure : Promise.reject(failure))
     await assert.rejects(store.save("binary"))
     await assert.rejects(store.save("binary"))
-    assert.deepEqual(store.getSnapshot(), { mode: "decimal", canUpdate: false, status: "unavailable", saving: false })
-    assert.deepEqual(requests, [probe, unitsUrl, baseUrl + "/storage-units"])
-    assert.equal(options.at(-1)?.method, "PUT")
+    assert.deepEqual(store.getSnapshot(), {
+      etag: editableUnits.etag,
+      mode: "decimal",
+      canUpdate: false,
+      status: "unavailable",
+      saving: false,
+    })
+    assert.equal(requests.length, 3)
+    assert.ok(requests[2].startsWith(unitsUrl + "?updateMask=mode&requestId="))
+    assert.equal(options.at(-1)?.method, "PATCH")
     assert.deepEqual(handled, [])
   }
 })
 
-test("legacy settings bypass discovery and a missing storage method selects v3 without affecting quota", async () => {
-  for (const mode of ["auto", "legacy"] as const) {
-    const { client, requests, options } = fixture(
-      [...(mode === "auto" ? [Response.json(capabilities)] : []), Response.json({ mode: "binary", can_update: false })],
-      mode,
-    )
-    const store = createStorageUnitStore(client)
-    await store.refresh()
-    assert.equal(store.getSnapshot().status, "ready")
-    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), `${baseUrl}/storage-units`])
-    assert.equal(options.at(-1)?.method, "GET")
-    assert.equal((options.at(-1) as { dedupe?: boolean }).dedupe, false)
-  }
-})
-
-test("a denied legacy storage read never redirects the whole session", async () => {
-  const { client, requests, handled } = fixture([new Response(null, { status: 403 })], "legacy")
+test("missing storage capabilities fail without issuing a settings request", async () => {
+  const { client, requests } = fixture([Response.json(capabilities)])
   const store = createStorageUnitStore(client)
   await store.refresh()
-  assert.deepEqual(handled, [])
   assert.equal(store.getSnapshot().status, "unavailable")
-  assert.deepEqual(requests, [baseUrl + "/storage-units"])
+  assert.deepEqual(requests, [probe])
 })
 
 test("denied, malformed and timed out storage reads preserve the last confirmed format and prohibit writes", async () => {
@@ -3873,7 +3748,7 @@ test("release checks distinguish an unchecked server, an up-to-date release and 
   assert.deepEqual(requests, [probe, releaseUrl, releaseUrl, releaseUrl])
 })
 
-test("release check errors stay local, and legacy settings continue to use version-check", async () => {
+test("release check errors stay local, and disabled methods stay unavailable", async () => {
   for (const response of [
     Response.json({ ...release, currentVersion: "   " }),
     Response.json({ ...release, checkTime: "invalid" }),
@@ -3886,8 +3761,8 @@ test("release check errors stay local, and legacy settings continue to use versi
   }
   const old = { current_version: "1.0.2", latest_version: "1.0.3", update_available: true }
   const { client, requests } = fixture([Response.json(old)], "legacy")
-  assert.deepEqual(await client.getReleaseInfo(), old)
-  assert.deepEqual(requests, [`${baseUrl}/version-check`])
+  await assert.rejects(client.getReleaseInfo())
+  assert.deepEqual(requests, [])
 })
 
 const kvCapabilities = { ...capabilities, methods: ["GetKvOverview"] }
@@ -8113,12 +7988,12 @@ test("service account pages and detail stay on their discovered read paths", asy
   assert.deepEqual(requests, [probe, listUrl, detailUrl, listUrl + "&pageToken=next", detailUrl])
 
   const old = fixture([Response.json({ accounts: [row] })], "legacy", baseUrl, method)
-  assert.deepEqual(await old.client.listServiceAccounts({ pageSize: 50 }), { rows: [row], server: false })
+  await assert.rejects(old.client.listServiceAccounts({ pageSize: 50 }))
   assert.equal(await old.client.getServiceAccountForEdit(id), undefined)
-  assert.deepEqual(old.requests, [baseUrl + "/list-service-accounts"])
+  assert.deepEqual(old.requests, [])
 })
 
-test("managed access keys bind v5 pages and any v3 fallback to the selected user", async () => {
+test("managed access keys bind v5 pages to the selected user", async () => {
   const user = "alice +%2F"
   const method = "ListServiceAccounts"
   const summary = {
@@ -8165,14 +8040,12 @@ test("managed access keys bind v5 pages and any v3 fallback to the selected user
     baseUrl,
     method,
   )
-  assert.deepEqual(await old.client.listUserServiceAccounts(user, { pageSize: 50 }), { rows: [row], server: false })
+  await assert.rejects(old.client.listUserServiceAccounts(user, { pageSize: 50 }))
   await assert.rejects(
     old.client.listUserServiceAccounts(user, { pageSize: 50, pageToken: "next" }),
     /capability changed/,
   )
-  assert.equal(old.requests.length, 2)
-  assert.equal(new URL(old.requests[1]).searchParams.get("user"), user)
-  assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v5/list-service-accounts")
+  assert.deepEqual(old.requests, [probe])
 })
 
 test("key editors only use an advertised policy preview and bind it to the expected user", async () => {
@@ -8298,7 +8171,7 @@ test("access key metadata operations use their advertised routes and the managem
   )
 })
 
-test("unavailable access key metadata methods leave existing legacy flows available", async () => {
+test("unavailable access key metadata methods do not dispatch unversioned requests", async () => {
   const { client, requests } = fixture(
     [Response.json({ ...accessKeyCapabilities, methods: [] }), Response.json({ accounts: [] })],
     "auto",
@@ -8314,8 +8187,8 @@ test("unavailable access key metadata methods leave existing legacy flows availa
     client.searchAccessKeys({ provider: "builtin", principals: [], pageToken: "next" }),
     /capability changed/,
   )
-  assert.deepEqual(await client.listServiceAccounts({ pageSize: 50 }), { rows: [], server: false })
-  assert.deepEqual(requests, [probe, `${baseUrl}/list-service-accounts`])
+  await assert.rejects(client.listServiceAccounts({ pageSize: 50 }))
+  assert.deepEqual(requests, [probe])
 })
 
 test("access key metadata errors never trigger a legacy retry or a different resource read", async () => {

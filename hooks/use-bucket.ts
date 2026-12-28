@@ -405,18 +405,6 @@ export function useBucket() {
     [client],
   )
 
-  const putBucketQuota = useCallback(
-    async (bucket: string, quota: unknown) =>
-      api.put(`/quota/${encodeURIComponent(bucket)}`, quota, { suppress403Redirect: true }),
-    [api],
-  )
-  const deleteBucketQuota = useCallback(
-    async (bucket: string) => api.delete(`/quota/${encodeURIComponent(bucket)}`, { suppress403Redirect: true }),
-    [api],
-  )
-  const getBucketQuotaUsage = useCallback(async (bucket: string) => api.get(`/quota-stats/${bucket}`), [api])
-  const checkBucketQuota = useCallback(async (bucket: string) => api.get(`/quota-check/${bucket}`), [api])
-
   return {
     listBuckets,
     listBucketSummaries,
@@ -460,9 +448,5 @@ export function useBucket() {
     listBucketNotifications,
     putBucketNotifications,
     getBucketQuota,
-    putBucketQuota,
-    deleteBucketQuota,
-    getBucketQuotaUsage,
-    checkBucketQuota,
   }
 }

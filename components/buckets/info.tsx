@@ -108,9 +108,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const bucketApi = useBucket()
   const {
     getBucketQuotaConfig,
-    getLegacyBucketQuotaForEdit,
     saveBucketQuota,
-    supportsBucketQuotaEdits,
     getBucketTagSettings,
     saveBucketTags,
     getBucketCorsSettings,
@@ -211,17 +209,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   }, [])
   const [loading, setLoading] = React.useState(true)
   const [readErrors, setReadErrors] = React.useState<Partial<Record<BucketSettingKey, string>>>({})
-  const quotaV5 = quotaEditMode === "v5"
-  const legacyQuotaRead = legacy === true && !quotaInfo?.etag
   const canEditQuota =
-    (quotaV5
-      ? !readErrors.quota || currentSettings?.quotaReadDenied
-      : quotaEditMode === "legacy" &&
-        !readErrors.quota &&
-        (quotaInfo?.quota == null ||
-          (typeof quotaInfo.quota === "bigint"
-            ? quotaInfo.quota <= Number.MAX_SAFE_INTEGER
-            : Number.isSafeInteger(quotaInfo.quota)))) && canEdit("bucket.quota.edit")
+    quotaEditMode === "v5" && (!readErrors.quota || currentSettings?.quotaReadDenied) && canEdit("bucket.quota.edit")
   const [pendingVersioning, setPendingVersioning] = React.useState<{
     bucket: string
     save: typeof saveBucketVersioning
@@ -324,11 +313,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     tagEdit?.bucket === bucketName && tagEdit.save === saveBucketTags && (legacy === true) === !tagEdit.revision
 
   const [showQuotaModal, setShowQuotaModal] = React.useState(false)
-  const [quotaEdit, setQuotaEdit] = React.useState<{ bucket: string; save: typeof saveBucketQuota; etag?: string }>()
+  const [quotaEdit, setQuotaEdit] = React.useState<{ bucket: string; save: typeof saveBucketQuota; etag: string }>()
   const quotaEditCurrent =
-    quotaEdit?.bucket === bucketName &&
-    quotaEdit.save === saveBucketQuota &&
-    quotaEditMode === (quotaEdit.etag ? "v5" : "legacy")
+    quotaEdit?.bucket === bucketName && quotaEdit.save === saveBucketQuota && quotaEditMode === "v5"
   const [quotaReview, setQuotaReview] = React.useState<{
     text: string
     current?: BucketQuota
@@ -1102,16 +1089,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const openQuotaModal = async () => {
     if (!canEditQuota || loading || mutationRef.current) return
     let current = quotaInfo
-    if (quotaV5 ? !current?.etag || readErrors.quota : !legacyQuotaRead) {
+    if (!current?.etag || readErrors.quota) {
       if (!beginMutation("quota")) return
       const requestVersion = requestVersionRef.current
       try {
-        if (!quotaV5 && !(await checkCapability("bucket.quota.edit", bucketContext))) {
-          if (requestVersion === requestVersionRef.current) message.error(t("Access Denied"))
-          return
-        }
-        if (requestVersion !== requestVersionRef.current) return
-        current = quotaV5 ? await getBucketQuotaConfig(bucketName) : await getLegacyBucketQuotaForEdit(bucketName)
+        current = await getBucketQuotaConfig(bucketName)
         if (requestVersion !== requestVersionRef.current) return
       } catch {
         if (requestVersion === requestVersionRef.current)
@@ -1121,11 +1103,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
         if (requestVersion === requestVersionRef.current) finishMutation()
       }
     }
-    if (quotaV5 && !current?.etag) return
+    if (!current?.etag) return
     const form = quotaFormValue(current?.quota)
     setQuotaFormError("")
     setQuotaReview(undefined)
-    setQuotaEdit({ bucket: bucketName, save: saveBucketQuota, etag: quotaV5 ? current?.etag : undefined })
+    setQuotaEdit({ bucket: bucketName, save: saveBucketQuota, etag: current.etag })
     setQuotaFormEnabled(current?.quota != null && current.quota > 0)
     setQuotaFormSize(form.size)
     setQuotaFormUnit(form.unit)
@@ -1142,7 +1124,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     let limit: bigint | null = null
     try {
       if (!retryQuota && quotaFormEnabled) limit = parseQuotaForm(quotaFormSize, quotaFormUnit)
-      if (!quotaEdit.etag && limit !== null && limit > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error()
     } catch {
       setQuotaFormError(t("Enter a valid positive quota."))
       document.getElementById("bucket-quota-size")?.focus()
@@ -1151,56 +1132,37 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     setQuotaFormError("")
     if (!beginMutation("quota")) return
     const requestVersion = requestVersionRef.current
-    let refreshLegacy = false
-    let v5WriteAttempted = false
     try {
-      if (!quotaEdit.etag && !(await checkCapability("bucket.quota.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      const result = retryQuota ? await retryQuota() : await saveBucketQuota(bucketName, quotaEdit.etag, limit)
       if (requestVersion !== requestVersionRef.current) return
-      if (!quotaEdit.etag && !legacyQuotaRead && (await supportsBucketQuotaEdits()))
-        throw new Error(t("Configuration changed. Refresh and try again."))
+      // The original receipt can predate a subsequent write, including an update in another session.
+      const current = retryQuota ? await getBucketQuotaConfig(bucketName).catch(() => undefined) : result.quota
       if (requestVersion !== requestVersionRef.current) return
-      if (quotaEdit.etag) {
-        v5WriteAttempted = true
-        const result = retryQuota ? await retryQuota() : await saveBucketQuota(bucketName, quotaEdit.etag, limit)
-        if (requestVersion !== requestVersionRef.current) return
-        // The original receipt can predate a subsequent write, including a v3 update.
-        const current = retryQuota ? await getBucketQuotaConfig(bucketName).catch(() => undefined) : result.quota
-        if (requestVersion !== requestVersionRef.current) return
-        setQuotaInfo(current ?? null)
-        const matches = current?.etag === result.quota.etag && current.quota === result.quota.quota
-        setQuotaReloadUnconfirmed(matches && result.reloadState !== "COMPLETE")
-        if (!current) {
-          setReadErrors((errors) => ({
-            ...errors,
-            quota: t("Unable to load this setting. Refresh before making changes."),
-          }))
-          setQuotaReview({ text: t("The original change was saved. Refresh to check the current quota.") })
-          return
-        }
-        setReadErrors((errors) => ({ ...errors, quota: undefined }))
-        if (!matches) {
-          setQuotaReview({ text: t("The original change was saved. The quota has since changed."), current })
-          return
-        }
-      } else if (limit === null) {
-        await bucketApi.deleteBucketQuota(bucketName)
-      } else {
-        await bucketApi.putBucketQuota(bucketName, {
-          quota: Number(limit),
-          quota_type: "HARD",
-        })
+      setQuotaInfo(current ?? null)
+      const matches = current?.etag === result.quota.etag && current.quota === result.quota.quota
+      setQuotaReloadUnconfirmed(matches && result.reloadState !== "COMPLETE")
+      if (!current) {
+        setReadErrors((errors) => ({
+          ...errors,
+          quota: t("Unable to load this setting. Refresh before making changes."),
+        }))
+        setQuotaReview({ text: t("The original change was saved. Refresh to check the current quota.") })
+        return
+      }
+      setReadErrors((errors) => ({ ...errors, quota: undefined }))
+      if (!matches) {
+        setQuotaReview({ text: t("The original change was saved. The quota has since changed."), current })
+        return
       }
       if (requestVersion !== requestVersionRef.current) return
       message.success(t("Edit Success"))
       closeQuotaModal()
-      refreshLegacy = !quotaEdit.etag
     } catch (err) {
       if (requestVersion !== requestVersionRef.current) return
       const error = err as Error & { status?: number; reason?: string }
       const conflict = error.status === 409 && error.reason === "ETAG_MISMATCH"
       const reused = error.status === 409 && error.reason === "REQUEST_ID_REUSED"
-      if (v5WriteAttempted && (conflict || reused || !error.status || error.status >= 500)) {
+      if (conflict || reused || !error.status || error.status >= 500) {
         const current = await getBucketQuotaConfig(bucketName).catch(() => undefined)
         if (requestVersion !== requestVersionRef.current) return
         if (current) {
@@ -1226,7 +1188,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (requestVersion === requestVersionRef.current) finishMutation()
     }
-    if (refreshLegacy && requestVersion === requestVersionRef.current) await (page?.retry ?? fetchData)()
   }
 
   const openRetentionModal = () => {

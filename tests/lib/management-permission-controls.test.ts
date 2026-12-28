@@ -164,11 +164,13 @@ async function mount(
   }
   const api = {
     isLoading: false,
-    previewIamConfig: options.previewIamConfig,
-    importIamConfig: async (...args: unknown[]) => {
-      requests.push({ method: "importIamConfig", args })
-      await options.importWait
-    },
+    previewIamConfig:
+      options.previewIamConfig ??
+      (async (...args: unknown[]) => {
+        requests.push({ method: "previewIamConfig", args })
+        await options.importWait
+        return { name: "operations/preview", counts: { applied: 0, skipped: 0, failed: 0, unconfirmed: 0 } }
+      }),
     exportIamConfig: async (...args: unknown[]) => {
       requests.push({ method: "exportIamConfig", args })
     },
@@ -221,31 +223,14 @@ async function mount(
       reads.push("keys")
       return options.kmsKeyList ?? { keys: [{ key_id: "key-1", state: "Enabled" }] }
     },
-    prepareKeyAction: options.prepareKeyAction ?? (async () => undefined),
-    enableKey: async (...args: unknown[]) => {
-      requests.push({ method: "enableKey", args })
-      return { success: true }
-    },
-    disableKey: async (...args: unknown[]) => {
-      requests.push({ method: "disableKey", args })
-      return { success: true }
-    },
-    rotateKey: async (...args: unknown[]) => {
-      requests.push({ method: "rotateKey", args })
-      return { success: true }
-    },
-    deleteKey: async (...args: unknown[]) => {
-      requests.push({ method: "deleteKey", args })
-      return { success: true }
-    },
-    forceDeleteKey: async (...args: unknown[]) => {
-      requests.push({ method: "forceDeleteKey", args })
-      return { success: true }
-    },
-    cancelKeyDeletion: async (...args: unknown[]) => {
-      requests.push({ method: "cancelKeyDeletion", args })
-      return { success: true }
-    },
+    prepareKeyAction:
+      options.prepareKeyAction ??
+      (async (action: string, key: { key_id: string }) => async () => {
+        const method =
+          action === "scheduleDelete" ? "deleteKey" : action === "cancelDeletion" ? "cancelKeyDeletion" : action + "Key"
+        requests.push({ method, args: [key.key_id] })
+        return { state: "SUCCEEDED" as const }
+      }),
     getUserCreator: async () => {
       if (options.userDiscoveryError) throw options.userDiscoveryError
       if (!options.createUserV5) return undefined
@@ -2203,7 +2188,7 @@ test("IAM import synchronously locks permission checks and freezes the selected 
   const original = new File(["original"], "first.zip")
   const replacement = new File(["replacement"], "replacement.zip")
   await ui.chooseFile(original)
-  await ui.click("Import Now", true)
+  await ui.click("Preview", true)
   assert.equal(ui.checks.length, 1)
   assert.equal(ui.button("Importing…").disabled, true)
   assert.equal(ui.button("Remove").disabled, true)
@@ -2212,10 +2197,10 @@ test("IAM import synchronously locks permission checks and freezes the selected 
   assert.ok(ui.container.textContent.includes("first.zip"))
   assert.equal(ui.container.textContent.includes("replacement.zip"), false)
   await React.act(async () => permission.resolve(true))
-  const imports = ui.requests.filter(({ method }) => method === "importIamConfig")
+  const imports = ui.requests.filter(({ method }) => method === "previewIamConfig")
   assert.equal(imports.length, 1)
   assert.equal(imports[0]?.args[0], original)
-  assert.equal(ui.button("Import Now").disabled, true)
+  assert.equal(ui.button("Preview").disabled, true)
 })
 
 test("denied import authorization releases the lock and preserves the file for retry", async (t) => {
@@ -2224,16 +2209,16 @@ test("denied import authorization releases the lock and preserves the file for r
   const ui = await mount(t, ImportExportPage, {}, { freshAllowed: () => (attempts++ ? true : permission.promise) })
   const file = new File(["fixture"], "retry.zip")
   await ui.chooseFile(file)
-  await ui.click("Import Now", true)
+  await ui.click("Preview", true)
   await React.act(async () => permission.resolve(false))
   assert.equal(
-    ui.requests.some(({ method }) => method === "importIamConfig"),
+    ui.requests.some(({ method }) => method === "previewIamConfig"),
     false,
   )
-  assert.equal(ui.button("Import Now").disabled, false)
+  assert.equal(ui.button("Preview").disabled, false)
   assert.ok(ui.container.textContent.includes("retry.zip"))
-  await ui.click("Import Now")
-  assert.equal(ui.requests.filter(({ method }) => method === "importIamConfig").length, 1)
+  await ui.click("Preview")
+  assert.equal(ui.requests.filter(({ method }) => method === "previewIamConfig").length, 1)
   assert.equal(ui.checks.length, 2)
 })
 
@@ -2242,11 +2227,11 @@ test("a failed IAM import releases the pending state without losing the selected
   const ui = await mount(t, ImportExportPage, {}, { importWait: imported.promise })
   const original = new File(["fixture"], "failed.zip")
   await ui.chooseFile(original)
-  await ui.click("Import Now", true)
-  assert.equal(ui.requests.filter(({ method }) => method === "importIamConfig").length, 1)
+  await ui.click("Preview", true)
+  assert.equal(ui.requests.filter(({ method }) => method === "previewIamConfig").length, 1)
   assert.equal(ui.button("Importing…").disabled, true)
   await React.act(async () => imported.reject(new Error("import failed")))
-  assert.equal(ui.button("Import Now").disabled, false)
+  assert.equal(ui.button("Preview").disabled, false)
   assert.ok(ui.container.textContent.includes("failed.zip"))
   assert.equal(ui.button("Remove").disabled, false)
 })

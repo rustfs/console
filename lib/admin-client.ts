@@ -110,16 +110,14 @@ import {
   readModuleSwitches,
   moduleSwitchUpdate,
   readUpdatedModuleSwitches,
-  readLegacyModuleSwitches,
   type ModuleSwitchSnapshot,
   type ModuleSwitchPayload,
 } from "./module-switches"
-import { normalizeVersionCheckSnapshot, readReleaseInfo } from "./version-check"
+import { readReleaseInfo } from "./version-check"
 import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import type { KvClient } from "./kv-cache/client"
 import { kvDeletionBody, validEntryKey } from "./kv-cache/entries"
 import type { StorageUnitSystem } from "./storage-units"
-import { isMissingBucketConfiguration } from "./bucket-configuration"
 import { parseUint64, validEtag } from "./admin-values"
 import {
   checkPage,
@@ -193,7 +191,6 @@ import {
   temporaryAccount,
   type AccessKeyListQuery,
 } from "./admin-access-keys"
-import { buildListUserServiceAccountsRequest } from "./user-service-account-api"
 import {
   directoryId,
   directoryQuery,
@@ -471,7 +468,7 @@ function shareRead<T>(load: () => Promise<T>) {
 
 /** One instance per authenticated session and management endpoint. */
 export function createAdminClient(
-  legacy: ApiClient,
+  endpoint: Pick<ApiClient, "resolveUrl">,
   transport: ApiTransport,
   { methods, signal, errorHandler, accessKeyId }: AdminOptions,
 ) {
@@ -509,7 +506,7 @@ export function createAdminClient(
         /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|decommission|resync|site|setup|job)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
-    const url = legacy.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
+    const url = endpoint.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
     // Allow the server to report incomplete work after its own deadline.
     let timeout = 10_000
     if (
@@ -738,8 +735,6 @@ export function createAdminClient(
     })
   }
 
-  const legacyOptions = { suppress403Redirect: true, redirect: "error" as const, signal }
-
   function targetReader(method: TargetMethod) {
     return async (
       query: DirectoryQuery,
@@ -778,23 +773,15 @@ export function createAdminClient(
 
   function directoryReader<Value, Row>(adapter: {
     method: "ListUsers" | "ListGroups" | "ListPolicies" | "ListServiceAccounts"
-    path: string
-    params?: Record<string, string>
     query?: (query: DirectoryQuery) => URLSearchParams
     page: (value: Value) => DirectoryPage<Row>
-    legacy: (value: unknown) => Row[]
   }): DirectoryReader<Row> {
     return async (query, request) => {
       const scope = request ? AbortSignal.any([signal, request]) : signal
       scope.throwIfAborted()
       const supported = await supports(adapter.method)
       scope.throwIfAborted()
-      if (!supported) {
-        if (query.pageToken !== undefined) throw new Error("Directory capability changed")
-        const value = await legacy.get(adapter.path, { ...legacyOptions, params: adapter.params, signal: scope })
-        scope.throwIfAborted()
-        return { server: false, rows: adapter.legacy(value) }
-      }
+      if (!supported) throw new Error("Directory capability changed")
       if (query.orderBy && (adapter.method !== "ListUsers" || !["name", "name desc"].includes(query.orderBy)))
         throw new Error("Invalid directory order")
       const page = adapter.page(
@@ -806,11 +793,8 @@ export function createAdminClient(
   }
 
   function listUserServiceAccounts(user: string, query: DirectoryQuery, request?: AbortSignal) {
-    const { url: path, params } = buildListUserServiceAccountsRequest(user)
     return directoryReader({
       ...serviceAccountDirectory,
-      path,
-      params,
       query: (input) => {
         const params = directoryQuery(input)
         params.set("parent", `users/${directoryId(user)}`)
@@ -1290,22 +1274,12 @@ export function createAdminClient(
     }
   }
 
-  // Pin the form's semantics when it opens. The legacy operation can merge an existing group.
   async function prepareGroupCreation() {
-    const createOnly = await supports("CreateGroup")
+    if (!(await supports("CreateGroup"))) throw new Error("Group creation is unavailable")
     return {
-      createOnly,
+      createOnly: true,
       async submit(group: string, members: string[]) {
         signal.throwIfAborted()
-        if (!createOnly) {
-          await legacy.put(
-            "/update-group-members",
-            { group, members, isRemove: false, groupStatus: "enabled" },
-            { ...legacyOptions, suppressBodyLogging: true },
-          )
-          signal.throwIfAborted()
-          return
-        }
         const utf8 = new TextEncoder()
         if (/[\s\p{Cs}]/u.test(directoryId(group)) || utf8.encode(group).length > 250)
           throw new Error("Invalid group name")
@@ -1444,7 +1418,7 @@ export function createAdminClient(
       const body = JSON.stringify(payload)
       const requestId = randomUUID()
       const route = adminV5.CreateObjectZipDownload
-      const root = legacy.resolveUrl(route.path).slice(0, -route.path.length)
+      const root = endpoint.resolveUrl(route.path).slice(0, -route.path.length)
       const ticket = await sendV5(route, { query: new URLSearchParams({ requestId }), body })
       return root + objectZipArtifact(requestId, ticket)
     }
@@ -2335,7 +2309,7 @@ export function createAdminClient(
     return versionPage(input, await sendV5(adminV5.SearchObjectVersions, { bucket, body, scope }))
   }
 
-  async function getRunningStatus(sections: StatusSection[], request: AbortSignal, includeInventory = true) {
+  async function getRunningStatus(sections: StatusSection[], request: AbortSignal) {
     const scope = AbortSignal.any([signal, request])
     scope.throwIfAborted()
     const selected = sections.map((section) => statusMethods[section])
@@ -2350,7 +2324,6 @@ export function createAdminClient(
         advertised && selected.every((method) => advertised.methods.includes(method)) ? advertised : undefined,
       snapshotEnabled,
       read: (route, query) => sendV5(route, { query, scope }),
-      legacy: (url, options) => legacy.get(url, { ...legacyOptions, ...(includeInventory && options), signal: scope }),
     })
     scope.throwIfAborted()
     return result
@@ -2365,12 +2338,9 @@ export function createAdminClient(
     // Site replication only needs the deployment ID. The quick navigator and alerts need node inventory.
     if (options?.includeInventory === false) {
       if (await supports("GetCluster")) return clusterIdentity(await sendV5(adminV5.GetCluster, { scope }))
-      scope.throwIfAborted()
-      const value = await legacy.get("/info", { ...legacyOptions, signal: scope })
-      scope.throwIfAborted()
-      return value
+      throw new Error("Cluster information unavailable")
     }
-    const { system } = await getRunningStatus(["system"], scope, options?.includeInventory === true)
+    const { system } = await getRunningStatus(["system"], scope)
     scope.throwIfAborted()
     if (!system?.value) throw new Error("Cluster information unavailable")
     return system.value
@@ -2437,9 +2407,7 @@ export function createAdminClient(
 
   const getReleaseInfo = shareRead(async () => {
     if (await supports("GetReleaseInfo")) return readReleaseInfo(await sendV5(adminV5.GetReleaseInfo))
-    const response = await legacy.get("/version-check", legacyOptions)
-    signal.throwIfAborted()
-    return normalizeVersionCheckSnapshot(response)
+    throw new Error("Release information unavailable")
   })
 
   // Keep the protocol and revision bound to the latest read in this session.
@@ -2451,11 +2419,7 @@ export function createAdminClient(
     if (await supports("GetModuleSwitches")) {
       const writable = await supports("UpdateModuleSwitches", undefined, "MODULE_CONVERGENCE")
       currentSwitches = readModuleSwitches(await sendV5(adminV5.GetModuleSwitches), writable)
-    } else {
-      const value = await legacy.get("/module-switches", legacyOptions)
-      signal.throwIfAborted()
-      currentSwitches = readLegacyModuleSwitches(value)
-    }
+    } else throw new Error("Module switches unavailable")
     return currentSwitches
   })
 
@@ -2487,11 +2451,7 @@ export function createAdminClient(
       if (read === switchRead && !("readDenied" in result)) currentSwitches = result
       return result
     }
-    const value = await legacy.put("/module-switches", { notify_enabled, audit_enabled }, legacyOptions)
-    signal.throwIfAborted()
-    const result = readLegacyModuleSwitches(value)
-    if (currentSwitches === snapshot) currentSwitches = result
-    return result
+    throw new Error("Module switches require a refresh")
   }
 
   const loadSiteHealth = shareRead(() =>
@@ -2500,7 +2460,7 @@ export function createAdminClient(
 
   // Pin one transport for preflight, conditional writes and readback.
   async function selectSiteBindings() {
-    if (!(await supports("GetSiteAdminEndpoint"))) return legacy
+    if (!(await supports("GetSiteAdminEndpoint"))) throw new Error("Site registration unavailable")
     const writable = await supports("RegisterSiteAdminEndpoint")
     const identity = await supports("GetCluster")
     return {
@@ -2577,23 +2537,17 @@ export function createAdminClient(
 
   async function getKms(): Promise<KmsServiceStatusResponse> {
     if (await supports("GetKms")) return readKms(await sendV5(adminV5.GetKms))
-    const value = await legacy.get("/kms/service-status", legacyOptions)
-    signal.throwIfAborted()
-    return value as KmsServiceStatusResponse
+    throw new Error("KMS unavailable")
   }
 
   async function getKmsConfig(): Promise<KmsConfigResponse> {
     if (await supports("GetKmsConfig")) return readKmsConfig(await sendV5(adminV5.GetKmsConfig))
-    const value = await legacy.get("/kms/config", legacyOptions)
-    signal.throwIfAborted()
-    return value as KmsConfigResponse
+    throw new Error("KMS unavailable")
   }
 
   async function getKmsStatus(): Promise<KmsDetailedStatusResponse> {
     if (await supports("GetKmsStatus")) return readKmsStatus(await sendV5(adminV5.GetKmsStatus))
-    const value = await legacy.get("/kms/status", legacyOptions)
-    signal.throwIfAborted()
-    return value as KmsDetailedStatusResponse
+    throw new Error("KMS unavailable")
   }
 
   function updateKmsDefault(keyId: string, etag: string) {
@@ -2646,17 +2600,13 @@ export function createAdminClient(
       throw new Error("Invalid storage unit configuration response")
     return {
       mode: value.mode === "BINARY" ? "binary" : "decimal",
-      can_update: value.canUpdate,
+      can_update: writable && value.canUpdate,
       ...(writable && value.canUpdate && { etag: value.etag }),
     }
   }
 
   async function getStorageUnits() {
-    if (!(await supports("GetStorageUnits"))) {
-      const value = await legacy.get("/storage-units", { ...legacyOptions, dedupe: false })
-      signal.throwIfAborted()
-      return value
-    }
+    if (!(await supports("GetStorageUnits"))) throw new Error("Storage units unavailable")
     const writable = await supports("UpdateStorageUnits")
     return storageUnits(await sendV5(adminV5.GetStorageUnits), writable)
   }
@@ -2681,21 +2631,7 @@ export function createAdminClient(
       if (result.mode !== mode) throw new Error("Unconfirmed storage unit change")
       return result
     }
-    // A read-only v5 pilot still uses the original PUT when the write method was not negotiated.
-    if ((await supports("UpdateStorageUnits")) && (await supports("GetStorageUnits")))
-      throw new Error("Storage units require a refresh")
-    const value = await legacy.put("/storage-units", { mode }, legacyOptions)
-    signal.throwIfAborted()
-    return value
-  }
-
-  async function loadLegacyQuota(bucket: string, fresh = false) {
-    const value = await legacy.get(
-      `/quota/${encodeURIComponent(bucket)}`,
-      fresh ? { ...legacyOptions, dedupe: false } : legacyOptions,
-    )
-    signal.throwIfAborted()
-    return value as (BucketQuota & { bucket: string }) | null
+    throw new Error("Storage units require a refresh")
   }
 
   async function load(bucket: string) {
@@ -2703,13 +2639,7 @@ export function createAdminClient(
     if (!validBucket(bucket)) throw new Error("Invalid quota bucket")
     if (await supports("GetBucketQuota", "FULL"))
       return readQuota(bucket, await sendV5(adminV5.GetBucketQuota, { bucket }))
-    try {
-      return await loadLegacyQuota(bucket)
-    } catch (error) {
-      signal.throwIfAborted()
-      if (isMissingBucketConfiguration(error, "quota")) return null
-      throw error
-    }
+    throw new Error("Bucket quota unavailable")
   }
 
   async function getBucketQuota(bucket: string) {
@@ -2762,21 +2692,6 @@ export function createAdminClient(
 
   async function supportsBucketQuotaEdits() {
     return Boolean(await quotaEditOffer())
-  }
-
-  async function getLegacyBucketQuotaForEdit(bucket: string): Promise<BucketQuota> {
-    if (!validBucket(bucket) || (await supportsBucketQuotaEdits())) throw new Error("Quota editing capability changed")
-    signal.throwIfAborted()
-    // A new legacy edit must start from its own successful read, never a v5 revision or a missing response.
-    const value = await loadLegacyQuota(bucket, true)
-    if (
-      value?.bucket !== bucket ||
-      value.etag !== undefined ||
-      (value.quota !== null && (!Number.isSafeInteger(value.quota) || value.quota < 0)) ||
-      (value.size !== null && (!Number.isSafeInteger(value.size) || value.size < 0))
-    )
-      throw new Error("Invalid legacy quota configuration")
-    return value
   }
 
   async function getBucketQuotaConfig(bucket: string) {
@@ -2869,7 +2784,7 @@ export function createAdminClient(
     ...oidcClient(supports, sendV5, getIdentityProvider),
     ...iamBatchClient(supports, sendV5, signal),
     ...policyWrites(supports, sendV5, signal),
-    ...iamArchiveClient(supports, sendV5, legacy, transport, signal, (url) => errorHandler.handle401(url)),
+    ...iamArchiveClient(supports, sendV5, endpoint, transport, signal, (url) => errorHandler.handle401(url)),
     getGroupForView,
     getGroupForEdit,
     getPolicyForView,
@@ -2929,7 +2844,6 @@ export function createAdminClient(
     getBucketQuota,
     getBucketProvisioner,
     getBucketQuotaConfig,
-    getLegacyBucketQuotaForEdit,
     saveBucketQuota,
     supportsBucketQuotaEdits,
     getKvOverview,

@@ -45,7 +45,7 @@ test("the single-address join keeps the original remote peer wire shape and neve
 test("registration rejects incomplete identities, unverified TLS and wrong-origin readbacks", async () => {
   const { api, writes, bindings } = fixture()
   for (const deploymentID of [undefined, "west", "00000000-0000-0000-0000-000000000000"]) {
-    await assert.rejects(localSiteDeployment({ ...api, get: async () => ({ deploymentID }) }))
+    await assert.rejects(localSiteDeployment({ ...api, localDeployment: async () => deploymentID ?? "" }))
   }
   await assert.rejects(registerSiteBindings(api, [sites[0], { ...sites[1], skipTlsVerify: true }]))
   await assert.rejects(registerSiteBindings(api, [sites[0], { ...sites[1], endpoint: sites[0].endpoint }]))
@@ -64,18 +64,20 @@ function fixture() {
   const bindings = new Map<string, ReturnType<typeof binding>>()
   const writes: Record<string, unknown>[] = []
   const api = {
-    async get(path: string, options?: { redirect?: string }) {
-      assert.equal(options?.redirect, "error")
-      if (path === "/site-replication/metainfo?peer-state=true") return { deploymentID: local }
-      assert.match(path, /^\/site-replication\/admin-endpoint\?deploymentId=/)
-      const entry = bindings.get(path.split("=")[1])
-      if (!entry) throw Object.assign(new Error("missing"), { status: 404, code: "NoSuchKey" })
+    async localDeployment() {
+      return local
+    },
+    async readBinding(id: string) {
+      const entry = bindings.get(id)
+      if (!entry)
+        throw Object.assign(new Error("missing"), {
+          status: 404,
+          code: "NOT_FOUND",
+          reason: "SITE_ADMIN_ENDPOINT_NOT_FOUND",
+        })
       return entry
     },
-    async put(path: string, body: unknown, options?: { redirect?: string; suppressBodyLogging?: boolean }) {
-      assert.equal(path, "/site-replication/admin-endpoint")
-      assert.equal(options?.suppressBodyLogging, true)
-      assert.equal(options?.redirect, "error")
+    async registerBinding(body: unknown) {
       const item = body as Record<string, string>
       writes.push(item)
       const deploymentId = item.expectedDeploymentId
@@ -127,8 +129,7 @@ test("an unsupported route, a denied read or an invalid binding never becomes an
       registerSiteBindings(
         {
           ...api,
-          get: async (path: string) => {
-            if (path.includes("metainfo")) return { deploymentID: local }
+          readBinding: async () => {
             throw error
           },
         },
@@ -142,7 +143,9 @@ test("an unsupported route, a denied read or an invalid binding never becomes an
     { revision: Number.MAX_SAFE_INTEGER + 1 },
     { adminEndpoint: "https://host/hidden" },
   ]) {
-    await assert.rejects(readSiteBinding({ ...api, get: async () => ({ ...binding(sites[0]), ...bad }) }, local))
+    await assert.rejects(
+      readSiteBinding({ ...api, readBinding: async () => ({ ...binding(sites[0]), ...bad }) }, local),
+    )
   }
   assert.equal(writes.length, 0)
 })
@@ -173,7 +176,7 @@ test("a mismatched receipt or a failed registration readback does not authorize 
     { deploymentId: local, revision: 2 },
     { deploymentId: local, revision: 1 },
   ]) {
-    await assert.rejects(registerSiteBindings({ ...api, put: async () => receipt }, sites))
+    await assert.rejects(registerSiteBindings({ ...api, registerBinding: async () => receipt }, sites))
   }
   await assert.rejects(verifySiteBindings(api, sites))
 })

@@ -28,7 +28,7 @@ import { scheduleMicrotask } from "@/lib/schedule-microtask"
 import { useAuth } from "@/contexts/auth-context"
 import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 
-type QuotaEditMode = "pending" | "v5" | "legacy" | "unavailable"
+type QuotaEditMode = "pending" | "v5" | "unavailable"
 type CapabilityState = PermissionDecision | "pending"
 
 interface PermissionsContextValue {
@@ -165,7 +165,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
     let active = true
     void quotaProbe().then(
       (supported) => {
-        if (active) setQuotaSupport({ probe: quotaProbe, mode: supported ? "v5" : "legacy" })
+        if (active) setQuotaSupport({ probe: quotaProbe, mode: supported ? "v5" : "unavailable" })
       },
       () => {
         if (active) setQuotaSupport({ probe: quotaProbe, mode: "unavailable" })

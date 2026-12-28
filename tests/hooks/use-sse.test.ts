@@ -31,7 +31,7 @@ const testSource = source.replace(/from "([^"]+)"/g, (match, specifier: string) 
         : import.meta.resolve(specifier)
   return match.replace(`"${specifier}"`, `"${url}"`)
 })
-const { KmsKeyCreationUnconfirmed, useSSE } = (await import(
+const { useSSE } = (await import(
   `data:text/javascript,${encodeURIComponent(testSource)}`
 )) as typeof import("../../hooks/use-sse")
 
@@ -120,26 +120,23 @@ async function mountSse(
   return { sse: sse as Sse, calls, enabled }
 }
 
-test("service and detailed reads negotiate independently while unsupported controls keep their legacy routes", async (t) => {
+test("service and detailed reads negotiate independently while unsupported controls stay unavailable", async (t) => {
   const { sse, calls } = await mountSse(t)
   await sse.getKMSStatus()
   await sse.getDetailedStatus()
-  await sse.stopKMS()
-  await sse.startKMS()
-  await sse.clearCache()
+  await assert.rejects(sse.stopKMS())
+  await assert.rejects(sse.startKMS())
+  await assert.rejects(sse.clearCache())
   assert.deepEqual(calls, [
     { method: "admin", path: "GetKms" },
     { method: "admin", path: "GetKmsStatus" },
-    { method: "post", path: "/kms/stop", body: {} },
-    { method: "post", path: "/kms/start", body: {} },
-    { method: "post", path: "/kms/clear-cache", body: {} },
   ])
 })
 
 test("configuration writes use the displayed service revision and never retry a failed write", async (t) => {
   const { sse, calls, enabled } = await mountSse(t)
   const data = { backend_type: "Local", key_dir: "/test/keys" } as const
-  await sse.configureKMS(data)
+  await assert.rejects(sse.configureKMS(data))
   enabled.add("ConfigureKms")
   enabled.add("ReconfigureKms")
   await assert.rejects(sse.configureKMS(data), /Invalid KMS key or revision/)
@@ -147,9 +144,9 @@ test("configuration writes use the displayed service revision and never retry a 
   assert.deepEqual(await sse.reconfigureKMS(data, running.etag), { success: true })
   assert.deepEqual(
     calls.map((call) => call.path),
-    ["/kms/configure", "/rustfs/admin/v5/kms:configure", "/rustfs/admin/v5/kms:reconfigure"],
+    ["/rustfs/admin/v5/kms:configure", "/rustfs/admin/v5/kms:reconfigure"],
   )
-  for (const { body } of calls.slice(1)) {
+  for (const { body } of calls) {
     const { requestId } = body as { requestId: string }
     assert.match(requestId, /^[a-f0-9-]{36}$/)
     assert.deepEqual(body, { configuration: data, etag: running.etag, requestId })
@@ -242,16 +239,12 @@ const sweep = {
   failed: 0,
 }
 
-test("unavailable FULL sweeps retain the legacy scope, status and cancellation contract", async (t) => {
+test("unavailable sweeps never dispatch unnamed operations", async (t) => {
   const { sse, calls } = await mountSse(t)
-  await sse.startRekey({ prefix: "logs/" })
-  await sse.getRekeyStatus()
-  await sse.cancelRekey(sweep)
-  assert.deepEqual(calls, [
-    { method: "post", path: "/kms/keys/rekey", body: { prefix: "logs/" } },
-    { method: "get", path: "/kms/keys/rekey/status" },
-    { method: "post", path: "/kms/keys/rekey/cancel", body: {} },
-  ])
+  await assert.rejects(sse.startRekey({ prefix: "logs/" }))
+  await assert.rejects(sse.getRekeyStatus())
+  await assert.rejects(sse.cancelRekey(sweep))
+  assert.deepEqual(calls, [])
 })
 
 test("a lost or unavailable native rekey job never falls through to the unnamed legacy controls", async (t) => {
@@ -269,37 +262,23 @@ test("a lost or unavailable native rekey job never falls through to the unnamed 
   ])
 })
 
-test("legacy KMS keeps legacy markers and encodes the original ID once", async (t) => {
+test("unsupported list, detail and create never submit legacy requests", async (t) => {
   const { sse, calls } = await mountSse(t)
-  await sse.getKeyList({ limit: 20, marker: "server+/=" })
-  await sse.getKeyDetails("alias/key +%2F")
-  await sse.cancelKeyDeletion("alias/key +%2F")
-  assert.deepEqual(calls, [
-    { method: "get", path: "/kms/keys?limit=20&marker=server%2B%2F%3D" },
-    { method: "get", path: "/kms/keys/alias%2Fkey%20%2B%252F" },
-    {
-      method: "post",
-      path: "/kms/keys/cancel-deletion?keyId=alias%2Fkey%20%2B%252F",
-      body: { key_id: "alias/key +%2F" },
-    },
-  ])
+  await assert.rejects(sse.getKeyList({ limit: 20, marker: "server+/=" }))
+  await assert.rejects(sse.getKeyDetails("alias/key +%2F"))
+  await assert.rejects(sse.createKey({}))
+  assert.deepEqual(calls, [])
 })
 
-test("a missing create receipt is uncertain and never triggers a second write", async (t) => {
-  const lost = new TypeError("Failed to fetch")
-  const { sse, calls } = await mountSse(t, lost)
-  await assert.rejects(sse.createKey({}), (error) => error instanceof KmsKeyCreationUnconfirmed && error.cause === lost)
-  assert.deepEqual(
-    calls.map(({ method, path }) => [method, path]),
-    [["post", "/kms/keys"]],
-  )
-})
-
-test("an explicit KMS creation denial keeps the original status and detail", async (t) => {
+test("a creation denial retains the original error without replay", async (t) => {
   const denied = Object.assign(new Error("Access Denied"), { status: 403 })
-  const { sse, calls } = await mountSse(t, denied)
+  const create = t.mock.fn(async () => {
+    throw denied
+  })
+  const { sse, calls } = await mountSse(t, undefined, create)
   await assert.rejects(sse.createKey({}), (error) => error === denied)
-  assert.equal(calls.length, 1)
+  assert.equal(create.mock.callCount(), 1)
+  assert.deepEqual(calls, [])
 })
 
 test("a negotiated failure never falls through to legacy key creation", async (t) => {
@@ -316,30 +295,6 @@ test("an unconfirmed create is returned to the operator without a legacy POST", 
   const { sse, calls } = await mountSse(t, undefined, async () => pending)
   assert.equal(await sse.createKey({}), pending)
   assert.deepEqual(calls, [])
-})
-
-test("rotateKey posts the key id to the rotate endpoint", async (t) => {
-  const { sse, calls } = await mountSse(t)
-  await act(async () => {
-    await sse.rotateKey("key-1")
-  })
-  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/rotate", body: { key_id: "key-1" } }])
-})
-
-test("enableKey posts the key id to the enable endpoint", async (t) => {
-  const { sse, calls } = await mountSse(t)
-  await act(async () => {
-    await sse.enableKey("key-1")
-  })
-  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/enable", body: { key_id: "key-1" } }])
-})
-
-test("disableKey posts the key id to the disable endpoint", async (t) => {
-  const { sse, calls } = await mountSse(t)
-  await act(async () => {
-    await sse.disableKey("key-1")
-  })
-  assert.deepEqual(calls, [{ method: "post", path: "/kms/keys/disable", body: { key_id: "key-1" } }])
 })
 
 test("a stale restart never replays on the previous service route", async (t) => {

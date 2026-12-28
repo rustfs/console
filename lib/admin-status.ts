@@ -1,4 +1,3 @@
-import type { ApiClient } from "./api-client"
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
@@ -8,16 +7,7 @@ import {
   type GetStorageResponse,
 } from "./admin-v5-contract"
 import { parseUint64, validEtag } from "./admin-values"
-import {
-  hasUsageSnapshot,
-  normalizeDataUsageInfo,
-  normalizeStorageInfo,
-  normalizeSystemInfo,
-  type DataUsageInfo,
-  type Inventory,
-  type StorageInfo,
-  type SystemInfo,
-} from "./performance-data"
+import { type DataUsageInfo, type Inventory, type StorageInfo, type SystemInfo } from "./performance-data"
 
 export const statusMethods = { system: "GetCluster", usage: "GetDataUsage", storage: "GetStorage" } as const
 export type StatusSection = keyof typeof statusMethods
@@ -33,7 +23,6 @@ type Reader = {
   advertised?: GetApiCapabilitiesResponse
   snapshotEnabled: boolean
   read: (route: (typeof adminV5)[keyof typeof adminV5], query?: URLSearchParams) => Promise<unknown>
-  legacy: ApiClient["get"]
 }
 
 function failure(error: unknown): { error: "denied" | "failed" } {
@@ -48,31 +37,6 @@ async function observe<T>(read: () => Promise<T | undefined>): Promise<Observati
   } catch (error) {
     return failure(error)
   }
-}
-
-// The legacy usage endpoint reports STANDARD capacity. Object measurements come from /info.
-async function legacyStatus(sections: StatusSection[], read: Reader["legacy"]): Promise<RunningStatus> {
-  const [system, capacity, storage] = await Promise.all([
-    sections.includes("system")
-      ? observe(async () => {
-          const value = normalizeSystemInfo(await read("/info", { params: { include: "inventory" } }))
-          return value.inventory || value.buckets || value.objects || value.servers || value.backend ? value : undefined
-        })
-      : undefined,
-    sections.includes("usage")
-      ? observe(async () => {
-          const value = normalizeDataUsageInfo(await read("/datausageinfo"))
-          return hasUsageSnapshot(value) ? value : undefined
-        })
-      : undefined,
-    sections.includes("storage")
-      ? observe(async () => {
-          const value = normalizeStorageInfo(await read("/storageinfo"))
-          return value.backend && Object.values(value.backend).some((item) => item !== undefined) ? value : undefined
-        })
-      : undefined,
-  ])
-  return { system, capacity, storage }
 }
 
 function timestamp(value: unknown) {
@@ -246,7 +210,7 @@ export function failedStatus(sections: StatusSection[], error: unknown): Running
 }
 
 export async function readRunningStatus(sections: StatusSection[], reader: Reader): Promise<RunningStatus> {
-  const { advertised, snapshotEnabled, read, legacy } = reader
+  const { advertised, snapshotEnabled, read } = reader
   const extended = advertised?.features?.includes("CLUSTER_SECTIONS")
   const systemOnly = sections.length === 1 && sections[0] === "system"
   if (advertised?.methods.includes("GetClusterSnapshot") && snapshotEnabled && (extended || systemOnly)) {
@@ -263,7 +227,7 @@ export async function readRunningStatus(sections: StatusSection[], reader: Reade
     if (sections[0] === "storage")
       return { storage: await observe(async () => readStorage((await read(adminV5.GetStorage)) as GetStorageResponse)) }
   }
-  return legacyStatus(sections, legacy)
+  return failedStatus(sections, new Error("Cluster status unavailable"))
 }
 
 function keepLastGood<T>(next?: Observation<T>, previous?: Observation<T>) {

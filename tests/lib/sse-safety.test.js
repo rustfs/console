@@ -44,7 +44,8 @@ test("default key protection rechecks current status before destructive actions"
 })
 
 test("default-key creation uses a safe status baseline and clears secrets after status sync", () => {
-  assert.match(source, /submitConfiguration\(createdKeyId, "defaultKey", buildFormStateFromStatus\(status\)\)/)
+  assert.match(source, /setCreateKeySetAsDefault\(checked === true \? \{ etag: status\?\.config_etag \}/)
+  assert.match(source, /current\.config_etag === result\.configEtag/)
   assert.match(source, /const nextFormState = buildFormStateFromStatus\(nextStatus\)/)
   assert.match(source, /setFormState\(nextFormState\)/)
   assert.match(source, /setFormState\(\(current\) => \(\{ \.\.\.current, vaultToken: "" \}\)\)/)
@@ -71,10 +72,10 @@ test("Local KMS remains evaluation-only while safe fields can be reconfigured", 
 })
 
 test("created default-key recovery keeps the key id visible after reconfigure failure", () => {
-  assert.match(source, /const recoveryMessage = t\(/)
-  assert.match(source, /setFormState\(\(current\) => \(\{ \.\.\.current, defaultKeyId: createdKeyId \}\)\)/)
-  assert.match(source, /setConfigFormErrorField\("defaultKeyId"\)/)
-  assert.match(source, /The new key ID has been placed in the default key field/)
+  assert.match(source, /keyRecovery\.state === "FAILED"/)
+  assert.match(source, /\{keyRecovery\.keyId\}/)
+  assert.match(source, /keyRecovery\.assign\(status\.config_etag\)/)
+  assert.match(source, /keyRecovery\.check\(\)/)
 })
 
 test("unsupported KMS backends fail closed and require a current baseline before saving", () => {

@@ -38,7 +38,9 @@ function parseSnapshot(value: unknown): StorageUnitSnapshot {
   }
 }
 
-export function createStorageUnitStore(api: Pick<AdminClient, "getStorageUnits" | "updateStorageUnits"> | null) {
+export function createStorageUnitStore(
+  api: (Pick<AdminClient, "updateStorageUnits"> & { getStorageUnits: () => Promise<unknown> }) | null,
+) {
   let snapshot = initialSnapshot
   let pending: Promise<void> | undefined
   // A read started before a write cannot overwrite its confirmed result.

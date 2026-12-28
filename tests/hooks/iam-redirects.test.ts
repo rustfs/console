@@ -71,7 +71,6 @@ test("disabled identity management, archives and OIDC cannot dispatch legacy ope
       useAdminOptional: () => admin,
       useTranslation: () => ({ t: (key: string) => key }),
       useMessage: () => ({ success: () => {}, error: () => {} }),
-      readImportReport: () => null,
       exportFile: () => {},
     },
   })
@@ -93,7 +92,7 @@ test("disabled identity management, archives and OIDC cannot dispatch legacy ope
         oidc.saveOidcConfig("example", {}, null),
         oidc.validateOidcConfig({}),
         oidc.deleteOidcConfig({ provider_id: "example" }),
-        iam.importIamConfig(new File(["fixture"], "iam.zip")),
+        admin.getIamImporter().then((preview) => assert.equal(preview, undefined)),
         iam.exportIamConfig(),
         users.createUser({ accessKey: "example", status: "enabled" }),
         groups.updateGroupMembers({ group: "readers", members: ["example"], isRemove: false }),
@@ -105,6 +104,6 @@ test("disabled identity management, archives and OIDC cannot dispatch legacy ope
   const outcomes = await submit()
   assert.deepEqual(calls, [])
   assert.equal(forwarded, 0)
-  // Only the export hook handles the error itself.
-  assert.equal(outcomes.filter(({ status }) => status === "rejected").length, 8)
+  // Export handles errors internally and unavailable import never offers a file upload.
+  assert.equal(outcomes.filter(({ status }) => status === "rejected").length, 7)
 })

@@ -1878,7 +1878,7 @@ test("a delayed settings projection cannot authorize another identity or another
   assert.equal(second.scoped.length, 0)
 })
 
-test("legacy account writes and challenges reject redirects without resending credentials", async (t) => {
+test("missing account capabilities never send credentials through another route", async (t) => {
   const calls: Array<{ path: string; redirect?: RequestRedirect }> = []
   const api = new ApiClient(
     {
@@ -1899,21 +1899,10 @@ test("legacy account writes and challenges reject redirects without resending cr
     return null
   }
   renderToStaticMarkup(createElement(Probe))
-  await assert.rejects(account.changePassword("existing", "replacement"), /redirect refused/)
-  await assert.rejects(account.enrollMfa(), /redirect refused/)
-  await assert.rejects(account.activateMfa("123456"), /redirect refused/)
-  await assert.rejects(account.disableMfa("123456", "existing"), /redirect refused/)
-  await assert.rejects(account.regenerateRecoveryCodes("123456"), /redirect refused/)
-  await assert.rejects(account.getMfaChallenge(), /redirect refused/)
-  assert.deepEqual(
-    calls,
-    [
-      "account/password",
-      "account/mfa/enroll",
-      "account/mfa/activate",
-      "account/mfa/disable",
-      "account/mfa/recovery-codes",
-      "mfa/challenge",
-    ].map((name) => ({ path: `/rustfs/admin/v5/${name}`, redirect: "error" })),
-  )
+  await assert.rejects(account.changePassword("existing", "replacement"), /Account operation unavailable/)
+  await assert.rejects(account.enrollMfa(), /Account operation unavailable/)
+  await assert.rejects(account.activateMfa("123456"), /Account operation unavailable/)
+  await assert.rejects(account.disableMfa("123456", "existing"), /Account operation unavailable/)
+  await assert.rejects(account.regenerateRecoveryCodes("123456"), /Account operation unavailable/)
+  assert.deepEqual(calls, [])
 })

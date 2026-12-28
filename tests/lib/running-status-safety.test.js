@@ -16,7 +16,8 @@ test("running status never probes diagnostics, performance, scanning, or recover
       /\/realtime|\/metrics|\/heal\/|scanner|replacementRecovery|\/v4\/cluster\/snapshot|GetHealthReport|diagnostics|networkCount/i,
     )
   }
-  assert.match(adapterSource, /params: \{ include: "inventory" \}/)
+  assert.match(adapterSource, /query.append\("sections", section\)/)
+  assert.doesNotMatch(adapterSource, /legacyStatus|datausageinfo|storageinfo/)
   assert.match(hookSource, /getRunningStatus/)
   assert.match(hookSource, /visibilitychange/)
   assert.match(hookSource, /AbortController/)

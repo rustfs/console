@@ -55,7 +55,13 @@ test("object details and direct object view render identifiers for the resolved 
   const info = fs.readFileSync("components/object/info.tsx", "utf8")
   const view = fs.readFileSync("components/object/view.tsx", "utf8")
 
-  assert.match(info, /<ObjectIdentifiers bucketName=\{bucketName\} objectKey=\{resolvedObjectKey\} \/>/)
-  assert.match(view, /<ObjectIdentifiers bucketName=\{bucketName\} objectKey=\{objectKey\} \/>/)
+  assert.match(
+    info,
+    /<ObjectIdentifiers\s+bucketName=\{bucketName\}\s+objectKey=\{resolvedObjectKey\}\s+etag=\{object\?\.ETag\}/,
+  )
+  assert.match(
+    view,
+    /<ObjectIdentifiers\s+bucketName=\{bucketName\}\s+objectKey=\{objectKey\}\s+etag=\{object\?\.ETag\}/,
+  )
   assert.equal(view.match(/\{identifiers\}/g)?.length, 4)
 })

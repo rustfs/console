@@ -83,6 +83,8 @@ const imports: Record<string, string> = {
     'export const usePathname = () => globalThis[Symbol.for("bucket-navigation-test")].pathname;',
   ),
   "react-i18next": moduleUrl("export const useTranslation = () => ({t: key => key});"),
+  "@/components/buckets/address-actions": moduleUrl(`import React from "${import.meta.resolve("react")}";
+    export const BucketAddressActions = ({bucketName}) => React.createElement("button", {type: "button"}, "Copy address for " + bucketName);`),
   "@/hooks/use-permissions": moduleUrl(
     'export const usePermissions = () => globalThis[Symbol.for("bucket-navigation-test")].permissions;',
   ),
@@ -201,7 +203,8 @@ test("bucket headers retain the bucket identity and rule actions with an accessi
         ["photos"],
       )
       const header = document.querySelector("header")!
-      assert.equal(header.querySelector("button")?.textContent, "Add rule")
+      assert.equal(header.querySelector(".page-heading button")?.textContent, "Copy address for photos")
+      assert.equal(header.querySelector(".page-actions button")?.textContent, "Add rule")
       assert.equal(header.querySelector("a")?.getAttribute("href"), canAccessPath("/browser") ? "/browser" : "/events")
       assert.equal(document.querySelectorAll('nav[aria-label="Bucket navigation"]').length, 1)
     })

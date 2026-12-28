@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { RiArrowLeftLine } from "@remixicon/react"
 import { PageHeader } from "@/components/page-header"
+import { BucketAddressActions } from "@/components/buckets/address-actions"
 import { BucketNavigation } from "@/components/buckets/navigation"
 import { usePermissions } from "@/hooks/use-permissions"
 import { getBucketEntryRoute } from "@/lib/bucket-navigation"
@@ -27,6 +28,7 @@ export function BucketScopedHeader({
   return (
     <ResourceScopedHeader
       name={bucketName}
+      nameActions={<BucketAddressActions bucketName={bucketName} />}
       description={title}
       href={picker ? href : (getBucketEntryRoute(canAccessPath) ?? href)}
       backLabel={picker ? t("Change bucket") : t("Buckets")}
@@ -39,6 +41,7 @@ export function BucketScopedHeader({
 
 export function ResourceScopedHeader({
   name,
+  nameActions,
   description,
   href,
   backLabel,
@@ -46,6 +49,7 @@ export function ResourceScopedHeader({
   children,
 }: {
   name: string
+  nameActions?: ReactNode
   description: ReactNode
   href?: string
   backLabel: string
@@ -71,7 +75,10 @@ export function ResourceScopedHeader({
           </>
         }
       >
-        <h1 className="break-all">{name}</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="break-all">{name}</h1>
+          {nameActions}
+        </div>
       </PageHeader>
       {children}
     </div>

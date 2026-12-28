@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { BucketAddressActions } from "@/components/buckets/address-actions"
 import { BucketNavigation } from "@/components/buckets/navigation"
 import { ObjectPathLinks } from "@/components/object/path-links"
 import { ObjectList } from "@/components/object/list"
@@ -314,14 +315,17 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
 
   const heading = (
     <div className="min-w-0 space-y-3">
-      <h1 className="min-w-0 text-2xl font-bold">
-        <Link
-          href={bucketPath()}
-          className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {bucketName}
-        </Link>
-      </h1>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h1 className="min-w-0 text-2xl font-bold">
+          <Link
+            href={bucketPath()}
+            className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {bucketName}
+          </Link>
+        </h1>
+        <BucketAddressActions bucketName={bucketName} />
+      </div>
       {keyPath ? <ObjectPathLinks objectKey={keyPath} bucketName={bucketName} onClick={handlePathClick} /> : null}
     </div>
   )

@@ -39,8 +39,26 @@ export function resolveS3UrlBase(
   return url.origin + route.prefix + path
 }
 
-function hasDotPathSegment(key: string): boolean {
-  return key.split("/").some((part) => part === "." || part === "..")
+// A rejected metadata read alone does not rule out signed GET access.
+export function isMissingObject(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const failure = error as { status?: number; code?: string; name?: string; $metadata?: { httpStatusCode?: number } }
+  return (
+    failure.code === "NoSuchKey" ||
+    failure.name === "NoSuchKey" ||
+    failure.status === 404 ||
+    failure.$metadata?.httpStatusCode === 404
+  )
+}
+
+// Browsers normalize standalone dot segments before sending a signed or unsigned URL.
+export function isUrlAddressableKey(key: string): boolean {
+  return !!key && !key.split("/").some((part) => part === "." || part === "..")
+}
+
+export function buildObjectUrl(bucketUrl: string | undefined, key: string): string {
+  if (!bucketUrl || !isUrlAddressableKey(key)) return ""
+  return `${bucketUrl}/${encodeS3KeyPath(key)}`
 }
 
 export function buildS3Location(
@@ -54,8 +72,8 @@ export function buildS3Location(
 
   const suffix = key ? `/${key}` : ""
   const base = resolveS3UrlBase(serverHost, endpoint, runtimeEndpoint)
-  const resource = key ? `${encodeURIComponent(bucket)}/${encodeS3KeyPath(key)}` : encodeURIComponent(bucket)
-  const url = base && !(key && hasDotPathSegment(key)) ? `${base}/${resource}` : ""
+  const bucketUrl = base ? `${base}/${encodeURIComponent(bucket)}` : ""
+  const url = key ? buildObjectUrl(bucketUrl, key) : bucketUrl
 
   return {
     s3Uri: `s3://${bucket}${suffix}`,

@@ -3324,5 +3324,21 @@
   "Bucket URL": "URL du bucket",
   "Bucket Identifiers": "Identifiants du bucket",
   "Direct URL access follows the bucket policy.": "L'accès direct par URL suit la politique du bucket.",
-  "Copy {label}": "Copier {label}"
+  "Copy {label}": "Copier {label}",
+  "View info": "Voir les infos",
+  "Copy address": "Copier l’adresse",
+  "Bucket API URL": "URL de l’API du bucket",
+  "Bucket information": "Informations sur le bucket",
+  "This S3 API address does not grant access or open the Console.": "Cette adresse de l’API S3 n’accorde aucun accès et n’ouvre pas la console.",
+  "Access addresses": "Adresses d’accès",
+  "Object protection": "Protection de l’objet",
+  "Copying the address does not grant access.": "Copier l’adresse n’accorde aucun droit d’accès.",
+  "Use Share to create a temporary link for private files.": "Utilisez « Partager » pour créer un lien temporaire vers les fichiers privés.",
+  "Copy object URL": "Copier l’URL de l’objet",
+  "Share": "Partager",
+  "Share file": "Partager le fichier",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Toute personne disposant du lien peut télécharger ce fichier. Si vos identifiants expirent, le lien peut expirer plus tôt.",
+  "Generate and copy link": "Générer et copier le lien",
+  "Link copied": "Lien copié",
+  "Copy failed. Select the link and copy it manually.": "Échec de la copie. Sélectionnez le lien et copiez-le manuellement."
 }

@@ -3324,5 +3324,21 @@
   "Bucket URL": "URL bucket",
   "Bucket Identifiers": "Identitas bucket",
   "Direct URL access follows the bucket policy.": "Akses URL langsung mengikuti kebijakan bucket.",
-  "Copy {label}": "Salin {label}"
+  "Copy {label}": "Salin {label}",
+  "View info": "Lihat info",
+  "Copy address": "Salin alamat",
+  "Bucket API URL": "URL API bucket",
+  "Bucket information": "Informasi bucket",
+  "This S3 API address does not grant access or open the Console.": "Alamat API S3 ini tidak memberikan akses atau membuka konsol.",
+  "Access addresses": "Alamat akses",
+  "Object protection": "Perlindungan objek",
+  "Copying the address does not grant access.": "Menyalin alamat tidak memberikan akses.",
+  "Use Share to create a temporary link for private files.": "Gunakan “Bagikan” untuk membuat tautan sementara bagi file pribadi.",
+  "Copy object URL": "Salin URL objek",
+  "Share": "Bagikan",
+  "Share file": "Bagikan file",
+  "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Siapa pun yang memiliki tautan dapat mengunduh file ini. Tautan bisa kedaluwarsa lebih awal jika kredensial Anda kedaluwarsa.",
+  "Generate and copy link": "Buat dan salin tautan",
+  "Link copied": "Tautan disalin",
+  "Copy failed. Select the link and copy it manually.": "Gagal menyalin. Pilih tautan dan salin secara manual."
 }

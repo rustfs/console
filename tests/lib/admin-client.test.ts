@@ -3479,7 +3479,7 @@ test("a missing quota method never enables a different protocol", async () => {
     ["auto", "CheckPoolConfig,EnterPoolMaintenance,ExitPoolMaintenance,PreflightPoolReload,ReloadPools"],
     ["auto", "RestartNode,StopNode,ResetScannerCycle,ResetScannerUsage"],
     ["auto", "CreateDecommission,CancelDecommission,ClearDecommission,StartRebalance,CreateDiagnosticReport"],
-    ["auto", "CreateHealJob,GetHealJob,CancelHealJob"],
+    ["auto", "CreateHealJob,CancelHealJob"],
     ["auto", "FreezeNode,UnfreezeNode,FlushObjectDataCache,CreateSpeedTest"],
     ["auto", "ListLocks,ForceUnlock"],
     ["auto", "SearchPolicyBindings"],
@@ -3494,6 +3494,17 @@ test("a missing quota method never enables a different protocol", async () => {
     await assert.rejects(client.getBucketQuota("photos"))
     assert.deepEqual(requests, [])
   }
+})
+
+test("a read-only heal job offer cannot enable quota or task changes", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...capabilities, methods: ["GetHealJob"] })],
+    "auto",
+    baseUrl,
+    "GetHealJob",
+  )
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe])
 })
 
 test("target subscription opt-in probes capabilities without enabling quota or binding searches", async () => {

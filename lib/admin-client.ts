@@ -235,6 +235,7 @@ import { deletionBody, objectJob, transferBody } from "./admin-object-jobs"
 import type { CreateObjectDeletionRequest, CreateObjectTransferRequest } from "./admin-v5-contract"
 import forge from "node-forge"
 import { randomUUID } from "./functions"
+import { healJobId, healStatus } from "./admin-heal"
 import { fileActions, fileExpansion } from "./admin-pool-expansion"
 import { bucketProvisioner } from "./admin-bucket-setup"
 import { objectZipSelection, objectZipArtifact, type ObjectZipCreator } from "./object-zip-download"
@@ -258,6 +259,7 @@ const autoMethods = [
   "GetKvOverview",
   "GetRuntimeCapabilities",
   "GetScanner",
+  "GetHealJob",
   "GetReleaseInfo",
   "GetClusterSnapshot",
   "GetCluster",
@@ -642,6 +644,17 @@ export function createAdminClient(
       enabled.includes(list) &&
       advertised(offer, list, view)
     )
+  }
+
+  async function getHealJob(input: string, request: AbortSignal, pageToken?: string) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const id = healJobId(input)
+    if (!id || (pageToken !== undefined && !pageToken)) throw new Error("Invalid heal query")
+    if (!(await supports("GetHealJob"))) throw new Error("Heal job unavailable")
+    const query = new URLSearchParams({ pageSize: "50" })
+    if (pageToken) query.set("pageToken", pageToken)
+    return healStatus(id, await sendV5(adminV5.GetHealJob, { id, query, scope }), pageToken)
   }
 
   async function selectScanner() {
@@ -2762,6 +2775,7 @@ export function createAdminClient(
 
   return {
     selectScanner,
+    getHealJob,
     accountChanges: accountChanges(supports, sendV5),
     getAccountSession: useAccount ? getAccountSession : undefined,
     getAccountInfo: useAccount ? getAccountInfo : undefined,

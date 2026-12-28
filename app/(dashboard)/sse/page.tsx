@@ -47,6 +47,7 @@ import type { KmsKeySubmission } from "@/lib/admin-kms-keys"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import { isImmediateKeyDeletionConfirmed, isKeyPendingDeletion } from "@/lib/sse/key-deletion"
+import { normalizeUnreadableKeyIds } from "@/lib/sse/unreadable-keys"
 import {
   INITIAL_FORM_STATE,
   buildFormStateFromStatus,
@@ -55,6 +56,7 @@ import {
   type ConfigFormState,
 } from "@/lib/sse/config"
 import { KmsConfigurationSummary } from "@/components/sse/configuration-summary"
+import { UnreadableKmsKeys } from "@/components/sse/unreadable-keys"
 import { ResourceLookup } from "@/components/resource-lookup"
 import { RekeyCard } from "@/components/sse/rekey-card"
 import { DANGER_BUTTON_CLASS } from "@/components/danger-button"
@@ -216,6 +218,7 @@ export default function SSEPage() {
   const [stoppingKMS, setStoppingKMS] = React.useState(false)
 
   const [keys, setKeys] = React.useState<KmsKeyInfo[]>([])
+  const [unreadableKeyIds, setUnreadableKeyIds] = React.useState<string[]>([])
   const [loadingKeys, setLoadingKeys] = React.useState(false)
   const [keysError, setKeysError] = React.useState<string | null>(null)
   const keysRequestRef = React.useRef(0)
@@ -385,13 +388,14 @@ export default function SSEPage() {
         })
         if (requestId !== keysRequestRef.current) return false
         setKeys(response.keys ?? [])
-        if (response.unreadable_key_ids?.length) message.warning(t("Failed to fetch KMS keys"))
+        setUnreadableKeyIds(normalizeUnreadableKeyIds(response.unreadable_key_ids))
         setCurrentMarker(marker)
         setNextMarker(response.truncated ? (response.next_marker ?? null) : null)
         return true
       } catch (error) {
         if (requestId !== keysRequestRef.current) return false
         const description = (error as Error).message || t("Failed to fetch KMS keys")
+        setUnreadableKeyIds([])
         setKeysError(description)
         if (notifyOnError) {
           message.error(description)
@@ -450,6 +454,7 @@ export default function SSEPage() {
       setLoadingKeys(false)
       setKeysError(null)
       setKeys([])
+      setUnreadableKeyIds([])
       setCurrentMarker("")
       setPreviousMarkers([])
       setNextMarker(null)
@@ -1533,11 +1538,15 @@ export default function SSEPage() {
                     </Alert>
                   ) : null}
 
+                  {!loadingKeys && !keysError && unreadableKeyIds.length > 0 ? (
+                    <UnreadableKmsKeys ids={unreadableKeyIds} />
+                  ) : null}
+
                   {loadingKeys ? (
                     <div className="flex items-center justify-center border py-10">
                       <Spinner className="size-5" />
                     </div>
-                  ) : keys.length === 0 && !keysError ? (
+                  ) : keys.length === 0 && unreadableKeyIds.length === 0 && !keysError ? (
                     <div className="border border-dashed py-10 text-center text-sm text-muted-foreground">
                       {t("No KMS keys found")}
                     </div>

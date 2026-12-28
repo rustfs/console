@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Chiunque abbia il link può scaricare questo file. Il link potrebbe scadere prima se scadono le credenziali.",
   "Generate and copy link": "Genera e copia il link",
   "Link copied": "Link copiato",
-  "Copy failed. Select the link and copy it manually.": "Copia non riuscita. Seleziona il link e copialo manualmente."
+  "Copy failed. Select the link and copy it manually.": "Copia non riuscita. Seleziona il link e copialo manualmente.",
+  "Unreadable": "Illeggibile",
+  "Unreadable KMS keys ({count})": "Chiavi KMS illeggibili ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Non è stato possibile leggere questi record di chiave e non sono disponibili azioni. Copia un ID chiave per verificarlo nei log del server o nel backend KMS."
 }

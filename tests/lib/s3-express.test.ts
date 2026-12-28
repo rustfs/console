@@ -527,7 +527,8 @@ test("bucket kind cache, presign clamping, UI guards, and directory bucket exclu
   assert.match(useObjectSrc, /Math\.min\(expiresIn,\s*DIRECTORY_SESSION_TTL_SECONDS\)/)
 
   const useExpressSrc = fs.readFileSync("hooks/use-s3-express.ts", "utf8")
-  assert.match(useExpressSrc, /setInfo\(\{\s*bucketKind:\s*"general"\s*\}\)/)
+  assert.match(useExpressSrc, /bucketKind:\s*bucketName\s*\?\s*"unknown"\s*:\s*"general"/)
+  assert.match(useExpressSrc, /bucketKindKnown:\s*currentInfo\.bucketKind\s*!==\s*"unknown"/)
   assert.match(useExpressSrc, /setLoading\(Boolean\(bucketName\)\)/)
   assert.match(useExpressSrc, /parseS3ExpressArn\(resolvedArn\)/)
 

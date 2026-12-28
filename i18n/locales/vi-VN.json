@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Bất kỳ ai có liên kết đều có thể tải tệp này xuống. Liên kết có thể hết hạn sớm hơn nếu thông tin xác thực của bạn hết hạn.",
   "Generate and copy link": "Tạo và sao chép liên kết",
   "Link copied": "Đã sao chép liên kết",
-  "Copy failed. Select the link and copy it manually.": "Sao chép thất bại. Chọn liên kết và sao chép thủ công."
+  "Copy failed. Select the link and copy it manually.": "Sao chép thất bại. Chọn liên kết và sao chép thủ công.",
+  "Unreadable": "Không thể đọc",
+  "Unreadable KMS keys ({count})": "Khóa KMS không thể đọc ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Không thể đọc các bản ghi khóa này và không có thao tác khả dụng. Sao chép ID khóa để kiểm tra trong nhật ký máy chủ hoặc backend KMS."
 }

@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Anyone with the link can download this file. The link may expire sooner if your credentials expire.",
   "Generate and copy link": "Generate and copy link",
   "Link copied": "Link copied",
-  "Copy failed. Select the link and copy it manually.": "Copy failed. Select the link and copy it manually."
+  "Copy failed. Select the link and copy it manually.": "Copy failed. Select the link and copy it manually.",
+  "Unreadable": "Unreadable",
+  "Unreadable KMS keys ({count})": "Unreadable KMS keys ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend."
 }

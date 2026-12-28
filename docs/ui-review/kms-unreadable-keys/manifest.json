@@ -1,0 +1,85 @@
+{
+  "feature": "surface-unreadable-kms-key-ids",
+  "issue": "https://github.com/rustfs/console/issues/320",
+  "base_commit": "6c0741e7",
+  "evidence_note": "Captured against a local controlled mock Admin API (not a live RustFS KMS server).",
+  "captures": [
+    {
+      "file": "before-sse-keys-desktop.png",
+      "phase": "before",
+      "viewport": "1280x900",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "populated",
+      "source": "upstream/main dev build",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "186b374b631ee4082c5378aa3a82473feb226990047c4fbd7f316e1dcc9e3194"
+    },
+    {
+      "file": "before-sse-keys-mobile.png",
+      "phase": "before",
+      "viewport": "390x844",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "populated",
+      "source": "upstream/main dev build",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "b86bb62b29715b84b5e60b9b435b0a5cbe7301460beef246f19f86a330bca690"
+    },
+    {
+      "file": "after-sse-keys-desktop.png",
+      "phase": "after",
+      "viewport": "1280x900",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "populated",
+      "source": "production static export",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "cb7a6f0335190f09992d9f242e9b4f206c0ba848e652ca144e79abff11eaf76c"
+    },
+    {
+      "file": "after-sse-keys-dark.png",
+      "phase": "after",
+      "viewport": "1280x900",
+      "theme": "dark",
+      "locale": "en-US",
+      "scenario": "populated",
+      "source": "production static export",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "db1b9b975c8819951a55bdda94bf410e8fd3d79d411454865ffa0f7925c7ff29"
+    },
+    {
+      "file": "after-sse-keys-mobile.png",
+      "phase": "after",
+      "viewport": "390x844",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "populated",
+      "source": "production static export",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "e5baa0efa6ded60e279ff89633128ba17523700de806a3c39ad16d5e43321fed"
+    },
+    {
+      "file": "after-only-unreadable-desktop.png",
+      "phase": "after",
+      "viewport": "1280x900",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "only_unreadable",
+      "source": "production static export",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "d1c788fe999aa83caf4a5db5af60316d8365656eef169c090fabcf7d00dd1d13"
+    },
+    {
+      "file": "after-many-long-mobile.png",
+      "phase": "after",
+      "viewport": "390x844",
+      "theme": "light",
+      "locale": "en-US",
+      "scenario": "many_long",
+      "source": "production static export",
+      "evidence_type": "controlled-mock-admin-api",
+      "sha256": "834d4b977f6636603383e8be6d1c904305ca2308355f46a5d95f28ee0662c661"
+    }
+  ]
+}

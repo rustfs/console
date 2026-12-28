@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "リンクを知っている人は誰でもこのファイルをダウンロードできます。認証情報の期限が切れると、リンクも予定より早く無効になる場合があります。",
   "Generate and copy link": "リンクを作成してコピー",
   "Link copied": "リンクをコピーしました",
-  "Copy failed. Select the link and copy it manually.": "コピーできませんでした。リンクを選択して手動でコピーしてください。"
+  "Copy failed. Select the link and copy it manually.": "コピーできませんでした。リンクを選択して手動でコピーしてください。",
+  "Unreadable": "読み取り不可",
+  "Unreadable KMS keys ({count})": "読み取り不可の KMS キー ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "これらのキーレコードは読み取れなかったため、操作できません。キー ID をコピーしてサーバーログまたは KMS バックエンドで調査してください。"
 }

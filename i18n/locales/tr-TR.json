@@ -3340,5 +3340,8 @@
   "Anyone with the link can download this file. The link may expire sooner if your credentials expire.": "Bağlantıya sahip herkes bu dosyayı indirebilir. Kimlik bilgilerinizin süresi dolarsa bağlantı daha erken geçersiz olabilir.",
   "Generate and copy link": "Bağlantı oluştur ve kopyala",
   "Link copied": "Bağlantı kopyalandı",
-  "Copy failed. Select the link and copy it manually.": "Kopyalama başarısız oldu. Bağlantıyı seçip elle kopyalayın."
+  "Copy failed. Select the link and copy it manually.": "Kopyalama başarısız oldu. Bağlantıyı seçip elle kopyalayın.",
+  "Unreadable": "Okunamıyor",
+  "Unreadable KMS keys ({count})": "Okunamayan KMS anahtarları ({count})",
+  "These key records could not be read and have no available actions. Copy a key ID to investigate it in server logs or the KMS backend.": "Bu anahtar kayıtları okunamadı ve kullanılabilir işlem yok. Sunucu günlüklerinde veya KMS arka ucunda incelemek için bir anahtar kimliğini kopyalayın."
 }

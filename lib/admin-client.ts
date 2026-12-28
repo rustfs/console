@@ -12,6 +12,7 @@ import { policyWriteMethods, policyWrites } from "./admin-policy-writes"
 import { poolMovement, poolMovementMethods } from "./admin-pool-movement"
 import { validMfaResetReason } from "./user-detail-view"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
+import { kmsLocalBackupClient, kmsLocalBackupMethods } from "./admin-kms-local-backup"
 import { kmsRekeyClient, kmsRekeyMethods } from "./admin-kms-rekey"
 import {
   KmsDefaultUnavailable,
@@ -298,6 +299,7 @@ const autoMethods = [
   "CreateKmsKey",
   "UpdateKmsConfig",
   ...kmsKeyMethods,
+  ...kmsLocalBackupMethods,
   ...kmsRekeyMethods,
   "ListUsers",
   "GetUser",
@@ -539,12 +541,15 @@ export function createAdminClient(
     // The elected pool writer and its peers have separate, sequential commit deadlines.
     if (route === adminV5.ReloadPools) timeout = 720_000
     else if (fileActions.some((action) => adminV5[action] === route)) timeout = 35_000
+    // Only escaped path separators need a signing decision. Discovery itself has none.
+    const strictPathSegments =
+      /%2f/i.test(path) && (await capabilities()).features?.includes("STRICT_PATH_SEGMENTS") === true
+    const signAllQueryValues = route === adminV5.GetClusterSnapshot || route === adminV5.GetBucketSettings
     const requestSignal = AbortSignal.any([scope, AbortSignal.timeout(timeout)])
+    requestSignal.throwIfAborted()
     const response = await transport.fetch(url, {
       method: route.method,
-      ...((route === adminV5.GetClusterSnapshot || route === adminV5.GetBucketSettings) && {
-        aws: { signAllQueryValues: true },
-      }),
+      ...((signAllQueryValues || strictPathSegments) && { aws: { signAllQueryValues, strictPathSegments } }),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
@@ -557,6 +562,15 @@ export function createAdminClient(
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }
+    // Switching the active KMS backend changes which recovery methods the server advertises.
+    if (
+      route === adminV5.ConfigureKms ||
+      route === adminV5.ReconfigureKms ||
+      route === adminV5.StartKms ||
+      route === adminV5.StopKms ||
+      route === adminV5.ReloadKms
+    )
+      discovery = undefined
     const expectedStatus =
       route === adminV5.CreateIntegrityJobFromManifest
         ? 201
@@ -608,7 +622,7 @@ export function createAdminClient(
   const useAccount = enabled.includes("GetAccount")
   let discovery = enabled.length ? discover() : undefined
 
-  async function capabilities() {
+  async function capabilities(): Promise<GetApiCapabilitiesResponse> {
     signal.throwIfAborted()
     if (!discovery || discovery.expires <= Date.now()) discovery = discover()
     const current = discovery
@@ -2902,6 +2916,7 @@ export function createAdminClient(
     getKmsConfig,
     createKmsKey,
     ...kmsKeyClient(supports, sendV5),
+    ...kmsLocalBackupClient(supports, sendV5),
     ...kmsRekeyClient(supports, sendV5),
     getSiteResync,
     createSiteResync: getSiteResync.create,

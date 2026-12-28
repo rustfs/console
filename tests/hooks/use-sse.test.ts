@@ -7,12 +7,13 @@ import { Window } from "happy-dom"
 import ts from "typescript"
 import { readKms } from "../../lib/admin-kms"
 import { kmsKeyClient } from "../../lib/admin-kms-keys"
+import { kmsLocalBackupClient } from "../../lib/admin-kms-local-backup"
 import { kmsRekeyClient, KmsRekeyUnconfirmed } from "../../lib/admin-kms-rekey"
 import { adminV5 } from "../../lib/admin-v5-contract"
 import type { useSSE as UseSSE } from "../../hooks/use-sse"
 
 type Sse = ReturnType<typeof UseSSE>
-type ApiCall = { method: string; path: string; body?: unknown }
+type ApiCall = { method: string; path: string; body?: unknown; query?: string }
 const mocksKey = Symbol.for("console-use-sse")
 const running = { name: "kms", state: "RUNNING", provider: "local", etag: '"' + "a".repeat(64) + '"' } as const
 
@@ -50,18 +51,22 @@ async function mountSse(
   }
 
   const calls: ApiCall[] = []
+  const apiOptions: { method: string; path: string; options?: unknown }[] = []
   const api = {
-    get: async (path: string) => {
+    get: async (path: string, options?: unknown) => {
       calls.push({ method: "get", path })
+      apiOptions.push({ method: "get", path, options })
       return {}
     },
-    post: async (path: string, body?: unknown) => {
+    post: async (path: string, body?: unknown, options?: unknown) => {
       calls.push({ method: "post", path, body })
+      apiOptions.push({ method: "post", path, options })
       if (postError) throw postError
       return { success: true }
     },
     delete: async (path: string, options?: { body?: unknown }) => {
       calls.push({ method: "delete", path, body: options?.body })
+      apiOptions.push({ method: "delete", path, options })
       return { success: true }
     },
   }
@@ -69,25 +74,73 @@ async function mountSse(
   const admin = {
     ...kmsKeyClient(
       async (method) => enabled.has(method),
-      async (route, { body }) => {
-        assert.ok(body)
-        calls.push({ method: route.method, path: route.path, body: JSON.parse(body) })
+      async (route, { body, query }) => {
+        calls.push({
+          method: route.method,
+          path: route.path,
+          ...(body ? { body: JSON.parse(body) } : {}),
+          ...(query ? { query: query.toString() } : {}),
+        })
         if (postError) throw postError
         if (route === adminV5.StartKms || route === adminV5.ReconfigureKms) return running
-        assert.ok(route === adminV5.StopKms || route === adminV5.ConfigureKms)
-        return { ...running, state: "CONFIGURED", etag: '"' + "b".repeat(64) + '"' }
+        if (route === adminV5.StopKms || route === adminV5.ConfigureKms) {
+          return { ...running, state: "CONFIGURED", etag: '"' + "b".repeat(64) + '"' }
+        }
+        if (route === adminV5.GetKmsKey) {
+          return {
+            name: "kmsKeys/key-1",
+            state: "ENABLED",
+            etag: '"' + "a".repeat(64) + '"',
+            impact: {
+              completeness: "exact",
+              coverage: { scanned: ["bucket-default-encryption"], notScanned: ["object-envelopes"] },
+              references: [{ kind: "service-default-key", id: "key-1" }],
+            },
+          }
+        }
+        if (route === adminV5.UpdateKmsKey || route === adminV5.AddKmsKeyTags || route === adminV5.RemoveKmsKeyTags) {
+          return { name: "kmsKeys/key-1", state: "ENABLED", etag: '"' + "b".repeat(64) + '"' }
+        }
+        throw new Error("Unexpected native KMS request")
+      },
+    ),
+    ...kmsLocalBackupClient(
+      async (method) => enabled.has(method),
+      async (route) => {
+        calls.push({ method: route.method, path: route.path })
+        if (postError) throw postError
+        if (route === adminV5.GetKmsLocalBackupStatus)
+          return {
+            serviceStatus: "Configured",
+            backend: "local",
+            responsibility: "full-material",
+            backupKekConfigured: true,
+            exportSupported: true,
+            targetKeyDir: "/keys",
+            backupKekId: "key",
+            backupKekVersion: 1,
+            deploymentIdentity: "deployment",
+            backupRoot: "/bundles",
+          }
+        throw new Error("Unexpected backup request")
       },
     ),
     ...kmsRekeyClient(
       async (method) => enabled.has(method),
-      async (route) => {
-        calls.push({ method: route.method, path: route.path })
+      async (route, { query }) => {
+        calls.push({ method: route.method, path: route.path, ...(query && { query: query.toString() }) })
+        if (!postError && route === adminV5.GetKmsRekeyStatus)
+          return {
+            name: "kms/rekeyStatus",
+            operation: "operations/kms-rekey-" + sweep.job_id,
+            progress: { state: "RUNNING", completed: "2" },
+            details: { buckets: ["red"], rewrapped: "1", alreadyCurrent: "0", notApplicable: "1", failed: "0" },
+          }
         throw postError ?? new Error("Unexpected request")
       },
     ),
     createKmsKey,
     listKmsKeys: async () => undefined,
-    getKmsKey: async () => undefined,
     getKms: async () => {
       calls.push({ method: "admin", path: "GetKms" })
       return readKms(running)
@@ -117,7 +170,7 @@ async function mountSse(
   })
 
   assert.ok(sse)
-  return { sse: sse as Sse, calls, enabled }
+  return { sse: sse as Sse, calls, apiOptions, enabled }
 }
 
 test("service and detailed reads negotiate independently while unsupported controls stay unavailable", async (t) => {
@@ -306,4 +359,125 @@ test("a stale restart never replays on the previous service route", async (t) =>
     calls.map((c) => c.path),
     ["/rustfs/admin/v5/kms:start"],
   )
+})
+
+test("Unavailable KMS operations never fall through to other transports", async (t) => {
+  const { sse, calls, apiOptions } = await mountSse(t)
+  await assert.rejects(sse.getKeyDetails("alias/key", { impact: true }), /unavailable/)
+  await assert.rejects(sse.reloadKMS(running.etag), /unavailable/)
+  await assert.rejects(sse.getKmsBackupStatus(), /unavailable/)
+  await assert.rejects(sse.createKmsBackup("backup-1"), /unavailable/)
+  await assert.rejects(sse.createKmsBackup(), /unavailable/)
+  await assert.rejects(sse.dryRunKmsRestore({ bundle: "backup-1", observed_generation: "42" }), /unavailable/)
+  await assert.rejects(
+    sse.restoreKms({
+      bundle: "backup-1",
+      observed_generation: "42",
+      plan_id: "a".repeat(64),
+      confirm_backup_id: "backup-1",
+      confirm_conflict_policy: "restore-into-empty-target",
+    }),
+    /unavailable/,
+  )
+  await assert.rejects(sse.abortKmsRestore("/keys"), /unavailable/)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(apiOptions, [])
+})
+
+test("KMS restore-adjacent reads fetch fresh status and impact without GET coalescing", async (t) => {
+  const { sse, enabled, calls, apiOptions } = await mountSse(t)
+  enabled.add("GetKmsKey")
+  enabled.add("GetKmsLocalBackupStatus")
+  for (const method of ["RekeyKms", "GetKmsRekeyStatus", "CancelOperation", "GetOperation"]) enabled.add(method)
+  await Promise.all([sse.getKeyDetails("key-1", { impact: true }), sse.getKeyDetails("key-1", { impact: true })])
+  await Promise.all([sse.getKmsBackupStatus(), sse.getKmsBackupStatus()])
+  await Promise.all([sse.getRekeyStatus(), sse.getRekeyStatus()])
+  assert.deepEqual(calls, [
+    { method: "GET", path: adminV5.GetKmsKey.path, query: "includeImpact=true" },
+    { method: "GET", path: adminV5.GetKmsKey.path, query: "includeImpact=true" },
+    { method: "GET", path: adminV5.GetKmsLocalBackupStatus.path },
+    { method: "GET", path: adminV5.GetKmsLocalBackupStatus.path },
+    { method: "GET", path: adminV5.GetKmsRekeyStatus.path, query: "view=FULL" },
+    { method: "GET", path: adminV5.GetKmsRekeyStatus.path, query: "view=FULL" },
+  ])
+  assert.deepEqual(apiOptions, [])
+})
+
+test("KMS metadata writes bind the displayed revision on all three methods", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t)
+  enabled.add("UpdateKmsKey")
+  enabled.add("AddKmsKeyTags")
+  enabled.add("RemoveKmsKeyTags")
+  const revision = '"' + "a".repeat(64) + '"'
+  await sse.updateKeyDescription("key-1", "description", revision)
+  await sse.addKeyTags("key-1", { label: "review" }, revision)
+  await sse.removeKeyTags("key-1", ["label"], revision)
+  assert.deepEqual(
+    calls.map(({ method, path }) => [method, path]),
+    [
+      ["PATCH", adminV5.UpdateKmsKey.path],
+      ["POST", adminV5.AddKmsKeyTags.path],
+      ["POST", adminV5.RemoveKmsKeyTags.path],
+    ],
+  )
+  assert.equal(calls[0].body && (calls[0].body as Record<string, unknown>).description, "description")
+  assert.deepEqual((calls[1].body as { tags: unknown }).tags, [{ key: "label", value: "review" }])
+  assert.deepEqual((calls[2].body as { tagKeys: unknown }).tagKeys, ["label"])
+})
+
+test("KMS metadata writes require the corresponding method even with a revision", async (t) => {
+  const { sse, calls } = await mountSse(t)
+  await assert.rejects(sse.updateKeyDescription("key-1", "description", running.etag), /unavailable/)
+  await assert.rejects(sse.addKeyTags("key-1", { label: "review" }, running.etag), /unavailable/)
+  await assert.rejects(sse.removeKeyTags("key-1", ["label"], running.etag), /unavailable/)
+  assert.deepEqual(calls, [])
+})
+
+test("native KMS key details forward includeImpact and normalize the v5 report", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t)
+  enabled.add("GetKmsKey")
+  const detail = await sse.getKeyDetails("key-1", { impact: true })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], {
+    method: "GET",
+    path: adminV5.GetKmsKey.path,
+    query: "includeImpact=true",
+  })
+  assert.equal(detail.etag, '"' + "a".repeat(64) + '"')
+  assert.deepEqual(detail.impact, {
+    completeness: "exact",
+    coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+    references: [{ kind: "service-default-key", id: "key-1" }],
+  })
+})
+
+test("native KMS metadata conflicts are not retried on the legacy route", async (t) => {
+  const stale = Object.assign(new Error("stale key revision"), { status: 409 })
+  const { sse, calls, enabled } = await mountSse(t, stale)
+  enabled.add("UpdateKmsKey")
+  enabled.add("AddKmsKeyTags")
+  enabled.add("RemoveKmsKeyTags")
+  const revision = '"' + "a".repeat(64) + '"'
+  await assert.rejects(sse.updateKeyDescription("key-1", "description", revision), (error) => error === stale)
+  await assert.rejects(sse.addKeyTags("key-1", { label: "review" }, revision), (error) => error === stale)
+  await assert.rejects(sse.removeKeyTags("key-1", ["label"], revision), (error) => error === stale)
+  assert.deepEqual(
+    calls.map(({ method, path }) => [method, path]),
+    [
+      ["PATCH", adminV5.UpdateKmsKey.path],
+      ["POST", adminV5.AddKmsKeyTags.path],
+      ["POST", adminV5.RemoveKmsKeyTags.path],
+    ],
+  )
+})
+
+test("KMS metadata writes require a revision even when the server advertises each method", async (t) => {
+  const { sse, calls, enabled } = await mountSse(t)
+  enabled.add("UpdateKmsKey")
+  enabled.add("AddKmsKeyTags")
+  enabled.add("RemoveKmsKeyTags")
+  await assert.rejects(sse.updateKeyDescription("key-1", "description"), /unavailable/)
+  await assert.rejects(sse.addKeyTags("key-1", { label: "review" }), /unavailable/)
+  await assert.rejects(sse.removeKeyTags("key-1", ["label"]), /unavailable/)
+  assert.deepEqual(calls, [])
 })

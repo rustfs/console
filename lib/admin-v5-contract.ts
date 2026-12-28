@@ -146,6 +146,11 @@ export const adminV5 = {
   GetGatewayKeyInventory: { method: "GET", path: "/rustfs/admin/v5/gatewayKeyInventory" },
   UpdateKmsConfig: { method: "PATCH", path: "/rustfs/admin/v5/kms/config" },
   GetKmsBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/backupStatus" },
+  GetKmsLocalBackupStatus: { method: "GET", path: "/rustfs/admin/v5/kms/localBackupStatus" },
+  CreateKmsLocalBackup: { method: "POST", path: "/rustfs/admin/v5/kmsLocalBackups" },
+  ValidateKmsLocalRestore: { method: "POST", path: "/rustfs/admin/v5/kmsLocalRestores:validate" },
+  CreateKmsLocalRestore: { method: "POST", path: "/rustfs/admin/v5/kmsLocalRestores" },
+  AbortKmsLocalRestore: { method: "POST", path: "/rustfs/admin/v5/kmsLocalRestores:abort" },
   GetTlsCertificate: { method: "GET", path: "/rustfs/admin/v5/tlsCertificate" },
   GetKmsRekeyStatus: { method: "GET", path: "/rustfs/admin/v5/kms/rekeyStatus" },
   GetStorageUnits: { method: "GET", path: "/rustfs/admin/v5/storageUnits" },
@@ -770,6 +775,9 @@ export type GetOperationResponse = {
         keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
         description?: string
         tags?: Array<{ key: string; value: string }>
+        createTime?: string
+        origin?: string
+        keyManager?: string
         deleteTime?: string
         impact?: {
           completeness: "exact" | "observed-only" | "unavailable"
@@ -1168,6 +1176,9 @@ export type ListOperationsResponse = {
           keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
           description?: string
           tags?: Array<{ key: string; value: string }>
+          createTime?: string
+          origin?: string
+          keyManager?: string
           deleteTime?: string
           impact?: {
             completeness: "exact" | "observed-only" | "unavailable"
@@ -1635,6 +1646,9 @@ export type CreateIamExportResponse = {
         keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
         description?: string
         tags?: Array<{ key: string; value: string }>
+        createTime?: string
+        origin?: string
+        keyManager?: string
         deleteTime?: string
         impact?: {
           completeness: "exact" | "observed-only" | "unavailable"
@@ -3020,6 +3034,9 @@ export type ListKmsKeysResponse = {
     keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
     description?: string
     tags?: Array<{ key: string; value: string }>
+    createTime?: string
+    origin?: string
+    keyManager?: string
     deleteTime?: string
     impact?: {
       completeness: "exact" | "observed-only" | "unavailable"
@@ -3046,6 +3063,9 @@ export type GetKmsKeyResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3076,6 +3096,9 @@ export type CreateKmsKeyResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3101,6 +3124,9 @@ export type UpdateKmsKeyResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3126,6 +3152,9 @@ export type AddKmsKeyTagsResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3151,6 +3180,9 @@ export type RemoveKmsKeyTagsResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3176,6 +3208,9 @@ export type EnableKmsKeyResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3201,6 +3236,9 @@ export type DisableKmsKeyResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3226,6 +3264,9 @@ export type ScheduleKmsKeyDeletionResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3251,6 +3292,9 @@ export type CancelKmsKeyDeletionResponse = {
   keyUsage?: "ENCRYPT_DECRYPT" | "SIGN_VERIFY"
   description?: string
   tags?: Array<{ key: string; value: string }>
+  createTime?: string
+  origin?: string
+  keyManager?: string
   deleteTime?: string
   impact?: {
     completeness: "exact" | "observed-only" | "unavailable"
@@ -3693,6 +3737,105 @@ export type GetKmsBackupStatusResponse = {
   name: "kms/backupStatus"
   state: "NOT_CONFIGURED" | "UNSUPPORTED" | "UNAVAILABLE" | "READY"
 }
+
+export type GetKmsLocalBackupStatusResponse = {
+  serviceStatus: "Running" | "Configured" | "NotConfigured" | "Error"
+  backend: string | null
+  responsibility: "full-material" | "reference-only" | "metadata-plus-external-root" | null
+  exportSupported: boolean
+  deploymentIdentity: string | null
+  backupRoot: string | null
+  backupKekConfigured: boolean
+  backupKekId: string | null
+  backupKekVersion: number | null
+  targetKeyDir: string | null
+  unavailableReason?: string
+}
+
+export type CreateKmsLocalBackupRequest = { backupId?: string }
+
+export type CreateKmsLocalBackupResponse = {
+  backupId: string
+  snapshotGeneration: string
+  deploymentIdentity: string
+  artifactCount: number
+  manifestDigest: string
+  backupKekId: string
+  backupKekVersion: number
+  sanitizedConfigIncluded: boolean
+}
+
+export type ValidateKmsLocalRestoreRequest = { bundle: string; observedGeneration?: string }
+
+export type ValidateKmsLocalRestoreResponse = {
+  report: {
+    backupId: string
+    targetDeploymentIdentity: string
+    blockers: Array<{
+      code:
+        | "bundle-corrupted"
+        | "bundle-truncated"
+        | "unknown-format-version"
+        | "wrong-backup-kek"
+        | "missing-artifact"
+        | "incomplete-bundle"
+        | "unsupported-backend"
+        | "deployment-mismatch"
+        | "external-dependency-unavailable"
+      detail: string
+    }>
+    conflicts: Array<{
+      keyId: string
+      kind: "key-already-exists" | "version-regression" | "generation-regression" | "state-regression"
+      detail: string
+    }>
+    externalMismatches: Array<{ dependency: string; expected: string; observed: string }>
+  }
+  configComparison?: {
+    bundle: {
+      formatVersion: number
+      backend: string
+      defaultKeyId: string | null
+      allowInsecureDevDefaults: boolean
+      timeoutSecs: number
+      retryAttempts: number
+      enableCache: boolean
+      backendReference: { kind: "local"; keyDir: string; filePermissions: number | null; masterKeyConfigured: boolean }
+    }
+    current: {
+      formatVersion: number
+      backend: string
+      defaultKeyId: string | null
+      allowInsecureDevDefaults: boolean
+      timeoutSecs: number
+      retryAttempts: number
+      enableCache: boolean
+      backendReference: { kind: "local"; keyDir: string; filePermissions: number | null; masterKeyConfigured: boolean }
+    }
+    identical: boolean
+  }
+  planId?: string
+}
+
+export type CreateKmsLocalRestoreRequest = {
+  bundle: string
+  observedGeneration?: string
+  confirmBackupId: string
+  confirmConflictPolicy: "restore-into-empty-target"
+  planId: string
+}
+
+export type CreateKmsLocalRestoreResponse = {
+  backupId: string
+  snapshotGeneration: string
+  restoredKeyIds: Array<string>
+  saltRestored: boolean
+  resumed: boolean
+}
+
+export type AbortKmsLocalRestoreRequest = { confirmTargetKeyDir: string }
+
+export type AbortKmsLocalRestoreResponse = { targetKeyDir: string; aborted: true }
 
 export type GetTlsCertificateResponse = {
   name: "tlsCertificate"

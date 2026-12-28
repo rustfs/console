@@ -3,7 +3,7 @@ import type { GetApiCapabilitiesResponse } from "./admin-v5-contract"
 function uniqueStrings(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
-    value.every((item) => typeof item === "string" && item.length > 0) &&
+    value.every((item) => typeof item === "string" && item.length > 0 && item.trim() === item) &&
     new Set(value).size === value.length
   )
 }

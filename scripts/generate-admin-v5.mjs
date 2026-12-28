@@ -170,6 +170,13 @@ const serviceAccountWrites = {
     "ServiceAccount",
   ],
 }
+const localKmsBackups = {
+  GetKmsLocalBackupStatus: "/kms/localBackupStatus",
+  CreateKmsLocalBackup: "/kmsLocalBackups",
+  ValidateKmsLocalRestore: "/kmsLocalRestores:validate",
+  CreateKmsLocalRestore: "/kmsLocalRestores",
+  AbortKmsLocalRestore: "/kmsLocalRestores:abort",
+}
 const identityAndRecoveryWrites = {
   UpdateConfiguration: ["/configuration", ["name", "etag", "sections"], "Configuration"],
   RestoreConfigRevision: ["/configRevisions/{revision}:restore", ["etag", "validateOnly"], "Operation"],
@@ -293,6 +300,7 @@ const operationNames = [
   "GetGatewayKeyInventory",
   "UpdateKmsConfig",
   "GetKmsBackupStatus",
+  ...Object.keys(localKmsBackups),
   "GetTlsCertificate",
   "GetKmsRekeyStatus",
   "GetStorageUnits",
@@ -605,6 +613,7 @@ for (const name of operationNames) {
     name === "CreateKmsKey" ||
     (kmsKeyWrite && name !== "UpdateKmsKey") ||
     name in kmsControls ||
+    (name in localKmsBackups && name !== "GetKmsLocalBackupStatus") ||
     (name in serviceAccountWrites && name !== "UpdateServiceAccount") ||
     (name in identityAndRecoveryWrites && name !== "UpdateIdentityProvider" && name !== "UpdateConfiguration") ||
     name === "CreateTier" ||
@@ -966,7 +975,7 @@ for (const name of operationNames) {
   }
   const queryFields = {
     ListBatchJobs: ["filter", "pageSize", "pageToken"],
-    ListKmsKeys: ["filter", "pageSize", "pageToken"],
+    ListKmsKeys: ["filter", "pageSize", "pageToken", "deleteRevisionFor"],
     GetTierStats: ["tier"],
     GetTransitionState: ["bucket", "object", "versionId"],
     ListRecoveryRecords: ["protocol", "filter", "pageSize", "pageToken"],
@@ -1289,6 +1298,42 @@ for (const name of operationNames) {
       queries,
     )
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
+  } else if (name in localKmsBackups) {
+    assert.equal(path, localKmsBackups[name])
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/" + name + "Response",
+    )
+    const parameters = operation.parameters ?? []
+    const write = verb === "post" && name !== "ValidateKmsLocalRestore"
+    assert.deepEqual(
+      parameters.map(({ name, in: location, required }) => [name, location, required]),
+      write ? [["requestId", "query", true]] : [],
+    )
+    if (write) assertRequestId(parameters[0].schema)
+    if (verb === "get") assert.equal(operation.requestBody, undefined)
+    else {
+      assert.equal(operation.requestBody.required, true)
+      const request = operation.requestBody.content["application/json"].schema
+      assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+      const schema = spec.components.schemas[name + "Request"]
+      assert.equal(schema.additionalProperties, false)
+      const required = {
+        CreateKmsLocalBackup: [],
+        ValidateKmsLocalRestore: ["bundle"],
+        CreateKmsLocalRestore: ["bundle", "confirmBackupId", "confirmConflictPolicy", "planId"],
+        AbortKmsLocalRestore: ["confirmTargetKeyDir"],
+      }
+      assert.deepEqual(schema.required ?? [], required[name])
+      if (name === "CreateKmsLocalRestore") {
+        assert.equal(schema.properties.confirmConflictPolicy.const, "restore-into-empty-target")
+        assert.deepEqual(
+          schema.properties.planId,
+          spec.components.schemas.ValidateKmsLocalRestoreResponse.properties.planId,
+        )
+      }
+      types.push(`export type ${name}Request = ${typeOf(request)}`)
+    }
   } else if (name in identityAndRecoveryWrites) {
     const [route, fields, result, input = name + "Request"] = identityAndRecoveryWrites[name]
     assert.equal(path, route)

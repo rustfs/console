@@ -109,6 +109,8 @@ function config(overrides: Partial<ScannerConfigSnapshot> = {}): ScannerConfigSn
     speed: value("default" as const),
     delayFactor: value(0.5),
     maxWaitSeconds: value(5),
+    startDelaySeconds: value(null),
+    envManagedConfig: [],
     cycleIntervalSeconds: value(60),
     maxConcurrentSetScans: value(4),
     maxConcurrentDiskScans: value(4),
@@ -221,6 +223,56 @@ test("scanner speed controls disable environment-managed fields and name their v
     (ui.container.querySelector('input[name="max_concurrent_set_scans"]') as unknown as HTMLInputElement).disabled,
     false,
   )
+})
+
+test("a pacing override removes a pending speed change and keeps an independent concurrency edit", async (t) => {
+  const ui = await mount(t, config())
+  await ui.click(ui.findButton("Fast"))
+  await ui.input("max_concurrent_disk_scans", "8")
+  for (const [field, variable] of [
+    ["delayFactor", "RUSTFS_SCANNER_DELAY"],
+    ["maxWaitSeconds", "RUSTFS_SCANNER_MAX_WAIT_SECS"],
+    ["cycleIntervalSeconds", "RUSTFS_SCANNER_CYCLE"],
+    ["startDelaySeconds", "RUSTFS_SCANNER_START_DELAY_SECS"],
+  ] as const) {
+    await ui.refreshConfig(config({ [field]: { value: 5, source: "env" } }))
+    assert.equal(ui.findButton("Fast")?.disabled, true, field)
+    assert.equal(ui.findButton("Default")?.getAttribute("aria-pressed"), "true")
+    const reason = ui.container.querySelector("#scanner-field-speed-env")?.textContent ?? ""
+    assert.ok(reason.includes(variable))
+    assert.doesNotMatch(reason, /RUSTFS_SCANNER_SPEED/)
+    assert.equal(state.inputs.max_concurrent_disk_scans?.disabled, false)
+    assert.equal(state.inputs.max_concurrent_disk_scans?.value, "8")
+  }
+  await ui.refreshConfig(
+    config({
+      startDelaySeconds: { value: 5, source: "env" },
+      cycleIntervalSeconds: { value: 5, source: "env" },
+    }),
+  )
+  const reason = ui.container.querySelector("#scanner-field-speed-env")?.textContent ?? ""
+  assert.match(reason, /RUSTFS_SCANNER_START_DELAY_SECS \/ RUSTFS_DATA_SCANNER_START_DELAY_SECS/)
+  assert.doesNotMatch(reason, /RUSTFS_SCANNER_CYCLE/)
+  await ui.click(ui.findButton("Save"))
+  assert.deepEqual(ui.savedUpdates, [{ max_concurrent_disk_scans: 8 }])
+  await ui.refreshConfig(config())
+  assert.equal(ui.findButton("Fast")?.disabled, false)
+})
+
+test("large writable I/O budgets allow speed changes and preserve edited digits", async (t) => {
+  const ui = await mount(
+    t,
+    config({
+      diskIoBudgetIops: { value: "9007199254740992", source: "config" },
+      diskIoBudgetBytesPerSec: { value: "18446744073709551615", source: "config" },
+    }),
+  )
+  await ui.click(ui.findButton("Fast"))
+  await ui.click(ui.findButton("Save"))
+  assert.deepEqual(ui.savedUpdates, [{ speed: "fast" }])
+  await ui.input("disk_io_budget_iops", "9007199254740993")
+  await ui.click(ui.findButton("Save"))
+  assert.deepEqual(ui.savedUpdates.at(-1), { disk_io_budget_iops: "9007199254740993" })
 })
 
 test("scanner speed controls reveal and focus validation errors before saving", async (t) => {

@@ -106,6 +106,9 @@ export const adminV5 = {
   GetProfilingStatus: { method: "GET", path: "/rustfs/admin/v5/profilingStatus" },
   GetTlsDiagnostics: { method: "GET", path: "/rustfs/admin/v5/tlsDiagnostics" },
   GetScanner: { method: "GET", path: "/rustfs/admin/v5/scanner" },
+  GetScannerProgress: { method: "GET", path: "/rustfs/admin/v5/scanner/progress" },
+  GetScannerConfig: { method: "GET", path: "/rustfs/admin/v5/scanner/config" },
+  UpdateScannerConfig: { method: "PUT", path: "/rustfs/admin/v5/scanner/config" },
   GetExpiryStatus: { method: "GET", path: "/rustfs/admin/v5/expiryStatus" },
   GetUsageRecoveryIntent: { method: "GET", path: "/rustfs/admin/v5/usageRecoveryIntents/{intent}" },
   GetSiteResync: { method: "GET", path: "/rustfs/admin/v5/siteResyncs/{resync}" },
@@ -2669,6 +2672,86 @@ export type GetScannerResponse = {
   cycleId?: string
   sampleTime?: string
   etag: string
+}
+
+export type GetScannerProgressResponse = {
+  enabled: boolean
+  disabled_reason: string | null
+  state: "scanning" | "idle" | "unknown"
+  cycle: number | null
+  started_at: string | null
+  sampled_at: string
+  nodes_total: number
+  nodes_responded: number
+  leader: string | null
+  last_attempt: { cycle: number; result: string; partial_reason: string | null; duration_seconds: number } | null
+  last_success_at: string | null
+  buckets: { total: number; completed: number; active: number; remaining: number } | null
+  objects: {
+    scanned: number | null
+    estimated_total: number | null
+    estimated_remaining: number | null
+    observed_rate_per_second: number | null
+  }
+  eta: { state: "available" | "insufficient_information"; seconds: number | null; reason: string | null }
+  checkpoint: {
+    resume_after: string
+    reason: string
+    last_event: string
+    persisted_sets: number
+    used: number
+    ignored: number
+    stale: number
+    cleared: number
+    save_failures: number
+  } | null
+}
+
+export type GetScannerConfigResponse = {
+  speed: {
+    value: "fastest" | "fast" | "default" | "slow" | "slowest"
+    source: "env" | "config" | "scanner_compat_config" | "default"
+  }
+  max_concurrent_set_scans: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  max_concurrent_disk_scans: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  walkers_per_disk: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  disk_io_budget_iops: { value: string; source: "env" | "config" | "scanner_compat_config" | "default" }
+  disk_io_budget_bytes_per_sec: { value: string; source: "env" | "config" | "scanner_compat_config" | "default" }
+  delay: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  max_wait_seconds: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  start_delay_seconds: { value: number | null; source: "env" | "config" | "scanner_compat_config" | "default" }
+  cycle_interval_seconds: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  can_update: boolean
+  env_managed_config: Array<string>
+  config_coverage_complete: boolean
+}
+
+export type UpdateScannerConfigRequest = {
+  speed?: "fastest" | "fast" | "default" | "slow" | "slowest"
+  max_concurrent_set_scans?: number
+  max_concurrent_disk_scans?: number
+  walkers_per_disk?: number
+  disk_io_budget_iops?: string
+  disk_io_budget_bytes_per_sec?: string
+}
+
+export type UpdateScannerConfigResponse = {
+  speed: {
+    value: "fastest" | "fast" | "default" | "slow" | "slowest"
+    source: "env" | "config" | "scanner_compat_config" | "default"
+  }
+  max_concurrent_set_scans: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  max_concurrent_disk_scans: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  walkers_per_disk: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  disk_io_budget_iops: { value: string; source: "env" | "config" | "scanner_compat_config" | "default" }
+  disk_io_budget_bytes_per_sec: { value: string; source: "env" | "config" | "scanner_compat_config" | "default" }
+  delay: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  max_wait_seconds: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  start_delay_seconds: { value: number | null; source: "env" | "config" | "scanner_compat_config" | "default" }
+  cycle_interval_seconds: { value: number; source: "env" | "config" | "scanner_compat_config" | "default" }
+  can_update: boolean
+  env_managed_config: Array<string>
+  config_coverage_complete: boolean
 }
 
 export type GetExpiryStatusResponse = { name: "expiryStatus"; pending?: string; sampleTime?: string }

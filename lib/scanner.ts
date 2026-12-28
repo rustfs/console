@@ -1,3 +1,6 @@
+import { parseUint64 } from "./admin-values"
+import type { UpdateScannerConfigRequest } from "./admin-v5-contract"
+
 export type ScannerSpeedProfile = "slowest" | "slow" | "default" | "fast" | "fastest"
 
 export type ScannerConfigSource = "env" | "config" | "scanner_compat_config" | "default" | "unknown"
@@ -11,6 +14,8 @@ export interface ScannerConfigSnapshot {
   speed: ScannerConfigValue<ScannerSpeedProfile>
   delayFactor: ScannerConfigValue<number>
   maxWaitSeconds: ScannerConfigValue<number>
+  startDelaySeconds: ScannerConfigValue<number | null>
+  envManagedConfig: string[]
   cycleIntervalSeconds: ScannerConfigValue<number>
   maxConcurrentSetScans: ScannerConfigValue<number>
   maxConcurrentDiskScans: ScannerConfigValue<number>
@@ -39,14 +44,7 @@ export interface ScannerConfigDraft {
 
 export type ScannerConfigErrors = Partial<Record<ScannerConfigField, string>>
 
-export interface ScannerConfigUpdatePayload {
-  speed?: ScannerSpeedProfile
-  max_concurrent_set_scans?: number
-  max_concurrent_disk_scans?: number
-  walkers_per_disk?: number
-  disk_io_budget_iops?: string
-  disk_io_budget_bytes_per_sec?: string
-}
+export type ScannerConfigUpdatePayload = UpdateScannerConfigRequest
 
 export interface ScannerBucketProgress {
   total: number
@@ -137,7 +135,7 @@ export const SCANNER_SPEED_PROFILES: readonly {
   },
 ]
 
-export const SCANNER_SPEED_ENV_KEYS: Partial<Record<ScannerConfigField, string>> = {
+const SCANNER_SPEED_ENV_KEYS: Record<ScannerConfigField, string> = {
   speed: "RUSTFS_SCANNER_SPEED",
   max_concurrent_set_scans: "RUSTFS_SCANNER_MAX_CONCURRENT_SET_SCANS",
   max_concurrent_disk_scans: "RUSTFS_SCANNER_MAX_CONCURRENT_DISK_SCANS",
@@ -189,41 +187,52 @@ function asSpeed(value: unknown): ScannerSpeedProfile | undefined {
 }
 
 function normalizeConfigValue<T>(
-  value: unknown,
+  config: JsonRecord,
+  field: string,
   parse: (value: unknown) => T | undefined,
 ): ScannerConfigValue<T> | undefined {
-  const record = asRecord(value)
+  const record = asRecord(config[field])
   const parsed = parse(record.value)
   if (parsed === undefined) return undefined
-  return { value: parsed, source: asSource(record.source) }
+  const managed = Array.isArray(config.env_managed_config) && config.env_managed_config.includes(field)
+  return { value: parsed, source: managed ? "env" : asSource(record.source) }
 }
 
 function asIoBudget(value: unknown): string | undefined {
   const text = asString(value)
   if (!text) return undefined
   const lower = text.toLowerCase()
-  return /^(auto|off|\d+)$/.test(lower) ? lower : undefined
+  if (lower === "auto" || lower === "off") return lower
+  try {
+    return parseUint64(lower.replace(/^0+(?=\d)/, "")).toString()
+  } catch {
+    return undefined
+  }
 }
 
 export function normalizeScannerConfig(value: unknown): ScannerConfigSnapshot | null {
   const raw = asRecord(value)
-  const speed = normalizeConfigValue(raw.speed, asSpeed)
-  const delayFactor = normalizeConfigValue(raw.delay, asFiniteNonNegative)
-  const maxWaitSeconds = normalizeConfigValue(raw.max_wait_seconds, asFiniteNonNegative)
-  const cycleIntervalSeconds = normalizeConfigValue(raw.cycle_interval_seconds, asNonNegativeInteger)
-  const maxConcurrentSetScans = normalizeConfigValue(raw.max_concurrent_set_scans, asNonNegativeInteger)
-  const maxConcurrentDiskScans = normalizeConfigValue(raw.max_concurrent_disk_scans, asNonNegativeInteger)
-  const walkersPerDisk = normalizeConfigValue(raw.walkers_per_disk, (item) => {
+  const speed = normalizeConfigValue(raw, "speed", asSpeed)
+  const delayFactor = normalizeConfigValue(raw, "delay", asFiniteNonNegative)
+  const maxWaitSeconds = normalizeConfigValue(raw, "max_wait_seconds", asFiniteNonNegative)
+  const startDelaySeconds = normalizeConfigValue(raw, "start_delay_seconds", (item) =>
+    item === null ? null : asNonNegativeInteger(item),
+  )
+  const cycleIntervalSeconds = normalizeConfigValue(raw, "cycle_interval_seconds", asNonNegativeInteger)
+  const maxConcurrentSetScans = normalizeConfigValue(raw, "max_concurrent_set_scans", asNonNegativeInteger)
+  const maxConcurrentDiskScans = normalizeConfigValue(raw, "max_concurrent_disk_scans", asNonNegativeInteger)
+  const walkersPerDisk = normalizeConfigValue(raw, "walkers_per_disk", (item) => {
     const count = asNonNegativeInteger(item)
     return count !== undefined && count >= 1 && count <= MAX_SCANNER_WALKERS_PER_DISK ? count : undefined
   })
-  const diskIoBudgetIops = normalizeConfigValue(raw.disk_io_budget_iops, asIoBudget)
-  const diskIoBudgetBytesPerSec = normalizeConfigValue(raw.disk_io_budget_bytes_per_sec, asIoBudget)
+  const diskIoBudgetIops = normalizeConfigValue(raw, "disk_io_budget_iops", asIoBudget)
+  const diskIoBudgetBytesPerSec = normalizeConfigValue(raw, "disk_io_budget_bytes_per_sec", asIoBudget)
 
   if (
     !speed ||
     !delayFactor ||
     !maxWaitSeconds ||
+    !startDelaySeconds ||
     !cycleIntervalSeconds ||
     !maxConcurrentSetScans ||
     !maxConcurrentDiskScans ||
@@ -238,6 +247,8 @@ export function normalizeScannerConfig(value: unknown): ScannerConfigSnapshot | 
     speed,
     delayFactor,
     maxWaitSeconds,
+    startDelaySeconds,
+    envManagedConfig: Array.isArray(raw.env_managed_config) ? raw.env_managed_config : [],
     cycleIntervalSeconds,
     maxConcurrentSetScans,
     maxConcurrentDiskScans,
@@ -400,13 +411,6 @@ function parseDraftInteger(value: string): number | undefined {
   return Number.isSafeInteger(parsed) ? parsed : undefined
 }
 
-function parseDraftIoBudget(value: string): string | undefined {
-  const lower = value.trim().toLowerCase()
-  if (lower === "auto" || lower === "off") return lower
-  const parsed = parseDraftInteger(lower)
-  return parsed === undefined ? undefined : String(parsed)
-}
-
 export function validateScannerConfigDraft(
   draft: ScannerConfigDraft,
   snapshot?: ScannerConfigSnapshot,
@@ -428,16 +432,37 @@ export function validateScannerConfigDraft(
   ) {
     errors.walkers_per_disk = "Enter a whole number from 1 to 16."
   }
-  if (!managedByEnv("disk_io_budget_iops") && parseDraftIoBudget(draft.disk_io_budget_iops) === undefined) {
+  if (!managedByEnv("disk_io_budget_iops") && asIoBudget(draft.disk_io_budget_iops) === undefined) {
     errors.disk_io_budget_iops = "Enter auto, off, or a non-negative integer."
   }
-  if (
-    !managedByEnv("disk_io_budget_bytes_per_sec") &&
-    parseDraftIoBudget(draft.disk_io_budget_bytes_per_sec) === undefined
-  ) {
+  if (!managedByEnv("disk_io_budget_bytes_per_sec") && asIoBudget(draft.disk_io_budget_bytes_per_sec) === undefined) {
     errors.disk_io_budget_bytes_per_sec = "Enter auto, off, or a non-negative integer."
   }
   return errors
+}
+
+// A profile resets all four pacing settings. Derived values inherit their source, while
+// env_managed_config lists the actual overrides on every responding node.
+export function scannerConfigEnvKey(snapshot: ScannerConfigSnapshot, field: ScannerConfigField): string | undefined {
+  if (field !== "speed") return SCANNER_SPEED_ENV_KEYS[field]
+  const keys = []
+  const profile = snapshot.speed.source === "env"
+  const start = snapshot.startDelaySeconds.source === "env"
+  const managed = snapshot.envManagedConfig
+  if (profile) keys.push(SCANNER_SPEED_ENV_KEYS.speed)
+  if (managed.includes("delay") || (!profile && snapshot.delayFactor.source === "env"))
+    keys.push("RUSTFS_SCANNER_DELAY")
+  if (managed.includes("max_wait_seconds") || (!profile && snapshot.maxWaitSeconds.source === "env")) {
+    keys.push("RUSTFS_SCANNER_MAX_WAIT_SECS")
+  }
+  if (start) keys.push("RUSTFS_SCANNER_START_DELAY_SECS / RUSTFS_DATA_SCANNER_START_DELAY_SECS")
+  if (
+    managed.includes("cycle_interval_seconds") ||
+    (!profile && !start && snapshot.cycleIntervalSeconds.source === "env")
+  ) {
+    keys.push("RUSTFS_SCANNER_CYCLE")
+  }
+  return keys.join(", ") || undefined
 }
 
 export function scannerConfigFieldSource(
@@ -446,7 +471,7 @@ export function scannerConfigFieldSource(
 ): ScannerConfigSource {
   switch (field) {
     case "speed":
-      return snapshot.speed.source
+      return scannerConfigEnvKey(snapshot, field) ? "env" : snapshot.speed.source
     case "max_concurrent_set_scans":
       return snapshot.maxConcurrentSetScans.source
     case "max_concurrent_disk_scans":
@@ -488,11 +513,11 @@ export function scannerConfigUpdate(
   if (writable("walkers_per_disk") && walkers !== undefined && walkers !== snapshot.walkersPerDisk.value) {
     update.walkers_per_disk = walkers
   }
-  const iops = parseDraftIoBudget(draft.disk_io_budget_iops)
+  const iops = asIoBudget(draft.disk_io_budget_iops)
   if (writable("disk_io_budget_iops") && iops !== undefined && iops !== snapshot.diskIoBudgetIops.value) {
     update.disk_io_budget_iops = iops
   }
-  const bytes = parseDraftIoBudget(draft.disk_io_budget_bytes_per_sec)
+  const bytes = asIoBudget(draft.disk_io_budget_bytes_per_sec)
   if (
     writable("disk_io_budget_bytes_per_sec") &&
     bytes !== undefined &&
@@ -572,6 +597,7 @@ export function scannerAttemptReasonKey(reason: string | undefined): string {
 export const SCANNER_ERROR_MESSAGES = {
   requestTimeout: "Scanner request timed out.",
   invalidResponse: "Invalid scanner response.",
+  incompleteCoverage: "Incomplete coverage",
   progressFallback: "Unable to load scanner progress",
   configFallback: "Unable to load scanner speed controls",
   saveTimeout: "Scanner settings save timed out. Refresh to verify the saved values.",

@@ -14,7 +14,8 @@ function typeOf(schema) {
   if (!schema.type && schema.allOf) return schema.allOf.map((part) => `(${typeOf(part)})`).join(" & ")
   const options = schema.anyOf ?? schema.oneOf
   if (!schema.type && options) return options.map(typeOf).join(" | ")
-  if (Array.isArray(schema.type)) return schema.type.map((type) => typeOf({ type })).join(" | ")
+  if (Array.isArray(schema.type))
+    return schema.type.map((type) => typeOf(type === "object" ? { ...schema, type } : { type })).join(" | ")
   if (schema.type === "null") return "null"
   if ("const" in schema) return JSON.stringify(schema.const)
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(" | ")
@@ -267,6 +268,9 @@ const operationNames = [
   "GetBackgroundHeal",
   ...diagnosticReads,
   "GetScanner",
+  "GetScannerProgress",
+  "GetScannerConfig",
+  "UpdateScannerConfig",
   "GetExpiryStatus",
   "GetUsageRecoveryIntent",
   "GetSiteResync",
@@ -652,7 +656,10 @@ for (const name of operationNames) {
     name === "CreatePolicy" ||
     name === "CheckAccountPermissions"
   const verb =
-    writeUpload || name === "RegisterSiteAdminEndpoint" || name === "UpdateConfigurationDirectives"
+    writeUpload ||
+    name === "RegisterSiteAdminEndpoint" ||
+    name === "UpdateConfigurationDirectives" ||
+    name === "UpdateScannerConfig"
       ? "put"
       : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
         ? "delete"
@@ -1028,6 +1035,17 @@ for (const name of operationNames) {
       name === "GetSiteRemovalCapabilities" ? [] : [["site", "query", false, "string"]],
     )
     assert.equal(operation.requestBody, undefined)
+  }
+  if (name === "GetScannerProgress" || name === "GetScannerConfig" || name === "UpdateScannerConfig") {
+    const progress = name === "GetScannerProgress"
+    assert.equal(path, progress ? "/scanner/progress" : "/scanner/config")
+    assert.deepEqual(operation.parameters ?? [], [])
+    if (verb === "get") assert.equal(operation.requestBody, undefined)
+    const response = operation.responses["200"].content["application/json"].schema
+    assert.equal(
+      response.$ref,
+      progress ? "#/components/schemas/ScannerProgress" : "#/components/schemas/ScannerConfig",
+    )
   }
   if (diagnosticReads.includes(name)) {
     assert.equal(operation.requestBody, undefined)
@@ -1545,6 +1563,17 @@ for (const name of operationNames) {
     if (name === "CreateIntegrityJobFromManifest") {
       assert.equal(path, "/buckets/{bucket}/integrityJobs:createFromManifest")
       assert.deepEqual(schema.required, ["mode", "items", "bytes_per_second", "max_object_bytes"])
+    } else if (name === "UpdateScannerConfig") {
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.minProperties, 1)
+      assert.deepEqual(Object.keys(schema.properties).sort(), [
+        "disk_io_budget_bytes_per_sec",
+        "disk_io_budget_iops",
+        "max_concurrent_disk_scans",
+        "max_concurrent_set_scans",
+        "speed",
+        "walkers_per_disk",
+      ])
     } else if (name === "UpdateConfigurationDirectives") {
       assert.equal(path, "/configuration/directives")
       assert.deepEqual(schema.required, ["mode", "directives", "etag"])

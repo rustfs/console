@@ -1320,6 +1320,9 @@ test("generated routes use the selected management origin and reverse-proxy pref
     StopProfile: "/profiles/{profile}:stop",
     GetTlsDiagnostics: "/tlsDiagnostics",
     GetScanner: "/scanner",
+    GetScannerProgress: "/scanner/progress",
+    GetScannerConfig: "/scanner/config",
+    UpdateScannerConfig: "/scanner/config",
     GetExpiryStatus: "/expiryStatus",
     GetUsageRecoveryIntent: "/usageRecoveryIntents/{intent}",
     GetSiteResync: "/siteResyncs/{resync}",
@@ -1590,7 +1593,11 @@ test("generated routes use the selected management origin and reverse-proxy pref
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
-      if (name === "RegisterSiteAdminEndpoint" || name === "UpdateConfigurationDirectives") {
+      if (
+        name === "RegisterSiteAdminEndpoint" ||
+        name === "UpdateConfigurationDirectives" ||
+        name === "UpdateScannerConfig"
+      ) {
         assert.equal(method, "PUT")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
         continue
@@ -10665,12 +10672,12 @@ test("decommission binds creation to the displayed inventory and control to each
 
 test("default discovery uses native account, permissions, scanner and ZIP without a rollout list", async (t) => {
   t.mock.method(crypto, "randomUUID", () => zipId)
-  const methods = [...accountCapabilities.methods, "GetScanner", "CreateObjectZipDownload"]
+  const methods = [...accountCapabilities.methods, "GetScannerProgress", "CreateObjectZipDownload"]
   const f = fixture([
     Response.json({ ...accountCapabilities, methods, features: ["ZIP_PREFIX_SELECTION"] }),
     Response.json(currentAccount),
     Response.json({ results: [{ id: "0", decision: "ALLOWED" }] }),
-    Response.json({ name: "scanner", state: "RUNNING", cycleId: "7", etag: '"v1"' }),
+    Response.json({ enabled: true, state: "scanning", cycle: 7, objects: { scanned: 125 } }),
     Response.json(zipTicket),
   ])
   assert.equal((await f.client.getAccountSession!())?.profile.session_access_key, "alice")
@@ -10678,9 +10685,9 @@ test("default discovery uses native account, permissions, scanner and ZIP withou
     (await f.client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }]))?.results[0].decision,
     "ALLOWED",
   )
-  const read = await f.client.selectScanner()
-  assert.ok(read)
-  assert.deepEqual(await read(f.session.signal), { enabled: true, state: "scanning", cycle: 7, sampled_at: undefined })
+  const progress = await f.client.getScannerProgress(f.session.signal)
+  assert.equal(progress?.cycle, 7)
+  assert.equal(progress?.objects.scanned, 125)
   const create = await f.client.getObjectZipDownload(true)
   assert.ok(create)
   assert.equal(await create(zipSelection), origin + zipTicket.artifact)
@@ -10688,9 +10695,68 @@ test("default discovery uses native account, permissions, scanner and ZIP withou
     probe,
     sessionUrl,
     accountUrl + ":checkPermissions",
-    origin + "/rustfs/admin/v5/scanner",
+    origin + "/rustfs/admin/v5/scanner/progress",
     origin + "/rustfs/admin/v5/objectZipDownloads?requestId=" + zipId,
   ])
+})
+
+const scannerOffer = {
+  ...capabilities,
+  methods: ["GetApiCapabilities", "GetScannerProgress", "GetScannerConfig", "UpdateScannerConfig"],
+}
+const scannerConfigUrl = baseUrl + "/scanner/config"
+
+test("scanner updates send only the supplied settings in one V5 PUT", async () => {
+  const saved = { can_update: true, speed: { value: "fast", source: "config" } }
+  const f = fixture([Response.json(scannerOffer), Response.json({ can_update: true }), Response.json(saved)])
+  const signal = new AbortController().signal
+  assert.equal((await f.client.getScannerConfig(signal))?.can_update, true)
+  const update = { speed: "fast", max_concurrent_disk_scans: 0, disk_io_budget_iops: "off" } as const
+  assert.deepEqual(await f.client.updateScannerConfig(update, signal), saved)
+  assert.deepEqual(f.requests, [probe, scannerConfigUrl, scannerConfigUrl])
+  assert.deepEqual(
+    f.options.map((option) => option?.method),
+    ["GET", "GET", "PUT"],
+  )
+  assert.deepEqual(JSON.parse(String(f.options[2]?.body)), update)
+  assert.match(new Headers(f.options[2]?.headers).get("content-type") ?? "", /^application\/json/)
+})
+
+test("scanner reads and writes require independent V5 capabilities without a summary or legacy fallback", async () => {
+  const readOnly = fixture([
+    Response.json({ ...scannerOffer, methods: ["GetApiCapabilities", "GetScanner", "GetScannerConfig"] }),
+    Response.json({ can_update: true }),
+  ])
+  const signal = new AbortController().signal
+  assert.equal(await readOnly.client.getScannerProgress(signal), undefined)
+  assert.equal((await readOnly.client.getScannerConfig(signal))?.can_update, false)
+  await assert.rejects(readOnly.client.updateScannerConfig({ speed: "slow" }, signal))
+  assert.deepEqual(readOnly.requests, [probe, scannerConfigUrl])
+
+  const disabled = fixture([Response.json(scannerOffer)], "auto", baseUrl, "GetScannerProgress")
+  assert.equal(await disabled.client.getScannerConfig(signal), undefined)
+  await assert.rejects(disabled.client.updateScannerConfig({ speed: "fast" }, signal))
+  assert.deepEqual(disabled.requests, [probe])
+})
+
+test("scanner saves cannot outlive a request or session and never retry after denial or lost response", async () => {
+  for (const status of [403, 503]) {
+    const f = fixture([Response.json(scannerOffer), new Response(null, { status })])
+    await assert.rejects(f.client.updateScannerConfig({ speed: "fast" }, new AbortController().signal), { status })
+    assert.deepEqual(f.requests, [probe, scannerConfigUrl])
+    assert.deepEqual(f.handled, [])
+  }
+  for (const owner of ["request", "session"]) {
+    const offer = Promise.withResolvers<Response>()
+    const f = fixture([offer.promise])
+    const request = new AbortController()
+    const save = f.client.updateScannerConfig({ speed: "fast" }, request.signal)
+    const controller = owner === "request" ? request : f.session
+    controller.abort()
+    offer.resolve(Response.json(scannerOffer))
+    await assert.rejects(save, { name: "AbortError" })
+    assert.deepEqual(f.requests, [probe])
+  }
 })
 
 test("previously issued ZIP paths cannot be served as new media tickets", async (t) => {

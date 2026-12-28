@@ -46,7 +46,10 @@ import type { OnDemandMigrationBackfillRequest, OnDemandMigrationConfig } from "
 import {
   adminV5,
   type GetApiCapabilitiesResponse,
-  type GetScannerResponse,
+  type GetScannerProgressResponse,
+  type GetScannerConfigResponse,
+  type UpdateScannerConfigRequest,
+  type UpdateScannerConfigResponse,
   type GetOperationResponse,
   type GetOidcRuntimeResponse,
   type RegisterSiteAdminEndpointRequest,
@@ -258,7 +261,9 @@ const autoMethods = [
   "GetStorageUnits",
   "GetKvOverview",
   "GetRuntimeCapabilities",
-  "GetScanner",
+  "GetScannerProgress",
+  "GetScannerConfig",
+  "UpdateScannerConfig",
   "GetHealJob",
   "GetReleaseInfo",
   "GetClusterSnapshot",
@@ -529,7 +534,8 @@ export function createAdminClient(
     )
       timeout = 60_000
     if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
-    if (route === adminV5.GetTierDeletionCheck) timeout = 15_000
+    if (route === adminV5.GetScannerProgress || route === adminV5.GetScannerConfig) timeout = 12_000
+    if (route === adminV5.UpdateScannerConfig || route === adminV5.GetTierDeletionCheck) timeout = 15_000
     // The elected pool writer and its peers have separate, sequential commit deadlines.
     if (route === adminV5.ReloadPools) timeout = 720_000
     else if (fileActions.some((action) => adminV5[action] === route)) timeout = 35_000
@@ -655,24 +661,30 @@ export function createAdminClient(
     return healStatus(id, await sendV5(adminV5.GetHealJob, { id, query, scope }), pageToken)
   }
 
-  async function selectScanner() {
-    if (!(await supports("GetScanner"))) return undefined
-    return async (scope: AbortSignal) => {
-      const value: GetScannerResponse = await sendV5(adminV5.GetScanner, { scope })
-      if (
-        value?.name !== "scanner" ||
-        !validEtag(value.etag) ||
-        !["DISABLED", "UNAVAILABLE", "IDLE", "RUNNING"].includes(value.state)
-      )
-        throw new Error("Invalid scanner status")
-      const cycle = value.cycleId === undefined ? undefined : Number(parseUint64(value.cycleId))
-      return {
-        enabled: value.state !== "DISABLED",
-        state: value.state === "RUNNING" ? "scanning" : value.state === "IDLE" ? "idle" : "unknown",
-        cycle: Number.isSafeInteger(cycle) ? cycle : undefined,
-        sampled_at: value.sampleTime,
-      }
-    }
+  async function getScannerProgress(request: AbortSignal): Promise<GetScannerProgressResponse | undefined> {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("GetScannerProgress"))) return undefined
+    return sendV5(adminV5.GetScannerProgress, { scope })
+  }
+
+  async function getScannerConfig(request: AbortSignal): Promise<GetScannerConfigResponse | undefined> {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("GetScannerConfig"))) return undefined
+    const writable = await supports("UpdateScannerConfig")
+    const config: GetScannerConfigResponse = await sendV5(adminV5.GetScannerConfig, { scope })
+    return { ...config, can_update: writable && config?.can_update === true }
+  }
+
+  async function updateScannerConfig(
+    update: UpdateScannerConfigRequest,
+    request: AbortSignal,
+  ): Promise<UpdateScannerConfigResponse> {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    if (!(await supports("UpdateScannerConfig"))) throw new Error("Scanner configuration update unavailable")
+    return sendV5(adminV5.UpdateScannerConfig, { scope, body: JSON.stringify(update) })
   }
 
   async function loadAccount(view: "BASIC" | "SESSION") {
@@ -2774,7 +2786,9 @@ export function createAdminClient(
   }
 
   return {
-    selectScanner,
+    getScannerProgress,
+    getScannerConfig,
+    updateScannerConfig,
     getHealJob,
     accountChanges: accountChanges(supports, sendV5),
     getAccountSession: useAccount ? getAccountSession : undefined,

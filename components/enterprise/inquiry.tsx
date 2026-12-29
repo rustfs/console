@@ -39,7 +39,7 @@ interface InquiryFormProps {
 }
 
 const footerClass =
-  "flex-row flex-wrap justify-end px-4 py-3 sm:px-6 sm:py-4 [@media(max-height:540px)]:py-2.5 [&>*]:h-auto! [&>*]:max-w-full [&>*]:py-2 [&>*]:whitespace-normal [&>*]:wrap-anywhere"
+  "flex-row flex-wrap justify-end px-4 py-3 sm:px-6 sm:py-4 md:px-8 [@media(max-height:540px)]:py-2.5 [&>*]:h-auto! [&>*]:max-w-full [&>*]:py-2 [&>*]:whitespace-normal [&>*]:wrap-anywhere"
 
 export function InquiryForm({ initialService, source, title, onCancel }: InquiryFormProps) {
   const { t } = useTranslation()
@@ -68,7 +68,7 @@ export function InquiryForm({ initialService, source, title, onCancel }: Inquiry
 
   return (
     <>
-      <DialogHeader className="gap-1.5 py-3 ps-4 sm:py-5 sm:ps-6 [@media(max-height:540px)]:py-2.5">
+      <DialogHeader className="gap-1.5 py-3 ps-4 sm:py-5 sm:ps-6 md:ps-8 [@media(max-height:540px)]:py-2.5">
         <DialogTitle ref={title} tabIndex={-1}>
           {review ? t("Review inquiry") : t("Get Enterprise Support")}
         </DialogTitle>
@@ -82,7 +82,7 @@ export function InquiryForm({ initialService, source, title, onCancel }: Inquiry
         <InquiryPreview text={inquiryText(draft, t)} source={source} onEdit={() => setReview(false)} />
       ) : (
         <>
-          <DialogBody className="px-4 py-3 text-sm sm:p-6">
+          <DialogBody className="px-4 py-3 text-sm sm:p-6 md:px-8">
             <form id={id} noValidate onSubmit={submit}>
               <FieldGroup className="gap-3 sm:gap-5">
                 <FieldSet
@@ -172,7 +172,7 @@ export function InquiryForm({ initialService, source, title, onCancel }: Inquiry
                     {t("Do not include credentials, internal addresses, or raw logs.")}
                   </FieldDescription>
                   <Textarea
-                    className="min-h-21 text-base sm:text-sm"
+                    className="min-h-21 text-base md:text-sm md:[@media(min-height:50rem)]:min-h-28"
                     id={id + "-details"}
                     name="details"
                     spellCheck={false}
@@ -221,10 +221,10 @@ function InquiryPreview({ text, source, onEdit }: { text: string; source?: Suppo
   }
   return (
     <>
-      <DialogBody className="space-y-4 p-4 text-sm sm:space-y-5 sm:p-6">
+      <DialogBody className="space-y-4 p-4 text-sm sm:space-y-5 sm:p-6 md:px-8">
         <SupportContact showEmailLink={false} />
         <Textarea
-          className="min-h-56 resize-none bg-muted text-base sm:text-sm"
+          className="min-h-56 resize-none bg-muted text-base md:min-h-64 md:text-sm md:leading-relaxed"
           readOnly
           spellCheck={false}
           ref={preview}

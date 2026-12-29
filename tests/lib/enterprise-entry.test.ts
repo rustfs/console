@@ -58,10 +58,11 @@ const controls = moduleUrl(`
   import { createElement as h } from "${import.meta.resolve("react")}"
   export default () => null
   export const SupportContact = () => null
-  export const Dialog = ({ open, children }) => open ? h("div", { role: "dialog" }, children) : null
-  export const DialogContent = ({ children }) => children
+  export const Dialog = ({ open, children }) => open ? children : null
+  export const DialogContent = ({ className, children }) => h("div", { role: "dialog", className }, children)
   export const DialogTitle = ({ children }) => h("h2", null, children)
-  export const DialogHeader = DialogContent, DialogFooter = DialogContent, DialogBody = DialogContent, DialogDescription = DialogContent
+  export const DialogHeader = ({ children }) => children
+  export const DialogFooter = DialogHeader, DialogBody = DialogHeader, DialogDescription = DialogHeader
   export const InquiryForm = ({ initialService }) => h("output", null, initialService)
 `)
 const { default: SupportPage } = await import(
@@ -229,6 +230,8 @@ test("Get Help shows both support options and lets a chosen service override the
   assert.ok(upgrade)
   await act(async () => upgrade.click())
   const dialog = container.querySelector('[role="dialog"]')!
+  const desktopWidth = "sm:max-w-[50rem]"
+  assert.ok(dialog.classList.contains(desktopWidth))
   assert.equal(dialog.querySelector("h2")?.textContent, "Upgrade support")
   assert.equal(dialog.querySelectorAll("ol li").length, 3)
   const action = Array.from(dialog.querySelectorAll("button")).find(
@@ -236,5 +239,6 @@ test("Get Help shows both support options and lets a chosen service override the
   )
   assert.ok(action)
   await act(async () => action.click())
+  assert.ok(dialog.classList.contains(desktopWidth), "the inquiry keeps the service dialog width")
   assert.equal(dialog.querySelector("output")?.textContent, "upgrade")
 })

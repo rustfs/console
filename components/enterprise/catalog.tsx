@@ -147,20 +147,20 @@ export function ServiceDetails({
   const { icon: Icon, summary, steps } = services[service]
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className="md:ps-8">
         <DialogTitle ref={title} tabIndex={-1}>
           {t(SERVICE_LABELS[service])}
         </DialogTitle>
         <DialogDescription>{t("Enterprise Support")}</DialogDescription>
       </DialogHeader>
-      <DialogBody className="space-y-5 text-sm">
+      <DialogBody className="space-y-5 text-sm md:px-8 md:text-base">
         <div className="flex items-center gap-3 font-semibold">
           <span className="grid size-10 shrink-0 place-items-center bg-selection/50 text-link">
             <Icon aria-hidden className="size-5" />
           </span>
           {t(summary)}
         </div>
-        <h3 className="border-t pt-5 text-[15px] font-semibold">{t("How the RustFS team can help")}</h3>
+        <h3 className="border-t pt-5 text-[15px] font-semibold md:text-base">{t("How the RustFS team can help")}</h3>
         <ol className="space-y-5">
           {steps.map((step, index) => (
             <li key={step} className="flex items-start gap-3">
@@ -176,7 +176,7 @@ export function ServiceDetails({
         </p>
         <SupportContact />
       </DialogBody>
-      <DialogFooter className="flex-row flex-wrap justify-end">
+      <DialogFooter className="flex-row flex-wrap justify-end md:px-8">
         <Button variant="outline" onClick={onCancel}>
           {t("Back")}
         </Button>

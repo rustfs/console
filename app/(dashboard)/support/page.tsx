@@ -26,7 +26,6 @@ import { Button } from "@/components/ui/button"
 import { useEnterpriseSupport } from "@/hooks/use-enterprise-support"
 import { supportContext, type SupportService } from "@/lib/enterprise-support"
 import { buildRoute } from "@/lib/routes"
-import { cn } from "@/lib/utils"
 
 const channels = [
   ["Ticketing system", RiTicket2Line],
@@ -171,10 +170,7 @@ function EnterpriseSupport({ context }: { context: ReturnType<typeof supportCont
         <DialogContent
           initialFocus={title}
           finalFocus={trigger}
-          className={cn(
-            "w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] wrap-anywhere",
-            step?.name === "detail" ? "sm:max-w-[36.5rem]" : "sm:max-w-[41.5rem]",
-          )}
+          className="w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] wrap-anywhere sm:max-w-[50rem]"
         >
           {step?.name === "detail" && (
             <ServiceDetails

@@ -978,8 +978,14 @@ async function mount(
     assert.ok(result, `expected button ${label}`)
     return result
   }
-  t.after(async () => {
+  let unmounted = false
+  const unmount = async () => {
+    if (unmounted) return
+    unmounted = true
     await React.act(async () => root.unmount())
+  }
+  t.after(async () => {
+    await unmount()
     await browser.happyDOM.close()
     Reflect.deleteProperty(globalThis, mocksKey)
     for (const [key, descriptor] of descriptors) {
@@ -995,6 +1001,7 @@ async function mount(
     errors,
     warnings,
     button,
+    unmount,
     confirmGroupDelete: async () => {
       assert.ok(confirmGroupDelete)
       await React.act(async () => confirmGroupDelete!())
@@ -2216,6 +2223,90 @@ test("a key detail error does not leave a usable legacy confirmation", async (t)
   assert.deepEqual(ui.requests, [])
   assert.ok(ui.errors.includes("Failed to load key details"))
   assert.doesNotMatch(ui.container.textContent ?? "", /Enable Key/)
+})
+
+test("unmounting SSEPage while key action preparation is in flight suppresses stale error toasts", async (t) => {
+  await t.test("rejected preparation after unmount", async (sub) => {
+    const pending = deferred<undefined>()
+    const ui = await mount(
+      sub,
+      SsePage,
+      {},
+      {
+        kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+        prepareKeyAction: () => pending.promise,
+      },
+    )
+    await ui.click("Enable")
+    assert.equal(ui.button("Enable Key").disabled, true)
+    await ui.unmount()
+    await React.act(async () => {
+      pending.reject(new Error("request aborted"))
+      await Promise.resolve()
+    })
+    assert.deepEqual(ui.errors, [])
+  })
+
+  await t.test("unavailable preparation result after unmount", async (sub) => {
+    const pending = deferred<undefined>()
+    const ui = await mount(
+      sub,
+      SsePage,
+      {},
+      {
+        kmsKeyList: { keys: [{ key_id: "key-1", status: "Disabled" }] },
+        prepareKeyAction: () => pending.promise,
+      },
+    )
+    await ui.click("Enable")
+    assert.equal(ui.button("Enable Key").disabled, true)
+    await ui.unmount()
+    await React.act(async () => {
+      pending.resolve(undefined)
+      await Promise.resolve()
+    })
+    assert.deepEqual(ui.errors, [])
+  })
+})
+
+test("permission refreshes do not cancel or duplicate an in-flight key action preparation", async (t) => {
+  const pending = deferred<() => Promise<{ state: "SUCCEEDED" }>>()
+  let decision: "allowed" | "pending" = "allowed"
+  let prepares = 0
+  let commits = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      capabilityState: (capability) => (capability === "kms.describe" ? decision : "allowed"),
+      prepareKeyAction: () => {
+        prepares++
+        return pending.promise
+      },
+    },
+  )
+  await ui.click("Schedule Deletion")
+  assert.equal(prepares, 1)
+  assert.equal(ui.button("Schedule Key Deletion").disabled, true)
+
+  decision = "pending"
+  await ui.rerender({})
+  decision = "allowed"
+  await ui.rerender({})
+  assert.equal(prepares, 1)
+
+  await React.act(async () => {
+    pending.resolve(async () => {
+      commits++
+      return { state: "SUCCEEDED" }
+    })
+  })
+  assert.equal(ui.button("Schedule Key Deletion").disabled, false)
+  await ui.click("Schedule Key Deletion")
+  assert.equal(commits, 1)
+  assert.deepEqual(ui.errors, [])
 })
 
 test("service status failure preserves the list but keeps default-key deletion locked", async (t) => {

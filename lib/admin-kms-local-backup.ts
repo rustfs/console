@@ -76,7 +76,11 @@ function sanitizedConfig(
   }
 }
 
-export function kmsLocalBackupClient(supports: (method: Method) => Promise<boolean>, send: Send) {
+export function kmsLocalBackupClient(
+  supports: (method: Method) => Promise<boolean>,
+  send: Send,
+  onStateChange?: () => void,
+) {
   // One client per authenticated session and endpoint. Retain only the last
   // unconfirmed payload digest and request ID for each kind of local write.
   type Writes = {
@@ -229,6 +233,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     parseUint64(result.snapshotGeneration)
     check(typeof result.resumed === "boolean" && typeof result.saltRestored === "boolean")
     confirm()
+    onStateChange?.()
     return {
       backup_id: result.backupId,
       snapshot_generation: result.snapshotGeneration,
@@ -244,6 +249,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     const { result, confirm } = await write("AbortKmsLocalRestore", input)
     check(result?.targetKeyDir === confirmTargetKeyDir && result.aborted === true)
     confirm()
+    onStateChange?.()
     return { target_key_dir: result.targetKeyDir, aborted: result.aborted }
   }
 

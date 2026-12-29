@@ -21,11 +21,14 @@ const reads = ["ListKmsKeys", "GetKmsKey"]
 
 function client(methods: string[], results: Array<unknown>, configured = methods) {
   const calls: Array<{ path: string; method?: string; body?: Record<string, unknown> }> = []
+  let discoveries = 0
   const transport: ApiTransport = {
     async fetch(input, init) {
       const path = String(input)
-      if (path === root + "apiCapabilities")
+      if (path === root + "apiCapabilities") {
+        discoveries++
         return Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: ["GetApiCapabilities", ...methods] })
+      }
       assert.ok(path.startsWith(root))
       calls.push({
         path: path.slice(root.length),
@@ -47,7 +50,13 @@ function client(methods: string[], results: Array<unknown>, configured = methods
     methods: configured.join(","),
     errorHandler,
   })
-  return { api, calls }
+  return {
+    api,
+    calls,
+    get discoveries() {
+      return discoveries
+    },
+  }
 }
 
 test("KMS list preserves opaque paging and unreadable IDs without a detail request per row", async () => {
@@ -939,6 +948,58 @@ test("KMS capabilities refresh after a backend change without replacing the sign
     calls.map((call) => call.path.split("?")[0]),
     ["kms:configure", "kms:start", "kmsLocalBackups", "kms:reconfigure"],
   )
+})
+
+test("KMS local restore and abort invalidate cached capabilities without waiting for TTL expiry", async () => {
+  const methods = ["AbortKmsLocalRestore"]
+  const env = client(
+    methods,
+    [
+      new Response(null, { status: 409 }),
+      { targetKeyDir: "/keys", aborted: true },
+      localBackup,
+      new Response(null, { status: 412 }),
+      {
+        backupId: "backup-1",
+        snapshotGeneration: localBackup.snapshotGeneration,
+        restoredKeyIds: ["key-1"],
+        saltRestored: true,
+        resumed: false,
+      },
+      { kmsKeys: [current] },
+    ],
+    [...localMethods, "ListKmsKeys"],
+  )
+  const abortOnly = { status: false, backup: false, validateRestore: false, restore: false, abortRestore: true }
+  const allLocal = { status: true, backup: true, validateRestore: true, restore: true, abortRestore: true }
+
+  assert.deepEqual(await env.api.getKmsLocalBackupCapabilities(), abortOnly)
+  assert.equal(env.discoveries, 1)
+  assert.deepEqual(await env.api.getKmsLocalBackupCapabilities(), abortOnly)
+  assert.equal(env.discoveries, 1)
+
+  await assert.rejects(env.api.abortKmsLocalRestore("/keys"))
+  assert.deepEqual(await env.api.getKmsLocalBackupCapabilities(), abortOnly)
+  assert.equal(env.discoveries, 1)
+
+  methods.splice(0, methods.length, ...localMethods)
+  assert.deepEqual(await env.api.abortKmsLocalRestore("/keys"), { target_key_dir: "/keys", aborted: true })
+  assert.deepEqual(await env.api.getKmsLocalBackupCapabilities(), allLocal)
+  assert.equal(env.discoveries, 2)
+
+  assert.equal((await env.api.createKmsLocalBackup()).backup_id, localBackup.backupId)
+  assert.deepEqual(await env.api.getKmsLocalBackupCapabilities(), allLocal)
+  assert.equal(env.discoveries, 2)
+
+  await assert.rejects(env.api.restoreLocalKms(restore))
+  assert.equal(await env.api.listKmsKeys(), undefined)
+  assert.equal(env.discoveries, 2)
+
+  methods.push("ListKmsKeys")
+  assert.equal((await env.api.restoreLocalKms(restore)).backup_id, "backup-1")
+  const page = await env.api.listKmsKeys()
+  assert.equal(env.discoveries, 3)
+  assert.equal(page?.keys?.[0].key_id, key.key_id)
 })
 
 const pathOffer = { name: "apiCapabilities", apiVersion: "v5", methods: ["GetKmsKey", "DisableKmsKey"] }

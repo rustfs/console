@@ -313,6 +313,12 @@ export default function SSEPage() {
 
   const [pendingKeyAction, setPendingKeyActionState] = React.useState<KeyActionState>(null)
   const keyActionRequestRef = React.useRef<KeyActionState>(null)
+  React.useEffect(
+    () => () => {
+      keyActionRequestRef.current = null
+    },
+    [],
+  )
   const [confirmKeyId, setConfirmKeyId] = React.useState("")
   const setPendingKeyAction = React.useCallback((next: KeyActionState) => {
     const action = next && { type: next.type, key: next.key, preparing: true }

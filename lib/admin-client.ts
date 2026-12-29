@@ -2930,7 +2930,7 @@ export function createAdminClient(
       (url) => errorHandler.handle401(url),
       invalidateDiscovery,
     ),
-    ...kmsLocalBackupClient(supports, sendV5),
+    ...kmsLocalBackupClient(supports, sendV5, invalidateDiscovery),
     ...kmsRekeyClient(supports, sendV5),
     getSiteResync,
     createSiteResync: getSiteResync.create,

@@ -1,7 +1,7 @@
 {
-  "evidence_key": "support-72",
+  "evidence_key": "support-73",
   "date": "2026-12-29",
-  "before_commit": "f85a3f2bbdbb05ff8b65d4d8a63b876b1f534cae",
+  "before_commit": "3660236b12e36f6683159c9039be3a385d40617d",
   "route": "/license/",
   "evidence": "Chromium rendered both Console production exports with controlled local STS and Admin API v5 responses. Both baselines used the same active deployment. The old page did not request the support period. The other states show a missing credential, an unavailable service, an expired period in dark mode and mobile import help.",
   "captures": [
@@ -16,7 +16,7 @@
       "theme": "light",
       "state": "license-only",
       "version": "before",
-      "sha256": "a650c436ceee40f031e7df0abb9c78c0dec4d2ff2c8ac25028c73cd876f9da54"
+      "sha256": "54955503ed9eb74a500d5fcbb2ca4e491def833e9f673975002f9f0e5b5a8a3f"
     },
     {
       "file": "before-mobile.png",
@@ -42,7 +42,7 @@
       "theme": "light",
       "state": "active",
       "version": "after",
-      "sha256": "2f0019e4eda00f475dfed3fecfe7936d59e0cd77854565263f3e300884a34cab"
+      "sha256": "35faa68e37c582c88e1c273364055f77e33de141706359554a0aeba30b779393"
     },
     {
       "file": "after-mobile.png",
@@ -68,7 +68,7 @@
       "theme": "light",
       "state": "missing",
       "version": "after",
-      "sha256": "fdd03622eafc38a4837d106bc5e3f8f53e93372fc23eafd82a5e1fc910c7b675"
+      "sha256": "8716703e1fdecc62d2b9a1842b5dc514438844195f956dc4a9a2104683d14580"
     },
     {
       "file": "after-error.png",
@@ -81,7 +81,7 @@
       "theme": "light",
       "state": "read-error",
       "version": "after",
-      "sha256": "d81e28ea001419af2c2d7cfa1686ac9a15b75449cce9933ba434f902e3799776"
+      "sha256": "1cdcbc1425a8b1b78ef2a7455d96ec31d72618539538a3d3abe99f1f80241413"
     },
     {
       "file": "after-expired-dark.png",
@@ -94,7 +94,7 @@
       "theme": "dark",
       "state": "expired",
       "version": "after",
-      "sha256": "b3520f46e429cac3323cc3dc9f856f66974fde47a4030c7f528fa5a9183600c9"
+      "sha256": "44a45bc656809b775fbab6aa6cfdb227b65b564f96028a2beb169ed0d734177c"
     },
     {
       "file": "after-import-mobile.png",

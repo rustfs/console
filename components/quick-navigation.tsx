@@ -8,6 +8,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import navs from "@/config/navs"
+import { useEnterpriseSupport } from "@/hooks/use-enterprise-support"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useBucketPage } from "@/hooks/use-bucket-page"
 import { BucketPages } from "@/components/buckets/pages"
@@ -55,6 +56,7 @@ function QuickResults({ close }: { close: () => void }) {
   const router = useRouter()
   const pathname = usePathname()
   const { canAccessPath, canAction } = usePermissions()
+  const showSupport = useEnterpriseSupport()
   const { getSystemInfo } = useSystem()
   const [query, setQuery] = useState("")
   const [revision, setRevision] = useState(0)
@@ -83,7 +85,16 @@ function QuickResults({ close }: { close: () => void }) {
     }
   }, [info, getSystemInfo, revision])
 
-  const pages = matchQuickLinks(pageLinks(navs, canAccessPath), query, (key) => t(key))
+  const links = pageLinks(navs, canAccessPath)
+  if (showSupport) {
+    links.push({
+      label: "Get Help",
+      href: "/support",
+      section: "Administration",
+      keywords: ["Community Support", "Enterprise Support", "Slack Channel", "RustFS documentation"],
+    })
+  }
+  const pages = matchQuickLinks(links, query, (key) => t(key))
   const match = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase())
   const openPage = (href: string) => {
     if (!canAccessPath(href)) return

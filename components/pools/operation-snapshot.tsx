@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -222,6 +223,15 @@ function SnapshotContent({
   const file = mode === "expand" ? reads.fileExpansion : undefined
   const managedFile = !!(file && lock && file.owns(lock))
   const showFile = managedFile || (fileOpen && !lock?.active)
+  const offerExpansionHelp =
+    mode === "expand" &&
+    canManage &&
+    !showFile &&
+    !checking &&
+    lock?.active === false &&
+    !lock.pendingCommit &&
+    summary &&
+    summary.state !== "FAILED"
   const showControls = canManage && editing && !movement.error
   const rebalance = showControls && mode === "rebalance" ? movement.rebalance() : undefined
   function refetch() {
@@ -387,6 +397,7 @@ function SnapshotContent({
         />
       )}
       {!checking && children}
+      {offerExpansionHelp && <EnterpriseSupportPrompt source="expand" />}
     </Page>
   )
 }

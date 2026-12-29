@@ -181,6 +181,19 @@ test("each suggestion carries only its fixed source and can be dismissed indepen
   assert.equal(container.querySelector("a")?.getAttribute("href"), "/support")
 })
 
+test("site replication highlights disaster recovery planning and preselects it in the inquiry", async (t) => {
+  const { container, render } = setup(t)
+  context.query = "source=site"
+  await render(createElement(SupportPage))
+  assert.equal(container.querySelector('[aria-current="true"]')?.textContent, "Disaster recovery planning")
+  const request = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent.trim() === "Get Enterprise Support",
+  )
+  assert.ok(request)
+  await act(async () => request.click())
+  assert.equal(container.querySelector('[role="dialog"] output')?.textContent, "disasterRecovery")
+})
+
 test("Get Help shows both support options and lets a chosen service override the referring workspace", async (t) => {
   const { container, render } = setup(t)
   context.query = "source=expand"
@@ -206,22 +219,22 @@ test("Get Help shows both support options and lets a chosen service override the
       "Cluster expansion",
       "Operational support",
       "Capacity planning",
-      "Custom integration",
+      "Disaster recovery planning",
       "Deployment guidance",
-      "Version compatibility review",
+      "Upgrade support",
     ],
   )
   assert.equal(enterprise.querySelector('[aria-current="true"]')?.textContent, "Cluster expansion")
-  const compatibility = services.find((button) => button.textContent === "Version compatibility review")
-  assert.ok(compatibility)
-  await act(async () => compatibility.click())
+  const upgrade = services.find((button) => button.textContent === "Upgrade support")
+  assert.ok(upgrade)
+  await act(async () => upgrade.click())
   const dialog = container.querySelector('[role="dialog"]')!
-  assert.equal(dialog.querySelector("h2")?.textContent, "Version compatibility review")
+  assert.equal(dialog.querySelector("h2")?.textContent, "Upgrade support")
   assert.equal(dialog.querySelectorAll("ol li").length, 3)
   const action = Array.from(dialog.querySelectorAll("button")).find(
     (button) => button.textContent === "Get Enterprise Support",
   )
   assert.ok(action)
   await act(async () => action.click())
-  assert.equal(dialog.querySelector("output")?.textContent, "compatibility")
+  assert.equal(dialog.querySelector("output")?.textContent, "upgrade")
 })

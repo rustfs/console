@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { inquiryMailto, inquiryText, inquiryWebsite, newInquiry, validateInquiry } from "../../lib/enterprise-inquiry"
 import { SERVICE_LABELS, SUPPORT_EMAIL, SUPPORT_SERVICES, type SupportSource } from "../../lib/enterprise-support"
@@ -25,16 +26,16 @@ test("missing fields get separate errors and a contact can request multiple serv
   assert.ok(text.includes(draft.email))
 })
 
-test("the full support catalog includes deployment and compatibility in the localized preview", () => {
+test("the localized preview includes disaster recovery, deployment and upgrade support", () => {
   const draft = newInquiry()
   draft.services = [...SUPPORT_SERVICES]
-  const labels = new Map([
-    ["Deployment guidance", "部署指导"],
-    ["Version compatibility review", "版本兼容性评估"],
-  ])
-  const text = inquiryText(draft, (key) => labels.get(key) ?? key)
+  const labels: Record<string, string> = JSON.parse(
+    readFileSync(new URL("../../i18n/locales/zh-CN.json", import.meta.url), "utf8"),
+  )
+  const text = inquiryText(draft, (key) => labels[key] ?? key)
+  assert.ok(text.includes("容灾规划"))
   assert.ok(text.includes("部署指导"))
-  assert.ok(text.includes("版本兼容性评估"))
+  assert.ok(text.includes("升级保障"))
 })
 
 test("contact fields cannot inject additional lines or contain invalid addresses", () => {

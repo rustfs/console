@@ -5,13 +5,13 @@ import { useTranslation } from "react-i18next"
 import {
   RiArrowRightLine,
   RiArrowRightSLine,
-  RiCodeBoxLine,
+  RiArrowUpCircleLine,
   RiDatabase2Line,
   RiFolderTransferLine,
   RiLayoutGridLine,
   RiPulseLine,
   RiRocket2Line,
-  RiGitBranchLine,
+  RiShieldCheckLine,
   RiStackLine,
 } from "@remixicon/react"
 import { SupportContact } from "./contact"
@@ -66,13 +66,13 @@ const services = {
       "Plan storage purchases in stages.",
     ],
   },
-  integration: {
-    summary: "Assess compatibility and integrate your applications.",
-    icon: RiCodeBoxLine,
+  disasterRecovery: {
+    summary: "Plan for service continuity across data centers or regions.",
+    icon: RiShieldCheckLine,
     steps: [
-      "Map application workflows and SDK requirements.",
-      "Check API compatibility and required changes.",
-      "Define deliverables, milestones and acceptance criteria.",
+      "Define recovery time and data loss targets for critical workloads.",
+      "Plan site replication, bucket replication and backups.",
+      "Rehearse failover, recovery and failback.",
     ],
   },
   deployment: {
@@ -84,13 +84,13 @@ const services = {
       "Verify node health and basic read and write operations.",
     ],
   },
-  compatibility: {
-    summary: "Check how a version change affects your cluster and applications.",
-    icon: RiGitBranchLine,
+  upgrade: {
+    summary: "Plan and verify RustFS upgrades to reduce disruption.",
+    icon: RiArrowUpCircleLine,
     steps: [
-      "Identify current and target versions and application dependencies.",
-      "Review changes to settings, clients and API behavior.",
-      "Plan pre-upgrade checks and staged verification.",
+      "Check cluster health, version compatibility and configuration changes.",
+      "Plan the upgrade path, maintenance window and contingency steps.",
+      "Assist with the upgrade and verify data integrity, cluster health and applications.",
     ],
   },
 }

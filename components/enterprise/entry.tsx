@@ -99,7 +99,7 @@ const prompts: Record<SupportSource, { title: string; description: string; actio
   site: {
     title: "Planning disaster recovery across regions?",
     description: "Review site placement, replication and recovery objectives with the RustFS team.",
-    action: "Talk to an architect",
+    action: "Plan disaster recovery",
   },
   buckets: {
     title: "Planning your storage capacity?",

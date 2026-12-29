@@ -9,7 +9,7 @@ test("only the five recognized workspaces preselect an enterprise service", () =
     expand: ["expansion", "/pool-expand"],
     status: ["operations", "/status"],
     migration: ["migration", "/on-demand-migration"],
-    site: ["architecture", "/site-replication"],
+    site: ["disasterRecovery", "/site-replication"],
     buckets: ["capacity", "/browser"],
   })) {
     const context = supportContext(source)

@@ -16,22 +16,37 @@ export function SupportPeriod() {
   const { t } = useTranslation()
   const { getServerLicense } = useAdmin()
   const { data, error, loading, reload } = useResource(getServerLicense)
-  const expiry = data?.status === "ACTIVE" ? data.expiresAt : null
+  const transitionAt =
+    data?.status === "ACTIVE" ? data.expiresAt : data?.status === "NOT_YET_VALID" ? data.startsAt : null
 
   useEffect(() => {
-    if (!expiry) return
-    // The server is authoritative. Recheck at expiry and when a background tab returns.
-    const remaining = Date.parse(expiry) - Date.now()
-    const timer = remaining > 0 ? setTimeout(reload, Math.min(remaining + 100, 2_147_483_647)) : undefined
+    if (!transitionAt) return
+    const deadline = Date.parse(transitionAt)
+    if (!Number.isFinite(deadline)) return
+    // The server is authoritative. Recheck once the current period transitions, including when a hidden tab returns past it.
+    const maxTimeout = 2_147_483_647
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      const delay = deadline - Date.now() + 100
+      if (delay <= 0) {
+        reload()
+        return
+      }
+      timer = setTimeout(delay > maxTimeout ? schedule : reload, Math.min(delay, maxTimeout))
+    }
+    if (deadline > Date.now()) schedule()
     const onVisible = () => {
-      if (document.visibilityState === "visible") reload()
+      if (document.visibilityState === "visible" && Date.now() >= deadline) {
+        clearTimeout(timer)
+        reload()
+      }
     }
     document.addEventListener("visibilitychange", onVisible)
     return () => {
       clearTimeout(timer)
       document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [expiry, reload])
+  }, [transitionAt, reload])
 
   const statuses = {
     ACTIVE: t("Coverage active"),

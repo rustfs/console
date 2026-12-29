@@ -42,7 +42,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
-import { KmsKeyCreationUnconfirmed, useSSE } from "@/hooks/use-sse"
+import { useSSE } from "@/hooks/use-sse"
 import { KmsDefaultUnavailable, type KmsKeyRecovery, type KmsKeyResult } from "@/lib/admin-kms"
 import type { KmsKeySubmission } from "@/lib/admin-kms-keys"
 import { useMessage } from "@/lib/feedback/message"
@@ -210,9 +210,6 @@ export default function SSEPage() {
     startKMS,
     stopKMS,
     createKey,
-    rotateKey,
-    enableKey,
-    disableKey,
     reloadKMS,
     updateKeyDescription,
     addKeyTags,
@@ -220,9 +217,6 @@ export default function SSEPage() {
     getKeyDetails,
     getKeyList,
     prepareKeyAction,
-    deleteKey,
-    forceDeleteKey,
-    cancelKeyDeletion,
   } = useSSE()
 
   const [status, setStatus] = React.useState<KmsServiceStatusResponse | null>(null)
@@ -230,6 +224,7 @@ export default function SSEPage() {
   const [capabilities, setCapabilities] = React.useState<KmsBackendCapabilities | null>(null)
   const statusRequestRef = React.useRef(0)
   const [formState, setFormState] = React.useState<ConfigFormState>(INITIAL_FORM_STATE)
+  const [baselineServiceEtag, setBaselineServiceEtag] = React.useState<string>()
   const [baselineFormState, setBaselineFormState] = React.useState<ConfigFormState>(INITIAL_FORM_STATE)
   const [configFormError, setConfigFormError] = React.useState<string | null>(null)
   const [configFormErrorField, setConfigFormErrorField] = React.useState<string | null>(null)
@@ -317,42 +312,71 @@ export default function SSEPage() {
   )
 
   const [pendingKeyAction, setPendingKeyActionState] = React.useState<KeyActionState>(null)
-  const keyActionRequestRef = React.useRef(0)
-  const [confirmKeyId, setConfirmKeyId] = React.useState("")
-  const setPendingKeyAction = React.useCallback(
-    (action: KeyActionState) => {
-      const requestId = ++keyActionRequestRef.current
-      if (action) {
-        setConfirmKeyId("")
-        if (action.type === "scheduleDelete" || action.type === "forceDelete") {
-          keyImpactRequestRef.current += 1
-          setKeyImpactKey(null)
-          setKeyImpact(null)
-          setKeyImpactError(null)
-          setLoadingKeyImpact(false)
-        }
-        setPendingKeyActionState({ ...action, preparing: true })
-        void prepareKeyAction(action.type, action.key, DEFAULT_PENDING_DELETE_DAYS).then(
-          (submit) => {
-            if (requestId === keyActionRequestRef.current) setPendingKeyActionState({ ...action, submit })
-          },
-          () => {
-            if (requestId !== keyActionRequestRef.current) return
-            setPendingKeyActionState(null)
-            message.error(t("Failed to load key details"))
-          },
-        )
-        return
-      }
-      setConfirmKeyId("")
-      setPendingKeyActionState(action)
+  const keyActionRequestRef = React.useRef<KeyActionState>(null)
+  React.useEffect(
+    () => () => {
+      keyActionRequestRef.current = null
     },
-    [message, prepareKeyAction, t],
+    [],
   )
-  const pendingDeleteKeyId =
-    pendingKeyAction && (pendingKeyAction.type === "scheduleDelete" || pendingKeyAction.type === "forceDelete")
+  const [confirmKeyId, setConfirmKeyId] = React.useState("")
+  const setPendingKeyAction = React.useCallback((next: KeyActionState) => {
+    const action = next && { type: next.type, key: next.key, preparing: true }
+    keyActionRequestRef.current = null
+    if (action?.type === "scheduleDelete" || action?.type === "forceDelete") {
+      keyImpactRequestRef.current += 1
+      setKeyImpactKey(null)
+      setKeyImpact(null)
+      setKeyImpactError(null)
+      setLoadingKeyImpact(false)
+    }
+    setConfirmKeyId("")
+    setPendingKeyActionState(action)
+  }, [])
+  const deletionKeyId =
+    pendingKeyAction && KEY_ACTION_PERMISSIONS[pendingKeyAction.type] === "kms:DeleteKey"
       ? pendingKeyAction.key.key_id
       : null
+  const pendingDeleteKeyId = pendingKeyAction?.type === "cancelDeletion" ? null : deletionKeyId
+  const pendingDeleteDescribeState = deletionKeyId
+    ? capabilityState("kms.describe", { keyId: deletionKeyId })
+    : "denied"
+  const pendingDeleteDescribeAllowed = pendingDeleteDescribeState === "allowed"
+  const pendingDeleteDescribeDenied = pendingDeleteDescribeState === "denied"
+  React.useEffect(() => {
+    const action = pendingKeyAction
+    if (!action?.preparing || keyActionRequestRef.current === action) return
+    let source: "detail" | "deleteRevision" = "detail"
+    if (deletionKeyId) {
+      const context = { keyId: deletionKeyId }
+      if (!canListKeys || !canAction("kms:DeleteKey", context)) return
+      const canDescribe = canAction("kms:DescribeKey", context)
+      if (!canDescribe && pendingDeleteDescribeDenied) source = "deleteRevision"
+      else if (!canDescribe || !pendingDeleteDescribeAllowed) return
+    }
+    // Bind a single authorized read to this dialog, including while permissions refresh.
+    keyActionRequestRef.current = action
+    const failed = () => {
+      if (keyActionRequestRef.current !== action) return
+      setPendingKeyActionState(null)
+      message.error(t("Failed to load key details"))
+    }
+    void prepareKeyAction(action.type, action.key, DEFAULT_PENDING_DELETE_DAYS, source).then((submit) => {
+      if (keyActionRequestRef.current !== action) return
+      if (!submit) return failed()
+      setPendingKeyActionState({ ...action, preparing: false, submit })
+    }, failed)
+  }, [
+    pendingKeyAction,
+    deletionKeyId,
+    pendingDeleteDescribeDenied,
+    pendingDeleteDescribeAllowed,
+    canListKeys,
+    canAction,
+    message,
+    prepareKeyAction,
+    t,
+  ])
   React.useEffect(() => {
     if (!pendingDeleteKeyId) return
     if (!canAction("kms:DescribeKey", { keyId: pendingDeleteKeyId })) return
@@ -420,6 +444,7 @@ export default function SSEPage() {
       if (decision === "sync") {
         setFormState(nextFormState)
         setBaselineFormState(nextFormState)
+        setBaselineServiceEtag(nextStatus?.service_etag)
         setConfigBaselineConflict(null)
         return
       }
@@ -673,6 +698,7 @@ export default function SSEPage() {
     const nextFormState = buildFormStateFromStatus(status)
     setFormState(nextFormState)
     setBaselineFormState(nextFormState)
+    setBaselineServiceEtag(status?.service_etag)
     setConfigFormError(null)
     setConfigFormErrorField(null)
     setConfigBaselineConflict(null)
@@ -750,146 +776,40 @@ export default function SSEPage() {
     }
   }, [isConfigDirty])
 
-  const buildConfigPayload = React.useCallback(
-    (
-      overrideDefaultKeyId?: string,
-      sourceFormState: ConfigFormState = formState,
-      sourceHasStoredVaultCredentials = hasStoredVaultCredentials,
-    ): { payload?: KmsConfigPayload; error?: string; field?: string } => {
-      const values = sourceFormState
-      const defaultKeyId = (overrideDefaultKeyId ?? values.defaultKeyId).trim()
-      const timeoutSeconds = parseOptionalInteger(values.timeoutSeconds)
-      const retryAttempts = parseOptionalInteger(values.retryAttempts)
-      const maxCachedKeys = parseOptionalInteger(values.maxCachedKeys)
-      const cacheTtlSeconds = parseOptionalInteger(values.cacheTtlSeconds)
+  const buildConfigPayload = React.useCallback((): { payload?: KmsConfigPayload; error?: string; field?: string } => {
+    const values = formState
+    const defaultKeyId = values.defaultKeyId.trim()
+    const timeoutSeconds = parseOptionalInteger(values.timeoutSeconds)
+    const retryAttempts = parseOptionalInteger(values.retryAttempts)
+    const maxCachedKeys = parseOptionalInteger(values.maxCachedKeys)
+    const cacheTtlSeconds = parseOptionalInteger(values.cacheTtlSeconds)
 
-      if (values.backendType === "unsupported") {
+    if (values.backendType === "unsupported") {
+      return {
+        error: t(
+          "This KMS backend is not supported by this Console version. Upgrade Console before reconfiguring KMS.",
+        ),
+        field: "kmsBackend",
+      }
+    }
+
+    if (values.backendType === "local") {
+      if (!values.keyDir.trim()) {
+        return { error: t("Please enter an absolute local key directory path"), field: "keyDir" }
+      }
+      const filePermissions = parseOptionalInteger(values.filePermissions)
+      if (filePermissions != null && !isSafeLocalFilePermissions(filePermissions)) {
         return {
-          error: t(
-            "This KMS backend is not supported by this Console version. Upgrade Console before reconfiguring KMS.",
-          ),
-          field: "kmsBackend",
+          error: t("Local KMS key files must use owner-only permissions such as 384 for 0o600."),
+          field: "filePermissions",
         }
       }
-
-      if (values.backendType === "local") {
-        if (!values.keyDir.trim()) {
-          return { error: t("Please enter an absolute local key directory path"), field: "keyDir" }
-        }
-        const filePermissions = parseOptionalInteger(values.filePermissions)
-        if (filePermissions != null && !isSafeLocalFilePermissions(filePermissions)) {
-          return {
-            error: t("Local KMS key files must use owner-only permissions such as 384 for 0o600."),
-            field: "filePermissions",
-          }
-        }
-        return {
-          payload: {
-            backend_type: "Local",
-            key_dir: values.keyDir.trim(),
-            file_permissions:
-              localKmsConfigured && !hasStoredLocalFilePermissions ? undefined : (filePermissions ?? 384),
-            allow_insecure_dev_defaults: !hasStoredLocalMasterKey,
-            default_key_id: defaultKeyId || undefined,
-            timeout_seconds: timeoutSeconds ?? 30,
-            retry_attempts: retryAttempts ?? 3,
-            enable_cache: values.enableCache,
-            max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
-            cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
-          },
-        }
-      }
-
-      if (values.backendType === "static") {
-        if (!values.secretKey.trim()) {
-          return {
-            error: t("Please enter the static KMS secret key (base64-encoded 32-byte AES-256 key)."),
-            field: "secretKey",
-          }
-        }
-        return {
-          payload: {
-            backend_type: "Static",
-            key_id: values.defaultKeyId.trim() || values.staticKeyId || "static-key",
-            secret_key: values.secretKey.trim(),
-            default_key_id: defaultKeyId || undefined,
-            timeout_seconds: timeoutSeconds ?? 30,
-            retry_attempts: retryAttempts ?? 3,
-            enable_cache: values.enableCache,
-            max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
-            cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
-          },
-        }
-      }
-
-      if (values.backendType === "aws") {
-        const region = values.awsRegion.trim()
-        if (!region) {
-          return { error: t("Please enter the AWS region"), field: "kmsAwsRegion" }
-        }
-        const endpointUrl = values.awsEndpointUrl.trim()
-        if (endpointUrl && !/^https?:\/\/\S+$/i.test(endpointUrl)) {
-          return { error: t("Endpoint must start with http:// or https://"), field: "kmsAwsEndpointUrl" }
-        }
-        return {
-          payload: {
-            backend_type: "AWS",
-            region,
-            ...(endpointUrl ? { endpoint_url: endpointUrl } : {}),
-            // The server refuses a plaintext endpoint unless insecure development
-            // defaults are allowed, so the warning in the form is what unlocks it.
-            ...(endpointUrl.toLowerCase().startsWith("http://") ? { allow_insecure_dev_defaults: true } : {}),
-            default_key_id: defaultKeyId || undefined,
-            timeout_seconds: timeoutSeconds ?? 30,
-            retry_attempts: retryAttempts ?? 3,
-            enable_cache: values.enableCache,
-            max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
-            cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
-          },
-        }
-      }
-
-      if (!values.address.trim()) {
-        return { error: t("Please enter Vault server address"), field: "vaultAddress" }
-      }
-      if (!values.vaultToken.trim() && !sourceHasStoredVaultCredentials) {
-        return { error: t("Please enter Vault token"), field: "vaultToken" }
-      }
-      if (!values.mountPath.trim()) {
-        return { error: t("Please enter Vault transit mount path"), field: "transitMountPath" }
-      }
-      const caCertPath = values.caCertPath.trim()
-      const clientCertPath = values.clientCertPath.trim()
-      const clientKeyPath = values.clientKeyPath.trim()
-      if (Boolean(clientCertPath) !== Boolean(clientKeyPath)) {
-        return {
-          error: t("The mTLS client certificate and private key paths must be provided together."),
-          field: clientCertPath ? "clientKeyPath" : "clientCertPath",
-        }
-      }
-
       return {
         payload: {
-          backend_type: values.backendType === "vault-kv2" ? "VaultKV2" : "VaultTransit",
-          address: values.address.trim(),
-          auth_method: {
-            Token: {
-              token: values.vaultToken.trim(),
-            },
-          },
-          namespace: values.namespace.trim() || null,
-          mount_path: values.mountPath.trim(),
-          ...(values.backendType === "vault-kv2"
-            ? {
-                kv_mount: values.kvMount.trim() || null,
-                key_path_prefix: values.keyPathPrefix.trim() || null,
-              }
-            : {}),
-          skip_tls_verify: values.skipTlsVerify,
-          // Older servers reject unknown fields, so blank TLS inputs must be
-          // omitted from the payload entirely instead of sent as empty values.
-          ...(caCertPath ? { ca_cert_path: caCertPath } : {}),
-          ...(clientCertPath ? { client_cert_path: clientCertPath, client_key_path: clientKeyPath } : {}),
+          backend_type: "Local",
+          key_dir: values.keyDir.trim(),
+          file_permissions: localKmsConfigured && !hasStoredLocalFilePermissions ? undefined : (filePermissions ?? 384),
+          allow_insecure_dev_defaults: !hasStoredLocalMasterKey,
           default_key_id: defaultKeyId || undefined,
           timeout_seconds: timeoutSeconds ?? 30,
           retry_attempts: retryAttempts ?? 3,
@@ -898,114 +818,184 @@ export default function SSEPage() {
           cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
         },
       }
-    },
-    [
-      formState,
-      hasStoredLocalFilePermissions,
-      hasStoredLocalMasterKey,
-      hasStoredVaultCredentials,
-      localKmsConfigured,
-      t,
-    ],
-  )
+    }
 
-  const submitConfiguration = React.useCallback(
-    async (
-      overrideDefaultKeyId?: string,
-      source: "manual" | "defaultKey" = "manual",
-      sourceFormState?: ConfigFormState,
-    ) => {
-      if (statusError || loadingStatus) {
-        if (source === "manual") message.error(t("Failed to load KMS status"))
-        return false
+    if (values.backendType === "static") {
+      return {
+        error: t("Unsupported KMS backend"),
+        field: "kmsBackend",
       }
-      if (!configurationReadable) return false
-      if (configBaselineConflict) {
-        setConfigFormError(configBaselineConflict)
-        setConfigFormErrorField(null)
-        if (source === "manual") message.error(configBaselineConflict)
-        return false
-      }
-      const nestedCreateMutation = source === "defaultKey" && mutationRef.current === "create-key"
-      const ownsMutation = nestedCreateMutation || beginMutation("kms-config")
-      if (!ownsMutation) return false
+    }
 
-      const { payload, error, field } = buildConfigPayload(overrideDefaultKeyId, sourceFormState)
-      if (!payload) {
-        setConfigFormError(error || t("Failed to save KMS configuration"))
-        setConfigFormErrorField(field ?? null)
-        if (source === "manual") {
-          message.error(error || t("Failed to save KMS configuration"))
-        }
-        if (source === "manual" && field) document.getElementById(field)?.focus()
-        if (!nestedCreateMutation) endMutation("kms-config")
-        return false
+    if (values.backendType === "aws") {
+      const region = values.awsRegion.trim()
+      if (!region) {
+        return { error: t("Please enter the AWS region"), field: "kmsAwsRegion" }
       }
+      const endpointUrl = values.awsEndpointUrl.trim()
+      if (endpointUrl && !/^https?:\/\/\S+$/i.test(endpointUrl)) {
+        return { error: t("Endpoint must start with http:// or https://"), field: "kmsAwsEndpointUrl" }
+      }
+      return {
+        payload: {
+          backend_type: "AWS",
+          region,
+          ...(endpointUrl ? { endpoint_url: endpointUrl } : {}),
+          // The server refuses a plaintext endpoint unless insecure development
+          // defaults are allowed, so the warning in the form is what unlocks it.
+          ...(endpointUrl.toLowerCase().startsWith("http://") ? { allow_insecure_dev_defaults: true } : {}),
+          default_key_id: defaultKeyId || undefined,
+          timeout_seconds: timeoutSeconds ?? 30,
+          retry_attempts: retryAttempts ?? 3,
+          enable_cache: values.enableCache,
+          max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
+          cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
+        },
+      }
+    }
 
-      setSubmittingConfig(true)
-      setConfigFormError(null)
+    if (!values.address.trim()) {
+      return { error: t("Please enter Vault server address"), field: "vaultAddress" }
+    }
+    if (!values.vaultToken.trim() && !hasStoredVaultCredentials) {
+      return { error: t("Please enter Vault token"), field: "vaultToken" }
+    }
+    if (!values.mountPath.trim()) {
+      return { error: t("Please enter Vault transit mount path"), field: "transitMountPath" }
+    }
+    const caCertPath = values.caCertPath.trim()
+    const clientCertPath = values.clientCertPath.trim()
+    const clientKeyPath = values.clientKeyPath.trim()
+    if (Boolean(clientCertPath) !== Boolean(clientKeyPath)) {
+      return {
+        error: t("The mTLS client certificate and private key paths must be provided together."),
+        field: clientCertPath ? "clientKeyPath" : "clientCertPath",
+      }
+    }
+
+    return {
+      payload: {
+        backend_type: values.backendType === "vault-kv2" ? "VaultKV2" : "VaultTransit",
+        address: values.address.trim(),
+        auth_method: {
+          Token: {
+            token: values.vaultToken.trim(),
+          },
+        },
+        namespace: values.namespace.trim() || null,
+        mount_path: values.mountPath.trim(),
+        ...(values.backendType === "vault-kv2"
+          ? {
+              kv_mount: values.kvMount.trim() || null,
+              key_path_prefix: values.keyPathPrefix.trim() || null,
+            }
+          : {}),
+        skip_tls_verify: values.skipTlsVerify,
+        // Older servers reject unknown fields, so blank TLS inputs must be
+        // omitted from the payload entirely instead of sent as empty values.
+        ...(caCertPath ? { ca_cert_path: caCertPath } : {}),
+        ...(clientCertPath ? { client_cert_path: clientCertPath, client_key_path: clientKeyPath } : {}),
+        default_key_id: defaultKeyId || undefined,
+        timeout_seconds: timeoutSeconds ?? 30,
+        retry_attempts: retryAttempts ?? 3,
+        enable_cache: values.enableCache,
+        max_cached_keys: values.enableCache ? (maxCachedKeys ?? 1000) : undefined,
+        cache_ttl_seconds: values.enableCache ? (cacheTtlSeconds ?? 3600) : undefined,
+      },
+    }
+  }, [
+    formState,
+    hasStoredLocalFilePermissions,
+    hasStoredLocalMasterKey,
+    hasStoredVaultCredentials,
+    localKmsConfigured,
+    t,
+  ])
+
+  const submitConfiguration = React.useCallback(async () => {
+    if (statusError || loadingStatus) {
+      message.error(t("Failed to load KMS status"))
+      return false
+    }
+    if (!configurationReadable) return false
+    if (configBaselineConflict) {
+      setConfigFormError(configBaselineConflict)
       setConfigFormErrorField(null)
-      try {
-        if (!(await checkAction("kms:Configure"))) throw new Error(t("Access Denied"))
-        const response = statusKind === "NotConfigured" ? await configureKMS(payload) : await reconfigureKMS(payload)
+      message.error(configBaselineConflict)
+      return false
+    }
+    if (!beginMutation("kms-config")) return false
+    const { payload, error, field } = buildConfigPayload()
+    if (!payload) {
+      setConfigFormError(error || t("Failed to save KMS configuration"))
+      setConfigFormErrorField(field ?? null)
+      message.error(error || t("Failed to save KMS configuration"))
+      if (field) document.getElementById(field)?.focus()
+      endMutation("kms-config")
+      return false
+    }
 
-        if (response.success) {
-          if (source === "manual") {
-            message.success(
-              statusKind === "NotConfigured"
-                ? t("KMS configuration saved successfully")
-                : t("KMS configuration updated successfully"),
-            )
-          } else {
-            message.success(t("Default SSE key updated successfully"))
-          }
-          try {
-            await loadStatus(true)
-          } catch (refreshError) {
-            message.warning((refreshError as Error).message || t("Failed to load KMS status"))
-          }
-          return true
-        }
+    setSubmittingConfig(true)
+    setConfigFormError(null)
+    setConfigFormErrorField(null)
+    try {
+      if (!(await checkAction("kms:Configure"))) throw new Error(t("Access Denied"))
+      const response =
+        statusKind === "NotConfigured"
+          ? await configureKMS(payload, baselineServiceEtag)
+          : await reconfigureKMS(payload, baselineServiceEtag)
 
+      if (response.success) {
+        message.success(
+          statusKind === "NotConfigured"
+            ? t("KMS configuration saved successfully")
+            : t("KMS configuration updated successfully"),
+        )
         try {
-          await loadStatus(false)
+          await loadStatus(true)
         } catch (refreshError) {
           message.warning((refreshError as Error).message || t("Failed to load KMS status"))
         }
-        message.error(response.message || t("Failed to save KMS configuration"))
-        return false
-      } catch (error) {
-        try {
-          await loadStatus(false)
-        } catch (refreshError) {
-          message.warning((refreshError as Error).message || t("Failed to load KMS status"))
-        }
-        message.error((error as Error).message || t("Failed to save KMS configuration"))
-        return false
-      } finally {
-        setFormState((current) => ({ ...current, vaultToken: "" }))
-        setSubmittingConfig(false)
-        if (!nestedCreateMutation) endMutation("kms-config")
+        return true
       }
-    },
-    [
-      beginMutation,
-      checkAction,
-      buildConfigPayload,
-      configBaselineConflict,
-      configurationReadable,
-      configureKMS,
-      endMutation,
-      loadStatus,
-      loadingStatus,
-      message,
-      mutationRef,
-      reconfigureKMS,
-      statusError,
-      statusKind,
-      t,
-    ],
-  )
+
+      try {
+        await loadStatus(false)
+      } catch (refreshError) {
+        message.warning((refreshError as Error).message || t("Failed to load KMS status"))
+      }
+      message.error(response.message || t("Failed to save KMS configuration"))
+      return false
+    } catch (error) {
+      try {
+        await loadStatus(false)
+      } catch (refreshError) {
+        message.warning((refreshError as Error).message || t("Failed to load KMS status"))
+      }
+      message.error((error as Error).message || t("Failed to save KMS configuration"))
+      return false
+    } finally {
+      setFormState((current) => ({ ...current, vaultToken: "" }))
+      setSubmittingConfig(false)
+      endMutation("kms-config")
+    }
+  }, [
+    beginMutation,
+    checkAction,
+    buildConfigPayload,
+    configBaselineConflict,
+    configurationReadable,
+    configureKMS,
+    endMutation,
+    loadStatus,
+    loadingStatus,
+    message,
+    reconfigureKMS,
+    baselineServiceEtag,
+    statusError,
+    statusKind,
+    t,
+  ])
 
   const handleRefresh = async () => {
     if (activeMutation || loadingStatus) return
@@ -1056,11 +1046,11 @@ export default function SSEPage() {
       }
       let result
       try {
-        result = await reloadKMS()
+        result = await reloadKMS(status?.service_etag)
       } catch (error) {
         message.error((error as Error).message || t("Failed to reload KMS configuration"))
-        const status = (error as { status?: number })?.status
-        await reconcileMutationState(status !== 401 && status !== 403)
+        const errorStatus = (error as { status?: number })?.status
+        await reconcileMutationState(errorStatus !== 401 && errorStatus !== 403)
         return
       }
       if (result?.success !== true) {
@@ -1068,10 +1058,10 @@ export default function SSEPage() {
         await reconcileMutationState()
         return
       }
-      message.success(t("KMS configuration reloaded successfully"))
-      const baseSuccessMessage = "Persisted KMS configuration reloaded successfully"
-      if (result.message && result.message.replace(/\.$/, "") !== baseSuccessMessage) {
-        message.warning(result.message)
+      if (result.partial) {
+        message.warning(t("KMS configuration reloaded locally. Some nodes have not confirmed the reload."))
+      } else {
+        message.success(t("KMS configuration reloaded successfully"))
       }
       try {
         const latestStatus = await loadStatus(false)
@@ -1229,12 +1219,12 @@ export default function SSEPage() {
     }
   }
 
-  const handleStartKMS = async (force: boolean) => {
+  const handleStartKMS = async (force: boolean, etag?: string) => {
     if (statusError || loadingStatus || !beginMutation("start-kms")) return
     setStartingKMS(true)
     try {
       if (!(await checkAction("kms:ServiceControl"))) throw new Error(t("Access Denied"))
-      const res = await startKMS(force ? { force: true } : {})
+      const res = await startKMS(force ? { force: true } : {}, etag)
       if (res?.success) {
         message.success(force ? t("KMS service restarted successfully") : t("KMS service started successfully"))
         try {
@@ -1287,7 +1277,7 @@ export default function SSEPage() {
 
   const requestStartKMS = () => {
     if (!canControlKms || statusError || loadingStatus || mutationLocked) return
-    setPendingServiceAction({ action: isRunning ? "restart" : "start" })
+    setPendingServiceAction({ action: isRunning ? "restart" : "start", etag: status?.service_etag })
   }
 
   const requestStopKMS = () => {
@@ -1302,7 +1292,7 @@ export default function SSEPage() {
     if (action === "stop") {
       await handleStopKMS(serviceRequest?.etag)
     } else {
-      await handleStartKMS(action === "restart")
+      await handleStartKMS(action === "restart", serviceRequest?.etag)
     }
   }
 
@@ -1368,40 +1358,8 @@ export default function SSEPage() {
         },
         createKeySetAsDefault,
       )
-      if (result.state !== "LEGACY") {
-        closeCreateKey()
-        await finishKeyWrite(result)
-        return
-      }
-      const { response } = result
-      const createdKeyId = response.key_id ?? response.key_metadata?.key_id
-
-      if (response.success === false) {
-        message.error(response.message || t("Failed to create KMS key"))
-        await reconcileMutationState()
-        return
-      }
-
-      message.success(t("KMS key created successfully"))
       closeCreateKey()
-
-      if (createKeySetAsDefault && createdKeyId && canSetCreatedKeyAsDefault) {
-        const updated = await submitConfiguration(createdKeyId, "defaultKey", buildFormStateFromStatus(status))
-        if (!updated) {
-          const recoveryMessage = t(
-            "Key created but could not update the default SSE key. The new key ID has been placed in the default key field so you can retry saving the configuration.",
-          )
-          setFormState((current) => ({ ...current, defaultKeyId: createdKeyId }))
-          setConfigFormError(recoveryMessage)
-          setConfigFormErrorField("defaultKeyId")
-          message.warning(recoveryMessage)
-        }
-      }
-
-      if (showKeys) {
-        const keysSynced = await loadKeys(currentMarker, false)
-        if (!keysSynced) message.warning(t("Failed to fetch KMS keys"))
-      }
+      await finishKeyWrite(result)
     } catch (error) {
       if (error instanceof KmsDefaultUnavailable) {
         setCreateKeySetAsDefault(undefined)
@@ -1412,13 +1370,9 @@ export default function SSEPage() {
         )
         return
       }
-      if (error instanceof KmsKeyCreationUnconfirmed) {
-        message.warning(t("The KMS key may have been created. Check the key list before trying again."))
-      } else {
-        message.error((error as Error).message || t("Failed to create KMS key"))
-      }
+      message.error((error as Error).message || t("Failed to create KMS key"))
       closeCreateKey()
-      await reconcileMutationState(error instanceof KmsKeyCreationUnconfirmed)
+      await reconcileMutationState()
     } finally {
       setCreatingKey(false)
       endMutation("create-key")
@@ -1426,7 +1380,7 @@ export default function SSEPage() {
   }
 
   const handleConfirmKeyAction = async () => {
-    if (!pendingKeyAction || pendingKeyAction.preparing) return
+    if (!pendingKeyAction?.submit || pendingKeyAction.preparing) return
     if (!showKeys || loadingKeys || keysError || loadingStatus || !beginMutation("key-action")) return
 
     setProcessingKeyAction(true)
@@ -1457,7 +1411,7 @@ export default function SSEPage() {
         }
       }
 
-      if (action !== "forceDelete" && pendingKeyAction.submit) {
+      if (action !== "forceDelete") {
         const result = await pendingKeyAction.submit()
         if (result.state === "SUCCEEDED") message.success(t(KEY_ACTION_SUCCESS_MESSAGES[action]))
         else {
@@ -1467,18 +1421,7 @@ export default function SSEPage() {
           if (result.state === "FAILED") message.error(notice)
           else message.warning(notice)
         }
-      } else if (action === "scheduleDelete") {
-        const response = await deleteKey(keyId, {
-          pending_window_in_days: DEFAULT_PENDING_DELETE_DAYS,
-        })
-        if (response.success === false) {
-          message.error(response.message || t("Failed to schedule key deletion"))
-          setPendingKeyAction(null)
-          await reconcileMutationState()
-          return
-        }
-        message.success(t("Key deletion scheduled successfully"))
-      } else if (action === "forceDelete") {
+      } else {
         if (!isImmediateKeyDeletionConfirmed(keyId, confirmKeyId)) return
         const page = await getKeyList({ limit: KEY_LIST_LIMIT, marker: currentMarker || undefined })
         if (!page.keys?.some((item) => item.key_id === keyId && isKeyPendingDeletion(item.status))) {
@@ -1487,41 +1430,8 @@ export default function SSEPage() {
           await loadKeys(currentMarker, false)
           return
         }
-        if (pendingKeyAction.submit) {
-          await pendingKeyAction.submit(confirmKeyId)
-        } else {
-          const response = await forceDeleteKey(pendingKeyAction.key.key_id, confirmKeyId)
-          if (response.success === false) {
-            message.error(response.message || t("Failed to force delete key"))
-            setPendingKeyAction(null)
-            await reconcileMutationState()
-            return
-          }
-        }
+        await pendingKeyAction.submit(confirmKeyId)
         message.success(t("Key deleted immediately"))
-      } else if (action === "cancelDeletion") {
-        const response = await cancelKeyDeletion(keyId)
-        if (response.success === false) {
-          message.error(response.message || t("Failed to cancel key deletion"))
-          setPendingKeyAction(null)
-          await reconcileMutationState()
-          return
-        }
-        message.success(t("Key deletion canceled successfully"))
-      } else if (action === "enable" || action === "disable" || action === "rotate") {
-        const response =
-          action === "enable"
-            ? await enableKey(keyId)
-            : action === "disable"
-              ? await disableKey(keyId)
-              : await rotateKey(keyId)
-        if (response.success === false) {
-          message.error(response.message || t("Failed to update key status"))
-          setPendingKeyAction(null)
-          await reconcileMutationState()
-          return
-        }
-        message.success(t(KEY_ACTION_SUCCESS_MESSAGES[action]))
       }
 
       setPendingKeyAction(null)
@@ -1586,7 +1496,7 @@ export default function SSEPage() {
   const mutationLocked = Boolean(activeMutation || statusError || loadingStatus)
   const unsupportedKmsReadOnly = formState.backendType === "unsupported"
   const staticKmsReadOnly =
-    hasConfiguration && (status?.backend_type === "Static" || formState.backendType === "static")
+    (hasConfiguration && status?.backend_type === "Static") || formState.backendType === "static"
   const plaintextAwsEndpoint = formState.awsEndpointUrl.trim().toLowerCase().startsWith("http://")
   const formDisabled =
     !canConfigureKms ||
@@ -1633,11 +1543,6 @@ export default function SSEPage() {
   }
 
   const selectedKeyDescribeAllowed = selectedKeyId ? canAction("kms:DescribeKey", { keyId: selectedKeyId }) : false
-  const pendingDeleteDescribeState = pendingDeleteKeyId
-    ? capabilityState("kms.describe", { keyId: pendingDeleteKeyId })
-    : "denied"
-  const pendingDeleteDescribeAllowed = pendingDeleteDescribeState === "allowed"
-  const pendingDeleteDescribeDenied = pendingDeleteDescribeState === "denied"
   const pendingDeleteDescribeBlocked =
     Boolean(pendingDeleteKeyId) && !pendingDeleteDescribeAllowed && !pendingDeleteDescribeDenied
   const pendingDeleteImpactPending = Boolean(
@@ -2440,9 +2345,10 @@ export default function SSEPage() {
                         <FieldContent>
                           <Select
                             value={formState.backendType}
-                            onValueChange={(value) =>
+                            onValueChange={(value) => {
+                              if (value === "static" || value === "unsupported") return
                               updateFormState("backendType", value as ConfigFormState["backendType"])
-                            }
+                            }}
                             disabled={formDisabled || localKmsConfigured}
                           >
                             <SelectTrigger id="kmsBackend" className="w-full" aria-label={t("KMS Backend")}>
@@ -2457,12 +2363,14 @@ export default function SSEPage() {
                                     {t("Unsupported KMS backend")}
                                   </SelectItem>
                                 ) : null}
+                                {formState.backendType === "static" ? (
+                                  <SelectItem value="static" disabled>
+                                    {t("Static single-key (built-in, dev/testing only)")}
+                                  </SelectItem>
+                                ) : null}
                                 <SelectItem value="local">{t("Local filesystem (dev/testing only)")}</SelectItem>
                                 <SelectItem value="vault-kv2">{t("HashiCorp Vault KV2")}</SelectItem>
                                 <SelectItem value="vault-transit">{t("HashiCorp Vault Transit Engine")}</SelectItem>
-                                <SelectItem value="static">
-                                  {t("Static single-key (built-in, dev/testing only)")}
-                                </SelectItem>
                                 <SelectItem value="aws">{t("AWS KMS")}</SelectItem>
                               </SelectGroup>
                             </SelectContent>
@@ -3035,7 +2943,15 @@ export default function SSEPage() {
             ) : null}
             {canBackupKms || canRestoreKms ? (
               <section id="kms-backup" className="scroll-mt-24">
-                <KmsBackupRestoreCard statusKey={kmsBackupStatusKey} configKey={kmsRestoreConfigKey} />
+                <KmsBackupRestoreCard
+                  statusKey={kmsBackupStatusKey}
+                  configKey={kmsRestoreConfigKey}
+                  serviceStatus={statusUnavailable ? undefined : statusKind}
+                  targetKeyDir={status?.config_summary?.backend_summary?.key_dir ?? undefined}
+                  onRestoreComplete={() => {
+                    if (canControlKms) void loadStatus(false).catch(() => undefined)
+                  }}
+                />
               </section>
             ) : null}
           </div>

@@ -114,7 +114,7 @@ export function objectZipSelection({
 
 export function objectZipArtifact(requestId: string, value: ZipTicket) {
   // This is a bearer URL, always relative to the trusted management deployment.
-  const prefix = "/rustfs/admin/v3/object-zip-downloads/" + requestId + ".zip?token="
+  const prefix = "/rustfs/admin/media/v5/objectZipDownloads/" + requestId + ".zip?token="
   if (
     value?.name !== "objectZipDownloads/" + requestId ||
     typeof value.expireTime !== "string" ||

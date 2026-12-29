@@ -83,7 +83,7 @@ function record(value: unknown): Record<string, unknown> {
 export function iamArchiveClient(
   supports: (method: Method) => Promise<boolean>,
   send: Send,
-  api: ApiClient,
+  api: Pick<ApiClient, "resolveUrl">,
   transport: ApiTransport,
   signal: AbortSignal,
   unauthorized: (url: string) => Promise<void>,

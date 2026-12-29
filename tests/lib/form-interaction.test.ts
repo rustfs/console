@@ -132,6 +132,7 @@ async function mountDeletion(
   kind: "users" | "policies",
   failure: { status: number; reason?: string },
   allowed = true,
+  supportsDelete = true,
 ) {
   const { default: Page } = await load("../../app/(dashboard)/" + kind + "/page.tsx")
   const events: string[] = []
@@ -153,6 +154,10 @@ async function mountDeletion(
       canAction: () => true,
       canCapability: (name: string) => name.endsWith(".delete"),
       checkAction: async () => allowed,
+    }),
+    useIamActions: () => ({
+      has: (method: string) =>
+        method === "GetPolicy" || (supportsDelete && method === (kind === "users" ? "DeleteUser" : "DeletePolicy")),
     }),
     useUsers: () => ({ deleteUser: assert.fail }),
     usePolicies: () => ({ removePolicy: assert.fail }),
@@ -185,23 +190,32 @@ async function mountDeletion(
       React.createElement("button", { onClick, disabled }, children),
   })
   resetRowSelection.mock.resetCalls()
+  const deleteButton = () =>
+    Array.from(container.querySelectorAll<TestButton>("button")).find((item) => item.textContent === "Delete")
   const click = async () =>
     React.act(async () => {
-      const button = Array.from(container.querySelectorAll<TestButton>("button")).find(
-        (item) => item.textContent === "Delete",
-      )
+      const button = deleteButton()
       assert.ok(button && !button.disabled)
       button.click()
     })
   return {
     events,
     click,
+    deleteButton,
     accept: async () =>
       React.act(async () => {
         await confirm()
       }),
     resetRowSelection,
   }
+}
+
+for (const kind of ["users", "policies"] as const) {
+  test(kind + " hide deletion when the deployment lacks the method despite permission", async (t) => {
+    const ui = await mountDeletion(t, kind, { status: 503 }, true, false)
+    assert.equal(ui.deleteButton(), undefined)
+    assert.deepEqual(ui.events, [])
+  })
 }
 
 test("a stale policy delete reloads only the list and waits for fresh confirmation", async (t) => {
@@ -688,7 +702,7 @@ const vectorShared = await load("../../components/vectors/shared.tsx")
 const indexArn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
 
 function indexMocks(...actions: string[]) {
-  const userPolicy = {
+  const vectorPolicy = {
     Version: "2012-10-17",
     Statement: [{ Effect: "Allow", Action: actions.map((action) => "s3vectors:" + action), Resource: [indexArn] }],
   }
@@ -697,7 +711,7 @@ function indexMocks(...actions: string[]) {
     IndexSettings,
     VectorQuery,
     useAdmin: () => ({}),
-    usePermissions: () => ({ isOwner: false, userPolicy, canAccessPath: () => true }),
+    usePermissions: () => ({ isOwner: false, vectorPolicy, canAccessPath: () => true }),
     useRouter: () => ({}),
     useDelete: () => () => {},
   }

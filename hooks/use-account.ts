@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
-import type { MfaChallenge, MfaEnrollment, MfaStatus } from "@/lib/mfa"
+import type { MfaEnrollment } from "@/lib/mfa"
 
 /** Where the calling identity's long-term secret lives. */
 export type CredentialsSource = "env" | "iam"
@@ -28,7 +28,7 @@ export interface AccountMfaSummary {
 }
 
 /**
- * The caller, as described to itself by `GET /account/info`.
+ * The caller, as described to itself by GetAccount.
  *
  * `mutable` is the server's answer to "may this credential change its own
  * password", so the UI disables a control rather than offering a request that is
@@ -62,8 +62,6 @@ export interface RecoveryCodes {
 
 export type ChangePasswordResult = { sessions_revoked: number } | { sessionsRevoked: boolean }
 
-const proofOptions = { suppress403Redirect: true, suppressBodyLogging: true, redirect: "error" } as const
-
 /**
  * Access to the self-service account and MFA endpoints.
  *
@@ -80,9 +78,7 @@ export function useAccount() {
       if (!api) return null
       const profile = await admin?.getAccountInfo?.(refresh)
       if (profile) return profile
-      // Suppressed so a server without these endpoints surfaces as a caught error
-      // the caller can degrade on, instead of bouncing the user to /403.
-      return (await api.get("/account/info", { suppress403Redirect: true })) as AccountInfo
+      throw new Error("Account unavailable")
     },
     [api, admin],
   )
@@ -92,26 +88,17 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.changePassword(currentSecretKey, newSecretKey)
       if (result !== undefined) return result
-      return (await api.post(
-        "/account/password",
-        { current_secret_key: currentSecretKey, new_secret_key: newSecretKey },
-        proofOptions,
-      )) as ChangePasswordResult
+      throw new Error("Account operation unavailable")
     },
     [api, admin],
   )
-
-  const getMfaStatus = useCallback(async (): Promise<MfaStatus | null> => {
-    if (!api) return null
-    return (await api.get("/account/mfa", { suppress403Redirect: true, suppressBodyLogging: true })) as MfaStatus
-  }, [api])
 
   const enrollMfa = useCallback(
     async (proof?: { code: string; current_secret_key: string }): Promise<MfaEnrollment | null> => {
       if (!api) return null
       const result = await admin?.accountChanges.enrollMfa(proof)
       if (result !== undefined) return result
-      return (await api.post("/account/mfa/enroll", proof ?? {}, proofOptions)) as MfaEnrollment
+      throw new Error("Account operation unavailable")
     },
     [api, admin],
   )
@@ -121,7 +108,7 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.activateMfa(code)
       if (result !== undefined) return result
-      return (await api.post("/account/mfa/activate", { code }, proofOptions)) as RecoveryCodes
+      throw new Error("Account operation unavailable")
     },
     [api, admin],
   )
@@ -130,10 +117,7 @@ export function useAccount() {
     async (code: string, currentSecretKey: string): Promise<void> => {
       if (!api) return
       if ((await admin?.accountChanges.disableMfa(code, currentSecretKey)) !== undefined) return
-      // Both factors: the code proves possession of the authenticator, the
-      // secret key proves the person removing the protection is the account
-      // owner and not a hijacked session.
-      await api.post("/account/mfa/disable", { code, current_secret_key: currentSecretKey }, proofOptions)
+      throw new Error("Account operation unavailable")
     },
     [api, admin],
   )
@@ -143,25 +127,18 @@ export function useAccount() {
       if (!api) return null
       const result = await admin?.accountChanges.regenerateRecoveryCodes(code)
       if (result !== undefined) return result
-      return (await api.post("/account/mfa/recovery-codes", { code }, proofOptions)) as RecoveryCodes
+      throw new Error("Account operation unavailable")
     },
     [api, admin],
   )
 
-  const getMfaChallenge = useCallback(async (): Promise<MfaChallenge | null> => {
-    if (!api) return null
-    return (await api.get("/mfa/challenge", proofOptions)) as MfaChallenge
-  }, [api])
-
   return {
     getAccountInfo,
     changePassword,
-    getMfaStatus,
     enrollMfa,
     activateMfa,
     disableMfa,
     regenerateRecoveryCodes,
-    getMfaChallenge,
   }
 }
 

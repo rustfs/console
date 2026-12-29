@@ -1,6 +1,6 @@
 import type { SiteReplicationAddSiteInput } from "../types/site-replication"
 import { replicationAdminOrigin } from "./admin-replication"
-import type { ApiClient } from "./api-client"
+import type { AdminClient } from "./admin-client"
 
 export interface RegisteredSite extends SiteReplicationAddSiteInput {
   deploymentId: string
@@ -15,9 +15,7 @@ export interface SiteBinding {
   revision: number
 }
 
-const endpointPath = "/site-replication/admin-endpoint"
-const options = { redirect: "error", suppress403Redirect: true, suppressBodyLogging: true, dedupe: false } as const
-type SiteApi = Pick<ApiClient, "get" | "put">
+type SiteApi = Awaited<ReturnType<AdminClient["selectSiteBindings"]>>
 
 export function siteDeploymentId(id: unknown) {
   if (
@@ -30,8 +28,7 @@ export function siteDeploymentId(id: unknown) {
 }
 
 export async function localSiteDeployment(api: SiteApi) {
-  const info = await api.get("/site-replication/metainfo?peer-state=true", options)
-  const id = siteDeploymentId(info?.deploymentID ?? info?.DeploymentID)
+  const id = siteDeploymentId(await api.localDeployment())
   if (!id) throw new Error("Invalid site identity")
   return id
 }
@@ -41,10 +38,11 @@ export async function readSiteBinding(api: SiteApi, id: string): Promise<SiteBin
   if (!deploymentId) throw new Error("Invalid site identity")
   let result
   try {
-    result = await api.get(`${endpointPath}?deploymentId=${deploymentId}`, options)
+    result = await api.readBinding(deploymentId)
   } catch (error) {
-    const failure = error as { status?: number; code?: string }
-    if (failure?.status === 404 && failure.code === "NoSuchKey") return null
+    const failure = error as { status?: number; code?: string; reason?: string }
+    if (failure?.status === 404 && failure.code === "NOT_FOUND" && failure.reason === "SITE_ADMIN_ENDPOINT_NOT_FOUND")
+      return null
     throw error
   }
   const dataEndpoint = typeof result?.dataEndpoint === "string" && replicationAdminOrigin(result.dataEndpoint)
@@ -128,20 +126,17 @@ export async function registerSiteBindings(api: SiteApi, sites: RegisteredSite[]
     }
     const expectedRevision = current?.revision ?? 0
     if (!Number.isSafeInteger(expectedRevision + 1)) throw new Error("Invalid site revision")
-    const receipt = await api.put(
-      endpointPath,
-      {
-        dataEndpoint: data,
-        adminEndpoint: admin,
-        dataCaCertPem: data.startsWith("https:") ? site.caCertPem.trim() : "",
-        adminCaCertPem: admin.startsWith("https:") ? site.adminCaCertPem.trim() : "",
-        accessKey: site.accessKey,
-        secretKey: site.secretKey,
-        expectedDeploymentId: id,
-        expectedRevision,
-      },
-      options,
-    )
+    const input = {
+      dataEndpoint: data,
+      adminEndpoint: admin,
+      dataCaCertPem: data.startsWith("https:") ? site.caCertPem.trim() : "",
+      adminCaCertPem: admin.startsWith("https:") ? site.adminCaCertPem.trim() : "",
+      accessKey: site.accessKey,
+      secretKey: site.secretKey,
+      expectedDeploymentId: id,
+      expectedRevision,
+    }
+    const receipt = await api.registerBinding(input)
     if (siteDeploymentId(receipt?.deploymentId) !== id || receipt.revision !== expectedRevision + 1)
       throw new Error("Invalid site registration receipt")
     const saved = await readSiteBinding(api, id)

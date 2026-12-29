@@ -803,17 +803,22 @@ test("P2-6b: lifecycle-display renders AbortIncompleteMultipartUpload and DelMar
   )
 })
 
-test("legacy site repair checks the original ID and permission on each isolated v3 lookup", async (t) => {
+test("site repair checks the original ID and permission on each isolated V5 lookup", async (t) => {
   const { root } = setupDom(t)
   const operationId = "bfd32e9b-a9b2-43b5-a500-9a92200864ea"
   const updatedAt = "2026-02-03T04:05:06Z"
-  const receipt = { operationId, status: "partial", updatedAt, mode: "execute", sites: { private: "hidden" } }
+  const receipt = {
+    name: "operations/repair-site-replication-" + operationId,
+    metadata: { target: "siteReplication/repairStatus", state: "PARTIAL", updateTime: updatedAt },
+    done: true,
+    response: { completed: "1", failed: "1", sites: { private: "hidden" } },
+  }
   let reply: unknown = receipt
   let allowed = true
   const checks: string[] = []
   const requests: unknown[][] = []
   const api = {
-    async get(...args: unknown[]) {
+    async getSiteRepairOperation(...args: unknown[]) {
       requests.push(args)
       if (reply instanceof Error) throw reply
       return reply
@@ -829,7 +834,7 @@ test("legacy site repair checks the original ID and permission on each isolated 
     invoke(_specifier: string, name: string) {
       if (name === "useTranslation") return { t: (key: string) => key }
       if (name === "useApi") return api
-      if (name === "useAdmin") return {}
+      if (name === "useAdmin") return api
       if (name === "usePermissions") return permissions
       throw new Error(name)
     },
@@ -837,7 +842,7 @@ test("legacy site repair checks the original ID and permission on each isolated 
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
   let lookup!: (id: string, signal: AbortSignal) => Promise<unknown>
   function HookProbe() {
-    lookup = useSiteReplication().getLegacySiteRepair
+    lookup = useSiteReplication().getSiteRepair
     return null
   }
   await React.act(async () => {
@@ -852,19 +857,7 @@ test("legacy site repair checks the original ID and permission on each isolated 
     status: "partial",
     updatedAt,
   })
-  assert.deepEqual(requests, [
-    [
-      "/site-replication/repair/status",
-      {
-        signal,
-        params: { "operation-id": operationId },
-        dedupe: false,
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-        redirect: "error",
-      },
-    ],
-  ])
+  assert.deepEqual(requests, [[operationId, signal]])
   allowed = false
   await assert.rejects(lookup(operationId, signal), /Permission required/)
   assert.equal(requests.length, 1)
@@ -872,16 +865,18 @@ test("legacy site repair checks the original ID and permission on each isolated 
   await assert.rejects(lookup(operationId, AbortSignal.abort()), { name: "AbortError" })
   assert.equal(requests.length, 1)
   for (reply of [
-    { ...receipt, operationId: "other" },
-    { ...receipt, mode: "dry-run" },
-    { ...receipt, status: "unknown" },
+    { ...receipt, name: "other" },
+    { ...receipt, metadata: { ...receipt.metadata, target: "storage" } },
+    { ...receipt, metadata: { ...receipt.metadata, state: "UNKNOWN" } },
+    { ...receipt, done: false },
+    { ...receipt, response: undefined },
     new Error("denied"),
   ]) {
     const before: number = requests.length
     await assert.rejects(lookup(operationId, signal))
     assert.equal(requests.length, before + 1)
   }
-  assert.deepEqual(checks, Array(7).fill("admin:SiteReplicationOperation"))
+  assert.deepEqual(checks, Array(9).fill("admin:SiteReplicationOperation"))
 })
 
 test("P2-7: useSiteReplication parses full SRResyncOpStatus fields and SiteResyncDialog paginates failed bucket details", async (t) => {

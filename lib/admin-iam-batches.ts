@@ -1,6 +1,8 @@
-import { directoryId, userRevision } from "./admin-directory"
+import { directoryId, userRevision, type DirectoryGroup } from "./admin-directory"
 import {
   adminV5,
+  type AddGroupMembersRequest,
+  type AddGroupMembersResponse,
   type BatchDeleteServiceAccountsRequest,
   type BatchDeleteUsersRequest,
   type BatchModifyGroupMembersRequest,
@@ -25,7 +27,7 @@ export const iamBatchMethods = [
 ] as const satisfies readonly (keyof typeof adminV5)[]
 
 type Batch = keyof typeof batches
-type Method = (typeof iamBatchMethods)[number] | Batch | "GetOperation" | "ListGroups"
+type Method = (typeof iamBatchMethods)[number] | Batch | "GetOperation" | "ListGroups" | "AddGroupMembers"
 type Requests = {
   BatchDeleteUsers: BatchDeleteUsersRequest["requests"]
   BatchDeleteServiceAccounts: BatchDeleteServiceAccountsRequest["requests"]
@@ -131,6 +133,29 @@ export function iamBatchClient(
     )
   }
 
+  async function groupMembershipMode() {
+    if (await hasIamBatch("BatchModifyGroupMembers")) return "batch" as const
+    if ((await supports("ListGroups")) && (await supports("AddGroupMembers"))) return "single" as const
+  }
+
+  function prepareGroupAddition(group: DirectoryGroup, users: string[], request: AbortSignal) {
+    const scope = AbortSignal.any([signal, request])
+    scope.throwIfAborted()
+    const { name, etag, status } = group
+    check(userRevision(etag) && (status === "enabled" || status === "disabled"))
+    const members = users.map((user) => "users/" + user)
+    membership({ name: "groups/" + name, etag, add: members })
+    const body = JSON.stringify({ etag, members } satisfies AddGroupMembersRequest)
+    let used = false
+    return async () => {
+      check((await supports("ListGroups")) && (await supports("AddGroupMembers")) && !used)
+      scope.throwIfAborted()
+      used = true
+      const result = (await send(adminV5.AddGroupMembers, { id: name, body, scope })) as AddGroupMembersResponse
+      check(result?.name === "groups/" + name && result.status === status.toUpperCase())
+    }
+  }
+
   async function prepareIamBatch<M extends Batch>(method: M, requests: Requests[M], request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
@@ -186,15 +211,18 @@ export function iamBatchClient(
     }
   }
 
-  async function preparePolicyReplacement(input: Binding) {
+  async function preparePolicyReplacement(input: Binding, request?: AbortSignal) {
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
     if (!(await supports("ReplacePolicyBindings"))) return undefined
     const expected = binding(input)
     const body = JSON.stringify({ ...expected, requestId: randomUUID() })
     let used = false
     return async () => {
       check((await supports("ReplacePolicyBindings")) && !used)
+      scope.throwIfAborted()
       used = true
-      const value = (await send(adminV5.ReplacePolicyBindings, { body })) as ReplacePolicyBindingsResponse
+      const value = (await send(adminV5.ReplacePolicyBindings, { body, scope })) as ReplacePolicyBindingsResponse
       check(value?.principal === expected.principal && userRevision(value.etag))
       check(Array.isArray(value.policies) && value.policies.length === expected.policies.length)
       const actual = new Set(value.policies)
@@ -202,5 +230,5 @@ export function iamBatchClient(
     }
   }
 
-  return { hasIamBatch, prepareIamBatch, preparePolicyReplacement }
+  return { hasIamBatch, groupMembershipMode, prepareGroupAddition, prepareIamBatch, preparePolicyReplacement }
 }

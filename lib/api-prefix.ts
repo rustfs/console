@@ -5,7 +5,7 @@ const SAFE_SEGMENT = /^[A-Za-z0-9._~-]+$/
 export function configuredServerHost(): string {
   return (
     process.env.NEXT_PUBLIC_SERVER_HOST ||
-    (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v3\/*$/, "")
+    (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v5\/*$/, "")
   )
 }
 

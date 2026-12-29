@@ -1,5 +1,3 @@
-import forge from "node-forge"
-import type { ApiClient } from "./api-client"
 import { MAX_LIFECYCLE_RULES, type LifecycleFilterTag } from "./bucket-lifecycle"
 import type { GetHourlyLifecycleResponse, UpdateHourlyLifecycleRequest } from "./admin-v5-contract"
 import { parseUint64 } from "./admin-values"
@@ -25,19 +23,6 @@ export interface HourlyLifecycleConfiguration {
 
 const REVISION_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 export const MAX_LIFECYCLE_HOURS = 2_147_483_647
-type LifecycleAdminClient = Pick<ApiClient, "resolveUrl" | "get" | "put">
-
-function hourlyLifecycleEndpoint(api: LifecycleAdminClient, bucket: string): string {
-  // Keep the configured admin origin and any reverse-proxy path before the API prefix.
-  const url = new URL(api.resolveUrl(""))
-  const base = url.pathname.replace(/\/$/, "")
-  const admin = /^(.*\/rustfs\/admin)\/v[34]$/.exec(base)?.[1] ?? "/rustfs/admin"
-  url.pathname = `${admin}/v4/buckets/${encodeURIComponent(bucket)}/lifecycle/hourly`
-  url.search = ""
-  url.hash = ""
-  return url.toString()
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -166,32 +151,6 @@ export function getHourlyLifecycleError(error: unknown) {
   if (error.status === 412 || (error.status === 409 && error.reason === "ETAG_MISMATCH")) return "conflict"
   if (error.unconfirmedHourlyWrite === true) return "unconfirmed"
   return "failed"
-}
-
-export async function getHourlyLifecycle(api: LifecycleAdminClient, bucket: string) {
-  try {
-    const value: unknown = await api.get(hourlyLifecycleEndpoint(api, bucket), { suppress403Redirect: true })
-    return parseHourlyLifecycle(value)
-  } catch (error) {
-    if (getHourlyLifecycleError(error) === "unsupported") return null
-    throw error
-  }
-}
-
-export async function putHourlyLifecycle(
-  api: LifecycleAdminClient,
-  bucket: string,
-  revision: string,
-  rules: HourlyLifecycleRule[],
-) {
-  const json = JSON.stringify({ version: 1, rules })
-  const digest = forge.md.sha256.create().update(json, "utf8").digest().toHex()
-  const value: unknown = await api.put(hourlyLifecycleEndpoint(api, bucket), new TextEncoder().encode(json), {
-    headers: { "Content-Type": "application/json", "If-Match": `"${revision}"`, "X-Amz-Content-Sha256": digest },
-    suppress403Redirect: true,
-    suppressBodyLogging: true,
-  })
-  return parseHourlyLifecycle(value)
 }
 
 export function toHourlyLifecycleRow(rule: HourlyLifecycleRule): LifecycleRule {

@@ -13,10 +13,10 @@ import { useMessage } from "@/lib/feedback/message"
 import { formatStatusDuration } from "@/lib/performance-data"
 import {
   MAX_SCANNER_WALKERS_PER_DISK,
-  SCANNER_SPEED_ENV_KEYS,
   SCANNER_SPEED_PROFILES,
   reconcileScannerConfigDraft,
   scannerConfigDraft,
+  scannerConfigEnvKey,
   scannerConfigFieldSource,
   scannerConfigUpdate,
   scannerErrorMessage,
@@ -178,8 +178,8 @@ export function ScannerSpeedControls({
   const envDescription = (field: ScannerConfigField) => {
     if (scannerConfigFieldSource(config, field) !== "env") return null
     return (
-      <FieldDescription id={fieldEnvId(field)}>
-        {t("Controlled by {envKey}", { envKey: SCANNER_SPEED_ENV_KEYS[field] ?? "" })}
+      <FieldDescription id={fieldEnvId(field)} className="wrap-anywhere">
+        {t("Controlled by {envKey}", { envKey: scannerConfigEnvKey(config, field) })}
       </FieldDescription>
     )
   }

@@ -244,7 +244,7 @@ function ExpressionGenerator({
 interface ExpansionEditorProps {
   draft: ExpansionDraft
   onChange: (next: ExpansionDraft) => void
-  status: PoolMaintenanceStatus
+  status: Pick<PoolMaintenanceStatus, "activeVolumes" | "configFilePath">
   disabled: boolean
 }
 
@@ -295,17 +295,19 @@ export function ExpansionEditor({ draft, onChange, status, disabled }: Expansion
           aria-label={t("Configuration method")}
           className="w-full justify-between gap-x-2 border-b p-0 group-data-horizontal/tabs:h-auto sm:justify-start sm:gap-x-5"
         >
-          {methods.map(({ mode, title, icon: Icon }) => (
-            <TabsTrigger
-              key={mode}
-              value={mode}
-              disabled={disabled}
-              className="h-auto min-h-11 min-w-0 flex-initial border-0 px-0 py-2 whitespace-normal text-muted-foreground after:bg-primary group-data-horizontal/tabs:after:-bottom-px data-active:font-semibold data-active:text-primary sm:min-h-10 dark:data-active:text-primary"
-            >
-              <Icon className="size-4" aria-hidden="true" />
-              <span className="min-w-0 wrap-anywhere">{title}</span>
-            </TabsTrigger>
-          ))}
+          {methods
+            .filter(({ mode }) => mode !== "append" || activeVolumes.length > 0)
+            .map(({ mode, title, icon: Icon }) => (
+              <TabsTrigger
+                key={mode}
+                value={mode}
+                disabled={disabled}
+                className="h-auto min-h-11 min-w-0 flex-initial border-0 px-0 py-2 whitespace-normal text-muted-foreground after:bg-primary group-data-horizontal/tabs:after:-bottom-px data-active:font-semibold data-active:text-primary sm:min-h-10 dark:data-active:text-primary"
+              >
+                <Icon className="size-4" aria-hidden="true" />
+                <span className="min-w-0 wrap-anywhere">{title}</span>
+              </TabsTrigger>
+            ))}
         </TabsList>
         <TabsContent value={draft.mode} key={draft.mode} className="min-w-0 space-y-4">
           {draft.mode === "append" && (

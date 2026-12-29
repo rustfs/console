@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  buildKmsRestoreDryRunRequest,
   isValidKmsBundleName,
+  buildKmsLocalRestoreDryRunRequest,
+  kmsLocalRestorePermitted,
   kmsRestorePermitted,
   parseKmsObservedGeneration,
+  parseKmsRestoreId,
 } from "../../lib/sse/kms-backup"
 import { dashboardActions } from "../../lib/console-permissions"
 import { isReservedKmsTagKey, isValidKmsDescription, validateKmsTag } from "../../lib/sse/kms-metadata"
@@ -18,23 +20,26 @@ test("KMS bundle names follow the server's single-segment rule", () => {
   }
 })
 
-test("KMS observed generations accept only non-negative safe integers", () => {
+test("KMS observed generations preserve the complete uint64 range without rounding", () => {
   assert.deepEqual(parseKmsObservedGeneration(""), {})
   assert.deepEqual(parseKmsObservedGeneration("  "), {})
-  assert.deepEqual(parseKmsObservedGeneration("0"), { generation: 0 })
-  assert.deepEqual(parseKmsObservedGeneration(" 42 "), { generation: 42 })
-  assert.deepEqual(parseKmsObservedGeneration("9007199254740991"), { generation: 9007199254740991 })
-  assert.deepEqual(parseKmsObservedGeneration("00000000000000000042"), { generation: 42 })
-  for (const invalid of ["-1", "1.5", "abc", "1e3", "9007199254740992", "000000000000000000042", "9".repeat(100)]) {
+  assert.deepEqual(parseKmsObservedGeneration("0"), { generation: "0" })
+  assert.deepEqual(parseKmsObservedGeneration(" 42 "), { generation: "42" })
+  assert.deepEqual(parseKmsObservedGeneration("9007199254740991"), { generation: "9007199254740991" })
+  assert.deepEqual(parseKmsObservedGeneration("00000000000000000042"), { generation: "42" })
+  for (const generation of ["9007199254740992", "18446744073709551615"]) {
+    assert.deepEqual(parseKmsObservedGeneration(generation), { generation })
+  }
+  for (const invalid of ["-1", "1.5", "abc", "1e3", "18446744073709551616", "000000000000000000042", "9".repeat(100)]) {
     assert.deepEqual(parseKmsObservedGeneration(invalid), { invalid: true }, invalid)
   }
 })
 
 test("KMS restore dry-run requests omit an untracked generation and preserve zero", () => {
-  assert.deepEqual(buildKmsRestoreDryRunRequest("backup-1"), { bundle: "backup-1" })
-  assert.deepEqual(buildKmsRestoreDryRunRequest("backup-1", 0), {
+  assert.deepEqual(buildKmsLocalRestoreDryRunRequest("backup-1"), { bundle: "backup-1" })
+  assert.deepEqual(buildKmsLocalRestoreDryRunRequest("backup-1", "0"), {
     bundle: "backup-1",
-    observed_generation: 0,
+    observed_generation: "0",
   })
 })
 
@@ -46,19 +51,63 @@ test("KMS restore preflight permission requires every report section to be empty
     conflicts: [],
     external_mismatches: [],
   }
-  assert.equal(kmsRestorePermitted(report), true)
+  assert.equal(kmsLocalRestorePermitted(report), true)
   assert.equal(
-    kmsRestorePermitted({ ...report, blockers: [{ code: "deployment-mismatch", detail: "different" }] }),
+    kmsLocalRestorePermitted({ ...report, blockers: [{ code: "deployment-mismatch", detail: "different" }] }),
     false,
   )
   assert.equal(
-    kmsRestorePermitted({ ...report, conflicts: [{ key_id: "key-1", kind: "key-already-exists", detail: "exists" }] }),
+    kmsLocalRestorePermitted({
+      ...report,
+      conflicts: [{ key_id: "key-1", kind: "key-already-exists", detail: "exists" }],
+    }),
     false,
+  )
+  assert.equal(
+    kmsLocalRestorePermitted({
+      ...report,
+      external_mismatches: [{ dependency: "vault", expected: "a", observed: "b" }],
+    }),
+    false,
+  )
+})
+
+test("KMS restore ID parser accepts bare UUIDv4, resource name, and operation name", () => {
+  const id = "550e8400-e29b-41d4-a716-446655440000"
+  assert.equal(parseKmsRestoreId(id), id)
+  assert.equal(parseKmsRestoreId(`kmsRestores/${id}`), id)
+  assert.equal(parseKmsRestoreId(`operations/create-kms-restore-${id}`), id)
+  assert.equal(parseKmsRestoreId(`  operations/create-kms-restore-${id}  `), id)
+  for (const invalid of [
+    "",
+    "not-a-uuid",
+    "550E8400-E29B-41D4-A716-446655440000",
+    "550e8400-e29b-11d4-a716-446655440000",
+    `operations/other-${id}`,
+  ]) {
+    assert.equal(parseKmsRestoreId(invalid), null, invalid)
+  }
+})
+
+test("KMS restore preflight permission requires valid:true and no issues", () => {
+  assert.equal(
+    kmsRestorePermitted({
+      valid: true,
+      upload: "uploads/kms-restore-550e8400-e29b-41d4-a716-446655440000",
+      plan_id: "a".repeat(64),
+      expire_time: "2099-01-01T00:00:00Z",
+      backup_id: "backup-1",
+      observed_generation: "42",
+      conflict_policy: "RESTORE_INTO_EMPTY_TARGET",
+      issues: [],
+    }),
+    true,
   )
   assert.equal(
     kmsRestorePermitted({
-      ...report,
-      external_mismatches: [{ dependency: "vault", expected: "a", observed: "b" }],
+      valid: false,
+      upload: "uploads/kms-restore-550e8400-e29b-41d4-a716-446655440000",
+      issues: [{ field: "upload", reason: "KMS_RESTORE_NOT_READY" }],
     }),
     false,
   )

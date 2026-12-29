@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test, { type TestContext } from "node:test"
 import { fetchMfaChallenge } from "@/lib/mfa-challenge"
 import type { SiteConfig } from "@/types/config"
@@ -6,27 +7,16 @@ import type { SiteConfig } from "@/types/config"
 const management = "https://management.example.test/proxy/rustfs/admin"
 const config: SiteConfig = {
   serverHost: "https://console.example.test",
-  api: { baseURL: management + "/v3" },
+  api: { baseURL: management + "/v5" },
   s3: { endpoint: "https://data.example.test", region: "us-east-1" },
 }
 const credentials = { accessKeyId: "login-user", secretAccessKey: "test-secret" }
 const discovery = `GET ${management}/v5/apiCapabilities`
 const native = `POST ${management}/v5/account:beginMfaChallenge`
-const legacy = `GET ${management}/v3/mfa/challenge`
 const capabilities = { name: "apiCapabilities", apiVersion: "v5", methods: ["GetApiCapabilities"] }
 const advertised = { ...capabilities, methods: [...capabilities.methods, "BeginMfaChallenge"] }
 
-function fixture(t: TestContext, replies: Response[], mode = "auto", methods = "BeginMfaChallenge") {
-  const previousMode = process.env.NEXT_PUBLIC_ADMIN_API_MODE
-  const previousMethods = process.env.NEXT_PUBLIC_ADMIN_API_METHODS
-  process.env.NEXT_PUBLIC_ADMIN_API_MODE = mode
-  process.env.NEXT_PUBLIC_ADMIN_API_METHODS = methods
-  t.after(() => {
-    if (previousMode === undefined) delete process.env.NEXT_PUBLIC_ADMIN_API_MODE
-    else process.env.NEXT_PUBLIC_ADMIN_API_MODE = previousMode
-    if (previousMethods === undefined) delete process.env.NEXT_PUBLIC_ADMIN_API_METHODS
-    else process.env.NEXT_PUBLIC_ADMIN_API_METHODS = previousMethods
-  })
+function fixture(t: TestContext, replies: Response[]) {
   const requests: Request[] = []
   t.after(() => {
     for (const request of requests) {
@@ -34,6 +24,9 @@ function fixture(t: TestContext, replies: Response[], mode = "auto", methods = "
       assert.equal(request.headers.has("X-Amz-Security-Token"), false)
       assert.equal(request.redirect, "error")
       assert.equal(request.body, null)
+      if (request.method === "POST") {
+        assert.equal(request.headers.get("X-Amz-Content-Sha256"), createHash("sha256").digest("hex"))
+      }
     }
   })
   t.mock.method(globalThis, "fetch", async (request: Request) => {
@@ -63,25 +56,6 @@ test("a native response can confirm that the account does not need a challenge",
   assert.deepEqual(requests(), [discovery, native])
 })
 
-for (const [label, mode, methods] of [
-  ["legacy mode", "legacy", "BeginMfaChallenge"],
-  ["method absent from rollout", "auto", "GetAccount"],
-]) {
-  test(`${label} uses the legacy challenge directly`, async (t) => {
-    const requests = fixture(t, [Response.json({ required: false })], mode, methods)
-    assert.deepEqual(await fetchMfaChallenge(credentials, config), { required: false })
-    assert.deepEqual(requests(), [legacy])
-  })
-}
-
-for (const status of [404, 501]) {
-  test(`a legacy server without the challenge endpoint (${status}) leaves it to STS`, async (t) => {
-    const requests = fixture(t, [new Response(null, { status })], "legacy")
-    assert.equal(await fetchMfaChallenge(credentials, config), undefined)
-    assert.deepEqual(requests(), [legacy])
-  })
-}
-
 for (const [label, probe] of [
   ["method disabled on the server", Response.json(capabilities)],
   [
@@ -92,10 +66,10 @@ for (const [label, probe] of [
     }),
   ],
 ] as const) {
-  test(`${label} picks legacy before sending the challenge`, async (t) => {
-    const requests = fixture(t, [probe, Response.json({ required: true, challenge: "legacy-token" })])
-    assert.deepEqual(await fetchMfaChallenge(credentials, config), { required: true, challenge: "legacy-token" })
-    assert.deepEqual(requests(), [discovery, legacy])
+  test(`${label} leaves MFA status unknown without a second request`, async (t) => {
+    const requests = fixture(t, [probe])
+    assert.equal(await fetchMfaChallenge(credentials, config), undefined)
+    assert.deepEqual(requests(), [discovery])
   })
 }
 
@@ -123,3 +97,11 @@ for (const [label, response] of [
     assert.deepEqual(requests(), [discovery, native])
   })
 }
+
+test("login discovers native MFA by default without build flags", async (t) => {
+  const requests = fixture(t, [Response.json(advertised), Response.json({ required: false })])
+  delete process.env.NEXT_PUBLIC_ADMIN_API_MODE
+  delete process.env.NEXT_PUBLIC_ADMIN_API_METHODS
+  assert.deepEqual(await fetchMfaChallenge(credentials, config), { required: false })
+  assert.deepEqual(requests(), [discovery, native])
+})

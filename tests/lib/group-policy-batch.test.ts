@@ -75,7 +75,7 @@ test("a partial replacement retries just the failed group with the original bind
     },
     signal,
   )
-  const change = await prepareGroupPolicies(client, groups, policies, unexpected, signal)
+  const change = await prepareGroupPolicies(client, groups, policies, signal)
   assert.equal(change.mode, "batch")
   const result = await (await change.submit()).check()
   assert.ok(result.done)
@@ -84,7 +84,6 @@ test("a partial replacement retries just the failed group with the original bind
     client,
     result.failedIndices.map((index) => groups[index]),
     policies,
-    unexpected,
     signal,
     change.mode,
   )
@@ -114,67 +113,72 @@ test("single selection uses ReplacePolicyBindings and a lost receipt stays uncon
     },
     signal,
   )
-  const change = await prepareGroupPolicies(client, [groups[0]], policies, unexpected, signal)
+  const change = await prepareGroupPolicies(client, [groups[0]], policies, signal)
   assert.equal(change.mode, "single")
   assert.deepEqual(await change.submit(), { failed: [0], unconfirmed: true, conflict: false })
   assert.equal(sent, 1)
 })
 
-test("legacy assignment waits for every result and an explicit retry omits successful groups", async () => {
-  const client = iamBatchClient(async () => false, unexpected, signal)
-  const targets = groupDirectory.legacy(["admins", "writers", "readers"])
+test("without batch support each group gets its own conditional replacement and retry excludes successes", async () => {
   const writes: string[] = []
-  const legacy = async (input: { userOrGroup: string; policyName: string[]; isGroup: true }) => {
-    writes.push(input.userOrGroup)
-    assert.equal(input.isGroup, true)
-    assert.deepEqual(input.policyName, policies)
-    if (writes.length === 2) throw Object.assign(new Error("Denied"), { status: 403 })
-  }
-  const change = await prepareGroupPolicies(client, targets, policies, legacy, signal)
-  assert.equal(change.mode, "legacy")
+  const client = iamBatchClient(
+    async (method) => method === "ReplacePolicyBindings",
+    async (route, { body }) => {
+      assert.equal(route, adminV5.ReplacePolicyBindings)
+      const row = JSON.parse(body!)
+      writes.push(row.principal)
+      const group = groups.find(({ name }) => "groups/" + name === row.principal)!
+      assert.equal(row.etag, group.bindingEtag)
+      if (writes.length === 2) throw Object.assign(new Error("Denied"), { status: 403 })
+      return row
+    },
+    signal,
+  )
+  const change = await prepareGroupPolicies(client, groups, policies, signal)
+  assert.equal(change.mode, "single")
   const result = await change.submit()
   assert.deepEqual(result, { failed: [1], unconfirmed: false, conflict: false })
   const retry = await prepareGroupPolicies(
     client,
-    result.failed.map((index) => targets[index]),
+    result.failed.map((index) => groups[index]),
     policies,
-    legacy,
     signal,
     change.mode,
   )
-  assert.equal(retry.mode, "legacy")
+  assert.equal(retry.mode, "single")
   assert.deepEqual(await retry.submit(), { failed: [], unconfirmed: false, conflict: false })
-  assert.deepEqual(writes, ["admins", "writers", "readers", "writers"])
+  assert.deepEqual(
+    writes,
+    [groups[0], groups[1], groups[1]].map(({ name }) => "groups/" + name),
+  )
 })
 
-test("unknown legacy outcomes are never reported as ordinary failures", async () => {
-  const client = iamBatchClient(async () => false, unexpected, signal)
+test("missing replacement methods block writes and unknown V5 results stay unconfirmed", async () => {
+  const unavailable = iamBatchClient(async () => false, unexpected, signal)
+  await assert.rejects(prepareGroupPolicies(unavailable, groups, policies, signal))
   for (const status of [undefined, 408, 503]) {
-    const change = await prepareGroupPolicies(
-      client,
-      [{ name: "writers" }],
-      policies,
+    const client = iamBatchClient(
+      async (method) => method === "ReplacePolicyBindings",
       async () => {
         throw Object.assign(new Error("Unconfirmed"), { status })
       },
       signal,
     )
-    assert.equal(change.mode, "legacy")
+    const change = await prepareGroupPolicies(client, [groups[0]], policies, signal)
+    assert.equal(change.mode, "single")
     assert.deepEqual(await change.submit(), { failed: [0], unconfirmed: true, conflict: false })
   }
 })
 
 test("incomplete selections, missing revisions, cancelled preparation and capability changes cannot downgrade a batch", async () => {
   const client = iamBatchClient(async () => true, unexpected, signal)
-  await assert.rejects(prepareGroupPolicies(client, groups, [], unexpected, signal))
-  await assert.rejects(prepareGroupPolicies(client, [], policies, unexpected, signal))
-  await assert.rejects(prepareGroupPolicies(client, Array(101).fill(groups[0]), policies, unexpected, signal))
-  await assert.rejects(prepareGroupPolicies(client, groups, Array(101).fill("test"), unexpected, signal))
-  await assert.rejects(prepareGroupPolicies(client, groups, policies, unexpected, AbortSignal.abort()))
-  await assert.rejects(
-    prepareGroupPolicies(client, [{ name: "admins", etag: first }, groups[1]], policies, unexpected, signal),
-  )
-  await assert.rejects(prepareGroupPolicies(client, [{ name: "admins", etag: first }], policies, unexpected, signal))
+  await assert.rejects(prepareGroupPolicies(client, groups, [], signal))
+  await assert.rejects(prepareGroupPolicies(client, [], policies, signal))
+  await assert.rejects(prepareGroupPolicies(client, Array(101).fill(groups[0]), policies, signal))
+  await assert.rejects(prepareGroupPolicies(client, groups, Array(101).fill("test"), signal))
+  await assert.rejects(prepareGroupPolicies(client, groups, policies, AbortSignal.abort()))
+  await assert.rejects(prepareGroupPolicies(client, [{ name: "admins", etag: first }, groups[1]], policies, signal))
+  await assert.rejects(prepareGroupPolicies(client, [{ name: "admins", etag: first }], policies, signal))
   const legacy = iamBatchClient(async () => false, unexpected, signal)
-  await assert.rejects(prepareGroupPolicies(legacy, [groups[0]], policies, unexpected, signal, "batch"))
+  await assert.rejects(prepareGroupPolicies(legacy, [groups[0]], policies, signal, "batch"))
 })

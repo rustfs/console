@@ -8,7 +8,7 @@ import { AwsClient, AwsV4Signer } from "@/lib/aws4fetch"
 import { buildRunningStatusView, capacityUsedPercent, nodeCapacity } from "@/lib/performance-data"
 
 const management = "https://management.example:9043/prefix/rustfs/admin"
-const baseUrl = management + "/v3"
+const baseUrl = management + "/v5"
 const probe = management + "/v5/apiCapabilities"
 const snapshot = management + "/v5/clusterSnapshot"
 const requested: StatusSection[] = ["system", "usage", "storage"]
@@ -100,7 +100,6 @@ function setup(responses: Array<unknown>, methods?: string) {
     },
   })
   const client = createAdminClient(new ApiClient(transport, { baseUrl, errorHandler }), transport, {
-    mode: "auto",
     methods,
     signal: session.signal,
     errorHandler,
@@ -131,7 +130,6 @@ test("one signed request preserves all requested sections, independent logical a
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -236,7 +234,7 @@ test("invalid or absent samples stay unknown and do not discard independent clus
   assert.deepEqual(calls, [probe, allSections, allSections, allSections])
 })
 
-test("no snapshot, a disabled method, or a missing extension selects the full legacy group before dispatch", async () => {
+test("no snapshot, a disabled method, or a missing extension does not dispatch an unsupported group", async () => {
   for (const [discovery, methods] of [
     [{ ...capabilities, features: [] }, undefined],
     [{ ...capabilities, methods: capabilities.methods.filter((name) => name !== "GetClusterSnapshot") }, undefined],
@@ -249,15 +247,10 @@ test("no snapshot, a disabled method, or a missing extension selects the full le
       methods,
     )
     const result = await read()
-    assert.equal(result.system?.value?.objects?.count, 0)
-    assert.equal(result.capacity?.value?.total_capacity, 100)
-    assert.equal(result.storage?.value?.backend?.StandardSCParity, 2)
-    assert.deepEqual(calls, [
-      probe,
-      baseUrl + "/info?include=inventory",
-      baseUrl + "/datausageinfo",
-      baseUrl + "/storageinfo",
-    ])
+    assert.equal(result.system?.error, "failed")
+    assert.equal(result.inventory?.error, "failed")
+    assert.equal(result.storage?.error, "failed")
+    assert.deepEqual(calls, [probe])
   }
 })
 
@@ -283,29 +276,30 @@ test("a single permitted section can select its advertised direct method but nev
   ])
 })
 
-test("absent single-section methods select only their matching legacy read", async () => {
+test("absent single-section methods fail without fallback", async () => {
   const { read, calls } = setup([
     { ...capabilities, methods: ["GetClusterSnapshot"] },
     { total_capacity: 0 },
     { backend: { standardSCParity: 0 } },
   ])
-  assert.equal((await read(["usage"])).capacity?.value?.total_capacity, 0)
-  assert.equal((await read(["storage"])).storage?.value?.backend?.StandardSCParity, 0)
-  assert.deepEqual(calls, [probe, baseUrl + "/datausageinfo", baseUrl + "/storageinfo"])
+  assert.equal((await read(["usage"])).inventory?.error, "failed")
+  assert.equal((await read(["storage"])).storage?.error, "failed")
+  assert.deepEqual(calls, [probe])
 })
 
 test("a system-only snapshot without the extension sends no query; deployment identity stays a separate read", async () => {
   const { calls, client } = setup([{ ...capabilities, features: [] }, full, system])
   const summary = await client.getSystemInfo()
-  assert.equal(summary.servers[0].endpoint, node.endpoint)
+  assert.ok("servers" in summary)
+  assert.equal(summary.servers?.[0].endpoint, node.endpoint)
   assert.deepEqual(await client.getSystemInfo(undefined, { includeInventory: false }), {
     deploymentId: system.deploymentId,
   })
   assert.deepEqual(calls, [probe, snapshot, management + "/v5/cluster"])
   const legacy = setup([{ ...capabilities, methods: [] }, { servers: [node] }, { deploymentID: system.deploymentId }])
-  await legacy.client.getSystemInfo()
-  await legacy.client.getSystemInfo(undefined, { includeInventory: false })
-  assert.deepEqual(legacy.calls, [probe, baseUrl + "/info", baseUrl + "/info"])
+  await assert.rejects(legacy.client.getSystemInfo())
+  await assert.rejects(legacy.client.getSystemInfo(undefined, { includeInventory: false }))
+  assert.deepEqual(legacy.calls, [probe])
 })
 
 test("a refused, malformed or timed-out snapshot is never retried through a direct method or S3", async () => {

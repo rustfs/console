@@ -46,10 +46,9 @@ for (const { list, prefix, kind } of resources) {
       },
     }
     const errorHandler = new ApiErrorHandler({ onUnauthorized: async () => {}, onForbidden: async () => {} })
-    const api = new ApiClient(transport, { baseUrl: base + "v3", errorHandler })
+    const api = new ApiClient(transport, { baseUrl: base + "v5", errorHandler })
     const admin = createAdminClient(api, transport, {
-      mode,
-      methods: configured.join(","),
+      methods: mode === "legacy" ? "" : configured.join(","),
       signal: new AbortController().signal,
       errorHandler,
     })

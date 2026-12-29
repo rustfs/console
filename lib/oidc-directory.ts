@@ -20,9 +20,9 @@ export async function readOidcDirectory(
   signal.throwIfAborted()
   // Only the runtime projection has restart status and the read-only form fields.
   // Read it once per refresh, never as recovery from a failed directory request.
+  if (!first) throw new Error("OIDC directory unavailable")
   const runtime = await readRuntime()
   signal.throwIfAborted()
-  if (!first) return { ...runtime, page: 1 }
   const byId = new Map(runtime.providers.map((row) => [row.provider_id, row]))
   if (byId.size !== runtime.providers.length || typeof runtime.restart_required !== "boolean")
     throw new Error("Invalid OIDC runtime configuration")
@@ -53,6 +53,7 @@ export async function readOidcDirectory(
         row.display_name !== provider.settings.displayName ||
         row.redirect_uri_dynamic !== provider.settings.redirectUriDynamic ||
         (row.hide_from_ui ?? false) !== provider.settings.hideFromUi ||
+        "client_secret" in row ||
         "etag" in row ||
         "conditionalActions" in row
       )

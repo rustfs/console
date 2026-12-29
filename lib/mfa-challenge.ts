@@ -1,8 +1,8 @@
-import { joinURL } from "ufo"
-import { isLegacyAdminDiscovery, readCapabilities } from "@/lib/admin-capabilities"
+import { readCapabilities } from "@/lib/admin-capabilities"
 import { adminV5, type BeginMfaChallengeResponse } from "@/lib/admin-v5-contract"
 import { AwsClient } from "@/lib/aws4fetch"
 import type { MfaChallenge } from "@/lib/mfa"
+import { adminRequestHeaders } from "@/lib/admin-request-headers"
 import { adminEndpoint } from "@/lib/admin-endpoint"
 import type { SiteConfig } from "@/types/config"
 
@@ -24,45 +24,34 @@ export async function fetchMfaChallenge(
   const authRequest = (url: string, method: string) =>
     client.fetch(url, {
       method,
-      headers: { Accept: "application/json" },
+      headers: adminRequestHeaders(method),
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     })
   try {
-    const enabled =
-      process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" &&
-      process.env.NEXT_PUBLIC_ADMIN_API_METHODS?.split(",").some((name) => name.trim() === "BeginMfaChallenge")
-    if (enabled) {
-      const { path, method } = adminV5.GetApiCapabilities
-      const discoveryUrl = adminEndpoint(apiBase, path)
-      const capabilities = await authRequest(discoveryUrl, method)
-      const contentType = capabilities.headers.get("Content-Type") ?? ""
-      if (capabilities.status === 200 && JSON_TYPE.test(contentType)) {
-        if (readCapabilities(await capabilities.json()).methods.includes("BeginMfaChallenge")) {
-          const route = adminV5.BeginMfaChallenge
-          const response = await authRequest(adminEndpoint(apiBase, route.path), route.method)
-          if (response.status !== 200 || !JSON_TYPE.test(response.headers.get("Content-Type") ?? "")) return
-          const challenge: BeginMfaChallengeResponse = await response.json()
-          if (challenge?.required === false) return { required: false }
-          if (
-            challenge?.required === true &&
-            typeof challenge.challenge === "string" &&
-            challenge.challenge.length > 0 &&
-            typeof challenge.expireTime === "string" &&
-            Number.isFinite(Date.parse(challenge.expireTime))
-          )
-            return { required: true, challenge: challenge.challenge, expires_at: challenge.expireTime }
-          return
-        }
-      } else if (!(await isLegacyAdminDiscovery(capabilities, discoveryUrl))) return
-    }
-
-    const response = await authRequest(joinURL(apiBase, "/mfa/challenge"), "GET")
-    if (response.ok) {
-      const challenge: MfaChallenge = await response.json()
-      if (typeof challenge?.required === "boolean") return challenge
+    const { path, method } = adminV5.GetApiCapabilities
+    const discoveryUrl = adminEndpoint(apiBase, path)
+    const capabilities = await authRequest(discoveryUrl, method)
+    const contentType = capabilities.headers.get("Content-Type") ?? ""
+    if (capabilities.status === 200 && JSON_TYPE.test(contentType)) {
+      if (readCapabilities(await capabilities.json()).methods.includes("BeginMfaChallenge")) {
+        const route = adminV5.BeginMfaChallenge
+        const response = await authRequest(adminEndpoint(apiBase, route.path), route.method)
+        if (response.status !== 200 || !JSON_TYPE.test(response.headers.get("Content-Type") ?? "")) return
+        const challenge: BeginMfaChallengeResponse = await response.json()
+        if (challenge?.required === false) return { required: false }
+        if (
+          challenge?.required === true &&
+          typeof challenge.challenge === "string" &&
+          challenge.challenge.length > 0 &&
+          typeof challenge.expireTime === "string" &&
+          Number.isFinite(Date.parse(challenge.expireTime))
+        )
+          return { required: true, challenge: challenge.challenge, expires_at: challenge.expireTime }
+        return
+      }
     }
   } catch {
     // AssumeRole remains authoritative when the challenge status is unknown.

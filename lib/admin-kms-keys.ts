@@ -1,4 +1,5 @@
 import type {
+  KmsConfigPayload,
   KmsKeyDetailResponse,
   KmsKeyImpactCompleteness,
   KmsKeyImpactReport,
@@ -7,6 +8,7 @@ import type {
   KmsKeyListResponse,
   KmsKeyMarker,
   KmsKeyReferenceKind,
+  KmsMutationResponse,
 } from "@/types/kms"
 import { kmsKeyId, kmsKeySegment, readKms, validKmsRevision } from "./admin-kms"
 import { readTags } from "./admin-values"
@@ -16,6 +18,10 @@ import {
   type ClearKmsCacheRequest,
   type ClearKmsCacheResponse,
   type DestroyKmsKeyRequest,
+  type ConfigureKmsRequest,
+  type ConfigureKmsResponse,
+  type ReloadKmsRequest,
+  type ReloadKmsResponse,
   type StartKmsRequest,
   type StartKmsResponse,
   type StopKmsRequest,
@@ -40,8 +46,11 @@ const actions = {
 } as const
 
 export const kmsKeyMethods = [
+  "ConfigureKms",
+  "ReconfigureKms",
   "StartKms",
   "StopKms",
+  "ReloadKms",
   "ClearKmsCache",
   "ListKmsKeys",
   "GetKmsKey",
@@ -56,7 +65,7 @@ type Send = (
   route: (typeof adminV5)[Method],
   options: { id?: string; query?: URLSearchParams; body?: string },
 ) => Promise<unknown>
-type Revision = { key_id: string; etag: string }
+type Revision = { key_id: string; etag?: string }
 type Action = keyof typeof actions
 type Outcome = { state: "SUCCEEDED" } | { state: "RUNNING" | "UNKNOWN" | "FAILED"; operation: string }
 export type KmsKeySubmission = (confirmKeyId?: string) => Promise<Outcome>
@@ -145,7 +154,7 @@ function summary(row: GetKmsKeyResponse) {
   }
 }
 
-function deletionTime(raw?: string) {
+function keyTime(raw?: string) {
   if (raw === undefined) return
   check(
     typeof raw === "string" &&
@@ -164,7 +173,7 @@ function receipt(value: unknown, id: string, expected?: GetKmsKeyResponse["state
       validRevision(row.etag),
   )
   check(!expected || row.state === expected)
-  if (expected === "PENDING_DELETION") check(deletionTime(row.deleteTime))
+  if (expected === "PENDING_DELETION") check(keyTime(row.deleteTime))
   return { key_id: id, etag: row.etag }
 }
 
@@ -198,14 +207,42 @@ function checkTagKeys(keys: string[]) {
     )
 }
 
-export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send) {
+export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send, onStateChange?: () => void) {
   const pendingPages = new Map<string, Promise<unknown>>()
 
-  async function startKms() {
+  async function configureKms(method: "ConfigureKms" | "ReconfigureKms", data: KmsConfigPayload, etag?: string) {
+    if (!(await supports(method))) return undefined
+    check(validRevision(etag))
+    if (data.backend_type === "Static") throw new Error("Unsupported KMS backend")
+    const configuration =
+      data.backend_type === "VaultKV2" || data.backend_type === "Vault"
+        ? {
+            ...data,
+            namespace: data.namespace ?? undefined,
+            kv_mount: data.kv_mount ?? undefined,
+            key_path_prefix: data.key_path_prefix ?? undefined,
+          }
+        : data.backend_type === "VaultTransit"
+          ? { ...data, namespace: data.namespace ?? undefined }
+          : data
+    const body = JSON.stringify({ configuration, etag, requestId: randomUUID() } satisfies ConfigureKmsRequest)
+    const result = readKms((await send(adminV5[method], { body })) as ConfigureKmsResponse)
+    check(
+      result.status === (method === "ConfigureKms" ? "Configured" : "Running") &&
+        result.service_etag &&
+        result.backend_type === (data.backend_type === "Vault" ? "VaultKV2" : data.backend_type),
+    )
+    onStateChange?.()
+    return { success: true }
+  }
+
+  async function startKms(force = false, etag?: string) {
     if (!(await supports("StartKms"))) return undefined
-    const body = JSON.stringify({ requestId: randomUUID() } satisfies StartKmsRequest)
+    if (force) check(validRevision(etag))
+    const body = JSON.stringify({ requestId: randomUUID(), ...(force && { force, etag }) } satisfies StartKmsRequest)
     const result = readKms((await send(adminV5.StartKms, { body })) as StartKmsResponse)
     check(result.status === "Running" && result.service_etag)
+    onStateChange?.()
     return { success: true }
   }
 
@@ -215,7 +252,47 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const body = JSON.stringify({ etag, requestId: randomUUID() } satisfies StopKmsRequest)
     const result = readKms((await send(adminV5.StopKms, { body })) as StopKmsResponse)
     check(result.status === "Configured" && result.service_etag)
+    onStateChange?.()
     return { success: true }
+  }
+
+  async function reloadKms(etag?: string): Promise<KmsMutationResponse | undefined> {
+    if (!(await supports("ReloadKms"))) return undefined
+    check(validRevision(etag))
+    const requestId = randomUUID()
+    const body = JSON.stringify({ etag, requestId } satisfies ReloadKmsRequest)
+    const value = (await send(adminV5.ReloadKms, { body })) as ReloadKmsResponse
+    const expectedName = `operations/reload-kms-${requestId}-${etag.slice(1, -1)}`
+    check(
+      value?.name === expectedName &&
+        value.done === true &&
+        value.metadata?.target === "kms" &&
+        value.metadata.cancelable === false &&
+        value.metadata.resultsAvailable === false,
+    )
+    if (value.metadata.state === "FAILED") {
+      check(
+        value.response === undefined &&
+          value.error &&
+          typeof value.error.code === "number" &&
+          typeof value.error.message === "string" &&
+          Array.isArray(value.error.details),
+      )
+      return { success: false, message: value.error.message }
+    }
+    check((value.metadata.state === "SUCCEEDED" || value.metadata.state === "PARTIAL") && value.error === undefined)
+    const publication = value.response
+    check(
+      publication &&
+        typeof publication === "object" &&
+        "name" in publication &&
+        publication.name === "kms" &&
+        "provider" in publication,
+    )
+    const published = readKms(publication)
+    check(published.status === "Running" && validRevision(published.service_etag))
+    onStateChange?.()
+    return { success: true, partial: value.metadata.state === "PARTIAL" }
   }
 
   async function clearKmsCache() {
@@ -272,6 +349,8 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const row = (await send(adminV5.GetKmsKey, query ? { id, query } : { id })) as GetKmsKeyResponse
     const { key_id, status, usage, description, tags } = summary(row)
     check(key_id === id && (row.etag === undefined || validRevision(row.etag)))
+    check(row.origin === undefined || typeof row.origin === "string")
+    check(row.keyManager === undefined || typeof row.keyManager === "string")
     const impact = row.impact === undefined || row.impact === null ? undefined : readImpact(row.impact)
     return {
       etag: row.etag,
@@ -281,23 +360,43 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
         key_usage: usage,
         description,
         tags,
-        deletion_date: deletionTime(row.deleteTime),
+        deletion_date: keyTime(row.deleteTime),
+        ...(row.createTime === undefined ? {} : { creation_date: keyTime(row.createTime) }),
+        ...(row.origin === undefined ? {} : { origin: row.origin }),
+        ...(row.keyManager === undefined ? {} : { key_manager: row.keyManager }),
       },
       ...(impact ? { impact } : {}),
     }
   }
 
-  // Listing a key does not grant DescribeKey or provide its revision. Read just the
-  // selected key before confirmation and keep that revision for the entire dialog.
+  // A deletion-only reader can request the selected key's revision without its metadata.
+  // Never retry a refused detail read through this scope.
+  async function deletionRevision(id: string) {
+    check(await supports("ListKmsKeys"))
+    const name = "kmsKeys/" + kmsKeySegment(id)
+    const query = new URLSearchParams({ deleteRevisionFor: id })
+    const page = (await send(adminV5.ListKmsKeys, { query })) as ListKmsKeysResponse
+    check(Array.isArray(page?.kmsKeys) && page.kmsKeys.length === 1)
+    check(page.nextPageToken === undefined && page.unreadableKeyIds === undefined)
+    const [row] = page.kmsKeys
+    check(row?.name === name && validRevision(row.etag))
+    const { key_id, status } = summary(row)
+    return { etag: row.etag, key_metadata: { key_id, key_state: status } }
+  }
+
+  // Select one read before confirmation and keep that revision for the entire dialog.
   async function prepareKmsKeyAction(
     action: Action,
     key: KmsKeyInfo,
     days: number,
+    source: "detail" | "deleteRevision" = "detail",
   ): Promise<KmsKeySubmission | undefined> {
     const method = actions[action]
     if (!(await supports(method))) return undefined
     const id = key.key_id
-    const detail = await getKmsKey(id)
+    if (source === "deleteRevision")
+      check(action === "scheduleDelete" || action === "cancelDeletion" || action === "forceDelete")
+    const detail = source === "deleteRevision" ? await deletionRevision(id) : await getKmsKey(id)
     check(detail?.key_metadata && validRevision(detail.etag))
     check(detail.key_metadata.key_state === (key.status === "Active" ? "Enabled" : key.status))
     if (action === "forceDelete") {
@@ -370,8 +469,10 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
   }
 
   return {
+    configureKms,
     startKms,
     stopKms,
+    reloadKms,
     clearKmsCache,
     listKmsKeys,
     getKmsKey,

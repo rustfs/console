@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createAdminClient, UnconfirmedQuotaWrite, type AdminClient } from "@/lib/admin-client"
+import { localSiteDeployment, readSiteBinding, registerSiteBindings } from "@/lib/site-replication-bindings"
 import { readUserDetailView } from "@/lib/user-detail-view"
 import { EffectivePermissionClient } from "@/lib/effective-permissions"
 import { ApiClient, type ApiTransport } from "@/lib/api-client"
@@ -40,7 +41,7 @@ import {
 } from "./pool-file-fixture"
 
 const origin = "https://admin.example.test:9043/proxy"
-const baseUrl = `${origin}/rustfs/admin/v3`
+const baseUrl = `${origin}/rustfs/admin/v5`
 const probe = `${origin}/rustfs/admin/v5/apiCapabilities`
 const quota = `${origin}/rustfs/admin/v5/buckets/photos/quota`
 const legacyQuota = `${baseUrl}/quota/photos`
@@ -91,8 +92,7 @@ function fixture(
   })
   const api = new ApiClient(transport, { baseUrl: endpoint, errorHandler })
   const client = createAdminClient(api, transport, {
-    mode,
-    methods,
+    methods: mode === "legacy" ? "" : methods,
     accessKeyId: "alice",
     signal: session.signal,
     errorHandler,
@@ -103,7 +103,6 @@ function fixture(
 const hourlyMethods = "GetHourlyLifecycle,UpdateHourlyLifecycle"
 const hourlyOffer = { ...capabilities, methods: hourlyMethods.split(",") }
 const hourlyPath = origin + "/rustfs/admin/v5/buckets/photos/hourlyLifecycle"
-const oldHourlyPath = origin + "/rustfs/admin/v4/buckets/photos/lifecycle/hourly"
 const hourlyRevision = "06b666de-25ec-43de-88af-ac6ca3ab9f23"
 const hourlyRules = [
   {
@@ -153,22 +152,11 @@ test("hourly lifecycle sends one rules-only PATCH including the original revisio
   )
 })
 
-test("hourly lifecycle preserves the v4 conditional write on an old or disabled deployment", async () => {
-  const empty = { version: 1, revision: hourlyRevision, rules: [] }
-  for (const mode of ["auto", "legacy"] as const) {
-    const { client, requests, options } = fixture(
-      [...(mode === "legacy" ? [] : [Response.json(capabilities)]), Response.json(empty), Response.json(empty)],
-      mode,
-      baseUrl,
-      hourlyMethods,
-    )
-    const data = await client.getBucketHourlyLifecycle("photos")
-    assert.deepEqual(data, empty)
-    await client.putBucketHourlyLifecycle("photos", hourlyRevision, [])
-    assert.deepEqual(requests, [...(mode === "legacy" ? [] : [probe]), oldHourlyPath, oldHourlyPath])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.equal(new Headers(options.at(-1)?.headers).get("If-Match"), hourlyResource.etag)
-  }
+test("missing hourly lifecycle methods cannot read or write older routes", async () => {
+  const { client, requests } = fixture([Response.json(capabilities)])
+  assert.equal(await client.getBucketHourlyLifecycle("photos"), null)
+  await assert.rejects(client.putBucketHourlyLifecycle("photos", hourlyRevision, []), /unavailable/)
+  assert.deepEqual(requests, [probe])
 })
 
 test("hourly lifecycle clears the last rule without loading or changing standard lifecycle", async () => {
@@ -298,7 +286,7 @@ test("object jobs keep legacy S3 only before choosing a supported route", async 
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
-    fixture([Response.json(objectOffer)]),
+    fixture([Response.json(objectOffer)], "auto", baseUrl, "GetBucketQuota"),
   ]) {
     assert.equal(await client.getObjectTransfer(), undefined)
     assert.equal(await client.getObjectDeletion(), undefined)
@@ -434,7 +422,7 @@ test("KV deletion selects the legacy engine only before choosing a supported job
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
-    fixture([Response.json(objectOffer)]),
+    fixture([Response.json(objectOffer)], "auto", baseUrl, "GetBucketQuota"),
   ]) {
     assert.equal(await client.getKvEntryDeletion("photos", ["one"], undefined, signal), undefined)
     assert.ok(requests.every((request) => request === probe))
@@ -1219,7 +1207,7 @@ test("quota editing requires configuration reads and both mutation capabilities"
   }
 })
 
-test("read-only quota rollout starts an independent legacy edit without borrowing the v5 revision", async () => {
+test("read-only quota rollout cannot start an unversioned edit", async () => {
   for (const omitted of ["UpdateBucketQuota", "ClearBucketQuota", "client"] as const) {
     const offer = {
       ...quotaEditCapabilities,
@@ -1233,56 +1221,28 @@ test("read-only quota rollout starts an independent legacy edit without borrowin
     )
     assert.equal((await client.getBucketQuota("photos"))?.etag, measured.etag)
     assert.deepEqual(requests, [probe, quota])
-    assert.equal((await client.getLegacyBucketQuotaForEdit("photos")).quota, legacy.quota)
-    assert.deepEqual(requests, [probe, quota, legacyQuota])
+    await assert.rejects(client.getBucketQuotaConfig("photos"))
+    assert.deepEqual(requests, [probe, quota])
   }
 })
 
-test("the legacy quota editor stops at an unknown or complete offer and rejects an unusable snapshot", async () => {
-  for (const first of [
-    Response.json(quotaEditCapabilities),
-    new Response(null, { status: 403 }),
-    new Response(null, { status: 503 }),
-  ]) {
-    const { client, requests } = fixture([first], "auto", baseUrl, quotaEditMethods)
-    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
-    assert.deepEqual(requests, [probe])
-  }
-  for (const response of [
-    new Response(null, { status: 403 }),
-    new Response(null, { status: 404 }),
-    new Response(null, { status: 503 }),
-    Response.json({ ...legacy, bucket: "other" }),
-    Response.json({ ...legacy, quota: Number.MAX_SAFE_INTEGER + 1 }),
-    Response.json({ ...legacy, quota: -1 }),
-    Response.json({ ...legacy, quota: "1024" }),
-    Response.json({ ...legacy, etag: measured.etag }),
-    Response.json({}),
-  ]) {
-    const { client, requests } = fixture([Response.json(capabilities), response], "auto", baseUrl, quotaEditMethods)
-    await assert.rejects(client.getLegacyBucketQuotaForEdit("photos"))
-    assert.deepEqual(requests, [probe, legacyQuota])
-  }
-})
-
-test("legacy mode never probes and keeps the old missing-quota behavior", async () => {
-  const { client, requests } = fixture([Response.json(legacy), new Response(null, { status: 404 })], "legacy")
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.equal(await client.getBucketQuota("photos"), null)
-  assert.deepEqual(requests, [legacyQuota, legacyQuota])
+test("a disabled quota method makes no business requests", async () => {
+  const { client, requests } = fixture([], "legacy")
+  await assert.rejects(client.getBucketQuota("photos"))
+  await assert.rejects(client.getBucketQuotaConfig("photos"))
+  assert.deepEqual(requests, [])
 })
 
 test("the Rust legacy quota fixture and its v5 equivalent agree on fractional limits and unmeasured usage", async () => {
   const raw = readFileSync(new URL("../contracts/golden/bucket_quota_unmeasured.json", import.meta.url), "utf8")
-  const old = fixture([new Response(raw)], "legacy")
+  const old = JSON.parse(raw)
   const v5 = readFileSync(new URL("../contracts/golden/v5/bucket_quota_unmeasured.json", import.meta.url), "utf8")
   const current = fixture([
     Response.json(capabilities),
     new Response(v5, { headers: { "Content-Type": "application/json" } }),
   ])
   const format = createByteFormatter("binary", "en-US")
-  for (const { client } of [old, current]) {
-    const value = await client.getBucketQuota("analytics-lake")
+  for (const value of [old, await current.client.getBucketQuota("analytics-lake")]) {
     assert.equal(format(value?.quota), "1.5 GiB")
     assert.equal(value?.size, null)
   }
@@ -1349,6 +1309,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ListTraceEntries: "/traceEntries",
     ListMetricSamples: "/metricSamples",
     GetHealSummary: "/healSummary",
+    GetConfigurationDirectives: "/configuration/directives",
+    UpdateConfigurationDirectives: "/configuration/directives",
+    InspectDeleteResidue: "/deleteResidueInspection",
+    CreateIntegrityJobFromManifest: "/buckets/{bucket}/integrityJobs:createFromManifest",
     GetReplacementRecovery: "/replacementRecovery",
     GetObjectDataCache: "/objectDataCache",
     GetProfilingStatus: "/profilingStatus",
@@ -1356,12 +1320,17 @@ test("generated routes use the selected management origin and reverse-proxy pref
     StopProfile: "/profiles/{profile}:stop",
     GetTlsDiagnostics: "/tlsDiagnostics",
     GetScanner: "/scanner",
+    GetScannerProgress: "/scanner/progress",
+    GetScannerConfig: "/scanner/config",
+    UpdateScannerConfig: "/scanner/config",
     GetExpiryStatus: "/expiryStatus",
     GetUsageRecoveryIntent: "/usageRecoveryIntents/{intent}",
     GetSiteResync: "/siteResyncs/{resync}",
     GetSiteReplication: "/siteReplication",
     GetSiteReplicationStatus: "/siteReplication/status",
     GetSiteReplicationMetadata: "/siteReplication/metadata",
+    GetSiteAdminEndpoint: "/siteReplication/adminEndpoint",
+    RegisterSiteAdminEndpoint: "/siteReplication/adminEndpoint",
     GetSiteRepairStatus: "/siteReplication/repairStatus",
     GetSiteRemovalCapabilities: "/siteReplication/removalCapabilities",
     TestSiteNetwork: "/siteReplication:testNetwork",
@@ -1379,6 +1348,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     ScheduleKmsKeyDeletion: "/kmsKeys/{key}:scheduleDeletion",
     CancelKmsKeyDeletion: "/kmsKeys/{key}:cancelDeletion",
     RotateKmsKey: "/kmsKeys/{key}:rotate",
+    ConfigureKms: "/kms:configure",
+    ReconfigureKms: "/kms:reconfigure",
     StartKms: "/kms:start",
     StopKms: "/kms:stop",
     ReloadKms: "/kms:reload",
@@ -1389,6 +1360,11 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetGatewayKeyInventory: "/gatewayKeyInventory",
     UpdateKmsConfig: "/kms/config",
     GetKmsBackupStatus: "/kms/backupStatus",
+    GetKmsLocalBackupStatus: "/kms/localBackupStatus",
+    CreateKmsLocalBackup: "/kmsLocalBackups",
+    ValidateKmsLocalRestore: "/kmsLocalRestores:validate",
+    CreateKmsLocalRestore: "/kmsLocalRestores",
+    AbortKmsLocalRestore: "/kmsLocalRestores:abort",
     GetTlsCertificate: "/tlsCertificate",
     GetKmsRekeyStatus: "/kms/rekeyStatus",
     GetStorageUnits: "/storageUnits",
@@ -1426,6 +1402,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetAccessKey: "/accessKeys/{key}",
     SearchAccessKeys: "/accessKeys:search",
     GetTemporaryAccount: "/temporaryAccounts/{temporaryAccount}",
+    GetOidcRuntime: "/oidcRuntime",
     ListIdentityProviders: "/identityProviders",
     GetIdentityProvider: "/identityProviders/{provider}",
     CreateIdentityProvider: "/identityProviders",
@@ -1616,11 +1593,20 @@ test("generated routes use the selected management origin and reverse-proxy pref
     const api = new ApiClient(
       { fetch: async () => assert.fail("No request expected") },
       {
-        baseUrl: `${management}/rustfs/admin/v3/`,
+        baseUrl: `${management}/rustfs/admin/v5/`,
       },
     )
     for (const name of Object.keys(adminV5) as Array<keyof typeof adminV5>) {
       const { method, path } = adminV5[name]
+      if (
+        name === "RegisterSiteAdminEndpoint" ||
+        name === "UpdateConfigurationDirectives" ||
+        name === "UpdateScannerConfig"
+      ) {
+        assert.equal(method, "PUT")
+        assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
+        continue
+      }
       if (name === "WriteUpload" || name === "DownloadArtifact") {
         assert.equal(method, name === "WriteUpload" ? "PUT" : "GET")
         assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/media/v5${routes[name]}`)
@@ -1685,11 +1671,14 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CheckBucketQuota",
           "MigrateQuotaProtocol",
           "CreateIntegrityJob",
+          "CreateIntegrityJobFromManifest",
           "PauseIntegrityJob",
           "ResumeIntegrityJob",
           "CancelIntegrityJob",
           "VerifyTier",
           "CreateTier",
+          "ConfigureKms",
+          "ReconfigureKms",
           "StartKms",
           "StopKms",
           "ReloadKms",
@@ -1704,6 +1693,10 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "BatchDeleteUsers",
           "BatchDeleteServiceAccounts",
           "CreateKmsBackup",
+          "CreateKmsLocalBackup",
+          "ValidateKmsLocalRestore",
+          "CreateKmsLocalRestore",
+          "AbortKmsLocalRestore",
           "CreateKmsRestore",
           "ValidateKmsRestore",
           "AbortKmsRestore",
@@ -1844,10 +1837,6 @@ test("generated routes use the selected management origin and reverse-proxy pref
       )
       assert.equal(api.resolveUrl(path), `${management}/rustfs/admin/v5${routes[name]}`)
     }
-    assert.equal(
-      api.resolveUrl("/rustfs/admin/v4/runtime/capabilities"),
-      `${management}/rustfs/admin/v4/runtime/capabilities`,
-    )
   }
   assert.deepEqual(Object.keys(adminV5).sort(), Object.keys(routes).sort())
   const invalid = new ApiClient(
@@ -1884,14 +1873,14 @@ test("auto probes once per session, deduplicates reads, and retains exact uint64
   assert.deepEqual(requests, [probe, quota, quota, quota])
 })
 
-test("an unavailable method or unsupported full view selects legacy before any business request", async () => {
+test("an unavailable method or unsupported full view fails closed before any business request", async () => {
   for (const partial of [
     { ...capabilities, methods: ["GetApiCapabilities"] },
     { ...capabilities, supportedViews: [{ method: "GetBucketQuota", views: ["CONFIG"] }] },
   ]) {
     const { client, requests } = fixture([Response.json(partial), Response.json(legacy)])
-    assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-    assert.deepEqual(requests, [probe, legacyQuota])
+    await assert.rejects(client.getBucketQuota("photos"))
+    assert.deepEqual(requests, [probe])
   }
 })
 
@@ -1911,7 +1900,6 @@ function signedQuotaClient(signal = new AbortController().signal) {
     service: "s3",
   })
   return createAdminClient(new ApiClient(signer, { baseUrl, management: true }), signer, {
-    mode: "auto",
     methods: quotaEditMethods,
     accessKeyId: signer.accessKeyId,
     signal,
@@ -1919,7 +1907,7 @@ function signedQuotaClient(signal = new AbortController().signal) {
   })
 }
 
-test("only the signed 1.1.0 discovery fingerprint on the configured management endpoint selects legacy", async (t) => {
+test("a signed discovery failure cannot enable an older protocol", async (t) => {
   const requests: Request[] = []
   let response = oldDiscoveryResponse()
   t.mock.method(globalThis, "fetch", async (request: Request) => {
@@ -1929,11 +1917,10 @@ test("only the signed 1.1.0 discovery fingerprint on the configured management e
     return Response.json(legacy)
   })
   const client = signedQuotaClient()
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.equal(await client.supportsBucketQuotaEdits(), false)
+  await assert.rejects(client.getBucketQuota("photos"), { status: 501 })
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe, legacyQuota],
+    [probe],
   )
   for (const request of requests) {
     assert.equal(request.method, "GET")
@@ -1964,14 +1951,11 @@ test("only the signed 1.1.0 discovery fingerprint on the configured management e
   requests.length = 0
   response = oldDiscoveryResponse()
   const session = new AbortController()
-  t.mock.method(response, "text", async () => {
-    session.abort()
-    return oldDiscoveryXml
-  })
+  session.abort()
   await assert.rejects(signedQuotaClient(session.signal).getBucketQuota("photos"), { name: "AbortError" })
   assert.deepEqual(
     requests.map((request) => request.url),
-    [probe],
+    [],
   )
 })
 
@@ -2024,8 +2008,8 @@ test("a manual retry can recover from failed discovery, and a new capability set
   assert.deepEqual(requests, [probe])
   assert.equal((await client.getBucketQuota("photos"))?.size, 0n)
   now += 60_000
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.deepEqual(requests, [probe, probe, quota, probe, legacyQuota])
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe, probe, quota, probe])
 })
 
 test("invalid quota fields never turn into an unlimited bucket or zero usage", async () => {
@@ -2104,7 +2088,6 @@ test("late quota reads from a previous session are discarded even when the trans
     },
   }
   const client = createAdminClient(new ApiClient(transport, { baseUrl }), transport, {
-    mode: "auto",
     signal: session.signal,
     errorHandler: new ApiErrorHandler(),
   })
@@ -2119,7 +2102,7 @@ test("refuses ambiguous admin bases and bucket path segments before signing", as
   for (const invalid of [
     baseUrl + "?x=1",
     baseUrl + "#x",
-    "https://user@admin.test/rustfs/admin/v3",
+    "https://user@admin.test/rustfs/admin/v5",
     "https://admin.test/storage",
   ]) {
     const { client, requests } = fixture([], "auto", invalid)
@@ -2171,7 +2154,6 @@ test("signs the selected management address once with STS and never follows a re
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: Object.keys(adminV5).join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -2260,29 +2242,20 @@ test("CreateGroup sends one signed JSON write with literal member IDs and no rea
   }
 })
 
-test("group creation chooses the existing membership flow only before a write", async () => {
+test("group creation fails without a create method", async () => {
   for (const [mode, methods, discovery] of [
     ["legacy", "CreateGroup", undefined],
-    ["auto", undefined, creationOffer],
+    ["auto", "GetBucketQuota", creationOffer],
     ["auto", "CreateGroup", capabilities],
   ] as const) {
-    const { client, requests, options } = fixture(
+    const { client, requests } = fixture(
       [...(discovery ? [Response.json(discovery)] : []), new Response(null, { status: 204 })],
       mode,
       baseUrl,
       methods,
     )
-    const creation = await client.prepareGroupCreation()
-    assert.equal(creation.createOnly, false)
-    await creation.submit("team", ["alice"])
-    assert.deepEqual(requests, [...(discovery ? [probe] : []), baseUrl + "/update-group-members"])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.deepEqual(JSON.parse(String(options.at(-1)?.body)), {
-      group: "team",
-      members: ["alice"],
-      isRemove: false,
-      groupStatus: "enabled",
-    })
+    await assert.rejects(client.prepareGroupCreation())
+    assert.deepEqual(requests, discovery ? [probe] : [])
   }
 })
 
@@ -2696,39 +2669,20 @@ test("the same group revision cannot drive concurrent writes or survive withdraw
   }
 })
 
-test("IAM pages require explicit rollout and discovery, preserving complete legacy rows and local search", async () => {
+test("IAM pages never list an entire directory when a method is unavailable", async () => {
   for (const [mode, methods, advertised] of [
     ["legacy", directoryMethods, directoryCapabilities],
-    ["auto", undefined, directoryCapabilities],
+    ["auto", "GetBucketQuota", directoryCapabilities],
     ["auto", directoryMethods, capabilities],
   ] as const) {
-    const alice = { status: "enabled", policyName: "test", memberOf: ["sales"] }
-    const { client, requests } = fixture(
-      [
-        ...(mode === "auto" ? [Response.json(advertised)] : []),
-        Response.json({ alice }),
-        Response.json(["sales"]),
-        Response.json({ readonly: policyDetail.document }),
-      ],
-      mode,
-      baseUrl,
-      methods,
-    )
+    const { client, requests } = fixture(mode === "auto" ? [Response.json(advertised)] : [], mode, baseUrl, methods)
     const query = { pageSize: 50, search: "sales" }
-    assert.deepEqual(await client.listUsers(query), { rows: [{ ...alice, accessKey: "alice" }], server: false })
-    assert.deepEqual(await client.listGroups(query), { rows: [{ name: "sales" }], server: false })
-    assert.deepEqual(await client.listPolicies(query), {
-      rows: [{ name: "readonly", content: policyDetail.document, builtIn: true }],
-      server: false,
-    })
+    await assert.rejects(client.listUsers(query))
+    await assert.rejects(client.listGroups(query))
+    await assert.rejects(client.listPolicies(query))
     assert.equal(await client.getGroupForView(directoryName), undefined)
     assert.equal(await client.getPolicyForView(directoryName), undefined)
-    assert.deepEqual(requests, [
-      ...(mode === "auto" ? [probe] : []),
-      baseUrl + "/list-users",
-      baseUrl + "/groups",
-      baseUrl + "/list-canned-policies",
-    ])
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })
 
@@ -2805,14 +2759,14 @@ test("directory view reads bind the exact raw ID and retain full group and polic
   assert.deepEqual(requests, [probe, groupDetailUrl, policyDetailUrl])
 })
 
-test("each directory operation rolls back independently before dispatch, never between cursor pages", async (t) => {
+test("each directory operation checks support independently before dispatch, never between cursor pages", async (t) => {
   let now = 0
   t.mock.method(Date, "now", () => now)
   const { client, requests } = fixture(
     [
       Response.json({ ...capabilities, methods: ["ListUsers", "GetGroup"] }),
       Response.json({ users: [], nextPageToken: "next" }),
-      Response.json(["sales"]),
+
       Response.json(groupDetail),
       Response.json(capabilities),
     ],
@@ -2821,12 +2775,12 @@ test("each directory operation rolls back independently before dispatch, never b
     directoryMethods,
   )
   const first = await client.listUsers({ pageSize: 50 })
-  assert.deepEqual((await client.listGroups({ pageSize: 50 })).rows, [{ name: "sales" }])
+  await assert.rejects(client.listGroups({ pageSize: 50 }))
   assert.equal((await client.getGroupForView(directoryName))?.members[0], "alice")
   assert.equal(await client.getPolicyForView(directoryName), undefined)
   now += 60_000
   await assert.rejects(client.listUsers({ pageSize: 50, pageToken: first.nextPageToken }), /capability changed/)
-  assert.deepEqual(requests, [probe, directoryBase + "users?pageSize=50", baseUrl + "/groups", groupDetailUrl, probe])
+  assert.deepEqual(requests, [probe, directoryBase + "users?pageSize=50", groupDetailUrl, probe])
 })
 
 test("access errors, protocol failures and timeouts do not replay directory reads or cross sessions", async () => {
@@ -2917,7 +2871,7 @@ test("missing, contradictory or repeated directory values are not empty pages or
 })
 
 const modulesUrl = origin + "/rustfs/admin/v5/moduleSwitches"
-const legacyModulesUrl = baseUrl + "/module-switches"
+
 const modulesCapabilities = { ...capabilities, methods: ["GetModuleSwitches"] }
 const notify = {
   module: "NOTIFY",
@@ -3127,57 +3081,21 @@ test("failed and inconsistent module receipts do not trigger another PATCH or a 
   }
 })
 
-test("module switch rollout requires explicit inclusion and discovery, otherwise the original read and PUT stay paired", async () => {
+test("unsupported module switches never read or save an unversioned configuration", async () => {
   for (const [mode, methods, discovered] of [
     ["legacy", "GetModuleSwitches", modulesCapabilities],
-    ["auto", undefined, modulesCapabilities],
+    ["auto", "GetBucketQuota", modulesCapabilities],
     ["auto", "GetStorageUnits", modulesCapabilities],
     ["auto", "GetModuleSwitches", capabilities],
   ] as const) {
-    const responses = [
-      ...(mode === "auto" ? [Response.json(discovered)] : []),
-      Response.json(legacyModules),
-      Response.json({
-        ...legacyModules,
-        notify_enabled: true,
-        persisted_notify_enabled: true,
-        notify_source: "console",
-      }),
-    ]
-    const { client, requests, options } = fixture(responses, mode, baseUrl, methods)
+    const { client, requests } = fixture(mode === "auto" ? [Response.json(discovered)] : [], mode, baseUrl, methods)
+    await assert.rejects(client.getModuleSwitches())
     await assert.rejects(client.saveModuleSwitches(legacyModules, changes))
-    const current = await client.getModuleSwitches()
-    const next = await client.saveModuleSwitches(current, { ...legacyModules, ...changes })
-    assert.ok("notify_enabled" in next)
-    assert.equal(next.notify_enabled, true)
-    await assert.rejects(client.saveModuleSwitches(current, changes))
-    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), legacyModulesUrl, legacyModulesUrl])
-    assert.equal(options.at(-1)?.method, "PUT")
-    assert.equal(options.at(-1)?.body, JSON.stringify(changes))
+    assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })
 
-test("legacy module saves require a current session, verified values and unchanged environment overrides", async () => {
-  const old = fixture([Response.json({ ...legacyModules, notify_source: "env" })], "legacy")
-  const other = fixture(
-    [Response.json(legacyModules), Response.json({ ...legacyModules, notify_source: "unexpected" })],
-    "legacy",
-  )
-  const prior = await old.client.getModuleSwitches()
-  const active = await other.client.getModuleSwitches()
-  await assert.rejects(old.client.saveModuleSwitches(prior, changes))
-  await assert.rejects(other.client.saveModuleSwitches(prior, changes))
-  await assert.rejects(other.client.getModuleSwitches())
-  await assert.rejects(other.client.saveModuleSwitches(active, changes))
-  old.session.abort()
-  await assert.rejects(old.client.saveModuleSwitches(prior, { notify_enabled: false, audit_enabled: true }), {
-    name: "AbortError",
-  })
-  assert.deepEqual(old.requests, [legacyModulesUrl])
-  assert.deepEqual(other.requests, [legacyModulesUrl, legacyModulesUrl])
-})
-
-test("a denied, timed out or malformed v5 module read cannot reopen an earlier v3 write path", async (t) => {
+test("a denied, timed out or malformed v5 module read cannot reopen an earlier write path", async (t) => {
   let now = 0
   t.mock.method(Date, "now", () => now)
   for (const failure of [
@@ -3199,8 +3117,8 @@ test("a denied, timed out or malformed v5 module read cannot reopen an earlier v
     ].map((change) => Response.json({ ...moduleSwitches, ...change })),
   ]) {
     const responses: Array<Response | Promise<Response>> = [
-      Response.json(capabilities),
-      Response.json(legacyModules),
+      Response.json(modulesCapabilities),
+      Response.json(moduleSwitches),
       Response.json(modulesCapabilities),
     ]
     const { client, requests, handled } = fixture(responses, "auto", baseUrl, "GetModuleSwitches")
@@ -3210,7 +3128,7 @@ test("a denied, timed out or malformed v5 module read cannot reopen an earlier v
     await assert.rejects(client.getModuleSwitches())
     await assert.rejects(client.saveModuleSwitches(baseline, changes))
     assert.deepEqual(handled, failure instanceof Response && failure.status === 401 ? [401] : [])
-    assert.deepEqual(requests, [probe, legacyModulesUrl, probe, modulesUrl])
+    assert.deepEqual(requests, [probe, modulesUrl, probe, modulesUrl])
   }
 })
 
@@ -3398,24 +3316,23 @@ const kmsRuntime = {
 
 test("KMS overview, diagnostics and configure-only summary select their management routes independently", async () => {
   const legacyService = { status: "Running", backend_type: "Local", healthy: false, config_summary: null }
-  const legacyRuntime = { backend_type: "local", backend_status: "unhealthy" }
+
   const service = { name: "kms", state: "RUNNING", provider: "local", healthy: false, etag: '"v1"' }
   for (const method of ["GetKms", "GetKmsStatus", "GetKmsConfig"]) {
     const { client, requests } = fixture(
       [
         Response.json({ ...capabilities, methods: ["GetApiCapabilities", method] }),
-        Response.json(method === "GetKms" ? service : legacyService),
-        Response.json(method === "GetKmsStatus" ? kmsRuntime : legacyRuntime),
-        Response.json(method === "GetKmsConfig" ? kmsConfig : legacyKmsConfig),
+        Response.json(method === "GetKms" ? service : method === "GetKmsStatus" ? kmsRuntime : kmsConfig),
       ],
       "auto",
       baseUrl,
       kmsMethods,
     )
-    assert.deepEqual(await client.getKms(), legacyService)
-    const runtime = await client.getKmsStatus()
-    assert.equal(runtime.backend_status, "unhealthy")
+    if (method === "GetKms") assert.deepEqual(await client.getKms(), legacyService)
+    else await assert.rejects(client.getKms())
     if (method === "GetKmsStatus") {
+      const runtime = await client.getKmsStatus()
+      assert.equal(runtime.backend_status, "unhealthy")
       assert.equal(runtime.capabilities?.enable_disable, true)
       assert.equal(runtime.capabilities?.schedule_deletion, false)
       assert.equal(runtime.capabilities?.production_supported, false)
@@ -3423,32 +3340,22 @@ test("KMS overview, diagnostics and configure-only summary select their manageme
       assert.equal(runtime.cache_enabled, false)
       assert.equal(runtime.cluster_config?.consistent, false)
       assert.deepEqual(runtime.checks, kmsRuntime.checks)
-    } else assert.deepEqual(runtime, legacyRuntime)
-    assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
+    } else await assert.rejects(client.getKmsStatus())
+    if (method === "GetKmsConfig") assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
+    else await assert.rejects(client.getKmsConfig())
     assert.deepEqual(requests, [
       probe,
-      method === "GetKms" ? `${origin}/rustfs/admin/v5/kms` : `${baseUrl}/kms/service-status`,
-      method === "GetKmsStatus" ? `${origin}/rustfs/admin/v5/kms/status` : `${baseUrl}/kms/status`,
-      method === "GetKmsConfig" ? `${origin}/rustfs/admin/v5/kms/config` : `${baseUrl}/kms/config`,
+      origin + "/rustfs/admin/v5/kms" + (method === "GetKms" ? "" : method === "GetKmsStatus" ? "/status" : "/config"),
     ])
   }
 })
 
-test("legacy and locally disabled KMS reads keep their original routes", async () => {
-  for (const mode of ["legacy", "auto"] as const) {
-    const service = { status: "Configured" }
-    const runtime = { backend_type: "aws" }
-    const { client, requests } = fixture(
-      [Response.json(service), Response.json(runtime), Response.json(legacyKmsConfig)],
-      mode,
-      baseUrl,
-      mode === "legacy" ? kmsMethods : "",
-    )
-    assert.deepEqual(await client.getKms(), service)
-    assert.deepEqual(await client.getKmsStatus(), runtime)
-    assert.deepEqual(await client.getKmsConfig(), legacyKmsConfig)
-    assert.deepEqual(requests, [`${baseUrl}/kms/service-status`, `${baseUrl}/kms/status`, `${baseUrl}/kms/config`])
-  }
+test("disabled KMS reads make no management requests", async () => {
+  const { client, requests } = fixture([], "legacy")
+  await assert.rejects(client.getKms())
+  await assert.rejects(client.getKmsStatus())
+  await assert.rejects(client.getKmsConfig())
+  assert.deepEqual(requests, [])
 })
 
 test("KMS probe failures, rejected reads and malformed responses cannot fall through to v3", async () => {
@@ -3502,14 +3409,14 @@ const unitsUrl = `${origin}/rustfs/admin/v5/storageUnits`
 
 test("an operator can roll back one method before dispatch without changing other v5 reads", async () => {
   const { client, requests } = fixture(
-    [Response.json({ ...capabilities, methods: Object.keys(adminV5) }), Response.json(legacy), Response.json(units)],
+    [Response.json({ ...capabilities, methods: Object.keys(adminV5) }), Response.json(units)],
     "auto",
     baseUrl,
     " GetStorageUnits,GetKvOverview, GetRuntimeCapabilities,GetReleaseInfo ",
   )
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  await assert.rejects(client.getBucketQuota("photos"))
   assert.deepEqual(await client.getStorageUnits(), { mode: "decimal", can_update: false })
-  assert.deepEqual(requests, [probe, legacyQuota, unitsUrl])
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 test("site resync refresh reads the named RustFS job through the selected management origin", async () => {
@@ -3541,7 +3448,7 @@ test("site resync reads require rollout and explicit support, and never resend o
   for (const [mode, methods] of [
     ["legacy", "GetSiteResync"],
     ["auto", "GetBucketQuota"],
-    ["auto", undefined],
+    ["auto", "GetKvOverview,GetStorageUnits"],
   ] as const) {
     const { client, requests } = fixture([Response.json(offer)], mode, baseUrl, methods)
     assert.equal(await client.getSiteResync("remote", initial, "poll"), undefined)
@@ -3574,12 +3481,12 @@ test("site resync reads require rollout and explicit support, and never resend o
   }
 })
 
-test("empty and unknown rollout lists do not enable v5, and legacy mode always wins", async () => {
+test("a missing quota method never enables a different protocol", async () => {
   for (const [mode, methods] of [
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
-    ["auto", "GetBackgroundHeal,GetKmsBackupStatus,GetTlsCertificate"],
-    ["auto", "GetScanner,GetExpiryStatus,GetUsageRecoveryIntent"],
+    ["auto", "GetBackgroundHeal,GetTlsCertificate"],
+    ["auto", "GetExpiryStatus,GetUsageRecoveryIntent"],
     ["auto", "GetHealSummary"],
     ["auto", "GetReplacementRecovery"],
     ["auto", "GetObjectDataCache"],
@@ -3588,7 +3495,7 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["auto", "CheckPoolConfig,EnterPoolMaintenance,ExitPoolMaintenance,PreflightPoolReload,ReloadPools"],
     ["auto", "RestartNode,StopNode,ResetScannerCycle,ResetScannerUsage"],
     ["auto", "CreateDecommission,CancelDecommission,ClearDecommission,StartRebalance,CreateDiagnosticReport"],
-    ["auto", "CreateHealJob,GetHealJob,CancelHealJob"],
+    ["auto", "CreateHealJob,CancelHealJob"],
     ["auto", "FreezeNode,UnfreezeNode,FlushObjectDataCache,CreateSpeedTest"],
     ["auto", "ListLocks,ForceUnlock"],
     ["auto", "SearchPolicyBindings"],
@@ -3600,9 +3507,20 @@ test("empty and unknown rollout lists do not enable v5, and legacy mode always w
     ["legacy", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(legacy)], mode, baseUrl, methods)
-    assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-    assert.deepEqual(requests, [legacyQuota])
+    await assert.rejects(client.getBucketQuota("photos"))
+    assert.deepEqual(requests, [])
   }
+})
+
+test("a read-only heal job offer cannot enable quota or task changes", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...capabilities, methods: ["GetHealJob"] })],
+    "auto",
+    baseUrl,
+    "GetHealJob",
+  )
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe])
 })
 
 test("target subscription opt-in probes capabilities without enabling quota or binding searches", async () => {
@@ -3610,21 +3528,17 @@ test("target subscription opt-in probes capabilities without enabling quota or b
   const { client, requests } = fixture(
     [
       Response.json({ ...capabilities, methods: [...capabilities.methods, "ListTargetSubscriptions"] }),
-      Response.json(legacy),
+
       Response.json({ subscriptions: [] }),
     ],
     "auto",
     baseUrl,
     methods,
   )
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
+  await assert.rejects(client.getBucketQuota("photos"))
   const list = client.listTargetSubscriptions("webhook", "photos")
   assert.deepEqual((await list({ pageSize: 50 }, new AbortController().signal))?.rows, [])
-  assert.deepEqual(requests, [
-    probe,
-    legacyQuota,
-    directoryBase + "notificationTargets/webhook%3Aphotos/subscriptions?pageSize=50",
-  ])
+  assert.deepEqual(requests, [probe, directoryBase + "notificationTargets/webhook%3Aphotos/subscriptions?pageSize=50"])
 })
 
 test("storage preferences share discovery with quota but select their own method and preserve viewer rights", async () => {
@@ -3633,8 +3547,8 @@ test("storage preferences share discovery with quota but select their own method
   await Promise.all([store.refresh(), store.refresh(), store.refresh()])
   assert.deepEqual(store.getSnapshot(), { status: "ready", mode: "decimal", canUpdate: false, saving: false })
   await assert.rejects(store.save("binary"))
-  assert.deepEqual(await client.getBucketQuota("photos"), legacy)
-  assert.deepEqual(requests, [probe, unitsUrl, legacyQuota])
+  await assert.rejects(client.getBucketQuota("photos"))
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 const unitWriteMethods = "GetStorageUnits,UpdateStorageUnits"
@@ -3721,62 +3635,44 @@ test("losing the native storage update method cannot turn a pending edit into a 
   assert.deepEqual(requests, [probe, unitsUrl, probe])
 })
 
-test("authorized storage changes use the existing v3 PUT once even after a v5 read", async () => {
-  const { client, requests, options } = fixture([
-    Response.json(unitCapabilities),
-    Response.json({ ...units, canUpdate: true }),
-    Response.json({ mode: "binary", can_update: true }),
-  ])
+test("storage changes require a write method and revision", async () => {
+  const { client, requests } = fixture([Response.json(unitCapabilities), Response.json({ ...units, canUpdate: true })])
   const store = createStorageUnitStore(client)
   await store.refresh()
-  await store.save("binary")
-  assert.equal(store.getSnapshot().mode, "binary")
-  assert.deepEqual(requests, [probe, unitsUrl, `${baseUrl}/storage-units`])
-  assert.equal(options.at(-1)?.method, "PUT")
-  assert.equal(options.at(-1)?.body, JSON.stringify({ mode: "binary" }))
+  await assert.rejects(store.save("binary"))
+  assert.equal(store.getSnapshot().mode, "decimal")
+  assert.deepEqual(requests, [probe, unitsUrl])
 })
 
 test("an unconfirmed storage update is never replayed and requires a fresh read", async () => {
   for (const failure of [new Response(null, { status: 403 }), new DOMException("timeout", "TimeoutError")]) {
-    const responses: Array<Response | Promise<Response>> = [
-      Response.json(unitCapabilities),
-      Response.json({ ...units, canUpdate: true }),
-    ]
+    const responses: Array<Response | Promise<Response>> = [Response.json(unitWriteOffer), Response.json(editableUnits)]
     const { client, requests, options, handled } = fixture(responses)
     const store = createStorageUnitStore(client)
     await store.refresh()
     responses.push(failure instanceof Response ? failure : Promise.reject(failure))
     await assert.rejects(store.save("binary"))
     await assert.rejects(store.save("binary"))
-    assert.deepEqual(store.getSnapshot(), { mode: "decimal", canUpdate: false, status: "unavailable", saving: false })
-    assert.deepEqual(requests, [probe, unitsUrl, baseUrl + "/storage-units"])
-    assert.equal(options.at(-1)?.method, "PUT")
+    assert.deepEqual(store.getSnapshot(), {
+      etag: editableUnits.etag,
+      mode: "decimal",
+      canUpdate: false,
+      status: "unavailable",
+      saving: false,
+    })
+    assert.equal(requests.length, 3)
+    assert.ok(requests[2].startsWith(unitsUrl + "?updateMask=mode&requestId="))
+    assert.equal(options.at(-1)?.method, "PATCH")
     assert.deepEqual(handled, [])
   }
 })
 
-test("legacy settings bypass discovery and a missing storage method selects v3 without affecting quota", async () => {
-  for (const mode of ["auto", "legacy"] as const) {
-    const { client, requests, options } = fixture(
-      [...(mode === "auto" ? [Response.json(capabilities)] : []), Response.json({ mode: "binary", can_update: false })],
-      mode,
-    )
-    const store = createStorageUnitStore(client)
-    await store.refresh()
-    assert.equal(store.getSnapshot().status, "ready")
-    assert.deepEqual(requests, [...(mode === "auto" ? [probe] : []), `${baseUrl}/storage-units`])
-    assert.equal(options.at(-1)?.method, "GET")
-    assert.equal((options.at(-1) as { dedupe?: boolean }).dedupe, false)
-  }
-})
-
-test("a denied legacy storage read never redirects the whole session", async () => {
-  const { client, requests, handled } = fixture([new Response(null, { status: 403 })], "legacy")
+test("missing storage capabilities fail without issuing a settings request", async () => {
+  const { client, requests } = fixture([Response.json(capabilities)])
   const store = createStorageUnitStore(client)
   await store.refresh()
-  assert.deepEqual(handled, [])
   assert.equal(store.getSnapshot().status, "unavailable")
-  assert.deepEqual(requests, [baseUrl + "/storage-units"])
+  assert.deepEqual(requests, [probe])
 })
 
 test("denied, malformed and timed out storage reads preserve the last confirmed format and prohibit writes", async () => {
@@ -3857,16 +3753,15 @@ test("invalid runtime features, session failures and timeouts never imply permis
   }
 })
 
-test("a missing runtime method uses the original v4 denial semantics while release checks independently use v5", async () => {
+test("a missing runtime method fails closed while release checks independently use v5", async () => {
   const { client, requests, handled } = fixture([
     Response.json({ ...capabilities, methods: ["GetReleaseInfo"] }),
-    Response.json({ code: "AccessDenied", message: "not allowed" }, { status: 403 }),
     Response.json(release),
   ])
-  assert.deepEqual(await client.getRuntimeCapabilities(), { capabilities: null, discoveryDenied: true })
+  await assert.rejects(client.getRuntimeCapabilities(), /Runtime capabilities unavailable/)
   assert.equal(getVersionCheckDisplayState(await client.getReleaseInfo(), false), "unavailable")
   assert.deepEqual(handled, [])
-  assert.deepEqual(requests, [probe, `${origin}/rustfs/admin/v4/runtime/capabilities`, releaseUrl])
+  assert.deepEqual(requests, [probe, releaseUrl])
 })
 
 test("release checks distinguish an unchecked server, an up-to-date release and an available update", async () => {
@@ -3885,7 +3780,7 @@ test("release checks distinguish an unchecked server, an up-to-date release and 
   assert.deepEqual(requests, [probe, releaseUrl, releaseUrl, releaseUrl])
 })
 
-test("release check errors stay local, and legacy settings continue to use version-check", async () => {
+test("release check errors stay local, and disabled methods stay unavailable", async () => {
   for (const response of [
     Response.json({ ...release, currentVersion: "   " }),
     Response.json({ ...release, checkTime: "invalid" }),
@@ -3898,8 +3793,8 @@ test("release check errors stay local, and legacy settings continue to use versi
   }
   const old = { current_version: "1.0.2", latest_version: "1.0.3", update_available: true }
   const { client, requests } = fixture([Response.json(old)], "legacy")
-  assert.deepEqual(await client.getReleaseInfo(), old)
-  assert.deepEqual(requests, [`${baseUrl}/version-check`])
+  await assert.rejects(client.getReleaseInfo())
+  assert.deepEqual(requests, [])
 })
 
 const kvCapabilities = { ...capabilities, methods: ["GetKvOverview"] }
@@ -3946,7 +3841,7 @@ test("native explicit reads still check placement when a verified binding or the
   for (const [mode, methods, available, binding] of [
     ["legacy", verifyMethods, verifyCapabilities, undefined],
     ["auto", "VerifyKvEntryRead", verifyCapabilities, undefined],
-    ["auto", undefined, verifyCapabilities, overview.bindingEtag],
+    ["auto", "GetKvOverview,GetStorageUnits", verifyCapabilities, overview.bindingEtag],
     ["auto", "GetKvOverview", verifyCapabilities, overview.bindingEtag],
     ["auto", verifyMethods, kvCapabilities, overview.bindingEtag],
   ] as const) {
@@ -4199,7 +4094,7 @@ const zipSelection = {
 }
 const zipTicket = {
   name: "objectZipDownloads/" + zipId,
-  artifact: "/rustfs/admin/v3/object-zip-downloads/" + zipId + ".zip?token=v2.a-b.abc_d",
+  artifact: "/rustfs/admin/media/v5/objectZipDownloads/" + zipId + ".zip?token=v2.a-b.abc_d",
   expireTime: "2099-01-01T00:00:00Z",
 }
 
@@ -4261,7 +4156,7 @@ test("ZIP negotiation only selects native before dispatch and never retries an e
       { artifact: "//other.example.test" + zipTicket.artifact },
       { artifact: zipTicket.artifact + "&token=again" },
       { artifact: zipTicket.artifact + "#download" },
-      { artifact: zipTicket.artifact.replace("/v3/", "/v4/") },
+      { artifact: zipTicket.artifact.replace("/v5/", "/v4/") },
     ].map((change) => Response.json({ ...zipTicket, ...change })),
   ]) {
     const f = fixture([Response.json(zipOffer), response], "auto", baseUrl, "CreateObjectZipDownload")
@@ -4667,6 +4562,7 @@ test("bucket deletion uses the listed generation once and does not probe objects
   ])
   assert.equal(f.options[2]?.method, "DELETE")
   assert.equal(f.options[2]?.body, undefined)
+  assert.equal(new Headers(f.options[2]?.headers).get("X-Amz-Content-Sha256"), createHash("sha256").digest("hex"))
 })
 
 test("bucket deletion selects native only when the listed action was never enabled", async () => {
@@ -5404,7 +5300,6 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"].join(","),
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -5634,6 +5529,17 @@ test("self-service uses one signed no-store request per action and never sends a
   }
 })
 
+test("self-service enrollment never starts when activation is unavailable", async () => {
+  const { client, requests } = fixture(
+    [Response.json({ ...ownOffer, methods: ["EnrollAccountMfa"] }), Response.json(enrollment)],
+    "auto",
+    baseUrl,
+    ownMethods.join(","),
+  )
+  assert.equal(await client.accountChanges.enrollMfa(), undefined)
+  assert.deepEqual(requests, [probe])
+})
+
 test("self-service legacy eligibility is per method and never follows a failed write", async () => {
   const legacy = fixture([], "legacy", baseUrl, ownMethods.join(","))
   assert.equal(await legacy.client.accountChanges.enrollMfa(), undefined)
@@ -5702,7 +5608,7 @@ test("self-service rejects incomplete proofs and invalid receipts and retains ex
   assert.deepEqual(handled, [401])
 })
 
-test("admin status requires opt-in and discovery and preserves a false result", async () => {
+test("admin status respects rollout limits and discovery and preserves a false result", async () => {
   const method = "GetAccountAdminStatus"
   const advertised = { ...capabilities, methods: [method] }
   const status = { name: "account/adminStatus", isAdmin: false }
@@ -5714,7 +5620,7 @@ test("admin status requires opt-in and discovery and preserves a false result", 
   assert.equal(await old.client.getAccountAdminStatus!(), undefined)
   assert.deepEqual(old.requests, [probe])
 
-  assert.equal(fixture([], "auto").client.getAccountAdminStatus, undefined)
+  assert.equal(fixture([], "auto", baseUrl, "").client.getAccountAdminStatus, undefined)
   assert.equal(fixture([], "legacy", baseUrl, method).client.getAccountAdminStatus, undefined)
 })
 
@@ -5738,10 +5644,10 @@ test("an advertised admin status rejects HTTP errors and malformed responses", a
   }
 })
 
-test("identity and preflight require explicit opt-in and independent server capabilities", async () => {
+test("identity and preflight respect restricted rollouts and independent server capabilities", async () => {
   for (const [mode, methods] of [
     ["legacy", accountMethods],
-    ["auto", undefined],
+    ["auto", "GetBucketQuota"],
   ] as const) {
     const { client, requests } = fixture([Response.json(accountCapabilities)], mode, baseUrl, methods)
     assert.equal(client.getAccountSession, undefined)
@@ -5760,19 +5666,22 @@ test("identity and preflight require explicit opt-in and independent server capa
   assert.deepEqual(account.requests, [probe])
 })
 
-test("mixed vector rollouts keep identity on its original channel before any account dispatch", async () => {
+test("mixed vector rollouts use the native session and keep permission checks independent", async () => {
   const vectorMethods = ["CheckVectorKeys", "QueryVectorsByKey"]
   for (const enabled of [[vectorMethods[0]], [vectorMethods[1]], vectorMethods]) {
     for (const advertised of [enabled, []]) {
       const available = { ...accountCapabilities, methods: [...accountCapabilities.methods, ...advertised] }
-      const responses = [Response.json(available), Response.json({ results: [{ id: "0", decision: "DENIED" }] })]
+      const responses = [
+        Response.json(available),
+        Response.json(currentAccount),
+        Response.json({ results: [{ id: "0", decision: "DENIED" }] }),
+      ]
       const methods = [accountMethods, ...enabled].join(", ")
       const { client, requests } = fixture(responses, "auto", baseUrl, methods)
-      assert.equal(client.getAccountSession, undefined)
-      assert.equal(client.getAccountInfo, undefined)
+      assert.equal((await client.getAccountSession!())?.profile.session_access_key, "alice")
       const result = await client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }])
       assert.equal(result?.results[0].decision, "DENIED")
-      const expected = [probe, accountUrl + ":checkPermissions"]
+      const expected = [probe, sessionUrl, accountUrl + ":checkPermissions"]
       if (advertised.includes("CheckVectorKeys")) {
         responses.push(Response.json({ present: [true] }))
         expected.push(vectorCheckUrl)
@@ -5904,7 +5813,6 @@ test("permission preflight signs the exact UTF-8 body and retains distinct absen
   }
   const signer = new AwsClient(credentials)
   const client = createAdminClient(new ApiClient(signer, { baseUrl }), signer, {
-    mode: "auto",
     methods: "CheckAccountPermissions",
     signal: new AbortController().signal,
     errorHandler: new ApiErrorHandler(),
@@ -6138,10 +6046,10 @@ const subscriptions = {
   targetChoices: [primaryChoice],
 }
 
-test("bucket subscriptions require explicit rollout and discovery before choosing one protocol", async () => {
+test("bucket subscriptions respect rollout limits and discovery before choosing one protocol", async () => {
   for (const [mode, methods, advertised, probes] of [
     ["legacy", subscriptionMethods, subscriptionCapabilities, 0],
-    ["auto", undefined, subscriptionCapabilities, 1],
+    ["auto", "GetBucketQuota", subscriptionCapabilities, 1],
     ["auto", "ListNotificationTargets", subscriptionCapabilities, 1],
     ["auto", subscriptionMethods, targetCapabilities, 1],
   ] as const) {
@@ -6384,10 +6292,10 @@ test("notification rule writes send one conditional request and use the returned
   assert.deepEqual(JSON.parse(options[2]?.body as string), body)
 })
 
-test("target lists are independently opt-in, require FULL and defer legacy selection to the page", async () => {
+test("target lists can be restricted independently, require FULL and defer legacy selection to the page", async () => {
   for (const [mode, methods] of [
     ["legacy", targetMethods],
-    ["auto", undefined],
+    ["auto", "GetBucketQuota"],
     ["auto", "GetModuleSwitches"],
     ["auto", ""],
   ] as const) {
@@ -6579,6 +6487,30 @@ const accessMethods = "GetUser,SetUserAccess"
 const accessOffer = { ...detailCapabilities, methods: accessMethods.split(",") }
 const accessEtag = '"' + "b".repeat(64) + '"'
 const accessDetail = { ...userDetail, etag: userRevision, accessEtag }
+
+test("distributed access edits offer only direct policies and reject mixed changes before sending", async () => {
+  const { client, requests, options } = fixture(
+    [
+      Response.json({ ...accessOffer, features: ["USER_ACCESS_POLICIES_ONLY"] }),
+      Response.json(accessDetail),
+      Response.json({ ...userRow, status: "ENABLED", accessEtag: '"' + "c".repeat(64) + '"' }),
+    ],
+    "auto",
+    baseUrl,
+    accessMethods,
+  )
+  const snapshot = await client.getUserForEdit(directoryName)
+  assert.ok(snapshot?.editor.access?.save)
+  assert.equal(snapshot.editor.access.policiesOnly, true)
+  await assert.rejects(snapshot.editor.access.save({ policies: [], addGroups: ["ops"] }))
+  await assert.rejects(snapshot.editor.access.save({ removeGroups: ["ops"] }))
+  assert.deepEqual(requests, [probe, userDetailUrl])
+  await snapshot.editor.access.save({ policies: [] })
+  assert.deepEqual(requests, [probe, userDetailUrl, userResource + ":setAccess"])
+  const { requestId, ...body } = JSON.parse(String(options[2]?.body))
+  assert.match(requestId, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(body, { etag: accessEtag, policies: [] })
+})
 
 test("one conditional user access change keeps direct policy clearing distinct from group-only edits", async () => {
   for (const policies of [undefined, [], ["reader"]]) {
@@ -7013,7 +6945,7 @@ const ldapProvider = {
   settings: {},
 }
 
-function userView(client: AdminClient, canReset = false, canListKeys = true) {
+function userView(client: AdminClient, canReset = false) {
   const calls: string[] = []
   const readers = {
     getUserForView: client.getUserForView,
@@ -7031,7 +6963,7 @@ function userView(client: AdminClient, canReset = false, canListKeys = true) {
     },
   }
   const controller = new AbortController()
-  const load = () => readUserDetailView(directoryName, readers, { canReset, canListKeys }, controller.signal)
+  const load = () => readUserDetailView(directoryName, readers, { canReset }, controller.signal)
   return { load, calls, controller }
 }
 
@@ -7039,6 +6971,46 @@ const mfaResetMethods = "GetUser,ResetUserMfa"
 const mfaResetOffer = { ...detailCapabilities, methods: mfaResetMethods.split(",") }
 const mfaRevision = '"' + "b".repeat(64) + '"'
 const mfaDetail = { ...userDetail, etag: userRevision, mfa: { ...userDetail.mfa, etag: mfaRevision } }
+
+test("IAM controls respect both configured methods and advertised read views", async () => {
+  const tx = fixture(
+    [
+      Response.json({
+        ...detailCapabilities,
+        methods: ["ListGroups", "AddGroupMembers", "GetUser", "GetServiceAccount", "UpdateServiceAccount"],
+        supportedViews: [...detailCapabilities.supportedViews, { method: "GetServiceAccount", views: ["BASIC"] }],
+        features: ["USER_ACCESS_POLICIES_ONLY"],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    "GetUser,GetServiceAccount,UpdateServiceAccount,ListGroups,DeleteServiceAccount",
+  )
+  const has = await tx.client.getIamActions()
+  assert.equal(has("ListGroups"), true)
+  assert.equal(has("GetUser", "DETAIL"), true)
+  assert.equal(has("GetServiceAccount", "BASIC"), true)
+  assert.equal(has("GetServiceAccount", "WITH_PARENT_POLICY"), false)
+  assert.equal(has("AddGroupMembers"), false)
+  assert.equal(has("DeleteServiceAccount"), false)
+  assert.equal(has.hasFeature("USER_ACCESS_POLICIES_ONLY"), true)
+  assert.equal(has.hasFeature("UNKNOWN_FEATURE"), false)
+  assert.deepEqual(tx.requests, [probe])
+  const unavailable = fixture([], "legacy")
+  const legacyActions = await unavailable.client.getIamActions()
+  assert.equal(legacyActions("ListGroups"), false)
+  assert.equal(legacyActions.hasFeature("USER_ACCESS_POLICIES_ONLY"), false)
+  assert.deepEqual(unavailable.requests, [])
+})
+
+test("distributed user detail survives a missing MFA reset capability without sending any legacy reads", async () => {
+  const tx = fixture([Response.json(detailCapabilities), Response.json(userDetail)], "auto", baseUrl, mfaResetMethods)
+  const view = userView(tx.client, true)
+  const detail = await view.load()
+  assert.ok(detail.kind === "detail" && !detail.user.resetMfa)
+  assert.deepEqual(view.calls, [])
+  assert.deepEqual(tx.requests, [probe, userDetailUrl])
+})
 
 test("administrator MFA reset signs the displayed enrollment revision and reason exactly once", async () => {
   const tx = fixture(
@@ -7203,10 +7175,10 @@ test("user DETAIL reads only the authorized snapshot and preserves exact counts,
   assert.deepEqual(requests, [probe, userDetailUrl, userDetailUrl, userDetailUrl])
 })
 
-test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use complete legacy reads before dispatch", async () => {
+test("legacy, BASIC-only, missing or unselected DETAIL never issue retired profile, MFA or service account reads", async () => {
   for (const [mode, methods, advertised, canReset] of [
     ["legacy", identityMethods, detailCapabilities, false],
-    ["auto", undefined, detailCapabilities, false],
+    ["auto", "GetBucketQuota", detailCapabilities, false],
     ["auto", "ListIdentityProviders", detailCapabilities, false],
     ["auto", identityMethods, capabilities, false],
     ["auto", identityMethods, { ...detailCapabilities, supportedViews: undefined }, false],
@@ -7216,21 +7188,11 @@ test("legacy, BASIC-only, missing or unselected DETAIL and reset flows use compl
       { ...detailCapabilities, supportedViews: [{ method: "GetUser", views: ["BASIC"] }] },
       false,
     ],
-    ["auto", identityMethods, detailCapabilities, true],
   ] as const) {
     const { client, requests } = fixture([Response.json(advertised)], mode, baseUrl, methods)
     const view = userView(client, canReset)
-    assert.deepEqual(await view.load(), {
-      kind: "legacy",
-      user: { status: "enabled", policyName: "viewer" },
-      mfa: { access_key: directoryName, enabled: true, recovery_codes_remaining: 2 },
-      keyCount: 2,
-    })
-    assert.deepEqual(view.calls, ["profile", "mfa", "keys"])
-    const noKeys = userView(client, canReset, false)
-    const legacy = await noKeys.load()
-    assert.ok(legacy.kind === "legacy" && legacy.keyCount === null)
-    assert.deepEqual(noKeys.calls, ["profile", "mfa"])
+    await assert.rejects(view.load(), /User details are unavailable/)
+    assert.deepEqual(view.calls, [])
     assert.deepEqual(requests, mode === "auto" ? [probe] : [])
   }
 })
@@ -7327,7 +7289,7 @@ test("provider reads preserve type-qualified IDs, server filters, redacted setti
 
 test("provider methods are opt-in independently and never retry a denied or malformed page", async () => {
   for (const [methods, advertised] of [
-    [undefined, detailCapabilities],
+    ["GetBucketQuota", detailCapabilities],
     [identityMethods, capabilities],
   ] as const) {
     const { client, requests } = fixture([Response.json(advertised)], "auto", baseUrl, methods)
@@ -7384,10 +7346,10 @@ const vectorScope = { vectorBucketName: "vector-data", indexName: "docs.v1" }
 const vectorCheckUrl = directoryBase + "vectorBuckets/vector-data/indexes/docs.v1/vectors:checkKeys"
 const vectorCapabilities = { ...capabilities, methods: ["CheckVectorKeys"] }
 
-test("CheckVectorKeys requires discovery and explicit activation before issuing one bounded POST", async () => {
+test("CheckVectorKeys requires discovery and respects rollout limits before issuing one bounded POST", async () => {
   for (const [mode, methods, discovery] of [
     ["legacy", "CheckVectorKeys", vectorCapabilities],
-    ["auto", undefined, vectorCapabilities],
+    ["auto", "GetBucketQuota", vectorCapabilities],
     ["auto", "GetUser", vectorCapabilities],
     ["auto", "CheckVectorKeys", capabilities],
   ] as const) {
@@ -7474,7 +7436,7 @@ const keyPage = { matches: [{ key: "result", distance: "Infinity" }], distanceMe
 test("by-key and preview rollouts are independent and require a discovered method", async () => {
   for (const [mode, methods, available] of [
     ["legacy", "QueryVectorsByKey", queryCapabilities],
-    ["auto", undefined, queryCapabilities],
+    ["auto", "GetBucketQuota", queryCapabilities],
     ["auto", "CheckVectorKeys", queryCapabilities],
     ["auto", "QueryVectorsByKey", vectorCapabilities],
   ] as const) {
@@ -7789,6 +7751,27 @@ test("only a confirmed, unexpired and unchanged file plan can issue one reload",
   ])
 })
 
+test("INLINE checks, preflight and recheck use the same pool geometry and volumes", async () => {
+  const page = filePage(lock)
+  const f = await fileFlow(page, checkedFile, filePlan, page, checkedFile)
+  const volumes = ["first", "new"]
+  const config = {
+    source: "INLINE",
+    pools: volumes.map((entry) => ({ endpoints: [entry], stripeWidth: 4, standardParity: 2, rrsParity: 1 })),
+  }
+  await assert.rejects(f.file.check(f.page, f.signal, []))
+  const report = await f.file.check(f.page, f.signal, volumes)
+  volumes[1] = "changed"
+  await assert.rejects(f.file.preflight(f.page, { ...report }, f.signal))
+  const plan = await f.file.preflight(f.page, report, f.signal)
+  await f.file.prepare(f.page, plan, f.signal)
+  assert.deepEqual(f.posts(), [
+    { config },
+    { config, etag: page.snapshotEtag, maintenanceId: lock.maintenanceId },
+    { config },
+  ])
+})
+
 test("a stale file, expired plan, mixed window or validation failure never sends a reload", async () => {
   const page = filePage(lock)
   for (const changed of [
@@ -7878,11 +7861,11 @@ test("FILE plans cannot cross clients or survive missing methods, a new session 
   assert.deepEqual(mixed.posts(), [])
 })
 
-test("pool methods require an explicit opt-in and the operations view before dispatch", async () => {
+test("pool methods respect rollout limits and require the operations view before dispatch", async () => {
   const signal = new AbortController().signal
   for (const old of [
     fixture([], "legacy", baseUrl, poolMethods),
-    fixture([Response.json(poolOffer)]),
+    fixture([Response.json(poolOffer)], "auto", baseUrl, "GetBucketQuota"),
     fixture([], "auto", baseUrl, ""),
   ]) {
     assert.equal(old.client.selectPoolReads, undefined)
@@ -8124,12 +8107,12 @@ test("service account pages and detail stay on their discovered read paths", asy
   assert.deepEqual(requests, [probe, listUrl, detailUrl, listUrl + "&pageToken=next", detailUrl])
 
   const old = fixture([Response.json({ accounts: [row] })], "legacy", baseUrl, method)
-  assert.deepEqual(await old.client.listServiceAccounts({ pageSize: 50 }), { rows: [row], server: false })
+  await assert.rejects(old.client.listServiceAccounts({ pageSize: 50 }))
   assert.equal(await old.client.getServiceAccountForEdit(id), undefined)
-  assert.deepEqual(old.requests, [baseUrl + "/list-service-accounts"])
+  assert.deepEqual(old.requests, [])
 })
 
-test("managed access keys bind v5 pages and any v3 fallback to the selected user", async () => {
+test("managed access keys bind v5 pages to the selected user", async () => {
   const user = "alice +%2F"
   const method = "ListServiceAccounts"
   const summary = {
@@ -8176,14 +8159,12 @@ test("managed access keys bind v5 pages and any v3 fallback to the selected user
     baseUrl,
     method,
   )
-  assert.deepEqual(await old.client.listUserServiceAccounts(user, { pageSize: 50 }), { rows: [row], server: false })
+  await assert.rejects(old.client.listUserServiceAccounts(user, { pageSize: 50 }))
   await assert.rejects(
     old.client.listUserServiceAccounts(user, { pageSize: 50, pageToken: "next" }),
     /capability changed/,
   )
-  assert.equal(old.requests.length, 2)
-  assert.equal(new URL(old.requests[1]).searchParams.get("user"), user)
-  assert.equal(new URL(old.requests[1]).pathname, "/proxy/rustfs/admin/v3/list-service-accounts")
+  assert.deepEqual(old.requests, [probe])
 })
 
 test("key editors only use an advertised policy preview and bind it to the expected user", async () => {
@@ -8309,7 +8290,7 @@ test("access key metadata operations use their advertised routes and the managem
   )
 })
 
-test("unavailable access key metadata methods leave existing legacy flows available", async () => {
+test("unavailable access key metadata methods do not dispatch unversioned requests", async () => {
   const { client, requests } = fixture(
     [Response.json({ ...accessKeyCapabilities, methods: [] }), Response.json({ accounts: [] })],
     "auto",
@@ -8325,8 +8306,8 @@ test("unavailable access key metadata methods leave existing legacy flows availa
     client.searchAccessKeys({ provider: "builtin", principals: [], pageToken: "next" }),
     /capability changed/,
   )
-  assert.deepEqual(await client.listServiceAccounts({ pageSize: 50 }), { rows: [], server: false })
-  assert.deepEqual(requests, [probe, `${baseUrl}/list-service-accounts`])
+  await assert.rejects(client.listServiceAccounts({ pageSize: 50 }))
+  assert.deepEqual(requests, [probe])
 })
 
 test("access key metadata errors never trigger a legacy retry or a different resource read", async () => {
@@ -10696,4 +10677,226 @@ test("decommission binds creation to the displayed inventory and control to each
     assert.ok(value.requestId)
     assert.equal(value.etag, etag)
   }
+})
+
+test("default discovery uses native account, permissions, scanner and ZIP without a rollout list", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const methods = [...accountCapabilities.methods, "GetScannerProgress", "CreateObjectZipDownload"]
+  const f = fixture([
+    Response.json({ ...accountCapabilities, methods, features: ["ZIP_PREFIX_SELECTION"] }),
+    Response.json(currentAccount),
+    Response.json({ results: [{ id: "0", decision: "ALLOWED" }] }),
+    Response.json({ enabled: true, state: "scanning", cycle: 7, objects: { scanned: 125 } }),
+    Response.json(zipTicket),
+  ])
+  assert.equal((await f.client.getAccountSession!())?.profile.session_access_key, "alice")
+  assert.equal(
+    (await f.client.checkAccountPermissions!([{ id: "0", action: "admin:ServerInfo" }]))?.results[0].decision,
+    "ALLOWED",
+  )
+  const progress = await f.client.getScannerProgress(f.session.signal)
+  assert.equal(progress?.cycle, 7)
+  assert.equal(progress?.objects.scanned, 125)
+  const create = await f.client.getObjectZipDownload(true)
+  assert.ok(create)
+  assert.equal(await create(zipSelection), origin + zipTicket.artifact)
+  assert.deepEqual(f.requests, [
+    probe,
+    sessionUrl,
+    accountUrl + ":checkPermissions",
+    origin + "/rustfs/admin/v5/scanner/progress",
+    origin + "/rustfs/admin/v5/objectZipDownloads?requestId=" + zipId,
+  ])
+})
+
+const scannerOffer = {
+  ...capabilities,
+  methods: ["GetApiCapabilities", "GetScannerProgress", "GetScannerConfig", "UpdateScannerConfig"],
+}
+const scannerConfigUrl = baseUrl + "/scanner/config"
+
+test("scanner updates send only the supplied settings in one V5 PUT", async () => {
+  const saved = { can_update: true, speed: { value: "fast", source: "config" } }
+  const f = fixture([Response.json(scannerOffer), Response.json({ can_update: true }), Response.json(saved)])
+  const signal = new AbortController().signal
+  assert.equal((await f.client.getScannerConfig(signal))?.can_update, true)
+  const update = { speed: "fast", max_concurrent_disk_scans: 0, disk_io_budget_iops: "off" } as const
+  assert.deepEqual(await f.client.updateScannerConfig(update, signal), saved)
+  assert.deepEqual(f.requests, [probe, scannerConfigUrl, scannerConfigUrl])
+  assert.deepEqual(
+    f.options.map((option) => option?.method),
+    ["GET", "GET", "PUT"],
+  )
+  assert.deepEqual(JSON.parse(String(f.options[2]?.body)), update)
+  assert.match(new Headers(f.options[2]?.headers).get("content-type") ?? "", /^application\/json/)
+})
+
+test("scanner reads and writes require independent V5 capabilities without a summary or legacy fallback", async () => {
+  const readOnly = fixture([
+    Response.json({ ...scannerOffer, methods: ["GetApiCapabilities", "GetScanner", "GetScannerConfig"] }),
+    Response.json({ can_update: true }),
+  ])
+  const signal = new AbortController().signal
+  assert.equal(await readOnly.client.getScannerProgress(signal), undefined)
+  assert.equal((await readOnly.client.getScannerConfig(signal))?.can_update, false)
+  await assert.rejects(readOnly.client.updateScannerConfig({ speed: "slow" }, signal))
+  assert.deepEqual(readOnly.requests, [probe, scannerConfigUrl])
+
+  const disabled = fixture([Response.json(scannerOffer)], "auto", baseUrl, "GetScannerProgress")
+  assert.equal(await disabled.client.getScannerConfig(signal), undefined)
+  await assert.rejects(disabled.client.updateScannerConfig({ speed: "fast" }, signal))
+  assert.deepEqual(disabled.requests, [probe])
+})
+
+test("scanner saves cannot outlive a request or session and never retry after denial or lost response", async () => {
+  for (const status of [403, 503]) {
+    const f = fixture([Response.json(scannerOffer), new Response(null, { status })])
+    await assert.rejects(f.client.updateScannerConfig({ speed: "fast" }, new AbortController().signal), { status })
+    assert.deepEqual(f.requests, [probe, scannerConfigUrl])
+    assert.deepEqual(f.handled, [])
+  }
+  for (const owner of ["request", "session"]) {
+    const offer = Promise.withResolvers<Response>()
+    const f = fixture([offer.promise])
+    const request = new AbortController()
+    const save = f.client.updateScannerConfig({ speed: "fast" }, request.signal)
+    const controller = owner === "request" ? request : f.session
+    controller.abort()
+    offer.resolve(Response.json(scannerOffer))
+    await assert.rejects(save, { name: "AbortError" })
+    assert.deepEqual(f.requests, [probe])
+  }
+})
+
+test("previously issued ZIP paths cannot be served as new media tickets", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => zipId)
+  const artifact = "/rustfs/admin/v3/object-zip-downloads/" + zipId + ".zip?token=old.ticket"
+  const f = fixture([Response.json(zipOffer), Response.json({ ...zipTicket, artifact })])
+  const create = await f.client.getObjectZipDownload(true)
+  assert.ok(create)
+  await assert.rejects(create(zipSelection), /Invalid or expired ZIP/)
+  assert.equal(f.requests.length, 2)
+})
+
+test("opening the migration editor reads the matching redacted native revision only", async () => {
+  const config = { ...migrationInput, source: { ...migrationInput.source, credentials: null } }
+  const response = {
+    name: "buckets/photos/migration",
+    configured: true,
+    config,
+    updatedAt: "2026-12-24T00:00:00Z",
+    etag: migrationRevision.configEtag,
+    bucketIncarnationId: migrationRevision.bucketIncarnationId,
+  }
+  const f = fixture([
+    Response.json({ ...capabilities, methods: ["GetBucketMigration"] }),
+    Response.json(response),
+    Response.json({ ...response, etag: '"changed"' }),
+    Response.json({ ...response, config: migrationInput }),
+  ])
+  assert.deepEqual(await f.client.getBucketMigration("photos", migrationRevision), {
+    bucket: "photos",
+    config,
+    updated_at: response.updatedAt,
+  })
+  await assert.rejects(f.client.getBucketMigration("photos", migrationRevision), /Invalid migration/)
+  await assert.rejects(f.client.getBucketMigration("photos", migrationRevision), /Invalid migration/)
+  assert.deepEqual(f.requests, [probe, ...Array(3).fill(origin + "/rustfs/admin/v5/buckets/photos/migration")])
+})
+
+const bindingOffer = { ...capabilities, methods: ["GetCluster", "GetSiteAdminEndpoint", "RegisterSiteAdminEndpoint"] }
+const bindingId = "11111111-1111-4111-8111-111111111111"
+const bindingPath = origin + "/rustfs/admin/v5/siteReplication/adminEndpoint"
+const bindingSite = {
+  deploymentId: bindingId,
+  name: "west",
+  endpoint: "https://data.example.test",
+  adminEndpoint: "https://admin.example.test",
+  adminCaCertPem: "",
+  caCertPem: "",
+  accessKey: "test",
+  secretKey: "fixture",
+  skipTlsVerify: false,
+}
+const missingBinding = () =>
+  Response.json(
+    {
+      error: {
+        status: "NOT_FOUND",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            domain: "admin.rustfs.com",
+            reason: "SITE_ADMIN_ENDPOINT_NOT_FOUND",
+          },
+        ],
+      },
+    },
+    { status: 404 },
+  )
+
+test("a site registration uses one signed protocol for lookup, conditional write and verification", async () => {
+  const binding = {
+    deploymentId: bindingId,
+    revision: 1,
+    dataEndpoint: bindingSite.endpoint,
+    adminEndpoint: bindingSite.adminEndpoint,
+  }
+  const f = fixture([
+    Response.json(bindingOffer),
+    Response.json({
+      name: "cluster",
+      deploymentId: bindingId,
+      version: "1.1",
+      state: "ONLINE",
+      etag: '"rev"',
+      nodes: [],
+    }),
+    missingBinding(),
+    Response.json({ deploymentId: bindingId, revision: 1 }),
+    Response.json(binding),
+  ])
+  const api = await f.client.selectSiteBindings()
+  assert.equal(await localSiteDeployment(api), bindingId)
+  assert.deepEqual(await registerSiteBindings(api, [bindingSite], null), [binding])
+  const lookup = bindingPath + "?deploymentId=" + bindingId
+  assert.deepEqual(f.requests, [probe, origin + "/rustfs/admin/v5/cluster", lookup, bindingPath, lookup])
+  assert.equal(f.options[3]?.method, "PUT")
+  const body = String(f.options[3]?.body)
+  assert.equal(JSON.parse(body).expectedRevision, 0)
+  assert.equal(
+    new Headers(f.options[3]?.headers).get("X-Amz-Content-Sha256"),
+    createHash("sha256").update(body).digest("hex"),
+  )
+})
+
+test("only known missing site registrations permit creation and conflicts are never replayed", async () => {
+  const f = fixture([
+    Response.json(bindingOffer),
+    Response.json({ error: { status: "NOT_FOUND" } }, { status: 404 }),
+    missingBinding(),
+    Response.json({ error: { status: "ABORTED" } }, { status: 409 }),
+  ])
+  const api = await f.client.selectSiteBindings()
+  await assert.rejects(readSiteBinding(api, bindingId), { status: 404 })
+  await assert.rejects(registerSiteBindings(api, [bindingSite], null), { status: 409 })
+  assert.deepEqual(f.requests, [
+    probe,
+    bindingPath + "?deploymentId=" + bindingId,
+    bindingPath + "?deploymentId=" + bindingId,
+    bindingPath,
+  ])
+})
+
+test("a stored site repair UUID resolves through its named V5 operation only", async () => {
+  const id = "bfd32e9b-a9b2-43b5-a500-9a92200864ea"
+  const name = "operations/repair-site-replication-" + id
+  const f = fixture([
+    Response.json({ ...capabilities, methods: ["GetOperation"] }),
+    Response.json({ name, done: false, metadata: { target: "siteReplication/repairStatus", state: "RUNNING" } }),
+    new Response(null, { status: 404 }),
+  ])
+  assert.equal((await f.client.getSiteRepairOperation(id, f.session.signal)).name, name)
+  await assert.rejects(f.client.getSiteRepairOperation(id, f.session.signal), { status: 404 })
+  assert.deepEqual(f.requests, [probe, ...Array(2).fill(origin + "/rustfs/admin/v5/" + name)])
 })

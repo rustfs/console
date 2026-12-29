@@ -23,50 +23,8 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { useImportExport } from "@/hooks/use-import-export"
-import type { ImportReport } from "@/lib/iam-import"
 import { IamImportLookup, type IamImportPage, type IamImportPreview } from "@/lib/admin-iam-archive"
 import { useMessage } from "@/lib/feedback/message"
-
-function ImportResults({ report }: { report: ImportReport }) {
-  const { t } = useTranslation()
-  const sections = [
-    [t("Failed"), report.failed],
-    [t("Skipped"), report.skipped],
-    [t("Added"), report.added],
-    [t("Removed"), report.removed],
-  ] as const
-  return (
-    <section className="space-y-2 border-t pt-4" aria-live="polite">
-      <h2 className="text-sm font-semibold">
-        {report.failed.length || report.skipped.length
-          ? t("Review the incomplete IAM import")
-          : t("IAM import results")}
-      </h2>
-      {sections.map(([label, groups]) => {
-        const count = groups.reduce((n, group) => n + group.names.length, 0)
-        return count === 0 ? (
-          <p key={label} className="text-sm text-muted-foreground">
-            {label} (0)
-          </p>
-        ) : (
-          <details key={label} open={groups === report.failed}>
-            <summary className="cursor-pointer text-sm font-medium">
-              {label} ({count})
-            </summary>
-            <dl className="mt-2 grid max-h-56 gap-2 overflow-y-auto bg-muted/40 p-3 text-sm">
-              {groups.map(({ kind, names }) => (
-                <div key={kind}>
-                  <dt className="text-muted-foreground">{t(kind)}</dt>
-                  <dd className="break-all">{names.join(", ")}</dd>
-                </div>
-              ))}
-            </dl>
-          </details>
-        )
-      })}
-    </section>
-  )
-}
 
 function ImportSummary({
   receipt,
@@ -222,14 +180,13 @@ export default function ImportExportPage() {
   useActionChecks([{ action: "admin:ExportIAM" }, { action: "admin:ImportIAM" }])
   const canExport = canAction("admin:ExportIAM")
   const canImport = canAction("admin:ImportIAM")
-  const { isLoading, exportIamConfig, importIamConfig, previewIamConfig, importPending, importUnavailable } =
-    useImportExport(canImport)
+  const { isLoading, exportIamConfig, previewIamConfig, importPending, importUnavailable } = useImportExport(canImport)
 
   const [activeTab, setActiveTab] = useState<"export" | "import">("export")
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [uploadError, setUploadError] = useState<"type" | "size" | null>(null)
   const [pendingOperation, setPendingOperation] = useState<"export" | "import" | null>(null)
-  const [report, setReport] = useState<ImportReport | null>()
+  const [unconfirmed, setUnconfirmed] = useState(false)
   const [stage, setStage] = useState<{
     prepare: typeof previewIamConfig
     preview: boolean
@@ -241,7 +198,10 @@ export default function ImportExportPage() {
   const receipt = current?.result instanceof IamImportLookup ? undefined : current?.result
   const preview = current?.preview ? receipt : undefined
   const importBlocked =
-    importPending || importUnavailable || (stage !== undefined && (!preview?.apply || preview.name === deniedImport))
+    !previewIamConfig ||
+    importPending ||
+    importUnavailable ||
+    (stage !== undefined && (!preview?.apply || preview.name === deniedImport))
   const operationLock = useRef(false)
   const isBusy = isLoading || pendingOperation !== null
   const isExporting = pendingOperation === "export"
@@ -304,7 +264,7 @@ export default function ImportExportPage() {
       clearSelectedFile()
       return
     }
-    setReport(undefined)
+    setUnconfirmed(false)
     setStage(undefined)
     if (validateFile(file)) {
       setSelectedFile(file)
@@ -330,7 +290,8 @@ export default function ImportExportPage() {
   }
 
   const handleImportIam = async (recover = false) => {
-    if (operationLock.current || isLoading || (recover ? !lookup : !selectedFile || importBlocked)) return
+    if (!previewIamConfig || operationLock.current || isLoading || (recover ? !lookup : !selectedFile || importBlocked))
+      return
     const file = selectedFile
     const validating = recover ? !!current?.preview : !preview?.apply
     operationLock.current = true
@@ -341,30 +302,21 @@ export default function ImportExportPage() {
         message.error(t("Access Denied"))
         return
       }
-      if (previewIamConfig) {
-        let result: IamImportPreview
-        if (recover && lookup) result = await lookup.read()
-        else if (preview?.apply) {
-          resetSelectedFile()
-          result = await preview.apply()
-        } else if (file) result = await previewIamConfig(file)
-        else return
-        setStage({ prepare: previewIamConfig, preview: validating, result })
-        const { counts } = result
-        if (!validating && !counts.skipped && !counts.failed && !counts.unconfirmed)
-          message.success(t("Import Success"))
-        return
-      }
-      if (recover || !file) return
-      const result = await importIamConfig(file)
-      setReport(result ?? null)
-      if (result && !result.failed.length && !result.skipped.length) message.success(t("Import Success"))
-      resetSelectedFile()
+      let result: IamImportPreview
+      if (recover && lookup) result = await lookup.read()
+      else if (preview?.apply) {
+        resetSelectedFile()
+        result = await preview.apply()
+      } else if (file) result = await previewIamConfig(file)
+      else return
+      setStage({ prepare: previewIamConfig, preview: validating, result })
+      const { counts } = result
+      if (!validating && !counts.skipped && !counts.failed && !counts.unconfirmed) message.success(t("Import Success"))
     } catch (error) {
       if (error instanceof IamImportLookup) setStage({ prepare: previewIamConfig, preview: validating, result: error })
       else if (recover) message.error(t("Failed to get data"))
-      else if (preview?.apply) setReport(null)
-      else if (previewIamConfig) message.error(t("Failed to import IAM configuration"))
+      else if (preview?.apply) setUnconfirmed(true)
+      else message.error(t("Failed to import IAM configuration"))
     } finally {
       operationLock.current = false
       setPendingOperation(null)
@@ -472,12 +424,11 @@ export default function ImportExportPage() {
                     </p>
                   )}
 
-                  {canImport && report === null && (
+                  {canImport && unconfirmed && (
                     <p role="alert" className="text-sm text-destructive">
                       {t("Import results could not be confirmed. Check the current IAM configuration before retrying.")}
                     </p>
                   )}
-                  {canImport && report && <ImportResults report={report} />}
                   {canImport && importUnavailable && (
                     <p role="alert" className="text-sm text-destructive">
                       {t("Failed to import IAM configuration")}
@@ -544,13 +495,7 @@ export default function ImportExportPage() {
                   onClick={() => void handleImportIam()}
                 >
                   <RiUpload2Line className="size-4" aria-hidden />
-                  <span>
-                    {isImporting
-                      ? t("Importing…")
-                      : previewIamConfig && !preview?.apply
-                        ? t("Preview")
-                        : t("Import Now")}
-                  </span>
+                  <span>{isImporting ? t("Importing…") : !preview?.apply ? t("Preview") : t("Import Now")}</span>
                 </Button>
               </CardFooter>
             </Card>

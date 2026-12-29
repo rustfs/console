@@ -172,10 +172,9 @@ function fixture(
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const legacy = new ApiClient(transport, { baseUrl: base + "v3", errorHandler })
+  const legacy = new ApiClient(transport, { baseUrl: base + "v5", errorHandler })
   const admin = createAdminClient(legacy, transport, {
     accessKeyId: "admin",
-    mode: "auto",
     methods: methods.join(","),
     signal: controller.signal,
     errorHandler,

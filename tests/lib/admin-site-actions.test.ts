@@ -59,10 +59,9 @@ function fixture(replies: ((body: Record<string, unknown>, url: URL) => unknown)
     },
   }
   const errorHandler = new ApiErrorHandler({ onUnauthorized: async () => {}, onForbidden: async () => {} })
-  const legacy = new ApiClient(transport, { baseUrl: root.replace(/v5\/$/, "v3"), errorHandler })
+  const legacy = new ApiClient(transport, { baseUrl: root, errorHandler })
   const session = new AbortController()
   const client = createAdminClient(legacy, transport, {
-    mode: "auto",
     methods: all.join(","),
     signal: session.signal,
     errorHandler,

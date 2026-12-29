@@ -19,11 +19,10 @@ test("ApiClient scopes GET deduplication to one authenticated client instance", 
   assert.match(source, /error\.status = response\.status/)
 })
 
-test("object bulk download resolves relative download URLs through the API client", () => {
+test("bulk ZIP downloads only use the selected V5 ticket creator", () => {
   const source = fs.readFileSync("components/object/list.tsx", "utf8")
-
-  assert.match(source, /normalizeObjectZipDownloadUrl\(response\.download_url, api\.resolveUrl\("\/"\)\)/)
-  assert.doesNotMatch(source, /normalizeObjectZipDownloadUrl\(response\.download_url, window\.location\.origin\)/)
+  assert.match(source, /await zip\.create\(/)
+  assert.doesNotMatch(source, /object-zip-downloads|normalizeObjectZipDownloadUrl/)
 })
 
 test("ApiClient redacts credential fields before development logging", () => {

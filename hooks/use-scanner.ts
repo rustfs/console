@@ -1,7 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin } from "@/contexts/api-context"
+import type { GetScannerConfigResponse } from "@/lib/admin-v5-contract"
 import {
   SCANNER_ERROR_MESSAGES,
   normalizeScannerConfig,
@@ -44,12 +45,16 @@ function isUnavailableError(error: unknown): boolean {
   return status === 404 || status === 405 || status === 501 || (error as { code?: unknown }).code === "NotImplemented"
 }
 
+function isTimeoutError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "TimeoutError"
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
 export function useScannerData(): ScannerDataState {
-  const api = useApi()
+  const admin = useAdmin()
   const [progress, setProgress] = useState<ScannerProgressSnapshot | null>(null)
   const [config, setConfig] = useState<ScannerConfigSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -91,11 +96,9 @@ export function useScannerData(): ScannerDataState {
     const request = (async () => {
       await Promise.resolve()
       try {
-        const response = await api.get("/scanner/progress", {
-          signal: controller.signal,
-          dedupe: false,
-          suppress403Redirect: true,
-        })
+        const response = await admin.getScannerProgress(controller.signal)
+        if (response === undefined)
+          throw Object.assign(new Error(SCANNER_ERROR_MESSAGES.progressFallback), { status: 501 })
         if (!mountedRef.current || version !== progressVersionRef.current) return
         const normalized = normalizeScannerProgress(response)
         if (!normalized) throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
@@ -111,7 +114,7 @@ export function useScannerData(): ScannerDataState {
         progressUnavailableRef.current = unavailable
         setProgressUnavailable(unavailable)
         setProgressError(
-          timedOut
+          timedOut || isTimeoutError(error)
             ? SCANNER_ERROR_MESSAGES.requestTimeout
             : errorMessage(error, SCANNER_ERROR_MESSAGES.progressFallback),
         )
@@ -126,7 +129,17 @@ export function useScannerData(): ScannerDataState {
     })()
     progressPromiseRef.current = request
     return request
-  }, [api])
+  }, [admin])
+
+  const applyConfig = useCallback((response: GetScannerConfigResponse) => {
+    const normalized = normalizeScannerConfig(response)
+    if (!normalized || !Array.isArray(response.env_managed_config))
+      throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
+    setConfig(normalized)
+    setConfigError(response.config_coverage_complete === true ? null : SCANNER_ERROR_MESSAGES.incompleteCoverage)
+    setConfigUnavailable(false)
+    return normalized
+  }, [])
 
   const loadConfig = useCallback(async () => {
     if (!mountedRef.current || savingRef.current) return
@@ -141,30 +154,25 @@ export function useScannerData(): ScannerDataState {
       controller.abort()
     }, REQUEST_TIMEOUT_MS)
     try {
-      const response = await api.get("/scanner/config", {
-        signal: controller.signal,
-        dedupe: false,
-        suppress403Redirect: true,
-      })
+      const response = await admin.getScannerConfig(controller.signal)
+      if (response === undefined) throw Object.assign(new Error(SCANNER_ERROR_MESSAGES.configFallback), { status: 501 })
       if (!mountedRef.current || version !== configVersionRef.current) return
-      const normalized = normalizeScannerConfig(response)
-      if (!normalized) throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
-      setConfig(normalized)
-      setConfigError(null)
-      setConfigUnavailable(false)
+      applyConfig(response)
     } catch (error) {
       if (!mountedRef.current || version !== configVersionRef.current || (controller.signal.aborted && !timedOut))
         return
       setConfigUnavailable(isUnavailableError(error))
       setConfigError(
-        timedOut ? SCANNER_ERROR_MESSAGES.requestTimeout : errorMessage(error, SCANNER_ERROR_MESSAGES.configFallback),
+        timedOut || isTimeoutError(error)
+          ? SCANNER_ERROR_MESSAGES.requestTimeout
+          : errorMessage(error, SCANNER_ERROR_MESSAGES.configFallback),
       )
     } finally {
       window.clearTimeout(timeout)
       if (configAbortRef.current === controller) configAbortRef.current = null
       if (mountedRef.current && version === configVersionRef.current) setConfigLoading(false)
     }
-  }, [api])
+  }, [admin, applyConfig])
 
   const refetch = useCallback(async () => {
     const lifecycle = lifecycleRef.current
@@ -182,13 +190,11 @@ export function useScannerData(): ScannerDataState {
     }
   }, [loadConfig, loadProgress])
 
-  const reloadConfig = useCallback(async () => {
-    await loadConfig()
-  }, [loadConfig])
-
   const saveConfig = useCallback(
     async (update: ScannerConfigUpdatePayload) => {
       if (savingRef.current) throw new Error(SCANNER_ERROR_MESSAGES.saveInProgress)
+      if (!mountedRef.current || !config?.canUpdate || configError)
+        throw new Error(SCANNER_ERROR_MESSAGES.configFallback)
       savingRef.current = true
       configVersionRef.current += 1
       configAbortRef.current?.abort()
@@ -203,35 +209,33 @@ export function useScannerData(): ScannerDataState {
         controller.abort()
       }, SAVE_TIMEOUT_MS)
       try {
-        const response = await api.put("/scanner/config", update, {
-          suppress403Redirect: true,
-          signal: controller.signal,
-        })
-        const normalized = normalizeScannerConfig(response)
-        if (!normalized) throw new Error(SCANNER_ERROR_MESSAGES.invalidResponse)
-        if (mountedRef.current) {
-          setConfig(normalized)
-          setConfigError(null)
-          setConfigUnavailable(false)
-        }
-        return normalized
+        const response = await admin.updateScannerConfig(update, controller.signal)
+        controller.signal.throwIfAborted()
+        return applyConfig(response)
       } catch (error) {
-        if (timedOut) throw new Error(SCANNER_ERROR_MESSAGES.saveTimeout)
-        throw error
+        const failure = timedOut || isTimeoutError(error) ? new Error(SCANNER_ERROR_MESSAGES.saveTimeout) : error
+        // A rejected draft can be corrected in place. Re-read permissions and uncertain writes before another save.
+        if (saveAbortRef.current === controller && errorStatus(failure) !== 400) {
+          setConfigError(errorMessage(failure, SCANNER_ERROR_MESSAGES.configFallback))
+        }
+        throw failure
       } finally {
         window.clearTimeout(timeout)
-        if (saveAbortRef.current === controller) saveAbortRef.current = null
-        savingRef.current = false
-        if (mountedRef.current) setSaving(false)
+        if (saveAbortRef.current === controller) {
+          saveAbortRef.current = null
+          savingRef.current = false
+          if (mountedRef.current) setSaving(false)
+        }
       }
     },
-    [api],
+    [admin, applyConfig, config, configError],
   )
 
   useEffect(() => {
     let cancelled = false
     lifecycleRef.current += 1
     mountedRef.current = true
+    setSaving(false)
     const interval = window.setInterval(() => {
       if (!cancelled && document.visibilityState === "visible" && !progressUnavailableRef.current) void loadProgress()
     }, POLL_INTERVAL_MS)
@@ -274,7 +278,7 @@ export function useScannerData(): ScannerDataState {
     configUnavailable,
     lastUpdatedAt,
     refetch,
-    reloadConfig,
+    reloadConfig: loadConfig,
     saveConfig,
   }
 }

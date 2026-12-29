@@ -45,7 +45,7 @@ for (const { name, prefix, separate, path, inferred, hostPath = "", runtime = fa
       NO_PROXY: "127.0.0.1",
       no_proxy: "127.0.0.1",
       NEXT_PUBLIC_SERVER_HOST: inferred ? "" : `${consoleHost}${hostPath}`,
-      NEXT_PUBLIC_API_BASE_URL: inferred ? `${consoleHost}/proxy/rustfs/admin/v3/` : "",
+      NEXT_PUBLIC_API_BASE_URL: inferred ? `${consoleHost}/proxy/rustfs/admin/v5/` : "",
       NEXT_PUBLIC_S3_ENDPOINT: separate ? stsHost : "",
       NEXT_PUBLIC_API_PREFIX: prefix,
     }

@@ -50,7 +50,7 @@ type RequestOptions = { signal: AbortSignal; params?: unknown; suppress403Redire
 async function mountStatus(
   t: TestContext,
   grants: string[],
-  mode: "legacy" | "auto" = "legacy",
+  mode: "sections" | "auto" = "sections",
   hasFetchedPolicy = true,
 ) {
   const browser = new Window()
@@ -61,9 +61,9 @@ async function mountStatus(
   }
   const calls: { path: string; options: RequestOptions }[] = []
   const replies: Record<string, () => unknown> = {
-    "/info": () => ({ objects: { count: 100 }, admin_discovery: true }),
-    "/datausageinfo": () => ({ total_capacity: 10 }),
-    "/storageinfo": () => ({ backend: { standardSCParity: 2 } }),
+    system: () => ({ objects: { count: 100 }, admin_discovery: true }),
+    usage: () => ({ total_capacity: 10 }),
+    storage: () => ({ backend: { StandardSCParity: 2 } }),
   }
   const api = {
     get: async (path: string, options: RequestOptions) => {
@@ -97,11 +97,31 @@ async function mountStatus(
     },
   }
   const connect = () =>
-    createAdminClient(
-      Object.assign(new ApiClient(transport, { baseUrl: "https://management.example.test/rustfs/admin/v3" }), api),
-      transport,
-      { mode, signal: new AbortController().signal, errorHandler: new ApiErrorHandler() },
-    )
+    mode === "sections"
+      ? {
+          async getRunningStatus(sections: string[], signal: AbortSignal) {
+            const entries = await Promise.all(
+              sections.map(async (section) => {
+                const key = section === "usage" ? "capacity" : section
+                try {
+                  const value = await api.get(section, { signal })
+                  return [key, { value, updatedAt: new Date() }]
+                } catch (e) {
+                  return [key, { error: (e as { status?: number }).status === 403 ? "denied" : "failed" }]
+                }
+              }),
+            )
+            return Object.fromEntries(entries)
+          },
+        }
+      : createAdminClient(
+          Object.assign(new ApiClient(transport, { baseUrl: "https://management.example.test/rustfs/admin/v5" }), api),
+          transport,
+          {
+            signal: new AbortController().signal,
+            errorHandler: new ApiErrorHandler(),
+          },
+        )
   const state = {
     api,
     admin: connect(),
@@ -135,18 +155,17 @@ test("status only requests sources allowed for the current session and discards 
   const { read, calls, state, render } = await mountStatus(t, ["admin:ServerInfo"])
   assert.deepEqual(
     calls.map((call) => call.path),
-    ["/info"],
+    ["system"],
   )
-  assert.deepEqual(calls[0].options.params, { include: "inventory" })
   assert.equal(read().system?.value?.objects?.count, 100)
   state.allowed = new Set(["admin:StorageInfo"])
   state.usageHint = true
   await render()
   assert.deepEqual(
     calls.map((call) => call.path),
-    ["/info", "/datausageinfo", "/storageinfo"],
+    ["system", "usage", "storage"],
   )
-  assert.ok(calls.every((call) => call.options.suppress403Redirect))
+  assert.ok(calls.every((call) => call.options.signal instanceof AbortSignal))
   assert.equal(read().system, undefined)
   assert.equal(read().capacity?.value?.total_capacity, 10)
   assert.equal(read().storage?.value?.backend?.StandardSCParity, 2)
@@ -161,11 +180,11 @@ test("status only requests sources allowed for the current session and discards 
 test("retain last successful data only for transient failures, never after denial", async (t) => {
   const { read, replies } = await mountStatus(t, ["admin:DataUsageInfo", "admin:ServerInfo"])
   const previous = read().capacity
-  replies["/datausageinfo"] = () => Promise.reject({ status: 503 })
+  replies["usage"] = () => Promise.reject({ status: 503 })
   await act(async () => read().refetch())
   assert.deepEqual(read().capacity, { ...previous, error: "failed" })
   assert.equal(read().system?.error, undefined)
-  replies["/datausageinfo"] = () => Promise.reject({ status: 403 })
+  replies["usage"] = () => Promise.reject({ status: 403 })
   await act(async () => read().refetch())
   assert.deepEqual(read().capacity, { error: "denied" })
   assert.equal(read().system?.value?.objects?.count, 100)
@@ -174,7 +193,7 @@ test("retain last successful data only for transient failures, never after denia
 test("one refresh at a time and no late results across client changes", async (t) => {
   const { read, replies, state, render, calls, connect } = await mountStatus(t, ["admin:ServerInfo"])
   const { promise, resolve } = Promise.withResolvers<unknown>()
-  replies["/info"] = () => promise
+  replies["system"] = () => promise
   let pending: Promise<void> | undefined
   await act(async () => {
     pending = read().refetch()
@@ -182,7 +201,7 @@ test("one refresh at a time and no late results across client changes", async (t
   })
   assert.equal(calls.length, 2)
   state.admin = connect()
-  replies["/info"] = () => ({ objects: { count: 0 } })
+  replies["system"] = () => ({ objects: { count: 0 } })
   await render()
   assert.ok(calls[1].options.signal.aborted)
   await act(async () => {
@@ -196,14 +215,14 @@ test("status requests usage alongside server inventory when only global ListBuck
   const { read, calls, state, render } = await mountStatus(t, ["admin:ServerInfo"])
   state.usageHint = true
   await render()
-  assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
+  assert.equal(calls.filter(({ path }) => path === "usage").length, 1)
   assert.equal(read().capacity?.value?.total_capacity, 10)
   assert.equal(read().system?.value?.objects?.count, 100)
   assert.equal(read().storage, undefined)
   state.usageHint = false
   await render()
   assert.equal(read().capacity, undefined)
-  assert.equal(calls.filter(({ path }) => path === "/datausageinfo").length, 1)
+  assert.equal(calls.filter(({ path }) => path === "usage").length, 1)
 })
 
 test("an early administrator grant waits for the initial policy and its permission refresh", async (t) => {

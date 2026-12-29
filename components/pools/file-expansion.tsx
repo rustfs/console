@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { ExpansionEditor } from "@/components/pools/expansion-editor"
+import { createExpansionDraft, expansionPayload, type ExpansionDraft } from "@/lib/expansion-draft"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -38,6 +40,10 @@ export function FileExpansionPanel({
   const revision = useRef(0)
   const window = page.maintenance!
   const pending = window.pendingCommit || !!operation
+  const activeVolumes = window.activeVolumes ?? []
+  const [draft, setDraft] = useState<ExpansionDraft>(() => ({ ...createExpansionDraft(activeVolumes), mode: "file" }))
+  const payload = expansionPayload(draft, activeVolumes)
+  const volumes = payload?.volumes ?? payload?.volumesSpec?.split(/\s+/)
   useEffect(
     () => () => {
       revision.current++
@@ -71,7 +77,7 @@ export function FileExpansionPanel({
       if (action === "check" || action === "preflight") {
         setReport(undefined)
         const next =
-          action === "check" ? await client.check(page, signal) : await client.preflight(page, report!, signal)
+          action === "check" ? await client.check(page, signal, volumes) : await client.preflight(page, report!, signal)
         if (!signal.aborted) setReport(next)
         return
       }
@@ -157,6 +163,19 @@ export function FileExpansionPanel({
           </p>
         </div>
       )}
+      {window.active && !pending && !mustRefresh && (
+        <ExpansionEditor
+          status={{ activeVolumes }}
+          disabled={busy}
+          draft={draft}
+          onChange={(next) => {
+            revision.current++
+            setReport(undefined)
+            setError("")
+            setDraft(next)
+          }}
+        />
+      )}
       {report && (
         <div className="space-y-2">
           <p>
@@ -217,7 +236,11 @@ export function FileExpansionPanel({
           </>
         ) : (
           <>
-            <Button variant={report ? "outline" : "default"} disabled={busy} onClick={() => void run("check")}>
+            <Button
+              variant={report ? "outline" : "default"}
+              disabled={busy || !payload}
+              onClick={() => void run("check")}
+            >
               {t("Check Configuration")}
             </Button>
             {expandsPools(report) &&

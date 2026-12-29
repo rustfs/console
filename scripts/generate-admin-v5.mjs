@@ -14,7 +14,8 @@ function typeOf(schema) {
   if (!schema.type && schema.allOf) return schema.allOf.map((part) => `(${typeOf(part)})`).join(" & ")
   const options = schema.anyOf ?? schema.oneOf
   if (!schema.type && options) return options.map(typeOf).join(" | ")
-  if (Array.isArray(schema.type)) return schema.type.map((type) => typeOf({ type })).join(" | ")
+  if (Array.isArray(schema.type))
+    return schema.type.map((type) => typeOf(type === "object" ? { ...schema, type } : { type })).join(" | ")
   if (schema.type === "null") return "null"
   if ("const" in schema) return JSON.stringify(schema.const)
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(" | ")
@@ -149,6 +150,8 @@ const kmsKeyWrites = {
   RotateKmsKey: ":rotate",
 }
 const kmsControls = {
+  ConfigureKms: ["/kms:configure", ["configuration", "etag", "requestId"], "Kms"],
+  ReconfigureKms: ["/kms:reconfigure", ["configuration", "etag", "requestId"], "Kms"],
   StartKms: ["/kms:start", [], "Kms"],
   StopKms: ["/kms:stop", ["etag"], "Kms"],
   ReloadKms: ["/kms:reload", ["etag"], "Operation"],
@@ -166,6 +169,13 @@ const serviceAccountWrites = {
     ["etag", "newSecretKey"],
     "ServiceAccount",
   ],
+}
+const localKmsBackups = {
+  GetKmsLocalBackupStatus: "/kms/localBackupStatus",
+  CreateKmsLocalBackup: "/kmsLocalBackups",
+  ValidateKmsLocalRestore: "/kmsLocalRestores:validate",
+  CreateKmsLocalRestore: "/kmsLocalRestores",
+  AbortKmsLocalRestore: "/kmsLocalRestores:abort",
 }
 const identityAndRecoveryWrites = {
   UpdateConfiguration: ["/configuration", ["name", "etag", "sections"], "Configuration"],
@@ -216,6 +226,10 @@ const identityAndRecoveryWrites = {
   ],
 }
 const operationNames = [
+  "GetConfigurationDirectives",
+  "UpdateConfigurationDirectives",
+  "InspectDeleteResidue",
+  "CreateIntegrityJobFromManifest",
   "GetApiCapabilities",
   "GetOperation",
   "ListOperations",
@@ -261,12 +275,17 @@ const operationNames = [
   "GetBackgroundHeal",
   ...diagnosticReads,
   "GetScanner",
+  "GetScannerProgress",
+  "GetScannerConfig",
+  "UpdateScannerConfig",
   "GetExpiryStatus",
   "GetUsageRecoveryIntent",
   "GetSiteResync",
   "GetSiteReplication",
   "GetSiteReplicationStatus",
   "GetSiteReplicationMetadata",
+  "GetSiteAdminEndpoint",
+  "RegisterSiteAdminEndpoint",
   "GetSiteRepairStatus",
   "GetSiteRemovalCapabilities",
   "TestSiteNetwork",
@@ -281,6 +300,7 @@ const operationNames = [
   "GetGatewayKeyInventory",
   "UpdateKmsConfig",
   "GetKmsBackupStatus",
+  ...Object.keys(localKmsBackups),
   "GetTlsCertificate",
   "GetKmsRekeyStatus",
   "GetStorageUnits",
@@ -310,6 +330,7 @@ const operationNames = [
   "GetAccessKey",
   "SearchAccessKeys",
   "GetTemporaryAccount",
+  "GetOidcRuntime",
   "ListIdentityProviders",
   "GetIdentityProvider",
   "DeleteIdentityProvider",
@@ -456,6 +477,58 @@ assert.deepEqual(
   "Admin v5 operation inventory differs from OpenAPI",
 )
 
+// The Console uses the default projection. DETAIL is a separate wire representation,
+// not a union that permits unpaged fields in a paginated response.
+const detailViews = {
+  ListExtensions: ["ListExtensionsResponse", "ExtensionsDetail"],
+  ListHealResponsibilities: ["ListHealResponsibilitiesResponse", "HealObservation", "limit", "cursor", "active"],
+  GetNodeHealResponsibility: ["HealResponsibility", "HealObservation", "requestId"],
+  ListDeleteResidues: ["ListDeleteResiduesResponse", "DeleteResidueInventoryPage", "bucket", "cursor", "limit"],
+  DiscardDeleteResidue: [null, "DeleteResidueInspection"],
+  GetHealSummary: ["HealSummary", "HealSummaryDetail"],
+  GetScanner: ["Scanner", "ScannerDetail"],
+  GetCluster: ["Cluster", "ClusterDetail"],
+  GetStorage: ["Storage", "StorageDetail"],
+  GetClusterSnapshot: ["ClusterSnapshot", "ClusterSnapshotDetail"],
+  GetDataUsage: ["DataUsage", "DataUsageDetail"],
+  GetHealthReport: ["HealthReport", "HealthReportDetail"],
+  GetIntegrityReadiness: ["IntegrityReadiness", "IntegrityReadinessDetail"],
+  GetBucketIntegrityInventory: [
+    "IntegrityInventory",
+    "IntegrityInventoryDetail",
+    "keyMarker",
+    "versionMarker",
+    "limit",
+  ],
+  GetIntegrityJob: ["IntegrityJob", "IntegrityJobDetail"],
+  GetTransitionJob: ["TransitionJob", "TransitionJobDetail"],
+  GetReplicationMetrics: ["ReplicationMetrics", "ReplicationMetricsDetail"],
+  ListReplicationFailures: ["ListReplicationFailuresResponse", "ReplicationFailuresDetail"],
+}
+
+function defaultOperation(operation) {
+  const name = operation.operationId
+  if (!detailViews[name]) return operation
+  const [summary, detail, ...fields] = detailViews[name]
+  const view = operation.parameters.find((p) => p.in === "query" && p.name === "view")
+  assert.ok(view?.schema.enum.includes("DETAIL") && !view.required && view.schema.default !== "DETAIL")
+  const selectors = ["view", ...fields]
+  const extra = operation.parameters.filter((p) => p.in === "query" && selectors.includes(p.name))
+  assert.deepEqual(
+    extra.map((p) => p.name),
+    selectors,
+  )
+  assert.ok(extra.every((p) => !p.required))
+  const parameters = operation.parameters.filter((p) => !extra.includes(p))
+  const choices = operation.responses["200"].content["application/json"].schema.oneOf
+  assert.deepEqual(choices, [
+    summary ? { $ref: "#/components/schemas/" + summary } : { type: "object", additionalProperties: false },
+    { $ref: "#/components/schemas/" + detail },
+  ])
+  types.push(`export type ${name}DetailResponse = ${typeOf(choices[1])}`)
+  return { ...operation, parameters }
+}
+
 const routes = {}
 const types = []
 const bucketConfigPaths = {
@@ -540,6 +613,7 @@ for (const name of operationNames) {
     name === "CreateKmsKey" ||
     (kmsKeyWrite && name !== "UpdateKmsKey") ||
     name in kmsControls ||
+    (name in localKmsBackups && name !== "GetKmsLocalBackupStatus") ||
     (name in serviceAccountWrites && name !== "UpdateServiceAccount") ||
     (name in identityAndRecoveryWrites && name !== "UpdateIdentityProvider" && name !== "UpdateConfiguration") ||
     name === "CreateTier" ||
@@ -551,6 +625,7 @@ for (const name of operationNames) {
     reportOperation ||
     recoverBucket ||
     integrityCreate ||
+    name === "CreateIntegrityJobFromManifest" ||
     integrityControl ||
     verifyTier ||
     configReset ||
@@ -589,39 +664,44 @@ for (const name of operationNames) {
     name === "CreateGroup" ||
     name === "CreatePolicy" ||
     name === "CheckAccountPermissions"
-  const verb = writeUpload
-    ? "put"
-    : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
-      ? "delete"
-      : quotaUpdate ||
-          settingsUpdate ||
-          migrationUpdate ||
-          configUpdate ||
-          name === "UpdateConfigSection" ||
-          name === "UpdateKmsConfig" ||
-          name === "UpdateKmsKey" ||
-          name === "UpdateServiceAccount" ||
-          name === "UpdateIdentityProvider" ||
-          name === "UpdateConfiguration" ||
-          name === "UpdatePolicy" ||
-          name === "UpdatePluginInstance" ||
-          updateTarget ||
-          preferenceUpdate ||
-          name === "UpdateTier" ||
-          writePatch
-        ? "patch"
-        : usesPost
-          ? "post"
-          : "get"
+  const verb =
+    writeUpload ||
+    name === "RegisterSiteAdminEndpoint" ||
+    name === "UpdateConfigurationDirectives" ||
+    name === "UpdateScannerConfig"
+      ? "put"
+      : bucketDelete || targetDelete || deleteUpload || tierDelete || emptyDelete
+        ? "delete"
+        : quotaUpdate ||
+            settingsUpdate ||
+            migrationUpdate ||
+            configUpdate ||
+            name === "UpdateConfigSection" ||
+            name === "UpdateKmsConfig" ||
+            name === "UpdateKmsKey" ||
+            name === "UpdateServiceAccount" ||
+            name === "UpdateIdentityProvider" ||
+            name === "UpdateConfiguration" ||
+            name === "UpdatePolicy" ||
+            name === "UpdatePluginInstance" ||
+            updateTarget ||
+            preferenceUpdate ||
+            name === "UpdateTier" ||
+            writePatch
+          ? "patch"
+          : usesPost
+            ? "post"
+            : "get"
   const entries = Object.entries(spec.paths).filter(([, item]) => item[verb]?.operationId === name)
   assert.equal(entries.length, 1, `Missing or ambiguous ${verb} for ${name}`)
   const [[path, entry]] = entries
-  const operation = entry[verb]
+  const operation = defaultOperation(entry[verb])
   const bucket =
     !!configPath ||
     quotaCheck ||
     recoverBucket ||
     integrityCreate ||
+    name === "CreateIntegrityJobFromManifest" ||
     integrityControl ||
     name === "GetBucketIntegrityInventory" ||
     name === "GetBucketUsage" ||
@@ -895,10 +975,10 @@ for (const name of operationNames) {
   }
   const queryFields = {
     ListBatchJobs: ["filter", "pageSize", "pageToken"],
-    ListKmsKeys: ["filter", "pageSize", "pageToken"],
+    ListKmsKeys: ["filter", "pageSize", "pageToken", "deleteRevisionFor"],
     GetTierStats: ["tier"],
     GetTransitionState: ["bucket", "object", "versionId"],
-    ListRecoveryRecords: ["filter", "pageSize", "pageToken"],
+    ListRecoveryRecords: ["protocol", "filter", "pageSize", "pageToken"],
     GetReplicationMetrics: ["bucket", "target"],
     ListReplicationFailures: ["bucket", "filter", "pageSize", "pageToken"],
     GetLegacyReplicaMetadata: ["bucket", "prefix"],
@@ -927,6 +1007,28 @@ for (const name of operationNames) {
     assert.equal(queries[0].schema.maxLength, 1024)
     if (usage) assert.deepEqual(queries[1].schema, { type: "integer", minimum: 1, maximum: 10000, default: 1000 })
   }
+  if (name === "GetSiteAdminEndpoint" || name === "RegisterSiteAdminEndpoint") {
+    assert.equal(path, "/siteReplication/adminEndpoint")
+    if (verb === "get") {
+      assert.deepEqual(
+        operation.parameters.map((p) => [p.name, p.in, p.required]),
+        [["deploymentId", "query", true]],
+      )
+      assert.equal(operation.requestBody, undefined)
+    } else {
+      assert.equal(operation.requestBody.required, true)
+      assert.equal(
+        operation.requestBody.content["application/json"].schema.$ref,
+        "#/components/schemas/RegisterSiteAdminEndpointRequest",
+      )
+    }
+  }
+  if (name === "GetHealthReport") {
+    const scope = operation.parameters.find((p) => p.in === "query" && p.name === "scope")
+    assert.deepEqual(scope?.schema.enum, ["NODE", "STORAGE"])
+    assert.equal(scope.schema.default, "NODE")
+    assert.ok(!scope.required)
+  }
   if (name === "GetIntegrityReadiness") {
     assert.equal(path, "/integrityReadiness")
     assert.deepEqual(operation.parameters ?? [], [])
@@ -942,6 +1044,17 @@ for (const name of operationNames) {
       name === "GetSiteRemovalCapabilities" ? [] : [["site", "query", false, "string"]],
     )
     assert.equal(operation.requestBody, undefined)
+  }
+  if (name === "GetScannerProgress" || name === "GetScannerConfig" || name === "UpdateScannerConfig") {
+    const progress = name === "GetScannerProgress"
+    assert.equal(path, progress ? "/scanner/progress" : "/scanner/config")
+    assert.deepEqual(operation.parameters ?? [], [])
+    if (verb === "get") assert.equal(operation.requestBody, undefined)
+    const response = operation.responses["200"].content["application/json"].schema
+    assert.equal(
+      response.$ref,
+      progress ? "#/components/schemas/ScannerProgress" : "#/components/schemas/ScannerConfig",
+    )
   }
   if (diagnosticReads.includes(name)) {
     assert.equal(operation.requestBody, undefined)
@@ -1029,6 +1142,17 @@ for (const name of operationNames) {
       [["includeImpact", false]],
     )
     assert.deepEqual(queries[0].schema, { type: "boolean", default: false })
+  }
+  if (name === "GetOidcRuntime") {
+    assert.equal(path, "/oidcRuntime")
+    assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/OidcRuntime")
+  }
+  if (name === "GetKmsConfig") {
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.schema.enum]),
+      [["view", ["REVISION_ONLY"]]],
+    )
+    assert.deepEqual(operation.responses["200"].content["application/json"].schema.oneOf[1].required, ["etag"])
   }
   if (name === "ListIdentityProviders") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
@@ -1174,6 +1298,42 @@ for (const name of operationNames) {
       queries,
     )
     assert.equal(operation.responses["200"].content["application/json"].schema.$ref, "#/components/schemas/" + result)
+  } else if (name in localKmsBackups) {
+    assert.equal(path, localKmsBackups[name])
+    assert.equal(
+      operation.responses["200"].content["application/json"].schema.$ref,
+      "#/components/schemas/" + name + "Response",
+    )
+    const parameters = operation.parameters ?? []
+    const write = verb === "post" && name !== "ValidateKmsLocalRestore"
+    assert.deepEqual(
+      parameters.map(({ name, in: location, required }) => [name, location, required]),
+      write ? [["requestId", "query", true]] : [],
+    )
+    if (write) assertRequestId(parameters[0].schema)
+    if (verb === "get") assert.equal(operation.requestBody, undefined)
+    else {
+      assert.equal(operation.requestBody.required, true)
+      const request = operation.requestBody.content["application/json"].schema
+      assert.equal(request.$ref, "#/components/schemas/" + name + "Request")
+      const schema = spec.components.schemas[name + "Request"]
+      assert.equal(schema.additionalProperties, false)
+      const required = {
+        CreateKmsLocalBackup: [],
+        ValidateKmsLocalRestore: ["bundle"],
+        CreateKmsLocalRestore: ["bundle", "confirmBackupId", "confirmConflictPolicy", "planId"],
+        AbortKmsLocalRestore: ["confirmTargetKeyDir"],
+      }
+      assert.deepEqual(schema.required ?? [], required[name])
+      if (name === "CreateKmsLocalRestore") {
+        assert.equal(schema.properties.confirmConflictPolicy.const, "restore-into-empty-target")
+        assert.deepEqual(
+          schema.properties.planId,
+          spec.components.schemas.ValidateKmsLocalRestoreResponse.properties.planId,
+        )
+      }
+      types.push(`export type ${name}Request = ${typeOf(request)}`)
+    }
   } else if (name in identityAndRecoveryWrites) {
     const [route, fields, result, input = name + "Request"] = identityAndRecoveryWrites[name]
     assert.equal(path, route)
@@ -1240,7 +1400,13 @@ for (const name of operationNames) {
   } else if (name === "GetGatewayKeyInventory") {
     assert.equal(path, "/gatewayKeyInventory")
     assert.equal(operation.requestBody, undefined)
-    assert.deepEqual(operation.parameters ?? [], [])
+    assert.deepEqual(
+      operation.parameters.map((p) => [p.name, p.in, !!p.required, p.schema]),
+      [
+        ["bucket", "query", false, { type: "string", minLength: 3, maxLength: 63 }],
+        ["maxFindings", "query", false, { type: "integer", minimum: 1, maximum: 10000, default: 1000 }],
+      ],
+    )
     assert.equal(
       operation.responses["200"].content["application/json"].schema.$ref,
       "#/components/schemas/GatewayKeyInventory",
@@ -1250,7 +1416,12 @@ for (const name of operationNames) {
     assert.equal(path, route)
     assert.equal(operation.requestBody.required, required.length !== 0)
     const request = operation.requestBody.content["application/json"].schema
-    const input = name === "StopKms" || name === "ReloadKms" ? "KmsServiceEtagRequest" : name + "Request"
+    const input =
+      name === "ReconfigureKms"
+        ? "ConfigureKmsRequest"
+        : name === "StopKms" || name === "ReloadKms"
+          ? "KmsServiceEtagRequest"
+          : name + "Request"
     assert.equal(request.$ref, "#/components/schemas/" + input)
     const schema = spec.components.schemas[input]
     assert.equal(schema.additionalProperties, false)
@@ -1399,6 +1570,7 @@ for (const name of operationNames) {
     assert.equal(operation.requestBody.required, true)
     const request = operation.requestBody.content["application/json"].schema
     const sharedRequest = {
+      CreateIntegrityJobFromManifest: "IntegrityManifest",
       EnableUser: "UserStatusRequest",
       DisableUser: "UserStatusRequest",
       EnableKmsKey: "ChangeKmsKeyStateRequest",
@@ -1433,7 +1605,24 @@ for (const name of operationNames) {
       )
       if (!settingsClear) assertOptionalBodyId(schema)
     }
-    if (maintenanceName in maintenancePosts) {
+    if (name === "CreateIntegrityJobFromManifest") {
+      assert.equal(path, "/buckets/{bucket}/integrityJobs:createFromManifest")
+      assert.deepEqual(schema.required, ["mode", "items", "bytes_per_second", "max_object_bytes"])
+    } else if (name === "UpdateScannerConfig") {
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.minProperties, 1)
+      assert.deepEqual(Object.keys(schema.properties).sort(), [
+        "disk_io_budget_bytes_per_sec",
+        "disk_io_budget_iops",
+        "max_concurrent_disk_scans",
+        "max_concurrent_set_scans",
+        "speed",
+        "walkers_per_disk",
+      ])
+    } else if (name === "UpdateConfigurationDirectives") {
+      assert.equal(path, "/configuration/directives")
+      assert.deepEqual(schema.required, ["mode", "directives", "etag"])
+    } else if (maintenanceName in maintenancePosts) {
       assert.equal(schema.additionalProperties, false)
       assert.deepEqual(schema.required ?? [], maintenancePosts[maintenanceName])
       const queries = (operation.parameters ?? []).filter((p) => p.in === "query")
@@ -1472,6 +1661,9 @@ for (const name of operationNames) {
           assertRequestId(schema.properties.requestId)
           const maintenance = spec.components.schemas.PoolMaintenance
           assert.ok(!maintenance.required.includes("controlProtocol"))
+          assert.ok(!maintenance.required.includes("activeVolumes"))
+          assert.equal(maintenance.properties.activeVolumes.type, "array")
+          assert.equal(maintenance.properties.activeVolumes.items.type, "string")
           assert.deepEqual(maintenance.properties.controlProtocol.enum, ["V3", "V5"])
           assert.equal(
             operation.responses["202"].content["application/json"].schema.$ref,
@@ -1624,7 +1816,11 @@ for (const name of operationNames) {
           assert.equal(property.uniqueItems, true)
         }
         assert.equal(spec.components.schemas.ApiCapabilities.properties.features.items.type, "string")
-      } else assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+      } else {
+        assert.equal(schema.properties.etag.pattern, '^"[0-9a-fA-F]{64}"$')
+        assertOptionalBodyId(schema)
+        assert.equal(spec.components.schemas.PasswordChange.properties.etag.pattern, schema.properties.etag.pattern)
+      }
       assert.equal(
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/" + (create ? "User" : "PasswordChange"),
@@ -2149,6 +2345,17 @@ for (const name of operationNames) {
       assert.equal(check.properties.present.minItems, 1)
       assert.equal(check.properties.present.maxItems, 500)
       assert.equal(check.properties.present.items.type, "boolean")
+    } else if (name === "RegisterSiteAdminEndpoint") {
+      assert.deepEqual(schema.required, [
+        "dataEndpoint",
+        "adminEndpoint",
+        "expectedDeploymentId",
+        "expectedRevision",
+        "accessKey",
+        "secretKey",
+      ])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.secretKey.writeOnly, true)
     } else {
       assert.deepEqual(schema.required, ["checks"])
       assert.equal(schema.properties.checks.minItems, 1)
@@ -2291,8 +2498,9 @@ for (const name of operationNames) {
   const base = writeUpload ? operation.servers[0].url : spec.servers[0].url
   if (!writeUpload) assert.equal(operation.servers, undefined)
   routes[name] = { method: verb.toUpperCase(), path: base + path }
-  const schema =
-    operation.responses[replicationSave || startBackfill ? "202" : "200"].content["application/json"].schema
+  const status = name === "CreateIntegrityJobFromManifest" ? "201" : replicationSave || startBackfill ? "202" : "200"
+  const response = operation.responses[status].content["application/json"].schema
+  const schema = detailViews[name] ? response.oneOf[0] : response
   const responseType =
     setup ||
     replicationSave ||

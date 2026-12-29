@@ -304,7 +304,7 @@ export function OidcForm({
               value={values.redirect_uri}
               onChange={(event) => onChange("redirect_uri", event.target.value)}
               autoComplete="off"
-              placeholder="https://rustfs.example.com/rustfs/admin/v3/oidc/callback/default"
+              placeholder="https://rustfs.example.com/rustfs/admin/auth/v5/oidc/callback/default"
               spellCheck={false}
               disabled={fieldsDisabled || !showRedirectUri}
             />

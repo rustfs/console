@@ -21,7 +21,8 @@ import { AccessKeysNewItem } from "@/components/access-keys/new-item"
 import { AccessKeysEditItem } from "@/components/access-keys/edit-item"
 import { UserNotice } from "@/components/user/notice"
 import { useAccessKeys } from "@/hooks/use-access-keys"
-import { removeServiceAccounts } from "@/lib/user-service-account-api"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatServiceAccountExpiration, isRegularIamSelfAccount } from "@/lib/service-account"
@@ -33,8 +34,8 @@ export default function AccessKeysPage() {
   const { t } = useTranslation()
   const dialog = useDialog()
   const message = useMessage()
-  const { listServiceAccounts, deleteServiceAccount, prepareServiceAccountDeletion, hasIamBatch, prepareIamBatch } =
-    useAccessKeys()
+  const { has, retry: retryActions } = useIamActions()
+  const { listServiceAccounts, prepareServiceAccountDeletion, hasIamBatch, prepareIamBatch } = useAccessKeys()
   const batch = useIamBatch(prepareIamBatch)
   const locked = batch.busy || batch.pending
   const { canCapability, mayCapability, checkAction, userInfo } = usePermissions()
@@ -55,10 +56,17 @@ export default function AccessKeysPage() {
   } | null>(null)
 
   const canManageOwnAccessKeys = isRegularIamSelfAccount(userInfo)
-  const canCreateAccessKey = mayCapability("accessKeys.create")
-  const canEditAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.edit")
-  const canDeleteAccessKey = canManageOwnAccessKeys || canCapability("accessKeys.delete")
-  const canBulkDeleteAccessKeys = canManageOwnAccessKeys || canCapability("accessKeys.bulkDelete")
+  const canCreateAccessKey =
+    (has("CreateServiceAccount") || has("IssueServiceAccount")) && mayCapability("accessKeys.create")
+  const canEditAccessKey =
+    has("GetServiceAccount", "BASIC") &&
+    (has("UpdateServiceAccount") || has("RotateServiceAccountSecret")) &&
+    (canManageOwnAccessKeys || canCapability("accessKeys.edit"))
+  const canDelete = has("GetServiceAccount", "BASIC") && has("DeleteServiceAccount")
+  const canDeleteAccessKey = canDelete && (canManageOwnAccessKeys || canCapability("accessKeys.delete"))
+  const canBulkDeleteAccessKeys =
+    (canDelete || (has("BatchDeleteServiceAccounts") && has("GetOperation"))) &&
+    (canManageOwnAccessKeys || canCapability("accessKeys.bulkDelete"))
 
   const filteredData = React.useMemo(() => {
     if (page.server || !searchTerm) return data
@@ -128,7 +136,7 @@ export default function AccessKeysPage() {
     columns: page.server ? columns.map((column) => ({ ...column, enableSorting: false })) : columns,
     manualPagination: page.server,
     getRowId: (row) => row.accessKey,
-    enableRowSelection: true,
+    enableRowSelection: canBulkDeleteAccessKeys,
   })
 
   React.useEffect(() => {
@@ -155,7 +163,8 @@ export default function AccessKeysPage() {
       const owner = typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined
       // A single failure still belongs to the original batch. Its revision must survive a manual retry.
       const retry = keys.some((key) => retained?.failed.has(key))
-      const useBatch = retry || (bulk && keys.length > 1 && (await hasIamBatch("BatchDeleteServiceAccounts")))
+      const useBatch =
+        retry || (bulk && (keys.length > 1 || !canDelete) && (await hasIamBatch("BatchDeleteServiceAccounts")))
       if (signal.aborted) return
       if (useBatch && !page.server) throw new Error("Missing service account revisions")
       const submit = useBatch
@@ -172,6 +181,7 @@ export default function AccessKeysPage() {
       if (useBatch && !submit) throw new Error("Service account batch unavailable")
       const remove = submit ? undefined : await prepareServiceAccountDeletion(keys, owner, signal)
       if (signal.aborted) return
+      if (!submit && !remove) throw new Error("Service account deletion unavailable")
       dialog.error({
         title: t("Warning"),
         content: bulk
@@ -208,8 +218,8 @@ export default function AccessKeysPage() {
               return
             }
             try {
-              if (remove) await remove()
-              else await removeServiceAccounts(keys, deleteServiceAccount, signal)
+              if (!remove) return
+              await remove()
               if (signal.aborted) return
               message.success(t("Delete Success"))
               if (bulk) table.resetRowSelection()
@@ -258,6 +268,7 @@ export default function AccessKeysPage() {
       >
         <h1 className="text-2xl font-bold">{t("Access Keys")}</h1>
       </PageHeader>
+      {retryActions && <IamActionsError onRetry={retryActions} />}
 
       <IamBatchStatus
         batch={batch}
@@ -307,14 +318,14 @@ export default function AccessKeysPage() {
       </fieldset>
 
       <AccessKeysNewItem
-        visible={newItemVisible}
+        visible={canCreateAccessKey && newItemVisible}
         onVisibleChange={setNewItemVisible}
         onSuccess={listUserAccounts}
         onNotice={handleNotice}
       />
 
       <AccessKeysEditItem
-        open={editItemOpen}
+        open={canEditAccessKey && editItemOpen}
         onOpenChange={setEditItemOpen}
         row={editItemRow}
         onSuccess={listUserAccounts}

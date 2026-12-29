@@ -148,7 +148,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
         setSupported(true)
         setAccessDenied(false)
 
-        const configPromise = nextStatus.configured ? getConfig(bucketName) : Promise.resolve(null)
+        const configPromise = nextStatus.configured ? getConfig(bucketName, nextStatus.revision) : Promise.resolve(null)
         const runId = nextStatus.backfill?.job_id
         const backfillPromise = runId
           ? getBackfill(bucketName, runId, nextStatus.revision?.bucketIncarnationId)
@@ -265,12 +265,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
       if (!migrationSourceChangeAllowed(latest.backfill?.state))
         throw new Error(t("Wait for backfill to finish or cancel it before changing the source."))
       if (!(await checkCapability("bucket.onDemandMigration.edit"))) throw new Error(t("Permission required"))
-      await deleteConfig(bucketName, revision, async () => {
-        const current = await getConfig(bucketName)
-        if (current.updated_at !== configResponse.updated_at) {
-          throw new Error(t("Configuration changed on the server. Refresh and review it before disabling migration."))
-        }
-      })
+      await deleteConfig(bucketName, revision)
       message.success(t("On-demand migration disabled"))
       await loadData()
     } catch (error) {
@@ -284,7 +279,6 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     checkCapability,
     configResponse,
     deleteConfig,
-    getConfig,
     getStatus,
     loadData,
     message,
@@ -305,7 +299,7 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
     const version = requestVersionRef.current
     setMutation("edit")
     try {
-      const current = await getConfig(bucketName)
+      const current = await getConfig(bucketName, revision)
       if (version !== requestVersionRef.current) return
       if (current.updated_at !== configResponse.updated_at)
         throw new Error(t("Configuration changed. Refresh and try again."))

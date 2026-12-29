@@ -88,6 +88,8 @@ function config(canUpdate = true): ScannerConfigSnapshot {
     speed: value("default" as const),
     delayFactor: value(0.5),
     maxWaitSeconds: value(5),
+    startDelaySeconds: value(null),
+    envManagedConfig: [],
     cycleIntervalSeconds: value(60),
     maxConcurrentSetScans: value(4),
     maxConcurrentDiskScans: value(4),

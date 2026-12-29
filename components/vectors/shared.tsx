@@ -25,8 +25,8 @@ import type { PageResult } from "@/lib/vectors/client"
 import { VectorInputError } from "@/lib/vectors/model"
 
 export function useAccess() {
-  const { isOwner, userPolicy } = usePermissions()
-  return vectorAccess(isOwner, userPolicy)
+  const { isOwner, vectorPolicy } = usePermissions()
+  return vectorAccess(isOwner, vectorPolicy)
 }
 
 export { useResource }

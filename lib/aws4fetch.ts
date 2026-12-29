@@ -107,6 +107,7 @@ export class AwsClient {
    *     allHeaders?: boolean
    *     singleEncode?: boolean
    *     signAllQueryValues?: boolean
+   *     strictPathSegments?: boolean
    *   }
    * }} AwsRequestInit
    *
@@ -202,6 +203,7 @@ export class AwsV4Signer {
    *   allHeaders?: boolean
    *   singleEncode?: boolean
    *   signAllQueryValues?: boolean
+   *   strictPathSegments?: boolean
    * }} options
    */
   constructor({
@@ -221,6 +223,7 @@ export class AwsV4Signer {
     allHeaders,
     singleEncode,
     signAllQueryValues,
+    strictPathSegments,
     apiPrefix = getApiPrefix(),
   }: {
     method?: string
@@ -239,6 +242,7 @@ export class AwsV4Signer {
     allHeaders?: boolean
     singleEncode?: boolean
     signAllQueryValues?: boolean
+    strictPathSegments?: boolean
     apiPrefix?: string
   }) {
     if (url == null) throw new TypeError("url is a required option")
@@ -312,7 +316,14 @@ export class AwsV4Signer {
       signingPathname = signingPathname.slice(apiPrefix.length) || "/"
     }
 
-    if (this.service === "s3") {
+    const strict = this.service === "s3" && strictPathSegments
+    if (strict) {
+      // An encoded slash belongs to its segment, even after decoding for the signature.
+      this.encodedPath = signingPathname
+        .split("/")
+        .map((part) => encodeURIComponent(decodeURIComponent(part)))
+        .join("/")
+    } else if (this.service === "s3") {
       try {
         this.encodedPath = decodeURIComponent(signingPathname.replace(/\+/g, " "))
       } catch {
@@ -321,7 +332,7 @@ export class AwsV4Signer {
     } else {
       this.encodedPath = signingPathname.replace(/\/+/g, "/")
     }
-    if (!singleEncode) {
+    if (!singleEncode && !strict) {
       this.encodedPath = encodeURIComponent(this.encodedPath).replace(/%2F/g, "/")
     }
     this.encodedPath = encodeRfc3986(this.encodedPath)

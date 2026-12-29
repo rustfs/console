@@ -49,8 +49,8 @@ test("change password proves knowledge of the current secret before rotating it"
 test("the self-service password endpoint sends both secrets and nothing else", () => {
   const source = read("hooks/use-account.ts")
 
-  assert.match(source, /"\/account\/password"/)
-  assert.match(source, /current_secret_key: currentSecretKey, new_secret_key: newSecretKey/)
+  assert.match(source, /accountChanges\.changePassword\(currentSecretKey, newSecretKey\)/)
+  assert.doesNotMatch(source, /api\.post\(/)
   // Self-service only: no target parameter, so this cannot act on another
   // identity even if a caller tried.
   assert.doesNotMatch(source, /accessKey=\$\{/)

@@ -12,8 +12,7 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
 import { usePermissions } from "@/hooks/use-permissions"
-import { useAccessKeys, useKeyCreation } from "@/hooks/use-access-keys"
-import { useApi } from "@/contexts/api-context"
+import { useKeyCreation } from "@/hooks/use-access-keys"
 import { makeRandomString } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 import { isSecretKeyValid } from "@/lib/secret-key"
@@ -28,13 +27,13 @@ interface AccessKeysNewItemProps {
 export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotice }: AccessKeysNewItemProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const api = useApi()
   const { checkCapability, userInfo } = usePermissions()
+  const policyPreview =
+    typeof userInfo?.policy === "string" ? userInfo.policy : JSON.stringify(userInfo?.policy ?? {}, null, 2)
   const creation = useKeyCreation(
     visible,
     typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined,
   )
-  const { createServiceAccount } = useAccessKeys()
 
   const [accessKey, setAccessKey] = React.useState("")
   const [secretKey, setSecretKey] = React.useState("")
@@ -73,26 +72,8 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
     setImpliedPolicy(true)
     setErrors({ accessKey: "", secretKey: "", name: "" })
     setSubmitError("")
-    api
-      .get("/accountinfo", { suppress403Redirect: true })
-      .then((userInfo: { policy?: unknown; Policy?: unknown }) => {
-        const rawPolicy = userInfo.policy ?? userInfo.Policy ?? {}
-
-        if (typeof rawPolicy === "string") {
-          try {
-            const parsed = JSON.parse(rawPolicy)
-            setPolicy(JSON.stringify(parsed, null, 2))
-          } catch {
-            setPolicy(rawPolicy)
-          }
-        } else {
-          setPolicy(JSON.stringify(rawPolicy ?? {}, null, 2))
-        }
-      })
-      .catch(() => {
-        setPolicy("{}")
-      })
-  }, [visible, api, message, t])
+    setPolicy(policyPreview)
+  }, [visible, policyPreview, message, t])
 
   const closeModal = () => {
     onVisibleChange(false)
@@ -188,7 +169,7 @@ export function AccessKeysNewItem({ visible, onVisibleChange, onSuccess, onNotic
         setSubmitError(t("Access Denied"))
         return
       }
-      const res = await creation.submit(payload, () => createServiceAccount(payload))
+      const res = await creation.submit(payload)
       message.success(t("Added successfully"))
       onNotice(res)
       closeModal()

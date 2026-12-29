@@ -15,44 +15,44 @@ import {
 import { Button } from "@/components/ui/button"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
-import type { ApiClient } from "@/lib/api-client"
-import { canQueryLegacyHeal, queryLegacyHeal, type LegacyHealStatus, type LegacyHealTarget } from "@/lib/legacy-heal"
+import type { AdminClient } from "@/lib/admin-client"
+import { healJobId } from "@/lib/admin-heal"
 
-export function LegacyHealDialog() {
+export function HealDialog() {
   const { t } = useTranslation()
-  const api = useApi()
-  const [openedFor, setOpenedFor] = useState<ApiClient>()
+  const api = useAdmin()
+  const [openedFor, setOpenedFor] = useState<AdminClient>()
   const open = openedFor === api
   return (
     <Dialog open={open} onOpenChange={(next) => setOpenedFor(next ? api : undefined)}>
       <DialogTrigger render={<Button variant="outline" className="min-h-11 sm:min-h-0" />}>
-        {t("Legacy heal status")}
+        {t("Healing")}
       </DialogTrigger>
       {open && <HealLookup api={api} close={() => setOpenedFor(undefined)} />}
     </Dialog>
   )
 }
 
-function HealLookup({ api, close }: { api: ApiClient; close: () => void }) {
+function HealLookup({ api, close }: { api: AdminClient; close: () => void }) {
   const { t } = useTranslation()
   const { checkAction, hasUnavailableChecks } = usePermissions()
-  const [target, setTarget] = useState<LegacyHealTarget>({ clientToken: "", bucket: "", prefix: "" })
-  const [result, setResult] = useState<LegacyHealStatus>()
+  const [target, setTarget] = useState("")
+  const [result, setResult] = useState<Awaited<ReturnType<AdminClient["getHealJob"]>>>()
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
 
-  function change(key: keyof LegacyHealTarget, value: string) {
-    setTarget((current) => ({ ...current, [key]: value }))
+  function change(value: string) {
+    setTarget(value)
     setResult(undefined)
     setError("")
   }
 
-  async function lookup() {
-    if (request.current || !canQueryLegacyHeal(target)) return
+  async function lookup(pageToken?: string) {
+    if (request.current || !healJobId(target)) return
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
@@ -70,13 +70,19 @@ function HealLookup({ api, close }: { api: ApiClient; close: () => void }) {
         }
         return
       }
-      const next = await queryLegacyHeal(api, target, signal, result?.sinceSeq)
+      const next = await api.getHealJob(target, signal, pageToken)
       if (!signal.aborted) setResult(next)
     } catch (cause) {
       if (signal.aborted) return
       setResult(undefined)
-      const denied = cause && typeof cause === "object" && "status" in cause && cause.status === 403
-      setError(denied ? t("Access Denied") : t("Failed to fetch data"))
+      const status = cause && typeof cause === "object" && "status" in cause ? cause.status : undefined
+      setError(
+        status === 404
+          ? t("Heal task not found or expired.")
+          : status === 403
+            ? t("Access Denied")
+            : t("Failed to fetch data"),
+      )
     } finally {
       request.current = null
       if (!signal.aborted) setBusy(false)
@@ -84,53 +90,31 @@ function HealLookup({ api, close }: { api: ApiClient; close: () => void }) {
   }
 
   const state = {
-    running: t("Running"),
-    stopped: t("Stopped"),
-    finished: t("Completed Status"),
-    notFound: t("Heal task not found or expired."),
+    ACCEPTED: t("Queued"),
+    RUNNING: t("Running"),
+    SUCCEEDED: t("Completed Status"),
+    FAILED: t("Failed Status"),
+    PARTIAL: t("Partially completed"),
+    CANCELLED: t("Canceled"),
   }
   return (
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>{t("Legacy heal status")}</DialogTitle>
-        <DialogDescription>
-          <span className="mb-1 block">Admin v3 · {t("Read only")}</span>
-          {t("Use the original bucket and prefix. Leave both blank for a cluster-wide heal.")}
-        </DialogDescription>
+        <DialogTitle>{t("Healing")}</DialogTitle>
+        <DialogDescription>Admin V5 · {t("Read only")}</DialogDescription>
       </DialogHeader>
       <DialogBody aria-busy={busy} className="space-y-4">
         <FieldGroup>
           <Field>
-            <FieldLabel htmlFor="heal-token">clientToken</FieldLabel>
+            <FieldLabel htmlFor="heal-job">{t("Job ID")}</FieldLabel>
             <Input
-              id="heal-token"
-              type="password"
+              id="heal-job"
+              name="job"
               autoComplete="off"
-              placeholder="UUID"
-              required
+              spellCheck={false}
               disabled={busy}
-              value={target.clientToken}
-              onChange={(event) => change("clientToken", event.target.value)}
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="heal-bucket">{t("Bucket")}</FieldLabel>
-            <Input
-              id="heal-bucket"
-              autoComplete="off"
-              disabled={busy}
-              value={target.bucket}
-              onChange={(event) => change("bucket", event.target.value)}
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="heal-prefix">{t("Prefix")}</FieldLabel>
-            <Input
-              id="heal-prefix"
-              autoComplete="off"
-              disabled={busy}
-              value={target.prefix}
-              onChange={(event) => change("prefix", event.target.value)}
+              value={target}
+              onChange={(event) => change(event.target.value)}
             />
           </Field>
         </FieldGroup>
@@ -142,12 +126,14 @@ function HealLookup({ api, close }: { api: ApiClient; close: () => void }) {
         {result && (
           <div role="status" className="space-y-1 text-sm">
             <p className="font-medium">{state[result.state]}</p>
-            {result.state !== "notFound" && (
-              <p className="text-muted-foreground">
-                {t("Results in this response")} · {result.count}
-                {result.truncated && <> · {t("Some results are no longer available.")}</>}
+            {result.completed !== undefined && (
+              <p>
+                {t("Objects scanned")} · {result.completed}
               </p>
             )}
+            <p className="text-muted-foreground">
+              {t("Results in this response")} · {result.count}
+            </p>
           </div>
         )}
       </DialogBody>
@@ -155,7 +141,12 @@ function HealLookup({ api, close }: { api: ApiClient; close: () => void }) {
         <Button variant="outline" onClick={close}>
           {t("Close")}
         </Button>
-        <Button onClick={() => void lookup()} disabled={busy || !canQueryLegacyHeal(target)}>
+        {result?.nextPageToken && (
+          <Button variant="outline" disabled={busy} onClick={() => void lookup(result.nextPageToken)}>
+            {t("Next Page")}
+          </Button>
+        )}
+        <Button onClick={() => void lookup()} disabled={busy || !healJobId(target)}>
           {busy ? t("Loading…") : result ? t("Refresh Status") : t("Query")}
         </Button>
       </DialogFooter>

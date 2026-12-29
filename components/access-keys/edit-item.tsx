@@ -17,13 +17,7 @@ import { DateTimePicker } from "@/components/datetime-picker"
 import { useMessage } from "@/lib/feedback/message"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useAccessKeys } from "@/hooks/use-access-keys"
-import {
-  isRegularIamSelfAccount,
-  parseServiceAccountExpiration,
-  serviceAccountPatch,
-  type KeyMetadata,
-  serializeServiceAccountExpiration,
-} from "@/lib/service-account"
+import { parseServiceAccountExpiration, serviceAccountPatch, type KeyMetadata } from "@/lib/service-account"
 
 interface RowData {
   accessKey: string
@@ -44,7 +38,7 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
   const { t } = useTranslation()
   const message = useMessage()
   const { checkAction, canCapability, userInfo } = usePermissions()
-  const { getServiceAccount, updateServiceAccount } = useAccessKeys()
+  const { getServiceAccount } = useAccessKeys()
 
   const [accesskey, setAccesskey] = React.useState("")
   const [policy, setPolicy] = React.useState("")
@@ -61,8 +55,6 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
   const [loadVersion, setLoadVersion] = React.useState(0)
   const [editor, setEditor] = React.useState<{ changes: AccountChanges; initial: KeyMetadata }>()
   const [rotating, setRotating] = React.useState(false)
-  const [initialName, setInitialName] = React.useState("")
-  const [initialDescription, setInitialDescription] = React.useState("")
 
   const minExpiry = React.useMemo(() => dayjs().toISOString(), [])
 
@@ -82,58 +74,30 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
     setName("")
     setDescription("")
     setStatus("on")
-    setInitialName("")
-    setInitialDescription("")
     setPolicyError("")
     setLoadError("")
     setLoading(true)
 
     getServiceAccount(currentAccessKey, typeof userInfo?.account_name === "string" ? userInfo.account_name : undefined)
-      .then(
-        (res: {
-          impliedPolicy?: boolean
-          policy?: unknown
-          expiration?: string
-          name?: string
-          description?: string
-          changes?: AccountChanges
-          accountStatus?: string
-        }) => {
-          if (cancelled) return
-          let policyValue: string
-          if (typeof res.policy === "string") {
-            try {
-              policyValue = JSON.stringify(JSON.parse(res.policy), null, 2)
-            } catch {
-              policyValue = res.policy
-            }
-          } else {
-            policyValue = JSON.stringify(res.policy ?? {}, null, 2)
-          }
-          const isImpliedPolicy = typeof res.impliedPolicy === "boolean" ? res.impliedPolicy : res.policy == null
-          setPolicy(policyValue)
-          setInitialPolicy(policyValue)
-          setInitialImpliedPolicy(isImpliedPolicy)
-          setExpiry(parseServiceAccountExpiration(res.expiration))
-          if (res.changes)
-            setEditor({
-              changes: res.changes,
-              initial: {
-                expiry: parseServiceAccountExpiration(res.expiration),
-                name: res.name ?? "",
-                description: res.description ?? "",
-                status: res.accountStatus ?? "on",
-              },
-            })
-          const initialNameValue = res.name ?? ""
-          const initialDescriptionValue = res.description ?? ""
-          setName(initialNameValue)
-          setDescription(initialDescriptionValue)
-          setInitialName(initialNameValue)
-          setInitialDescription(initialDescriptionValue)
-          setStatus((res.accountStatus as "on" | "off") ?? "on")
-        },
-      )
+      .then((res) => {
+        if (cancelled) return
+        if (!res?.changes) throw new Error(t("Failed to get data"))
+        const policyValue = JSON.stringify(res.policy ?? {}, null, 2)
+        setPolicy(policyValue)
+        setInitialPolicy(policyValue)
+        setInitialImpliedPolicy(res.impliedPolicy)
+        const initial = {
+          expiry: parseServiceAccountExpiration(res.expiration),
+          name: res.name ?? "",
+          description: res.description ?? "",
+          status: res.accountStatus,
+        }
+        setEditor({ changes: res.changes, initial })
+        setExpiry(initial.expiry)
+        setName(initial.name)
+        setDescription(initial.description)
+        setStatus(res.accountStatus === "on" ? "on" : "off")
+      })
       .catch((error) => {
         if (cancelled) return
         const reason = (error as Error)?.message || t("Failed to get data")
@@ -160,14 +124,13 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
   }
 
   const authorizeEdit = async () => {
-    const own = isRegularIamSelfAccount(userInfo)
-    if ((!own || editor) && !(await checkAction("admin:UpdateServiceAccount")))
+    if (!(await checkAction("admin:UpdateServiceAccount")))
       throw Object.assign(new Error(t("Access Denied")), { status: 403 })
   }
 
   const submitForm = async () => {
     if (!accesskey || loading || loadError) return
-    if (submitting) return
+    if (!editor?.changes.update || accesskey !== row?.accessKey || submitting) return
     setPolicyError("")
 
     const preserveImpliedPolicy = initialImpliedPolicy && policy === initialPolicy
@@ -193,43 +156,27 @@ export function AccessKeysEditItem({ open, onOpenChange, row, onSuccess }: Acces
 
     setSubmitting(true)
     try {
-      const payload: Record<string, unknown> = {
-        newStatus: status,
-        newExpiration: serializeServiceAccountExpiration(expiry),
-      }
-      if (!preserveImpliedPolicy) {
-        payload.newPolicy = policy || "{}"
-      }
-      // Only send newName if it has changed to avoid validation errors on unchanged invalid names
-      if (name !== initialName) {
-        payload.newName = name
-      }
-      // Only send newDescription if it has changed
-      if (description !== initialDescription) {
-        payload.newDescription = description
-      }
       await authorizeEdit()
-      if (editor?.changes.update) {
-        const patch = serviceAccountPatch(
-          editor.initial,
-          { name, description, status, expiry },
-          policy !== initialPolicy ? policy : undefined,
-        )
-        if (Object.keys(patch).length) await editor.changes.update(patch)
-      } else await updateServiceAccount(accesskey, payload)
+      const patch = serviceAccountPatch(
+        editor.initial,
+        { name, description, status, expiry },
+        policy !== initialPolicy ? policy : undefined,
+      )
+      if (Object.keys(patch).length) await editor.changes.update(patch)
       message.success(t("Updated successfully"))
       closeModal()
       onSuccess()
     } catch (error) {
-      if (editor?.changes.update) setLoadError(t("Update failed"))
+      setLoadError(t("Update failed"))
       message.error((error as Error)?.message || t("Update failed"))
     } finally {
       setSubmitting(false)
     }
   }
 
-  const canChange = !editor || canCapability("accessKeys.edit")
-  const rotate = canChange ? editor?.changes.rotate : undefined
+  const allowed = canCapability("accessKeys.edit")
+  const canChange = allowed && !!editor?.changes.update
+  const rotate = allowed ? editor?.changes.rotate : undefined
   if (open && rotating && rotate && accesskey === row?.accessKey)
     return (
       <RotateSecret

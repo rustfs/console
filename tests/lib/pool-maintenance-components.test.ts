@@ -138,7 +138,9 @@ const wizardUrl = moduleUrl("components/pools/expansion-wizard.tsx", {
 })
 const snapshotUrl = moduleUrl("components/pools/operation-snapshot.tsx", {
   "@/hooks/use-pool-movement": moduleUrl("hooks/use-pool-movement.ts"),
-  "./file-expansion": moduleUrl("components/pools/file-expansion.tsx"),
+  "./file-expansion": moduleUrl("components/pools/file-expansion.tsx", {
+    "@/components/pools/expansion-editor": moduleUrl("components/pools/expansion-editor.tsx"),
+  }),
   "./operation-details": moduleUrl("components/pools/operation-details.tsx"),
 })
 const expandPageUrl = moduleUrl("app/(dashboard)/pool-expand/page.tsx", {
@@ -1654,9 +1656,8 @@ async function mountFile(
     },
   }
   const errorHandler = new ApiErrorHandler({})
-  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v3", errorHandler })
+  const api = new ApiClient(transport, { baseUrl: "https://example.test/rustfs/admin/v5", errorHandler })
   const admin = createAdminClient(api, transport, {
-    mode: "auto",
     methods: methods.join(","),
     errorHandler,
     signal: new AbortController().signal,
@@ -1711,6 +1712,47 @@ test("FILE expansion rechecks before commit and only reads the original operatio
   assert.equal(ui.calls.length, 0)
 })
 
+test("INLINE expansion keeps active volumes in order before appending a pool", async (t) => {
+  const page = filePage({ ...lock, activeVolumes: ["first"] } as typeof lock)
+  const ui = await mountFile(t, [fileOffer, page, checkedFile, filePlan])
+  await ui.clickButton("Append new pools")
+  assert.ok(ui.container.textContent?.includes("first"))
+  assert.equal(ui.isButtonDisabled("Check Configuration"), true)
+  await ui.changeTextarea("new")
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  assert.equal(ui.buttonsByLabel("Apply expansion").length, 1)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:preflightReload",
+  ])
+  assert.equal(ui.calls.length, 0)
+})
+
+test("editing an INLINE topology invalidates the previous plan and confirmation", async (t) => {
+  const page = filePage(lock)
+  const ui = await mountFile(t, [fileOffer, page, checkedFile, filePlan])
+  await ui.clickButton("Full expression")
+  assert.equal(ui.buttonsByLabel("Append new pools").length, 0)
+  assert.equal(ui.isButtonDisabled("Check Configuration"), true)
+  await ui.changeTextarea("first\nnew")
+  await ui.clickButton("Check Configuration")
+  await ui.clickButton("Run Preflight Check")
+  await ui.clickButton("Apply expansion")
+  await ui.changeTextarea("first\nchanged")
+  await ui.confirmDialog()
+  assert.equal(ui.buttonsByLabel("Apply expansion").length, 0)
+  assert.deepEqual(ui.paths, [
+    "GET apiCapabilities",
+    "GET pools",
+    "POST pools:checkConfig",
+    "POST pools:preflightReload",
+  ])
+  assert.equal(ui.calls.length, 0)
+})
+
 test("expansion support appears on a healthy snapshot and stays out of configuration editing", async (t) => {
   const page = {
     ...filePage(idle),
@@ -1719,14 +1761,15 @@ test("expansion support appears on a healthy snapshot and stays out of configura
   }
   const ui = await mountFile(t, [fileOffer, page])
   assert.ok(ui.container.querySelector('[data-support="expand"]'))
-  await ui.clickButton("Read config file")
+  await ui.clickButton("Configure pools")
   assert.equal(ui.container.querySelector("[data-support]"), null)
+  assert.equal(ui.calls.length, 0)
 })
 
 test("FILE enter cannot be replayed or handed to the native wizard after an uncertain response", async (t) => {
   const page = filePage(idle)
   const ui = await mountFile(t, [fileOffer, page, page, new TypeError("connection lost"), filePage(lock)])
-  await ui.clickButton("Read config file")
+  await ui.clickButton("Configure pools")
   assert.equal(ui.isButtonDisabled("Enter Maintenance Mode"), true)
   await ui.changeTextarea("  new pool  ", "#pool-file-reason")
   await ui.clickButton("Enter Maintenance Mode")
@@ -1754,17 +1797,17 @@ test("FILE controls recheck permission before checking or aborting maintenance",
   assert.equal(ui.calls.length, 0)
 })
 
-test("FILE-capable servers keep v3 windows on v3", async (t) => {
+test("Existing v3 windows remain read-only", async (t) => {
   const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: "V3" })])
   assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
-  await ui.clickButton("Manage")
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
   assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
-  assert.deepEqual(ui.calls.map((call) => call.path.split("/pools/")[1]).sort(), ["list", "maintenance/status"])
+  assert.deepEqual(ui.calls, [])
 })
 
 test("FILE-capable servers keep active windows of unknown origin read-only", async (t) => {
   const ui = await mountFile(t, [fileOffer, filePage({ ...lock, controlProtocol: undefined })])
-  for (const label of ["Manage", "Read config file", "Check Configuration", "Abort Maintenance Mode"])
+  for (const label of ["Manage", "Configure pools", "Check Configuration", "Abort Maintenance Mode"])
     assert.equal(ui.buttonsByLabel(label).length, 0)
   assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
   assert.equal(ui.calls.length, 0)
@@ -1777,13 +1820,13 @@ test("a partial client rollout cannot hand an unmarked active window on a v5 ser
   assert.equal(ui.calls.length, 0)
 })
 
-test("servers without ReloadPools keep native controls for legacy windows", async (t) => {
+test("servers without ReloadPools cannot change an active window", async (t) => {
   const ui = await mountFile(t, [
     { ...fileOffer, methods: fileMethods.filter((name) => name !== "ReloadPools") },
     filePage({ ...lock, controlProtocol: undefined }),
   ])
-  assert.equal(ui.buttonsByLabel("Manage").length, 1)
-  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+  assert.equal(ui.buttonsByLabel("Manage").length, 0)
+  assert.equal(ui.buttonsByLabel("Configure pools").length, 0)
   assert.equal(ui.buttonsByLabel("Check Configuration").length, 0)
 })
 
@@ -1829,10 +1872,10 @@ for (const [condition, change] of Object.entries({
 })) {
   test("expansion blocks an unsafe start but keeps a single refresh for " + condition, async (t) => {
     const ui = await mountFile(t, [fileOffer, { ...filePage(idle), ...change }, filePage(idle)])
-    assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+    assert.equal(ui.buttonsByLabel("Configure pools").length, 0)
     assert.equal(ui.buttonsByLabel("Manage").length, 0)
     await ui.clickButton("Refresh")
-    assert.equal(ui.buttonsByLabel("Read config file").length, 1)
+    assert.equal(ui.buttonsByLabel("Configure pools").length, 1)
     assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
   })
 }
@@ -1854,7 +1897,7 @@ test("a topology reader gets one list per refresh and no controls for a multi-po
   const page = { ...filePage(idle), pools }
   const ui = await mountFile(t, [fileOffer, page, page], false, fileMethods, { deniedActions: ["admin:Decommission"] })
   await ui.clickButton("Refresh")
-  for (const label of ["Manage", "Read config file"]) assert.equal(ui.buttonsByLabel(label).length, 0)
+  for (const label of ["Manage", "Configure pools"]) assert.equal(ui.buttonsByLabel(label).length, 0)
   assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools", "GET pools"])
 })
 
@@ -1877,26 +1920,17 @@ function blockedRetirement(state?: string) {
 }
 
 for (const state of ["CANCELLED", "FAILED"]) {
-  test("decommission management rechecks permission and reads the native record to clear " + state, async (t) => {
-    const page = blockedRetirement(state)
-    const ui = await mountFile(t, [fileOffer, page], false, fileMethods, {
-      page: "decommission",
-      poolsListResponse: multiPoolList,
-      decommissionStatusResponse: {
-        pools: [{ id: "0", decommissionInfo: { failed: state === "FAILED", canceled: state === "CANCELLED" } }],
-      },
-    })
-    assert.equal(ui.buttonsByLabel("Manage").length, 1)
-    assert.equal(ui.calls.length, 0)
-    await ui.clickButton("Manage")
+  test("decommission cannot clear without V5 controls for " + state, async (t) => {
+    const ui = await mountFile(t, [fileOffer, blockedRetirement(state)], false, fileMethods, { page: "decommission" })
+    assert.equal(ui.buttonsByLabel("Manage").length, 0)
+    assert.equal(ui.buttonsByLabel("Clear Decommission").length, 0)
     assert.deepEqual(ui.paths, ["GET apiCapabilities", "GET pools"])
-    assert.ok(ui.calls.some((call) => call.path.includes("/decommission/status")))
-    assert.ok(ui.buttonsByLabel("Clear Decommission").some((button) => !button.disabled))
+    assert.equal(ui.calls.length, 0)
   })
 }
 
-test("a revoked decommission grant prevents entering the native cleanup workflow", async (t) => {
-  const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")], true, fileMethods, {
+test("a revoked decommission grant prevents entering the cleanup workflow", async (t) => {
+  const ui = await mountFile(t, [movementOffer, blockedRetirement("CANCELLED")], true, movementMethods, {
     page: "decommission",
   })
   await ui.clickButton("Manage")
@@ -1928,12 +1962,12 @@ for (const [reason, page] of Object.entries({
 test("a cancelled retirement does not enable a new expansion", async (t) => {
   const ui = await mountFile(t, [fileOffer, blockedRetirement("CANCELLED")])
   assert.equal(ui.buttonsByLabel("Manage").length, 0)
-  assert.equal(ui.buttonsByLabel("Read config file").length, 0)
+  assert.equal(ui.buttonsByLabel("Configure pools").length, 0)
 })
 
 test("decommission does not offer a new start after a timed-out conflict sample", async (t) => {
   const page = { ...filePage(idle), rebalanceStatus: { state: "UNAVAILABLE" } }
-  const ui = await mountFile(t, [fileOffer, page, filePage(idle)], false, fileMethods, { page: "decommission" })
+  const ui = await mountFile(t, [movementOffer, page, filePage(idle)], false, movementMethods, { page: "decommission" })
   assert.equal(ui.buttonsByLabel("Manage").length, 0)
   await ui.clickButton("Refresh")
   assert.equal(ui.buttonsByLabel("Manage").length, 1)

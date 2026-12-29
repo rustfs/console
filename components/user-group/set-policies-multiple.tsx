@@ -18,7 +18,6 @@ import { useIamBatch } from "@/hooks/use-iam-batch"
 import type { DirectoryGroup, DirectoryPolicy } from "@/lib/admin-directory"
 import { prepareGroupPolicies, type GroupPolicyMode } from "@/lib/admin-group-policies"
 import { useDataTable } from "@/hooks/use-data-table"
-import { usePolicies } from "@/hooks/use-policies"
 import { useMessage } from "@/lib/feedback/message"
 import type { ColumnDef } from "@tanstack/react-table"
 
@@ -39,7 +38,6 @@ export function UserGroupSetPoliciesMultiple({
   const batch = useIamBatch(admin)
   const { canAction, checkAction } = usePermissions()
   const canManageAction = canAction("admin:AttachUserOrGroupPolicy") && canAction("admin:ListUserPolicies")
-  const { setUserOrGroupPolicy } = usePolicies()
   const [searchTerm, setSearchTerm] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
   const [unconfirmed, setUnconfirmed] = React.useState(false)
@@ -149,7 +147,7 @@ export function UserGroupSetPoliciesMultiple({
         if (!signal.aborted) message.error(t("Access Denied"))
         return
       }
-      const change = await prepareGroupPolicies(admin, targets, checked, setUserOrGroupPolicy, signal, mode.current)
+      const change = await prepareGroupPolicies(admin, targets, checked, signal, mode.current)
       if (signal.aborted) return
       mode.current = change.mode
       const complete = (failedIndices: number[]) => {
@@ -168,7 +166,7 @@ export function UserGroupSetPoliciesMultiple({
         const result = await change.submit()
         if (signal.aborted) return
         if (result.unconfirmed) setUnconfirmed(true)
-        else if (change.mode === "single" && result.conflict) setConflict(true)
+        else if (result.conflict) setConflict(true)
         complete(result.failed)
       }
     } catch (error) {

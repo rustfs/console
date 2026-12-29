@@ -152,7 +152,7 @@ export class EffectivePermissionClient {
     this.admin = admin
     this.transport = transport
     this.notify = notify
-    this.status = transport ? "pending" : "unsupported"
+    this.status = transport || admin?.checkAccountPermissions ? "pending" : "unsupported"
   }
 
   peek(check: ActionPermissionCheck): PermissionResult | undefined {
@@ -209,7 +209,8 @@ export class EffectivePermissionClient {
   }
 
   load(check: ActionPermissionCheck, fresh = false): Promise<PermissionResult> {
-    if (!this.active || !this.transport || this.status === "unsupported") return Promise.resolve(UNKNOWN)
+    if (!this.active || (!this.transport && !this.admin?.checkAccountPermissions) || this.status === "unsupported")
+      return Promise.resolve(UNKNOWN)
     const key = permissionCheckKey(check)
     if (!fresh && this.cache.has(key)) return Promise.resolve(this.cache.get(key)!)
     // A submission must not reuse an earlier render-time decision that is still in flight.
@@ -282,7 +283,7 @@ export class EffectivePermissionClient {
 
   private async flush(): Promise<void> {
     this.scheduled = false
-    if (!this.active || !this.transport) return
+    if (!this.active || (!this.transport && !this.admin?.checkAccountPermissions)) return
     if (this.status === "unsupported") {
       for (const [key, { resolve, promise }] of this.pending) {
         if (this.inFlight.get(key) === promise) this.inFlight.delete(key)
@@ -325,9 +326,10 @@ export class EffectivePermissionClient {
     let legacy = !this.admin?.checkAccountPermissions
     try {
       const response = legacy ? undefined : await this.admin?.checkAccountPermissions?.(requests)
+      if (response === undefined && !this.transport) throw new Error("Permission checks unavailable")
       legacy = response === undefined
       if (!this.active || generation !== this.generation) throw new Error("Permission scope changed")
-      results = parseResults(legacy ? await this.transport(requests) : response, requests, !legacy)
+      results = parseResults(legacy ? await this.transport?.(requests) : response, requests, !legacy)
       if (this.active && generation === this.generation) {
         this.status = "supported"
         this.supportedEndpoint = true

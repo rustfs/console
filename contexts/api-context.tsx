@@ -106,8 +106,6 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
       })
 
       const admin = createAdminClient(client, adminApiClient, {
-        mode: process.env.NEXT_PUBLIC_ADMIN_API_MODE === "auto" ? "auto" : "legacy",
-        methods: process.env.NEXT_PUBLIC_ADMIN_API_METHODS,
         accessKeyId,
         signal: session.signal,
         errorHandler,

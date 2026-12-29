@@ -15,6 +15,7 @@ import {
   scannerAttemptResultKey,
   scannerCheckpointEventKey,
   scannerConfigDraft,
+  scannerConfigEnvKey,
   scannerConfigFieldSource,
   scannerConfigUpdate,
   scannerDisabledReasonText,
@@ -36,6 +37,7 @@ function configResponse(overrides: Record<string, unknown> = {}) {
     speed: configValue("default"),
     delay: configValue(0.5),
     max_wait_seconds: configValue(5),
+    start_delay_seconds: configValue(null),
     cycle_interval_seconds: configValue(3600),
     max_concurrent_set_scans: configValue(0),
     max_concurrent_disk_scans: configValue(2),
@@ -279,6 +281,63 @@ test("scanner config updates contain only changed writable fields", () => {
   )
 
   assert.equal(scannerConfigUpdate(config, { ...draft, walkers_per_disk: "99" }), null)
+})
+
+test("scanner speed skips changes that would reset local or peer environment pacing overrides", () => {
+  const previous = normalizeScannerConfig(configResponse())!
+  const draft = { ...scannerConfigDraft(previous), speed: "fast", max_concurrent_set_scans: "6" }
+  for (const field of ["delay", "max_wait_seconds", "start_delay_seconds", "cycle_interval_seconds"]) {
+    for (const override of [{ [field]: configValue(5, "env") }, { env_managed_config: [field] }]) {
+      const config = normalizeScannerConfig(configResponse(override))!
+      assert.equal(config.speed.source, "config")
+      assert.deepEqual(scannerConfigUpdate(config, draft), { max_concurrent_set_scans: 6 }, JSON.stringify(override))
+      assert.equal(scannerConfigFieldSource(config, "speed"), "env")
+      assert.deepEqual(reconcileScannerConfigDraft(previous, config, draft), { ...draft, speed: "default" })
+    }
+  }
+  assert.deepEqual(scannerConfigUpdate(previous, draft), { speed: "fast", max_concurrent_set_scans: 6 })
+})
+
+test("scanner speed lists explicit peer pacing controls without inventing derived variables", () => {
+  const config = normalizeScannerConfig(
+    configResponse({
+      speed: configValue("slow", "env"),
+      delay: configValue(0.5, "env"),
+      max_wait_seconds: configValue(3, "env"),
+      env_managed_config: ["speed", "start_delay_seconds", "cycle_interval_seconds", "delay"],
+    }),
+  )!
+  const reason = scannerConfigEnvKey(config, "speed") ?? ""
+  assert.match(reason, /RUSTFS_SCANNER_SPEED/)
+  assert.match(reason, /RUSTFS_SCANNER_START_DELAY_SECS/)
+  assert.match(reason, /RUSTFS_SCANNER_CYCLE/)
+  assert.match(reason, /RUSTFS_SCANNER_DELAY/)
+  assert.doesNotMatch(reason, /RUSTFS_SCANNER_MAX_WAIT_SECS/)
+})
+
+test("scanner I/O budgets preserve unsigned 64-bit decimal strings without blocking unrelated edits", () => {
+  const maximum = "18446744073709551615"
+  const config = normalizeScannerConfig(
+    configResponse({
+      disk_io_budget_iops: configValue("9007199254740992"),
+      disk_io_budget_bytes_per_sec: configValue(maximum),
+    }),
+  )!
+  const draft = scannerConfigDraft(config)
+  assert.deepEqual(scannerConfigUpdate(config, { ...draft, speed: "fast" }), { speed: "fast" })
+  for (const field of ["disk_io_budget_iops", "disk_io_budget_bytes_per_sec"] as const) {
+    const base = normalizeScannerConfig(configResponse())!
+    for (const value of ["0", "9007199254740993", maximum]) {
+      const update = { ...scannerConfigDraft(base), [field]: " 00" + value + " " }
+      assert.deepEqual(scannerConfigUpdate(base, update), { [field]: value })
+    }
+    for (const value of ["18446744073709551616", "999999999999999999999", "-1", "1.5", "1e3"]) {
+      const invalid = { ...draft, [field]: value }
+      assert.ok(validateScannerConfigDraft(invalid)[field])
+      assert.equal(scannerConfigUpdate(config, invalid), null)
+      assert.equal(normalizeScannerConfig(configResponse({ [field]: configValue(value) })), null)
+    }
+  }
 })
 
 test("skips validation for environment-managed scanner fields and reconciles drafts per field", () => {

@@ -113,6 +113,7 @@ type IdentityClient = Pick<AdminClient, "getAccountSession" | "checkAccountPermi
 type Api = {
   get: (path: string) => Promise<unknown>
   post?: (path: string, body: unknown) => Promise<unknown>
+  preflight?: Pick<IdentityClient, "checkAccountPermissions">
   resolveUrl?: (path: string) => string
 }
 type UsageRow = { Name: string; Count?: number; SizeBytes?: number }
@@ -150,7 +151,20 @@ function makeApi(
     },
   }
   if (effective) {
-    api.resolveUrl = (path) => `https://console.test/rustfs/admin/v3${path}`
+    api.preflight = {
+      async checkAccountPermissions(checks) {
+        const response = (await api.post!("/rustfs/admin/v5/account:checkPermissions", { checks })) as {
+          results: Array<{ id: string; decision: string }>
+        }
+        return {
+          results: response.results.map((row) => ({
+            ...row,
+            decision: row.decision.toUpperCase() as "ALLOWED" | "DENIED" | "UNKNOWN",
+          })),
+        }
+      },
+    }
+    api.resolveUrl = (path) => `https://console.test/rustfs/admin/v5${path}`
     api.post = async (_path, body) => {
       const { checks } = body as { checks: PermissionRequest[] }
       permissionRequests.push(...checks)
@@ -241,7 +255,7 @@ async function mountBrowser(
     ),
     useAuth: () => ({ isAuthenticated: !!credentials, credentials, isAdmin, setIsAdmin, getIsLoggingOut }),
     useApiOptional: () => api,
-    useAdminOptional: () => admin,
+    useAdminOptional: () => admin ?? api?.preflight,
     useApiReady: () => ({ isReady: apiReady }),
     useS3Ready: () => ({ isReady: s3Ready, usesDefaultEndpoint: options.usesDefaultS3Endpoint ?? false }),
     useRouter: () => router,
@@ -1055,14 +1069,14 @@ test("a sole admin:ServerInfo grant reaches the scanner page without granting un
 })
 
 for (const [scope, result, expected] of [
-  ["*", { decision: "unknown", potential: true }, true],
-  ["*/*", { decision: "unknown", potential: true }, true],
+  ["*", { decision: "unknown", potential: true }, false],
+  ["*/*", { decision: "unknown", potential: true }, false],
   ["alice-data", { decision: "unknown", potential: true }, false],
   ["*", { decision: "denied" }, false],
   ["*", { decision: "unknown", potential: false }, false],
   ["*", { decision: "unknown" }, false],
 ] as const) {
-  test(`status checks ListBucket on ${scope} with ${JSON.stringify(result)}`, async (t) => {
+  test(`V5 status never authorizes from a potential ListBucket hint on ${scope} with ${JSON.stringify(result)}`, async (t) => {
     const mounted = await mountBrowser(t, {
       effective: ({ action, bucket }) =>
         action === "s3:ListBucket" && bucket === undefined ? result : { decision: "denied" },
@@ -1532,6 +1546,24 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
   const transport: ApiTransport = {
     async fetch(url) {
       requests.push(String(url))
+      if (String(url).endsWith("/account?view=SESSION")) {
+        const key = requests.length === 2 ? "first" : "second"
+        return Response.json({
+          name: "account",
+          accessKey: key,
+          identityType: "IAM",
+          credentialsSource: "IAM",
+          status: "ENABLED",
+          isAdmin: false,
+          isOwner: false,
+          memberOf: [],
+          mutable: { password: false, username: false },
+          mfa: { enabled: false },
+          policies: ["display"],
+          policyStatus: { state: "AVAILABLE" },
+          policy: key === "first" ? grant : { Statement: [] },
+        })
+      }
       return Response.json({
         name: "apiCapabilities",
         apiVersion: "v5",
@@ -1541,16 +1573,15 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
     },
   }
   const client = (accessKeyId: string) =>
-    createAdminClient(new ApiClient(transport, { baseUrl: "https://console.test/rustfs/admin/v3" }), transport, {
+    createAdminClient(new ApiClient(transport, { baseUrl: "https://console.test/rustfs/admin/v5" }), transport, {
       accessKeyId,
-      mode: "auto",
       methods: methods.join(","),
       signal: new AbortController().signal,
       errorHandler: new ApiErrorHandler(),
     })
   const arn = "arn:aws:s3vectors:us-east-1::bucket/docs/index/titles"
   const path = "/vectors/?bucket=docs&index=titles&tab=data"
-  const grant = JSON.stringify({
+  const grant = {
     Version: "2012-10-17",
     Statement: [
       {
@@ -1559,12 +1590,12 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
         Resource: [arn],
       },
     ],
-  })
+  }
   const mounted = await mountBrowser(t, { admin: client("first"), effective: () => ({ decision: "denied" }) })
-  await mounted.resolve(0, { policy: grant })
-  const access = () => vectorAccess(mounted.permissions.isOwner, mounted.permissions.userPolicy)
+  assert.equal(mounted.permissions.userPolicy, null)
+  const access = () => vectorAccess(mounted.permissions.isOwner, mounted.permissions.vectorPolicy)
   assert.equal(mounted.permissions.isOwner, false)
-  assert.equal(mounted.permissions.sessionIdentity, false)
+  assert.equal(mounted.permissions.sessionIdentity, true)
   assert.equal(mounted.permissions.canAccessPath("/vectors"), true)
   assert.equal(mounted.permissions.canAccessPath(path), true)
   const index = access().index(arn, "data")
@@ -1572,8 +1603,8 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
   assert.equal(index.list, false)
   assert.equal(access().index(arn + "-other", "data").open, false)
   await mounted.navigate(path)
-  assert.equal(mounted.requests.length, 1)
-  assert.equal(mounted.ownerRequests.length, 1)
+  assert.equal(mounted.requests.length, 0)
+  assert.equal(mounted.ownerRequests.length, 0)
   const next = makeApi(false, () => ({ decision: "denied" }))
   await mounted.changeIdentity(
     { AccessKeyId: "second", SecretAccessKey: "other", SessionToken: "new" },
@@ -1581,12 +1612,20 @@ test("mixed vector and SESSION opt-ins preserve scoped non-owner controls withou
     client("second"),
   )
   assert.equal(mounted.permissions.userPolicy, null)
-  await act(async () => next.requests[0].resolve({ policy: "" }))
+  assert.equal(next.requests.length, 0)
   assert.equal(mounted.permissions.canAccessPath("/vectors"), false)
   assert.equal(mounted.permissions.canAccessPath(path), false)
   const restricted = access().index(arn, "data")
   assert.equal(restricted.read || restricted.write || restricted.list || restricted.query, false)
-  assert.deepEqual(requests, Array(2).fill("https://console.test/rustfs/admin/v5/apiCapabilities"))
+  assert.deepEqual(
+    requests,
+    Array(2)
+      .fill([
+        "https://console.test/rustfs/admin/v5/apiCapabilities",
+        "https://console.test/rustfs/admin/v5/account?view=SESSION",
+      ])
+      .flat(),
+  )
 })
 
 test("a failed migration permission probe stays unknown until explicit retry without using legacy checks", async (t) => {
@@ -1696,7 +1735,7 @@ test("a failed session cannot fall through to old account reads or grant from a 
   assert.equal(mounted.permissions.hasFetchedPolicy, true)
 })
 
-for (const protocol of ["v4", "v5"]) {
+for (const protocol of ["denied", "timed out"]) {
   test(`${protocol} changing only the API discards an existing grant and never retries a rejected object check`, async (t) => {
     const target = { bucket: "photos", objectKey: "reports/one.txt" }
     const mounted = await mountBrowser(t, { effective: () => ({ decision: "allowed" }) })
@@ -1708,21 +1747,12 @@ for (const protocol of ["v4", "v5"]) {
     assert.equal(render(), true)
     const rejected: string[] = []
     const next = makeApi(false, () => ({ decision: "allowed" }))
-    next.api.resolveUrl = () => "https://next.example.test/prefix/rustfs/admin/v3"
-    const post = next.api.post!
-    next.api.post = async (url, body) => {
-      if ((body as { checks: PermissionRequest[] }).checks.some((check) => check.object === target.objectKey)) {
-        rejected.push(url)
-        throw Object.assign(new Error("denied"), { status: 403 })
-      }
-      return post(url, body)
-    }
     const admin: IdentityClient = {
       getAccountSession: async () => accountSession("first"),
       async checkAccountPermissions(checks) {
-        if (protocol === "v4") return
         if (checks.some((check) => check.object === target.objectKey)) {
           rejected.push("v5")
+          if (protocol === "denied") throw Object.assign(new Error("denied"), { status: 403 })
           throw new DOMException("timeout", "TimeoutError")
         }
         return { results: checks.map(({ id }) => ({ id, decision: "ALLOWED" })) }
@@ -1741,9 +1771,7 @@ for (const protocol of ["v4", "v5"]) {
       t.mock.timers.tick(30000)
       assert.equal(render(), false)
     })
-    assert.deepEqual(rejected, [
-      protocol === "v5" ? "v5" : "https://next.example.test/prefix/rustfs/admin/v4/account/permissions",
-    ])
+    assert.deepEqual(rejected, ["v5"])
     assert.equal(next.requests.length + next.ownerRequests.length, 0)
   })
 }
@@ -1854,7 +1882,7 @@ test("a delayed settings projection cannot authorize another identity or another
   assert.equal(second.scoped.length, 0)
 })
 
-test("legacy account writes and challenges reject redirects without resending credentials", async (t) => {
+test("missing account capabilities never send credentials through another route", async (t) => {
   const calls: Array<{ path: string; redirect?: RequestRedirect }> = []
   const api = new ApiClient(
     {
@@ -1863,7 +1891,7 @@ test("legacy account writes and challenges reject redirects without resending cr
         throw new TypeError("redirect refused")
       },
     },
-    { baseUrl: "https://console.test/rustfs/admin/v3" },
+    { baseUrl: "https://console.test/rustfs/admin/v5" },
   )
   Reflect.set(globalThis, mocksKey, { useApiOptional: () => api, useAdminOptional: () => undefined })
   t.after(() => {
@@ -1875,21 +1903,10 @@ test("legacy account writes and challenges reject redirects without resending cr
     return null
   }
   renderToStaticMarkup(createElement(Probe))
-  await assert.rejects(account.changePassword("existing", "replacement"), /redirect refused/)
-  await assert.rejects(account.enrollMfa(), /redirect refused/)
-  await assert.rejects(account.activateMfa("123456"), /redirect refused/)
-  await assert.rejects(account.disableMfa("123456", "existing"), /redirect refused/)
-  await assert.rejects(account.regenerateRecoveryCodes("123456"), /redirect refused/)
-  await assert.rejects(account.getMfaChallenge(), /redirect refused/)
-  assert.deepEqual(
-    calls,
-    [
-      "account/password",
-      "account/mfa/enroll",
-      "account/mfa/activate",
-      "account/mfa/disable",
-      "account/mfa/recovery-codes",
-      "mfa/challenge",
-    ].map((name) => ({ path: `/rustfs/admin/v3/${name}`, redirect: "error" })),
-  )
+  await assert.rejects(account.changePassword("existing", "replacement"), /Account operation unavailable/)
+  await assert.rejects(account.enrollMfa(), /Account operation unavailable/)
+  await assert.rejects(account.activateMfa("123456"), /Account operation unavailable/)
+  await assert.rejects(account.disableMfa("123456", "existing"), /Account operation unavailable/)
+  await assert.rejects(account.regenerateRecoveryCodes("123456"), /Account operation unavailable/)
+  assert.deepEqual(calls, [])
 })

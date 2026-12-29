@@ -6,17 +6,15 @@ export function isAdminV5Path(path: string): boolean {
 export function adminEndpoint(apiBase: string, path: string): string {
   const url = new URL(apiBase)
   const base = url.pathname.replace(/\/$/, "")
+  const suffix = "/rustfs/admin/v5"
   if (
-    isAdminV5Path(path) &&
-    (!["https:", "http:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      /[?#]/.test(url.href) ||
-      !base.endsWith("/rustfs/admin/v3"))
+    !isAdminV5Path(path) ||
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    /[?#]/.test(url.href) ||
+    !base.endsWith(suffix)
   )
     throw new Error("Invalid management endpoint")
-  const admin = /^(.*\/rustfs\/admin)\/v[34]$/.exec(base)?.[1] ?? "/rustfs/admin"
-  const suffix = path.startsWith("/rustfs/admin") ? path.slice("/rustfs/admin".length) : path
-  // V5 callers expand route templates after selecting the management endpoint.
-  return url.origin + admin + (suffix.startsWith("/") ? suffix : `/${suffix}`)
+  return url.origin + base.slice(0, -suffix.length) + path
 }

@@ -40,10 +40,9 @@ function fixture(
     },
   }
   const errorHandler = new ApiErrorHandler()
-  const api = new ApiClient(transport, { baseUrl: base + "/v3", errorHandler })
+  const api = new ApiClient(transport, { baseUrl: base + "/v5", errorHandler })
   const admin = createAdminClient(api, transport, {
-    mode,
-    methods: configured.join(","),
+    methods: mode === "legacy" ? "" : configured.join(","),
     errorHandler,
     signal: session.signal,
     accessKeyId: "operator",

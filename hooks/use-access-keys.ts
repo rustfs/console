@@ -1,7 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
-import { useAdmin, useApi } from "@/contexts/api-context"
+import { useEffect, useState } from "react"
+import { useAdmin } from "@/contexts/api-context"
 import type { ServiceAccountCreator } from "@/lib/admin-service-accounts"
 
 export function useKeyCreation(open: boolean, parent?: string) {
@@ -23,7 +23,9 @@ export function useKeyCreation(open: boolean, parent?: string) {
     const scope = controller.signal
     void getServiceAccountCreator(parent).then(
       (creator) => {
-        if (!scope.aborted) setState({ parent, scope, creator })
+        if (scope.aborted) return
+        setIssue(!!creator?.issue && !creator.create)
+        setState({ parent, scope, creator, failed: !creator })
       },
       () => {
         if (!scope.aborted) setState({ parent, scope, failed: true })
@@ -35,29 +37,21 @@ export function useKeyCreation(open: boolean, parent?: string) {
   return {
     issue,
     setIssue,
-    canIssue: !!state?.creator?.issue,
+    canIssue: !!state?.creator?.issue && !!state.creator.create,
     disabled,
     failed: state?.failed,
     submitted,
-    async submit(
-      input: {
-        accessKey: string
-        secretKey: string
-        name: string
-        description: string
-        expiration: string
-        policy: string | null
-      },
-      legacy: () => Promise<unknown>,
-    ) {
+    async submit(input: {
+      accessKey: string
+      secretKey: string
+      name: string
+      description: string
+      expiration: string
+      policy: string | null
+    }) {
       if (disabled) throw new Error("Service account creation is unavailable")
       const { scope, creator } = state
       scope.throwIfAborted()
-      if (!issue && !creator?.create) {
-        const result = await legacy()
-        scope.throwIfAborted()
-        return result
-      }
       const fields = {
         displayName: input.name,
         description: input.description,
@@ -76,60 +70,14 @@ export function useKeyCreation(open: boolean, parent?: string) {
 }
 
 export function useAccessKeys() {
-  const api = useApi()
   const admin = useAdmin()
-
-  const createServiceAccount = useCallback(
-    async (data: Record<string, unknown>) => {
-      return api.put("/add-service-accounts", data, { suppress403Redirect: true, suppressBodyLogging: true })
-    },
-    [api],
-  )
-
-  const getServiceAccount = useCallback(
-    async (name: string, user?: string) => {
-      const detail = await admin.getServiceAccountForEdit(name, user)
-      if (detail !== undefined) return detail
-      return api.get(`/info-service-account?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
-    },
-    [admin, api],
-  )
-
-  const updateServiceAccount = useCallback(
-    async (name: string, data: Record<string, unknown>) => {
-      return api.post(`/update-service-account?accessKey=${encodeURIComponent(name)}`, data, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })
-    },
-    [api],
-  )
-
-  const deleteServiceAccount = useCallback(
-    async (name: string) => {
-      return api.delete(`/delete-service-accounts?accessKey=${encodeURIComponent(name)}`, { suppress403Redirect: true })
-    },
-    [api],
-  )
-
-  const createServiceAccountCreds = useCallback(
-    async (data: Record<string, unknown>) => {
-      return api.post("/service-account-credentials", data, { suppress403Redirect: true, suppressBodyLogging: true })
-    },
-    [api],
-  )
-
   return {
     listServiceAccounts: admin.listServiceAccounts,
     hasIamBatch: admin.hasIamBatch,
     prepareIamBatch: admin.prepareIamBatch,
     prepareServiceAccountDeletion: admin.prepareServiceAccountDeletion,
     listUserServiceAccounts: admin.listUserServiceAccounts,
-    createServiceAccount,
-    deleteServiceAccount,
-    createServiceAccountCreds,
-    updateServiceAccount,
-    getServiceAccount,
+    getServiceAccount: admin.getServiceAccountForEdit,
     getManagedServiceAccount: admin.getManagedServiceAccount,
   }
 }

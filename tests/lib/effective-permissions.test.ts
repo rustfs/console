@@ -8,7 +8,6 @@ import {
 } from "../../lib/effective-permissions"
 import { capabilityCheckGroups, capabilityDecision, hasConsoleCapability } from "../../lib/permission-capabilities"
 import { hasConsolePermission, hasConsoleScopes } from "../../lib/console-policy-parser"
-import { permissionEndpoint } from "../../lib/permission-endpoint"
 
 const check = { action: "s3:PutObject", context: { bucket: "alice-data", objectKey: "/private.txt" } }
 const response = (requests: PermissionRequest[], decision = "allowed", potential?: boolean) => ({
@@ -21,15 +20,6 @@ function deferred<T>() {
   })
   return { promise, resolve }
 }
-
-test("permission endpoint URLs retain reverse-proxy prefixes and support trailing slashes", () => {
-  for (const suffix of ["", "/"]) {
-    assert.equal(
-      permissionEndpoint(`https://fixture.invalid/proxy/rustfs/admin/v3${suffix}`),
-      "https://fixture.invalid/proxy/rustfs/admin/v4/account/permissions",
-    )
-  }
-})
 
 test("permission requests retain exact object keys and omit irrelevant prefix metadata", () => {
   assert.deepEqual(permissionRequest({ ...check, context: { ...check.context, prefix: "unrelated/" } }, "one"), {

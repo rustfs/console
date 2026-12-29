@@ -84,6 +84,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/textarea": ["Textarea"],
   "@/components/ui/table": ["Table", "TableBody", "TableCaption", "TableCell", "TableHead", "TableHeader", "TableRow"],
   "@/components/page": ["Page"],
+  "@/components/enterprise/entry": ["EnterpriseSupportPrompt"],
   "@/components/page-header": ["PageHeader"],
 }
 
@@ -575,6 +576,8 @@ async function mountTest(
     TableCell: passthrough("td"),
     TableCaption: passthrough("caption"),
     Page: passthrough("main"),
+    EnterpriseSupportPrompt: ({ source }: { source: string }) =>
+      React.createElement("aside", { "data-support": source }),
     PageHeader: ({ children, actions }: UiProps) => React.createElement("header", null, children, actions),
   }
   Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
@@ -1191,7 +1194,9 @@ test("PoolExpandPage supports checking single-pool expansion, renders actual era
   })
 
   assert.equal(ui.container.querySelector('a[href="/rebalance"]'), null)
+  assert.ok(ui.container.querySelector('[data-support="expand"]'))
   await enterMaintenance(ui)
+  assert.equal(ui.container.querySelector("[data-support]"), null)
   await checkNewPool(ui)
   assert.equal(ui.isButtonDisabled("Run Preflight Check"), false)
   assert.equal(ui.container.textContent?.includes("Unsupported"), false)
@@ -1242,6 +1247,7 @@ test("PoolExpandPage hides zero-state overview on load error and renders /rebala
 
   assert.notEqual(errUi.container.querySelector('a[href="/rebalance"]'), null)
   assert.equal(errUi.container.textContent?.includes("Load Failed"), true)
+  assert.equal(errUi.container.querySelector("[data-support]"), null)
   assert.equal(errUi.container.textContent?.includes("Pool overview for the current cluster state."), false)
 })
 
@@ -1703,6 +1709,18 @@ test("FILE expansion rechecks before commit and only reads the original operatio
   ])
   assert.deepEqual(ui.toasts.success, ["Expansion complete"])
   assert.equal(ui.calls.length, 0)
+})
+
+test("expansion support appears on a healthy snapshot and stays out of configuration editing", async (t) => {
+  const page = {
+    ...filePage(idle),
+    rebalanceStatus: { state: "AVAILABLE" },
+    rebalance: { state: "NOT_STARTED", pendingTerminalReload: false },
+  }
+  const ui = await mountFile(t, [fileOffer, page])
+  assert.ok(ui.container.querySelector('[data-support="expand"]'))
+  await ui.clickButton("Read config file")
+  assert.equal(ui.container.querySelector("[data-support]"), null)
 })
 
 test("FILE enter cannot be replayed or handed to the native wizard after an uncertain response", async (t) => {

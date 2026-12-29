@@ -30,6 +30,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/spinner": ["Spinner"],
   "@/components/search-input": ["SearchInput"],
   "@/components/page": ["Page"],
+  "@/components/enterprise/entry": ["EnterpriseSupportPrompt"],
   "@/components/page-header": ["PageHeader"],
   "@/components/data-table/data-table": ["DataTable"],
   "@/hooks/use-data-table": ["useDataTable"],
@@ -254,6 +255,7 @@ async function mountBrowser(
     useDataTable: (table: UsageTable) => ({ table }),
     Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) =>
       createElement("button", { onClick }, children),
+    EnterpriseSupportPrompt: ({ source }: { source: string }) => createElement("aside", { "data-support": source }),
     PageHeader: ({ children, actions }: { children: ReactNode; actions: ReactNode }) =>
       createElement("header", null, children, actions),
     DataTable: ({ table, errorDescription }: { table: UsageTable; errorDescription?: string }) =>
@@ -575,6 +577,7 @@ for (const deniedPolicyStatus of [false, true]) {
     assert.equal(mounted.router.replace.mock.callCount(), 0)
     const rows = JSON.parse(mounted.container.querySelector("output")!.textContent)
     assert.equal(rows[0].IsPublic, deniedPolicyStatus ? undefined : false)
+    assert.ok(mounted.container.querySelector('[data-support="buckets"]'))
   })
 }
 
@@ -620,6 +623,7 @@ for (const [usesDefaultS3Endpoint, status, showsConfiguration] of [
       showsConfiguration,
     )
     assert.equal(mounted.container.textContent.includes("Create Bucket"), !showsConfiguration)
+    assert.equal(mounted.container.querySelector("[data-support]"), null)
   })
 }
 

@@ -1,0 +1,745 @@
+{
+  "evidence_key": "enterprise-support-72",
+  "date": "2026-12-29",
+  "before_commit": "4f43b8f35c67d26ff8dbd9f8944c27817f3cce70",
+  "implementation_tree_before_evidence": "364b85f8e0d9e68381ca20608b827d881c86df94",
+  "routes": [
+    "/support",
+    "/browser",
+    "/pool-expand",
+    "/on-demand-migration?bucket=project-assets",
+    "/status",
+    "/site-replication"
+  ],
+  "evidence": "Chrome rendered both production exports under /rustfs/console against the same local RustFS 1.1.0 server and a private project-assets bucket. Each language includes six matched comparisons and the new workflows at desktop and mobile widths. The support catalog is new. Inquiries use fictional contact details and stay in the browser. No external contact, storage mutation or maintenance operation was triggered by the captures.",
+  "captures": [
+    {
+      "file": "before-en-buckets.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "buckets",
+      "version": "before",
+      "sha256": "e4d8469d10725d35e4dab48204ce551a2f877d2ed7e9965bbcb07422e798e70c"
+    },
+    {
+      "file": "before-en-expand.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "expand",
+      "version": "before",
+      "sha256": "e6cedc901624033782438d0c2910b131da7dbc3498cc424a72f296457355b414"
+    },
+    {
+      "file": "before-en-migration.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "migration",
+      "version": "before",
+      "sha256": "e13248df20c9c85bb81f4e4e691497e0cb2f67bc2e410bad2adcad4a42ff7a65"
+    },
+    {
+      "file": "before-en-status.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "status",
+      "version": "before",
+      "sha256": "1f7319dfaf808ece66fa2a79c40426b909dda9dfcf3b8d037f396198dd348df6"
+    },
+    {
+      "file": "before-en-site.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "site",
+      "version": "before",
+      "sha256": "95ce6385d9e75995cff156d95b4afea39f295dcad90a9d3af2fb20d25e139773"
+    },
+    {
+      "file": "before-en-buckets-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "buckets-mobile",
+      "version": "before",
+      "sha256": "fda41724c305c142d6baab83a135baea394ef0201420b32bf42764f2f493f5a8"
+    },
+    {
+      "file": "after-en-buckets.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "buckets",
+      "version": "after",
+      "sha256": "032f51e860beec277daab8f40ac46e3e64f335ec3d6520e08fd3af09b6f3aa55"
+    },
+    {
+      "file": "after-en-expand.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "expand",
+      "version": "after",
+      "sha256": "0b6d9ed946d9cc099a127d9f0fe3937d3aca6d4b008779f350eb350f85f4de61"
+    },
+    {
+      "file": "after-en-context.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "context",
+      "version": "after",
+      "sha256": "83b001c9dfb8ad0c4e253ae3e44d69e82acb6955f87241dc23ff7896702b0c6e"
+    },
+    {
+      "file": "after-en-migration.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "migration",
+      "version": "after",
+      "sha256": "513d9b525459a7bdd16fa0d12b548be8ea5a38e83bda906449b38170dd94fa1f"
+    },
+    {
+      "file": "after-en-status.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "status",
+      "version": "after",
+      "sha256": "14274100c9d7032ebdca27ef952b5f2ed23155aa086c67593c88ce3e8fc4259d"
+    },
+    {
+      "file": "after-en-site.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "site",
+      "version": "after",
+      "sha256": "e5c9320eb1f5cc260e8739bd118818254ea25b8c342a92e61b6c3bd044cf4ce5"
+    },
+    {
+      "file": "after-en-buckets-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "buckets-mobile",
+      "version": "after",
+      "sha256": "f4a890db1b8ce9adc613c8030fb559968740414e6e9ac9889ba511efee213fb9"
+    },
+    {
+      "file": "after-en-sidebar-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "sidebar-mobile",
+      "version": "after",
+      "sha256": "548cecfe9faebfaa1dd980f7aff4f3242c45b594107e8ef565915accc299a20e"
+    },
+    {
+      "file": "after-en-catalog-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "catalog-mobile",
+      "version": "after",
+      "sha256": "20c66c25f5a1902b5bc6dce9a266e9a72ba162707df28e5a72817ddf78ac6842"
+    },
+    {
+      "file": "after-en-inquiry-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "inquiry-mobile",
+      "version": "after",
+      "sha256": "33fb50bc6153f5c83430c6cadb68389e6038630f10c5b7e4e2bc9f5b48e50ac9"
+    },
+    {
+      "file": "after-en-preview-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "preview-mobile",
+      "version": "after",
+      "sha256": "7a02ec630702d93a414e303cea73fe326cfa2e80f7f56669871ee1c4e5bfbb45"
+    },
+    {
+      "file": "after-en-catalog.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "catalog",
+      "version": "after",
+      "sha256": "02343fcdb2f81597b7f017eaff526912e2b25d83e076141f4e91a1e39bafb056"
+    },
+    {
+      "file": "after-en-service.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "service",
+      "version": "after",
+      "sha256": "2b7b4d52f1435d20b5d3c498cec7b02355efd4b58f6045153e9dd214dc0dde77"
+    },
+    {
+      "file": "after-en-inquiry.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "inquiry",
+      "version": "after",
+      "sha256": "edb7e70e9ead6d23d2eaf0ee3d8727c87bb47069d04d43516f387cf30c069a21"
+    },
+    {
+      "file": "after-en-preview.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "preview",
+      "version": "after",
+      "sha256": "41af6d97c1d6e08560e2b58c6a9d09d8153997470855365d305c061ee7fe9ea7"
+    },
+    {
+      "file": "after-en-validation.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "validation",
+      "version": "after",
+      "sha256": "04a0fc1d1b5feb225f02f2b005e42c11a72e456ec476adee8aac8181ec9d6961"
+    },
+    {
+      "file": "after-en-comparison.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "comparison",
+      "version": "after",
+      "sha256": "4de8c729a58ba1b89a5567b75bdb18e6b45f92301f76795ae5be6979b149a27c"
+    },
+    {
+      "file": "after-en-faq.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "faq",
+      "version": "after",
+      "sha256": "aa6397c543014f8f701fa7037f63e7ae834d9e29e30002f0d82159996d283bdd"
+    },
+    {
+      "file": "after-en-compact.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "compact",
+      "version": "after",
+      "sha256": "ff37f43945e2fc853a0f3a44d64b445941cd85e5afff9a883a965abd2d7978f0"
+    },
+    {
+      "file": "after-en-catalog-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "catalog-dark",
+      "version": "after",
+      "sha256": "f2516276be991e1d14f756692e7c11ac30aa4d013065648908792c4198ab99b1"
+    },
+    {
+      "file": "after-en-inquiry-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "inquiry-dark",
+      "version": "after",
+      "sha256": "720972e1518b3745cd9aa606f97e3d2e0e8d5ad3e11c37d224b006748b3bc845"
+    },
+    {
+      "file": "after-en-migration-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "migration-dark",
+      "version": "after",
+      "sha256": "36b6282c7846b37e53e32f432abb7a8ec2f932391d74bbff72884ede0a9e9d0c"
+    },
+    {
+      "file": "before-zh-buckets.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "buckets",
+      "version": "before",
+      "sha256": "a167c180de2576e741954a28b22f3b95cb732666ef331f8232401df1852c2eee"
+    },
+    {
+      "file": "before-zh-expand.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "expand",
+      "version": "before",
+      "sha256": "50863aa4adf5c33477e015c87ea2c8d70338286498c2c344ea4680a79c94a430"
+    },
+    {
+      "file": "before-zh-migration.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "migration",
+      "version": "before",
+      "sha256": "ceec3e9bc4ed18d8a5f62ede0c59d6089e87cbb6176afa416d4470502acbb07e"
+    },
+    {
+      "file": "before-zh-status.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "status",
+      "version": "before",
+      "sha256": "98a32454e256c7eae7def0b1df7c1da6ecb80892b9014f2503bfff0fc2ef8551"
+    },
+    {
+      "file": "before-zh-site.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "site",
+      "version": "before",
+      "sha256": "d6b896684eea1c57cdb19675100ceed1e57645ef1b231974ba117270fc45d78a"
+    },
+    {
+      "file": "before-zh-buckets-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "buckets-mobile",
+      "version": "before",
+      "sha256": "84376d6a05f5e51fbb33a545e834bbaac5c806db928d3ad9059fd0bed08e7e0d"
+    },
+    {
+      "file": "after-zh-buckets.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "buckets",
+      "version": "after",
+      "sha256": "da989c276fd1d17a19ecff42a45ae024c442a4cd29c949c09e30bac747f5e7af"
+    },
+    {
+      "file": "after-zh-expand.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "expand",
+      "version": "after",
+      "sha256": "d370e394b431d313808e2373c5c4768154d2588ef9d46c2218c025a4b66cbf0a"
+    },
+    {
+      "file": "after-zh-context.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "context",
+      "version": "after",
+      "sha256": "fb2c98aaf1f2e3bc5b639bab2b30e30a10ae64a6cd530f0106ba6dbf5fcb1a49"
+    },
+    {
+      "file": "after-zh-migration.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "migration",
+      "version": "after",
+      "sha256": "5f3731b0185d24684f3987c07c344554ee4380f6da5691b5787e8f8c129a990b"
+    },
+    {
+      "file": "after-zh-status.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "status",
+      "version": "after",
+      "sha256": "fb1f41aabd87decede6b1d32197022d7c00dd926738aeb3117d784e7de81c13a"
+    },
+    {
+      "file": "after-zh-site.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "site",
+      "version": "after",
+      "sha256": "496f97d6d2caa5d2d00bf6d43fa8f1c9b20865606634d55ab791c3846c1e2450"
+    },
+    {
+      "file": "after-zh-buckets-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "buckets-mobile",
+      "version": "after",
+      "sha256": "fe378a096e6c9602b48dd5bdebaea1d23dfab92c1f55f5f18782f05fdd1169ef"
+    },
+    {
+      "file": "after-zh-sidebar-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "sidebar-mobile",
+      "version": "after",
+      "sha256": "a8a7a8b905758e05613a610781c3ef8b90ee25326fec3435bc9834407b5f45a7"
+    },
+    {
+      "file": "after-zh-catalog-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "catalog-mobile",
+      "version": "after",
+      "sha256": "6345aa0082c877493486b640786135ba2949eac3d467d75d29eebbf077e1d2e2"
+    },
+    {
+      "file": "after-zh-inquiry-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "inquiry-mobile",
+      "version": "after",
+      "sha256": "5271e27a826868b28c332dae767860c235582099db1457b64c20f12a482d6f3a"
+    },
+    {
+      "file": "after-zh-preview-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "preview-mobile",
+      "version": "after",
+      "sha256": "98ffc62c847c8b7494d884811e7466c080035e9e9da30a2311dcd0db703b618b"
+    },
+    {
+      "file": "after-zh-catalog.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "catalog",
+      "version": "after",
+      "sha256": "f7fa3701b66cfb187e374bf598e0d4d1f0c63191dbe3ef6a9ae5f17b5c882885"
+    },
+    {
+      "file": "after-zh-service.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "service",
+      "version": "after",
+      "sha256": "23e4f2ca10e62dddb024792449da463b9d44073e4d44f5be7c0a3a1119ab5031"
+    },
+    {
+      "file": "after-zh-inquiry.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "inquiry",
+      "version": "after",
+      "sha256": "563d3e0468a2b0a5547d8e4c50762704e4bb19a712f6fdd7d429cf2bc520d7f7"
+    },
+    {
+      "file": "after-zh-preview.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "preview",
+      "version": "after",
+      "sha256": "f27e20e992aadd190ae656f579ada2c70f5989f3f8e3849fbc5361e8fd16e536"
+    },
+    {
+      "file": "after-zh-validation.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "validation",
+      "version": "after",
+      "sha256": "c375849725ae959cd8766b3315be42678f293fe13d9e11ab708c63075c3c1bef"
+    },
+    {
+      "file": "after-zh-comparison.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "comparison",
+      "version": "after",
+      "sha256": "5958ba3d8eb2ff9d6857c46a232b23cac8312d1212a053850581132bbc505ef4"
+    },
+    {
+      "file": "after-zh-faq.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "faq",
+      "version": "after",
+      "sha256": "ce87c8abb621093672134b0d7aeb1df1de2aed0c805485d284c2931ba292e557"
+    },
+    {
+      "file": "after-zh-compact.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "compact",
+      "version": "after",
+      "sha256": "92c78e7f9bd9700ccb3c2e7492351c739f1e54a83398e9e09fc928dd2f534fec"
+    },
+    {
+      "file": "after-zh-catalog-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "catalog-dark",
+      "version": "after",
+      "sha256": "b17e93bb1cac887474305c2ad6f4a31bdd7a074f5c91578c6aa1375bbc14f4ad"
+    },
+    {
+      "file": "after-zh-inquiry-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "inquiry-dark",
+      "version": "after",
+      "sha256": "abd08333ba8c7e10b33410ff5f7be7e2415fa009aa108316c0383c8e04829845"
+    },
+    {
+      "file": "after-zh-migration-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": true,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "migration-dark",
+      "version": "after",
+      "sha256": "84d53769bd6394d8c2e3cddad707a94830d0ad4650892f919e38db368f6322fa"
+    }
+  ]
+}

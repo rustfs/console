@@ -1,5 +1,5 @@
 // These routes require the backend admin identity, not a console policy scope.
-export const ADMIN_ONLY_DASHBOARD_ROUTES = [] as const
+export const ADMIN_ONLY_DASHBOARD_ROUTES = ["/support"] as const
 export const DASHBOARD_ROUTE_FALLBACK = "/403/"
 
 /**
@@ -56,11 +56,11 @@ export function canAccessDashboardRoute(
     allowSelfAccessKeys?: boolean
   },
 ): boolean {
-  if (isAdminOnlyDashboardRoute(pathname)) {
+  const normalizedPath = pathname.split(/[?#]/, 1)[0]
+  if (isAdminOnlyDashboardRoute(normalizedPath)) {
     return options.isAdmin
   }
 
-  const normalizedPath = pathname.split(/[?#]/, 1)[0]
   if (options.allowSelfAccessKeys && matchesRoutePrefix(normalizedPath, "/access-keys")) {
     return true
   }

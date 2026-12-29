@@ -31,6 +31,7 @@ export function getNavigationBreadcrumbs({
   const segments = pathname.split("/").filter(Boolean)
   if (!segments.length) return [{ label: t("Home") }]
   const route = `/${segments[0]}`
+  if (route === "/support") return [{ label: t("Administration") }, { label: t("Enterprise support") }]
   if (BUCKET_WORKSPACE_ROUTES.some((path) => path === route)) {
     const bucketName = searchParams.get("bucket") ?? ""
     const entry = getBucketEntryRoute(canAccessPath)

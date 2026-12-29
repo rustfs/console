@@ -4515,7 +4515,29 @@ test("KMS unconfirmed restore check failure renders inline error while confirmat
 })
 
 test("KMS restore confirmation dialog renders an inline expired alert when the plan expires while open", async (t) => {
-  const expireTime = new Date(Date.now() + 40).toISOString()
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  let fireExpiry: (() => void) | null = null
+  const fakeTimer = {} as ReturnType<typeof setTimeout>
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (typeof delay === "number" && delay >= 1_000) {
+      fireExpiry = () => callback(...args)
+      return fakeTimer
+    }
+    return originalSetTimeout(callback, delay, ...args)
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
+    if (timer === fakeTimer) {
+      fireExpiry = null
+      return
+    }
+    originalClearTimeout(timer)
+  }) as typeof clearTimeout
+  t.after(() => {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+
   const ui = await mount(
     t,
     KmsBackupRestoreCard,
@@ -4526,7 +4548,7 @@ test("KMS restore confirmation dialog renders an inline expired alert when the p
         valid: true,
         upload: "uploads/kms-restore-550e8400-e29b-41d4-a716-446655440000",
         plan_id: "c".repeat(64),
-        expire_time: expireTime,
+        expire_time: "2099-01-01T00:00:00Z",
         backup_id: "backup-1",
         observed_generation: "42",
         conflict_policy: "RESTORE_INTO_EMPTY_TARGET",
@@ -4542,9 +4564,10 @@ test("KMS restore confirmation dialog renders an inline expired alert when the p
   await ui.change("kms-restore-confirm-backup-id", "backup-1")
   await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
   assert.equal(ui.button("Restore KMS").disabled, false)
+  assert.ok(fireExpiry, "expected plan expiration timer to be scheduled")
 
   await React.act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 90))
+    fireExpiry?.()
   })
   const alerts = Array.from(ui.container.querySelectorAll('[role="alert"]')).map((node) => node.textContent ?? "")
   assert.ok(

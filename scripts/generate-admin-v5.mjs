@@ -438,6 +438,8 @@ const operationNames = [
   "GetBucketQuotaStats",
   "GetRuntimeCapabilities",
   "GetReleaseInfo",
+  "GetServerLicense",
+  "ImportServerLicense",
   "GetCluster",
   "GetClusterSnapshot",
   "GetStorage",
@@ -608,6 +610,7 @@ for (const name of operationNames) {
   const downloadArtifact = name === "DownloadArtifact"
   const maintenanceName = nodeHealRequests[name] ?? name
   const usesPost =
+    name === "ImportServerLicense" ||
     maintenanceName in maintenancePosts ||
     (writeResponse && !writePatch) ||
     name === "CreateKmsKey" ||
@@ -2345,6 +2348,12 @@ for (const name of operationNames) {
       assert.equal(check.properties.present.minItems, 1)
       assert.equal(check.properties.present.maxItems, 500)
       assert.equal(check.properties.present.items.type, "boolean")
+    } else if (name === "ImportServerLicense") {
+      assert.equal(path, "/serverLicense:import")
+      assert.deepEqual(schema.required, ["license"])
+      assert.equal(schema.additionalProperties, false)
+      assert.equal(schema.properties.license.writeOnly, true)
+      assert.equal(schema.properties.license.maxLength, 65536)
     } else if (name === "RegisterSiteAdminEndpoint") {
       assert.deepEqual(schema.required, [
         "dataEndpoint",

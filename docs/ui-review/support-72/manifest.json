@@ -1,0 +1,113 @@
+{
+  "evidence_key": "support-72",
+  "date": "2026-12-29",
+  "before_commit": "f85a3f2bbdbb05ff8b65d4d8a63b876b1f534cae",
+  "route": "/license/",
+  "evidence": "Chromium rendered both Console production exports with controlled local STS and Admin API v5 responses. Both baselines used the same active deployment. The old page did not request the support period. The other states show a missing credential, an unavailable service, an expired period in dark mode and mobile import help.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "license-only",
+      "version": "before",
+      "sha256": "a650c436ceee40f031e7df0abb9c78c0dec4d2ff2c8ac25028c73cd876f9da54"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "license-only",
+      "version": "before",
+      "sha256": "fc372f95c11345064d241f01e22bf5627bed96f8fef20de3d6e66dd5daa8a0cd"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "active",
+      "version": "after",
+      "sha256": "2f0019e4eda00f475dfed3fecfe7936d59e0cd77854565263f3e300884a34cab"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "active",
+      "version": "after",
+      "sha256": "76e007df409ee079c5518dff45ffe6647b56a42e5d60213d78365d9ed1c800af"
+    },
+    {
+      "file": "after-empty.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "missing",
+      "version": "after",
+      "sha256": "fdd03622eafc38a4837d106bc5e3f8f53e93372fc23eafd82a5e1fc910c7b675"
+    },
+    {
+      "file": "after-error.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "read-error",
+      "version": "after",
+      "sha256": "d81e28ea001419af2c2d7cfa1686ac9a15b75449cce9933ba434f902e3799776"
+    },
+    {
+      "file": "after-expired-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "expired",
+      "version": "after",
+      "sha256": "b3520f46e429cac3323cc3dc9f856f66974fde47a4030c7f528fa5a9183600c9"
+    },
+    {
+      "file": "after-import-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "help",
+      "version": "after",
+      "sha256": "e409f5744e36b7e145cef4822660557b962c23a9bfa8992fac78adf80663b34e"
+    }
+  ]
+}

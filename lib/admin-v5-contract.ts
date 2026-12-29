@@ -344,6 +344,8 @@ export const adminV5 = {
   GetBucketQuotaStats: { method: "GET", path: "/rustfs/admin/v5/buckets/{bucket}/quotaStats" },
   GetRuntimeCapabilities: { method: "GET", path: "/rustfs/admin/v5/runtimeCapabilities" },
   GetReleaseInfo: { method: "GET", path: "/rustfs/admin/v5/releaseInfo" },
+  GetServerLicense: { method: "GET", path: "/rustfs/admin/v5/serverLicense" },
+  ImportServerLicense: { method: "POST", path: "/rustfs/admin/v5/serverLicense:import" },
   GetCluster: { method: "GET", path: "/rustfs/admin/v5/cluster" },
   GetClusterSnapshot: { method: "GET", path: "/rustfs/admin/v5/clusterSnapshot" },
   GetStorage: { method: "GET", path: "/rustfs/admin/v5/storage" },
@@ -7274,6 +7276,30 @@ export type GetReleaseInfoResponse = {
   currentVersion: string
   availableVersion?: string
   checkTime?: string
+}
+
+export type GetServerLicenseResponse = {
+  name: "serverLicense"
+  deploymentId: string
+  status: "UNCONFIGURED" | "MISSING" | "NOT_YET_VALID" | "ACTIVE" | "EXPIRED"
+  keyId: string | null
+  licenseId: string | null
+  planCode: string | null
+  startsAt: string | null
+  expiresAt: string | null
+}
+
+export type ImportServerLicenseRequest = { license: string }
+
+export type ImportServerLicenseResponse = {
+  name: "serverLicense"
+  deploymentId: string
+  status: "UNCONFIGURED" | "MISSING" | "NOT_YET_VALID" | "ACTIVE" | "EXPIRED"
+  keyId: string | null
+  licenseId: string | null
+  planCode: string | null
+  startsAt: string | null
+  expiresAt: string | null
 }
 
 export type GetClusterDetailResponse = {

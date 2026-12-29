@@ -335,7 +335,10 @@ export function ObjectVersions({
           const allowedAction = (name: string) => row.original.Actions?.includes(name) ?? true
           const canRead = !row.original.DeleteMarker
           const canMutate = versionId !== "00000000-0000-0000-0000-000000000000"
-          const preview = allowedAction("PREVIEW") && canRead && canCapability("objects.version.preview", objectContext)
+          const preview =
+            (allowedAction("PREVIEW") || allowedAction("DOWNLOAD")) &&
+            canRead &&
+            canCapability("objects.version.preview", objectContext)
           const restore =
             allowedAction("RESTORE") &&
             canRead &&

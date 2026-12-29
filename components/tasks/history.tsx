@@ -20,7 +20,8 @@ function UploadHistoryItem({ row, onResume }: { row: Upload; onResume: () => voi
   const add = useAddUploadFiles()
   const local = useTasks().find(
     (task) =>
-      task.upload?.id === row.id &&
+      (task.upload?.id === row.id ||
+        ((task.creating || task.createMayExist) && (task.unconfirmedUploadId ?? task.createRequestId) === row.id)) &&
       (task.cancelRequestId || !["failed", "canceled", "completed"].includes(task.status)),
   )
   const [pending, setPending] = React.useState(false)

@@ -56,3 +56,11 @@ test("version pagination follows one scoped management cursor and rejects repeat
   assert.match(source, /loadedVersions.current.has\(row.VersionId\)/)
   assert.doesNotMatch(source, /ListObjectVersionsCommand|NextKeyMarker|NextVersionIdMarker/)
 })
+
+test("version preview accepts PREVIEW or DOWNLOAD action without exposing preview when neither is allowed", () => {
+  const source = fs.readFileSync("components/object/versions.tsx", "utf8")
+  assert.match(
+    source,
+    /const preview =\s*\(allowedAction\("PREVIEW"\) \|\| allowedAction\("DOWNLOAD"\)\) &&\s*canRead &&\s*canCapability\("objects\.version\.preview", objectContext\)/,
+  )
+})

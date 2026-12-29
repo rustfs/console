@@ -20,6 +20,8 @@ export interface UploadTask extends ManagedTask<UploadStatus> {
   displayName: string
   createRequestId: string
   createBody?: string
+  createMayExist?: boolean
+  unconfirmedUploadId?: string
   recoveryReason?: string
   creating?: Promise<void>
   upload?: Upload
@@ -145,9 +147,29 @@ async function confirmedParts(client: UploadClient, task: UploadTask, scope: Abo
 
 async function cancelUpload(client: UploadClient, task: UploadTask) {
   // A local abort cannot cancel a server-side upload. Wait for an in-flight allocation first.
-  await task.creating
-  if (!task.upload) return
-  return cancelRemoteUpload(client, task.upload.id, task)
+  try {
+    await task.creating
+  } catch {}
+  const id = task.upload?.id ?? (task.createMayExist ? (task.unconfirmedUploadId ?? task.createRequestId) : undefined)
+  if (!id) return
+  try {
+    await cancelRemoteUpload(client, id, task)
+    task.createMayExist = false
+    task.unconfirmedUploadId = undefined
+  } catch (error) {
+    const { status, reason } = error as { status?: number; reason?: string }
+    if (
+      !task.upload &&
+      !task.cancelRequestId &&
+      status === 404 &&
+      (reason === "NOT_FOUND" || reason === "NO_SUCH_UPLOAD")
+    ) {
+      task.createMayExist = false
+      task.unconfirmedUploadId = undefined
+      return
+    }
+    throw error
+  }
 }
 
 export async function cancelRemoteUpload(
@@ -367,10 +389,45 @@ export function createUploadTaskHelpers(client: UploadClient, config: UploadTask
         requestId: task.createRequestId,
       })
       scope.throwIfAborted()
-      task.creating = client.request("CreateObjectUpload", { bucket, body: task.createBody }).then((value) => {
-        task.upload = uploadPlan(value, bucket, object, file.size)
+      const hadAmbiguousCreate = !!task.createMayExist
+      task.createMayExist = true
+      const creating = (async () => {
+        try {
+          const value = await client.request("CreateObjectUpload", { bucket, body: task.createBody })
+          try {
+            task.upload = uploadPlan(value, bucket, object, file.size)
+            task.createMayExist = false
+            task.unconfirmedUploadId = undefined
+          } catch (error) {
+            if (error instanceof UploadExpired) {
+              task.createMayExist = false
+              task.unconfirmedUploadId = undefined
+            } else if (error instanceof UploadUnconfirmed && typeof value?.name === "string") {
+              try {
+                task.unconfirmedUploadId = resourceId(value.name, "objectUploads")
+              } catch {}
+            }
+            throw error
+          }
+        } catch (error) {
+          const { status, reason } = error as { status?: number; reason?: string }
+          if (
+            !hadAmbiguousCreate &&
+            status !== undefined &&
+            status >= 400 &&
+            status < 500 &&
+            ![408, 425, 429].includes(status) &&
+            !/PENDING|IN_PROGRESS|UNCONFIRMED|RECONCILING/.test(reason ?? "")
+          ) {
+            task.createMayExist = false
+          }
+          throw error
+        }
+      })().finally(() => {
+        if (task.creating === creating) task.creating = undefined
       })
-      await task.creating
+      task.creating = creating
+      await creating
       scope.throwIfAborted()
     }
     const { id, etag, partCount } = task.upload!

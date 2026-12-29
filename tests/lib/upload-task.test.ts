@@ -515,3 +515,166 @@ test("a completed receipt cannot confirm an upload when both byte counts are mis
   await assert.rejects(recoverUpload(client, "up", sessionScope.signal, "94cd4161-5cc4-470f-a28f-a294186ff69c"))
   assert.equal(calls.length, 1)
 })
+
+async function waitUntil(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.ok(check())
+}
+
+for (const status of [403, 412]) {
+  test("definite " + status + " rejection on CreateObjectUpload cancels cleanly without remote probes", async () => {
+    const pending = Promise.withResolvers<Response>()
+    const { handler, task, calls } = setup([pending.promise], { maxRetries: 0 })
+    const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+    try {
+      manager.enqueue([task])
+      await waitUntil(() => calls.length === 1)
+      assert.ok(manager.cancelTask(task.id))
+      assert.equal(task.status, "canceling")
+      pending.resolve(new Response(null, { status }))
+      await waitUntil(() => task.status === "canceled")
+      assert.equal(task.creating, undefined)
+      assert.equal(task.createMayExist, false)
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].method, "POST")
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  test(
+    "canceling a failed upload after definite " + status + " CreateObjectUpload makes zero remote calls",
+    async () => {
+      const { handler, task, calls } = setup([new Response(null, { status })], { maxRetries: 0 })
+      const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+      try {
+        manager.enqueue([task])
+        await waitUntil(() => task.status === "failed")
+        assert.equal(task.creating, undefined)
+        assert.equal(task.createMayExist, false)
+        assert.ok(manager.cancelTask(task.id))
+        await waitUntil(() => task.status === "canceled")
+        assert.equal(calls.length, 1)
+      } finally {
+        manager.dispose()
+      }
+    },
+  )
+}
+
+test("timed-out CreateObjectUpload that succeeded server-side probes CANCEL_CONDITION and deletes it on cancel", async () => {
+  const replies: Reply[] = [new TypeError("network timeout")]
+  const { handler, task, calls } = setup(replies, { maxRetries: 0 })
+  const name = "objectUploads/" + task.createRequestId
+  replies.push({ name, etag: '"created"' }, { name, state: "ABORTED" })
+  const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+  try {
+    manager.enqueue([task])
+    await waitUntil(() => task.status === "failed")
+    assert.equal(task.creating, undefined)
+    assert.equal(task.createMayExist, true)
+    assert.ok(manager.cancelTask(task.id))
+    await waitUntil(() => task.status === "canceled")
+    assert.equal(task.createMayExist, false)
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["POST", "GET", "DELETE"],
+    )
+    assert.equal(new URL(calls[1].url).pathname, "/rustfs/admin/objectUploads/" + task.createRequestId)
+    assert.equal(new URL(calls[1].url).searchParams.get("view"), "CANCEL_CONDITION")
+    assert.equal(new URL(calls[2].url).pathname, "/rustfs/admin/objectUploads/" + task.createRequestId)
+    assert.equal(new URL(calls[2].url).searchParams.get("etag"), '"created"')
+  } finally {
+    manager.dispose()
+  }
+})
+
+for (const reason of ["NOT_FOUND", "NO_SUCH_UPLOAD"] as const) {
+  test(
+    "timed-out CreateObjectUpload that never existed (" + reason + ") clears createMayExist and settles canceled",
+    async () => {
+      const pending = Promise.withResolvers<Response>()
+      const replies: Reply[] = [pending.promise, Object.assign(new Error("NoSuchUpload"), { status: 404, reason })]
+      const { handler, task, calls } = setup(replies, { maxRetries: 0 })
+      const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+      try {
+        manager.enqueue([task])
+        await waitUntil(() => calls.length === 1)
+        assert.ok(manager.cancelTask(task.id))
+        assert.equal(task.status, "canceling")
+        pending.reject(new TypeError("connection dropped"))
+        await waitUntil(() => task.status === "canceled")
+        assert.equal(task.creating, undefined)
+        assert.equal(task.createMayExist, false)
+        assert.deepEqual(
+          calls.map((call) => call.method),
+          ["POST", "GET"],
+        )
+        assert.equal(new URL(calls[1].url).pathname, "/rustfs/admin/objectUploads/" + task.createRequestId)
+        assert.equal(new URL(calls[1].url).searchParams.get("view"), "CANCEL_CONDITION")
+      } finally {
+        manager.dispose()
+      }
+    },
+  )
+}
+
+for (const status of [409, 503]) {
+  test(
+    "ambiguous CreateObjectUpload with " + status + " on CANCEL_CONDITION remains failed, not canceled",
+    async () => {
+      const replies: Reply[] = [new TypeError("network timeout"), new Response(null, { status })]
+      const { handler, task, calls } = setup(replies, { maxRetries: 0 })
+      const name = "objectUploads/" + task.createRequestId
+      const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+      try {
+        manager.enqueue([task])
+        await waitUntil(() => task.status === "failed")
+        assert.equal(task.createMayExist, true)
+        assert.ok(manager.cancelTask(task.id))
+        await waitUntil(() => calls.length === 2 && task.status === "failed")
+        assert.equal(task.createMayExist, true)
+        // Subsequent cancel retry still succeeds once server answers CANCEL_CONDITION.
+        replies.push({ name, etag: '"recovered"' }, { name, state: "ABORTED" })
+        assert.ok(manager.cancelTask(task.id))
+        await waitUntil(() => task.status === "canceled")
+        assert.equal(task.createMayExist, false)
+      } finally {
+        manager.dispose()
+      }
+    },
+  )
+}
+
+test("unconfirmed CreateObjectUpload captures server upload id and cancels that id", async () => {
+  const replies: Reply[] = [
+    { ...session, name: "objectUploads/server-assigned", state: "RESERVED" },
+    { name: "objectUploads/server-assigned", etag: '"res"' },
+    { name: "objectUploads/server-assigned", state: "ABORTED" },
+  ]
+  const { handler, task, calls } = setup(replies, { maxRetries: 0 })
+  const manager = new TaskManager<typeof task>({ handlers: { upload: handler }, maxRetries: 0 })
+  try {
+    manager.enqueue([task])
+    await waitUntil(() => task.status === "failed")
+    assert.equal(task.createMayExist, true)
+    assert.equal(task.unconfirmedUploadId, "server-assigned")
+    assert.ok(manager.cancelTask(task.id))
+    await waitUntil(() => task.status === "canceled")
+    assert.equal(task.createMayExist, false)
+    assert.equal(task.unconfirmedUploadId, undefined)
+    assert.equal(new URL(calls[1].url).pathname, "/rustfs/admin/objectUploads/server-assigned")
+    assert.equal(new URL(calls[2].url).pathname, "/rustfs/admin/objectUploads/server-assigned")
+  } finally {
+    manager.dispose()
+  }
+})
+
+test("a 403 after a prior ambiguous CreateObjectUpload keeps createMayExist true", async () => {
+  const replies: Reply[] = [new TypeError("network timeout"), new Response(null, { status: 403 })]
+  const { handler, task } = setup(replies, { maxRetries: 0 })
+  await assert.rejects(handler.perform(task), /network timeout/)
+  assert.equal(task.createMayExist, true)
+  await assert.rejects(handler.perform(task), { status: 403 })
+  assert.equal(task.createMayExist, true)
+})

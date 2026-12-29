@@ -59,7 +59,9 @@ export function TaskItem({ task }: TaskItemProps) {
             {t("Refresh Status")}
           </Button>
         )}
-        {(isActive || task.status === "paused" || (task.status === "failed" && task.upload && !task.cancelRequestId)) &&
+        {(isActive ||
+          task.status === "paused" ||
+          (task.status === "failed" && (task.upload || task.createMayExist) && !task.cancelRequestId)) &&
           !expired &&
           !task.cancelDenied && (
             <Button

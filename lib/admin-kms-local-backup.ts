@@ -1,11 +1,12 @@
 import type {
-  KmsBackupResponse,
-  KmsBackupStatusResponse,
-  KmsRestoreAbortResponse,
-  KmsRestoreDryRunRequest,
-  KmsRestoreDryRunResponse,
-  KmsRestoreReport,
-  KmsRestoreRequest,
+  KmsBackupCapabilities,
+  KmsLocalBackupResponse,
+  KmsLocalBackupStatusResponse,
+  KmsLocalRestoreAbortResponse,
+  KmsLocalRestoreDryRunRequest,
+  KmsLocalRestoreDryRunResponse,
+  KmsLocalRestoreReport,
+  KmsLocalRestoreRequest,
   KmsSanitizedConfig,
 } from "@/types/kms"
 import {
@@ -23,7 +24,7 @@ import {
 import { adminRequestHeaders } from "./admin-request-headers"
 import { parseUint64 } from "./admin-values"
 import { randomUUID } from "./functions"
-import { isValidKmsBundleName, kmsRestorePermitted } from "./sse/kms-backup"
+import { isValidKmsBundleName, kmsLocalRestorePermitted } from "./sse/kms-backup"
 
 export const kmsLocalBackupMethods = [
   "GetKmsLocalBackupStatus",
@@ -48,7 +49,7 @@ function validPlan(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
 }
 
-function restoreInput({ bundle, observed_generation }: KmsRestoreDryRunRequest): ValidateKmsLocalRestoreRequest {
+function restoreInput({ bundle, observed_generation }: KmsLocalRestoreDryRunRequest): ValidateKmsLocalRestoreRequest {
   check(isValidKmsBundleName(bundle))
   if (observed_generation === undefined) return { bundle }
   parseUint64(observed_generation)
@@ -119,7 +120,19 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     }
   }
 
-  async function getKmsBackupStatus(): Promise<KmsBackupStatusResponse> {
+  async function getKmsLocalBackupCapabilities(): Promise<KmsBackupCapabilities> {
+    const validateRestore = await supports("ValidateKmsLocalRestore")
+    const abortRestore = await supports("AbortKmsLocalRestore")
+    return {
+      status: await supports("GetKmsLocalBackupStatus"),
+      backup: await supports("CreateKmsLocalBackup"),
+      validateRestore,
+      restore: validateRestore && abortRestore && (await supports("CreateKmsLocalRestore")),
+      abortRestore,
+    }
+  }
+
+  async function getKmsLocalBackupStatus(): Promise<KmsLocalBackupStatusResponse> {
     const status = (await read("GetKmsLocalBackupStatus")) as GetKmsLocalBackupStatusResponse
     check(["Running", "Configured", "NotConfigured", "Error"].includes(status?.serviceStatus))
     check(typeof status.backupKekConfigured === "boolean" && typeof status.exportSupported === "boolean")
@@ -140,7 +153,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     }
   }
 
-  async function createKmsBackup(backupId?: string): Promise<KmsBackupResponse> {
+  async function createKmsLocalBackup(backupId?: string): Promise<KmsLocalBackupResponse> {
     check(backupId === undefined || isValidKmsBundleName(backupId))
     const input = { backupId } satisfies CreateKmsLocalBackupRequest
     const { result, confirm } = await write("CreateKmsLocalBackup", input)
@@ -168,7 +181,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     }
   }
 
-  async function dryRunKmsRestore(input: KmsRestoreDryRunRequest): Promise<KmsRestoreDryRunResponse> {
+  async function dryRunKmsLocalRestore(input: KmsLocalRestoreDryRunRequest): Promise<KmsLocalRestoreDryRunResponse> {
     const result = (await read("ValidateKmsLocalRestore", restoreInput(input))) as ValidateKmsLocalRestoreResponse
     const { report, configComparison, planId } = result
     check(
@@ -181,7 +194,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
       conflicts: report.conflicts.map(({ keyId, kind, detail }) => ({ key_id: keyId, kind, detail })),
       external_mismatches: report.externalMismatches,
     }
-    if (kmsRestorePermitted(preview)) {
+    if (kmsLocalRestorePermitted(preview)) {
       check(text(preview.backup_id) && text(preview.target_deployment_identity) && validPlan(planId))
     }
     observeDeployment(preview.target_deployment_identity)
@@ -198,7 +211,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     }
   }
 
-  async function restoreKms(requested: KmsRestoreRequest): Promise<KmsRestoreReport> {
+  async function restoreLocalKms(requested: KmsLocalRestoreRequest): Promise<KmsLocalRestoreReport> {
     const { plan_id, confirm_backup_id, confirm_conflict_policy } = requested
     check(validPlan(plan_id) && text(confirm_backup_id) && confirm_conflict_policy === "restore-into-empty-target")
     const input = {
@@ -225,7 +238,7 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     }
   }
 
-  async function abortKmsRestore(confirmTargetKeyDir: string): Promise<KmsRestoreAbortResponse> {
+  async function abortKmsLocalRestore(confirmTargetKeyDir: string): Promise<KmsLocalRestoreAbortResponse> {
     check(text(confirmTargetKeyDir))
     const input = { confirmTargetKeyDir } satisfies AbortKmsLocalRestoreRequest
     const { result, confirm } = await write("AbortKmsLocalRestore", input)
@@ -234,5 +247,12 @@ export function kmsLocalBackupClient(supports: (method: Method) => Promise<boole
     return { target_key_dir: result.targetKeyDir, aborted: result.aborted }
   }
 
-  return { getKmsBackupStatus, createKmsBackup, dryRunKmsRestore, restoreKms, abortKmsRestore }
+  return {
+    getKmsLocalBackupCapabilities,
+    getKmsLocalBackupStatus,
+    createKmsLocalBackup,
+    dryRunKmsLocalRestore,
+    restoreLocalKms,
+    abortKmsLocalRestore,
+  }
 }

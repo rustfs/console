@@ -1043,8 +1043,8 @@ export default function SSEPage() {
         result = await reloadKMS(status?.service_etag)
       } catch (error) {
         message.error((error as Error).message || t("Failed to reload KMS configuration"))
-        const status = (error as { status?: number })?.status
-        await reconcileMutationState(status !== 401 && status !== 403)
+        const errorStatus = (error as { status?: number })?.status
+        await reconcileMutationState(errorStatus !== 401 && errorStatus !== 403)
         return
       }
       if (result?.success !== true) {
@@ -2937,7 +2937,15 @@ export default function SSEPage() {
             ) : null}
             {canBackupKms || canRestoreKms ? (
               <section id="kms-backup" className="scroll-mt-24">
-                <KmsBackupRestoreCard statusKey={kmsBackupStatusKey} configKey={kmsRestoreConfigKey} />
+                <KmsBackupRestoreCard
+                  statusKey={kmsBackupStatusKey}
+                  configKey={kmsRestoreConfigKey}
+                  serviceStatus={statusUnavailable ? undefined : statusKind}
+                  targetKeyDir={status?.config_summary?.backend_summary?.key_dir ?? undefined}
+                  onRestoreComplete={() => {
+                    if (canControlKms) void loadStatus(false).catch(() => undefined)
+                  }}
+                />
               </section>
             ) : null}
           </div>

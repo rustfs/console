@@ -8,6 +8,7 @@ import type {
   KmsKeyListResponse,
   KmsKeyMarker,
   KmsKeyReferenceKind,
+  KmsMutationResponse,
 } from "@/types/kms"
 import { kmsKeyId, kmsKeySegment, readKms, validKmsRevision } from "./admin-kms"
 import { readTags } from "./admin-values"
@@ -64,7 +65,7 @@ type Send = (
   route: (typeof adminV5)[Method],
   options: { id?: string; query?: URLSearchParams; body?: string },
 ) => Promise<unknown>
-type Revision = { key_id: string; etag: string }
+type Revision = { key_id: string; etag?: string }
 type Action = keyof typeof actions
 type Outcome = { state: "SUCCEEDED" } | { state: "RUNNING" | "UNKNOWN" | "FAILED"; operation: string }
 export type KmsKeySubmission = (confirmKeyId?: string) => Promise<Outcome>
@@ -206,7 +207,7 @@ function checkTagKeys(keys: string[]) {
     )
 }
 
-export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send) {
+export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, send: Send, onStateChange?: () => void) {
   const pendingPages = new Map<string, Promise<unknown>>()
 
   async function configureKms(method: "ConfigureKms" | "ReconfigureKms", data: KmsConfigPayload, etag?: string) {
@@ -231,6 +232,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
         result.service_etag &&
         result.backend_type === (data.backend_type === "Vault" ? "VaultKV2" : data.backend_type),
     )
+    onStateChange?.()
     return { success: true }
   }
 
@@ -240,6 +242,7 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const body = JSON.stringify({ requestId: randomUUID(), ...(force && { force, etag }) } satisfies StartKmsRequest)
     const result = readKms((await send(adminV5.StartKms, { body })) as StartKmsResponse)
     check(result.status === "Running" && result.service_etag)
+    onStateChange?.()
     return { success: true }
   }
 
@@ -249,27 +252,47 @@ export function kmsKeyClient(supports: (method: Method) => Promise<boolean>, sen
     const body = JSON.stringify({ etag, requestId: randomUUID() } satisfies StopKmsRequest)
     const result = readKms((await send(adminV5.StopKms, { body })) as StopKmsResponse)
     check(result.status === "Configured" && result.service_etag)
+    onStateChange?.()
     return { success: true }
   }
 
-  async function reloadKms(etag?: string) {
-    if (!(await supports("ReloadKms"))) throw new Error("KMS operation unavailable")
+  async function reloadKms(etag?: string): Promise<KmsMutationResponse | undefined> {
+    if (!(await supports("ReloadKms"))) return undefined
     check(validRevision(etag))
     const requestId = randomUUID()
     const body = JSON.stringify({ etag, requestId } satisfies ReloadKmsRequest)
-    const result = (await send(adminV5.ReloadKms, { body })) as ReloadKmsResponse
-    check(result?.name === `operations/reload-kms-${requestId}-${etag.slice(1, -1)}`)
-    check(result.done === true && result.metadata?.target === "kms")
-    if (result.metadata.state === "FAILED") {
-      check(result.error && result.response === undefined)
-      return { success: false, message: result.error.message }
+    const value = (await send(adminV5.ReloadKms, { body })) as ReloadKmsResponse
+    const expectedName = `operations/reload-kms-${requestId}-${etag.slice(1, -1)}`
+    check(
+      value?.name === expectedName &&
+        value.done === true &&
+        value.metadata?.target === "kms" &&
+        value.metadata.cancelable === false &&
+        value.metadata.resultsAvailable === false,
+    )
+    if (value.metadata.state === "FAILED") {
+      check(
+        value.response === undefined &&
+          value.error &&
+          typeof value.error.code === "number" &&
+          typeof value.error.message === "string" &&
+          Array.isArray(value.error.details),
+      )
+      return { success: false, message: value.error.message }
     }
-    check((result.metadata.state === "SUCCEEDED" || result.metadata.state === "PARTIAL") && result.error === undefined)
-    const publication = result.response
-    check(publication && "name" in publication && publication.name === "kms" && "provider" in publication)
-    const status = readKms(publication)
-    check(status.status === "Running" && status.service_etag)
-    return { success: true, partial: result.metadata.state === "PARTIAL" }
+    check((value.metadata.state === "SUCCEEDED" || value.metadata.state === "PARTIAL") && value.error === undefined)
+    const publication = value.response
+    check(
+      publication &&
+        typeof publication === "object" &&
+        "name" in publication &&
+        publication.name === "kms" &&
+        "provider" in publication,
+    )
+    const published = readKms(publication)
+    check(published.status === "Running" && validRevision(published.service_etag))
+    onStateChange?.()
+    return { success: true, partial: value.metadata.state === "PARTIAL" }
   }
 
   async function clearKmsCache() {

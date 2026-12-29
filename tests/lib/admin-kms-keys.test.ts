@@ -441,10 +441,11 @@ test("KMS key details keep timestamps and key ownership fields from GetKmsKey", 
 })
 
 test("KMS reload binds the displayed revision and distinguishes partial convergence from failure", async () => {
+  const metadata = { target: "kms", resultsAvailable: false, cancelable: false }
   const reply = (state: string) => (body: { requestId: string }) => ({
     name: "operations/reload-kms-" + body.requestId + "-" + revision.slice(1, -1),
     done: true,
-    metadata: { target: "kms", state },
+    metadata: { ...metadata, state },
     ...(state === "FAILED" ? { error: { code: 13, message: "Reload failed", details: [] } } : { response: running }),
   })
   const { api, calls } = client(["ReloadKms"], [reply("SUCCEEDED"), reply("PARTIAL"), reply("FAILED")])
@@ -462,8 +463,13 @@ test("KMS reload binds the displayed revision and distinguishes partial converge
   for (const override of [
     { name: "operations/other" },
     { done: false },
-    { metadata: { target: "other", state: "PARTIAL" } },
+    { metadata: { ...metadata, target: "other", state: "PARTIAL" } },
+    { metadata: { ...metadata, state: "PARTIAL", cancelable: true } },
+    { metadata: { ...metadata, state: "SUCCEEDED", resultsAvailable: true } },
+    { metadata: { target: "kms", state: "SUCCEEDED" } },
+    { metadata: { ...metadata, state: "RUNNING" } },
     { response: stopped },
+    { response: { ...running, etag: undefined } },
     { error: { code: 7 } },
   ]) {
     const invalid = client(
@@ -473,6 +479,74 @@ test("KMS reload binds the displayed revision and distinguishes partial converge
     await assert.rejects(invalid.api.reloadKms(revision))
     assert.equal(invalid.calls.length, 1)
   }
+  for (const override of [{ response: running }, { error: { code: 9, message: "incomplete" } }]) {
+    const invalid = client(
+      ["ReloadKms"],
+      [(body: { requestId: string }) => ({ ...reply("FAILED")(body), ...override })],
+    )
+    await assert.rejects(invalid.api.reloadKms(revision))
+    assert.equal(invalid.calls.length, 1)
+  }
+  for (const state of ["SUCCEEDED", "PARTIAL"]) {
+    const available = ["ReloadKms"]
+    const refreshed = client(available, [reply(state), running], ["ReloadKms", "GetKms"])
+    await refreshed.api.reloadKms(revision)
+    available.push("GetKms")
+    assert.equal((await refreshed.api.getKms()).status, "Running")
+  }
+})
+
+test("ReloadKms binds the displayed service revision and distinguishes SUCCEEDED vs FAILED operations", async () => {
+  const { api, calls } = client(
+    ["ReloadKms"],
+    [
+      ({ requestId }: { requestId: string }) => ({
+        name: `operations/reload-kms-${requestId}-${revision.slice(1, -1)}`,
+        done: true,
+        metadata: { target: "kms", state: "SUCCEEDED", resultsAvailable: false, cancelable: false },
+        response: running,
+      }),
+      ({ requestId }: { requestId: string }) => ({
+        name: `operations/reload-kms-${requestId}-${revision.slice(1, -1)}`,
+        done: true,
+        metadata: { target: "kms", state: "FAILED", resultsAvailable: false, cancelable: false },
+        error: { code: 9, message: "KMS reload was not applied", details: [] },
+      }),
+    ],
+  )
+  assert.deepEqual(await api.reloadKms(revision), { success: true, partial: false })
+  assert.deepEqual(await api.reloadKms(revision), { success: false, message: "KMS reload was not applied" })
+  assert.deepEqual(
+    calls.map((c) => [c.method, c.path]),
+    [
+      ["POST", "kms:reload"],
+      ["POST", "kms:reload"],
+    ],
+  )
+  assert.equal(calls[0].body?.etag, revision)
+  assert.match(String(calls[0].body?.requestId), /^[a-f0-9-]{36}$/)
+  assert.notEqual(calls[0].body?.requestId, calls[1].body?.requestId)
+
+  const unsupported = client([], [], ["ReloadKms"])
+  assert.equal(await unsupported.api.reloadKms(revision), undefined)
+  assert.equal(unsupported.calls.length, 0)
+
+  const missingRevision = client(["ReloadKms"], [])
+  await assert.rejects(missingRevision.api.reloadKms(), /Invalid KMS key or revision/)
+  assert.equal(missingRevision.calls.length, 0)
+
+  const wrongName = client(
+    ["ReloadKms"],
+    [
+      {
+        name: "operations/reload-kms-wrong",
+        done: true,
+        metadata: { target: "kms", state: "SUCCEEDED", resultsAvailable: false, cancelable: false },
+        response: running,
+      },
+    ],
+  )
+  await assert.rejects(wrongName.api.reloadKms(revision), /Invalid KMS key or revision/)
 })
 
 const localMethods = [
@@ -544,21 +618,21 @@ test("KMS local bundles use distinct signed V5 writes and restore exactly the co
     },
     { targetKeyDir: "/keys", aborted: true },
   ])
-  assert.equal((await api.getKmsBackupStatus()).target_key_dir, "/keys")
-  assert.equal((await api.createKmsBackup()).snapshot_generation, localBackup.snapshotGeneration)
-  assert.equal((await api.createKmsBackup("backup-1")).backup_id, "backup-1")
-  const preview = await api.dryRunKmsRestore(restore)
+  assert.equal((await api.getKmsLocalBackupStatus()).target_key_dir, "/keys")
+  assert.equal((await api.createKmsLocalBackup()).snapshot_generation, localBackup.snapshotGeneration)
+  assert.equal((await api.createKmsLocalBackup("backup-1")).backup_id, "backup-1")
+  const preview = await api.dryRunKmsLocalRestore(restore)
   assert.equal(preview.plan_id, planId)
   assert.equal(preview.report.backup_id, report.backupId)
   assert.equal(preview.config_comparison?.bundle.backend_reference.key_dir, "/keys")
-  assert.deepEqual(await api.restoreKms(restore), {
+  assert.deepEqual(await api.restoreLocalKms(restore), {
     backup_id: "backup-1",
     snapshot_generation: localBackup.snapshotGeneration,
     restored_key_ids: ["key-1"],
     salt_restored: true,
     resumed: false,
   })
-  assert.deepEqual(await api.abortKmsRestore("/keys"), { target_key_dir: "/keys", aborted: true })
+  assert.deepEqual(await api.abortKmsLocalRestore("/keys"), { target_key_dir: "/keys", aborted: true })
   const ids = new Set()
   for (const i of [1, 2, 4, 5]) {
     assert.match(calls[i].path, /\?requestId=[0-9a-f-]{36}$/)
@@ -601,23 +675,23 @@ test("KMS local restore fails closed on mismatched receipts, incomplete previews
     localBackup,
     { backupId: "other", snapshotGeneration: "2", restoredKeyIds: [], saltRestored: true, resumed: false },
   ])
-  await assert.rejects(api.restoreKms({ ...restore, plan_id: "" }))
-  await assert.rejects(api.restoreKms({ ...restore, confirm_backup_id: "" }))
-  await assert.rejects(api.restoreKms({ ...restore, confirm_conflict_policy: undefined as never }))
-  await assert.rejects(api.dryRunKmsRestore({ ...restore, observed_generation: "18446744073709551616" }))
-  await assert.rejects(api.createKmsBackup("a/b"))
-  await assert.rejects(api.abortKmsRestore(""))
+  await assert.rejects(api.restoreLocalKms({ ...restore, plan_id: "" }))
+  await assert.rejects(api.restoreLocalKms({ ...restore, confirm_backup_id: "" }))
+  await assert.rejects(api.restoreLocalKms({ ...restore, confirm_conflict_policy: undefined as never }))
+  await assert.rejects(api.dryRunKmsLocalRestore({ ...restore, observed_generation: "18446744073709551616" }))
+  await assert.rejects(api.createKmsLocalBackup("a/b"))
+  await assert.rejects(api.abortKmsLocalRestore(""))
   assert.equal(calls.length, 0)
-  const preview = await api.dryRunKmsRestore({ bundle: "bundle-1", observed_generation: "0" })
+  const preview = await api.dryRunKmsLocalRestore({ bundle: "bundle-1", observed_generation: "0" })
   assert.equal(preview.report.conflicts[0].key_id, "key-1")
   assert.equal(preview.plan_id, undefined)
   assert.equal(calls[0].body?.observedGeneration, "0")
-  await assert.rejects(api.dryRunKmsRestore({ bundle: "bundle-1" }))
-  await assert.rejects(api.dryRunKmsRestore({ bundle: "bundle-1" }))
-  await assert.rejects(api.abortKmsRestore("/keys"))
-  await assert.rejects(api.abortKmsRestore("/keys"))
-  await assert.rejects(api.createKmsBackup("backup-2"))
-  await assert.rejects(api.restoreKms(restore))
+  await assert.rejects(api.dryRunKmsLocalRestore({ bundle: "bundle-1" }))
+  await assert.rejects(api.dryRunKmsLocalRestore({ bundle: "bundle-1" }))
+  await assert.rejects(api.abortKmsLocalRestore("/keys"))
+  await assert.rejects(api.abortKmsLocalRestore("/keys"))
+  await assert.rejects(api.createKmsLocalBackup("backup-2"))
+  await assert.rejects(api.restoreLocalKms(restore))
   assert.equal(calls.length, 7)
 })
 
@@ -628,7 +702,7 @@ test("KMS local writes never retry an operation on a denial, stale plan or lost 
     new TypeError("connection lost"),
   ]) {
     const { api, calls } = client(localMethods, [failure])
-    await assert.rejects(api.restoreKms(restore))
+    await assert.rejects(api.restoreLocalKms(restore))
     assert.equal(calls.length, 1)
     assert.match(calls[0].path, /^kmsLocalRestores\?requestId=/)
   }
@@ -655,9 +729,9 @@ test("KMS local writes reuse only an unconfirmed request on an explicit retry", 
     aborted,
   ])
   for (const write of [
-    () => api.createKmsBackup(),
-    () => api.restoreKms(restore),
-    () => api.abortKmsRestore("/keys"),
+    () => api.createKmsLocalBackup(),
+    () => api.restoreLocalKms(restore),
+    () => api.abortKmsLocalRestore("/keys"),
   ]) {
     const start = calls.length
     await assert.rejects(write())
@@ -683,23 +757,23 @@ test("KMS local retry IDs do not cross plans, explicit rejections, sessions or d
     lost(),
     lost(),
   ])
-  await api.dryRunKmsRestore(restore)
-  await assert.rejects(api.restoreKms(restore))
-  await assert.rejects(api.restoreKms(restore))
+  await api.dryRunKmsLocalRestore(restore)
+  await assert.rejects(api.restoreLocalKms(restore))
+  await assert.rejects(api.restoreLocalKms(restore))
   assert.equal(calls[1].path, calls[2].path)
-  await assert.rejects(api.restoreKms(restore))
+  await assert.rejects(api.restoreLocalKms(restore))
   assert.notEqual(calls[2].path, calls[3].path)
   const updatedPlan = { ...restore, plan_id: "c".repeat(64) }
-  await assert.rejects(api.restoreKms(updatedPlan))
+  await assert.rejects(api.restoreLocalKms(updatedPlan))
   assert.notEqual(calls[3].path, calls[4].path)
-  await api.dryRunKmsRestore(restore)
-  await assert.rejects(api.restoreKms(updatedPlan))
+  await api.dryRunKmsLocalRestore(restore)
+  await assert.rejects(api.restoreLocalKms(updatedPlan))
   assert.notEqual(calls[4].path, calls[6].path)
-  await assert.rejects(api.restoreKms(updatedPlan))
+  await assert.rejects(api.restoreLocalKms(updatedPlan))
   assert.equal(calls[6].path, calls[7].path)
   const other = client(localMethods, [inspect("b"), lost()])
-  await other.api.dryRunKmsRestore(restore)
-  await assert.rejects(other.api.restoreKms(updatedPlan))
+  await other.api.dryRunKmsLocalRestore(restore)
+  await assert.rejects(other.api.restoreLocalKms(updatedPlan))
   assert.notEqual(other.calls[1].path, calls[7].path)
 })
 
@@ -710,12 +784,12 @@ test("KMS local writes retain the original ID for an unreadable receipt and clea
     new Response(null, { status: 403 }),
     localBackup,
   ])
-  await assert.rejects(api.createKmsBackup())
-  await api.createKmsBackup()
+  await assert.rejects(api.createKmsLocalBackup())
+  await api.createKmsLocalBackup()
   assert.equal(calls[0].path, calls[1].path)
-  await assert.rejects(api.createKmsBackup())
+  await assert.rejects(api.createKmsLocalBackup())
   assert.notEqual(calls[1].path, calls[2].path)
-  await api.createKmsBackup()
+  await api.createKmsLocalBackup()
   assert.notEqual(calls[2].path, calls[3].path)
 })
 
@@ -738,16 +812,16 @@ test("KMS backup and abort use a fresh request ID after their input or deploymen
     timeout(),
     timeout(),
   ])
-  await api.getKmsBackupStatus()
-  await assert.rejects(api.createKmsBackup())
-  await assert.rejects(api.createKmsBackup("named"))
+  await api.getKmsLocalBackupStatus()
+  await assert.rejects(api.createKmsLocalBackup())
+  await assert.rejects(api.createKmsLocalBackup("named"))
   assert.notEqual(calls[1].path, calls[2].path)
-  await assert.rejects(api.abortKmsRestore("/keys"))
-  await assert.rejects(api.abortKmsRestore("/other"))
+  await assert.rejects(api.abortKmsLocalRestore("/keys"))
+  await assert.rejects(api.abortKmsLocalRestore("/other"))
   assert.notEqual(calls[3].path, calls[4].path)
-  await api.getKmsBackupStatus()
-  await assert.rejects(api.createKmsBackup("named"))
-  await assert.rejects(api.abortKmsRestore("/other"))
+  await api.getKmsLocalBackupStatus()
+  await assert.rejects(api.createKmsLocalBackup("named"))
+  await assert.rejects(api.abortKmsLocalRestore("/other"))
   assert.notEqual(calls[2].path, calls[6].path)
   assert.notEqual(calls[4].path, calls[7].path)
 })
@@ -851,16 +925,16 @@ test("KMS capabilities refresh after a backend change without replacing the sign
     [stopped, running, localBackup, { ...running, provider: "aws" }],
     [...methods, "CreateKmsLocalBackup"],
   )
-  await assert.rejects(api.createKmsBackup())
+  await assert.rejects(api.createKmsLocalBackup())
   const local = { backend_type: "Local", key_dir: "/test/keys" } as const
   assert.deepEqual(await api.configureKms("ConfigureKms", local, revision), { success: true })
   methods.push("CreateKmsLocalBackup")
   assert.deepEqual(await api.startKms(), { success: true })
-  assert.equal((await api.createKmsBackup()).backup_id, localBackup.backupId)
+  assert.equal((await api.createKmsLocalBackup()).backup_id, localBackup.backupId)
   const remote = { backend_type: "AWS", region: "us-east-1" } as const
   assert.deepEqual(await api.configureKms("ReconfigureKms", remote, revision), { success: true })
   methods.pop()
-  await assert.rejects(api.createKmsBackup())
+  await assert.rejects(api.createKmsLocalBackup())
   assert.deepEqual(
     calls.map((call) => call.path.split("?")[0]),
     ["kms:configure", "kms:start", "kmsLocalBackups", "kms:reconfigure"],

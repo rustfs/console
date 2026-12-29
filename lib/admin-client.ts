@@ -11,6 +11,7 @@ import { iamBatchClient, iamBatchMethods } from "./admin-iam-batches"
 import { policyWriteMethods, policyWrites } from "./admin-policy-writes"
 import { poolMovement, poolMovementMethods } from "./admin-pool-movement"
 import { validMfaResetReason } from "./user-detail-view"
+import { kmsBackupClient, kmsBackupMethods } from "./admin-kms-backup"
 import { kmsKeyClient, kmsKeyMethods } from "./admin-kms-keys"
 import { kmsLocalBackupClient, kmsLocalBackupMethods } from "./admin-kms-local-backup"
 import { kmsRekeyClient, kmsRekeyMethods } from "./admin-kms-rekey"
@@ -299,6 +300,7 @@ const autoMethods = [
   "CreateKmsKey",
   "UpdateKmsConfig",
   ...kmsKeyMethods,
+  ...kmsBackupMethods,
   ...kmsLocalBackupMethods,
   ...kmsRekeyMethods,
   "ListUsers",
@@ -516,7 +518,7 @@ export function createAdminClient(
       .replace("{index}", () => checkName(vector?.indexName ?? "", "index"))
       .replace("/kmsKeys/{key}", () => "/kmsKeys/" + kmsKeySegment(id ?? ""))
       .replace(
-        /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|decommission|resync|site|setup|job)\}/,
+        /\{(?:user|group|policy|provider|section|serviceAccount|key|temporaryAccount|tier|target|operation|decommission|resync|site|setup|job|restore)\}/,
         () => encodeURIComponent(directoryId(id ?? "")),
       )
     const url = endpoint.resolveUrl(path + (query?.size ? "?" + query.toString().replaceAll("+", "%20") : ""))
@@ -532,7 +534,16 @@ export function createAdminClient(
     if (
       route === adminV5.CreateDecommission ||
       route === adminV5.CancelDecommission ||
-      route === adminV5.ClearDecommission
+      route === adminV5.ClearDecommission ||
+      route === adminV5.CreateKmsBackup ||
+      route === adminV5.ValidateKmsRestore ||
+      route === adminV5.CreateKmsRestore ||
+      route === adminV5.AbortKmsRestore ||
+      route === adminV5.CreateKmsLocalBackup ||
+      route === adminV5.ValidateKmsLocalRestore ||
+      route === adminV5.CreateKmsLocalRestore ||
+      route === adminV5.AbortKmsLocalRestore ||
+      route === adminV5.ReloadKms
     )
       timeout = 60_000
     if (route === adminV5.VerifyKvEntryRead) timeout = 35_000
@@ -562,15 +573,6 @@ export function createAdminClient(
       if (response.status === 401) await errorHandler.handle401(url)
       throw await adminError(response)
     }
-    // Switching the active KMS backend changes which recovery methods the server advertises.
-    if (
-      route === adminV5.ConfigureKms ||
-      route === adminV5.ReconfigureKms ||
-      route === adminV5.StartKms ||
-      route === adminV5.StopKms ||
-      route === adminV5.ReloadKms
-    )
-      discovery = undefined
     const expectedStatus =
       route === adminV5.CreateIntegrityJobFromManifest
         ? 201
@@ -621,6 +623,9 @@ export function createAdminClient(
   )
   const useAccount = enabled.includes("GetAccount")
   let discovery = enabled.length ? discover() : undefined
+  const invalidateDiscovery = () => {
+    discovery = undefined
+  }
 
   async function capabilities(): Promise<GetApiCapabilitiesResponse> {
     signal.throwIfAborted()
@@ -2915,7 +2920,16 @@ export function createAdminClient(
     getKms,
     getKmsConfig,
     createKmsKey,
-    ...kmsKeyClient(supports, sendV5),
+    ...kmsKeyClient(supports, sendV5, invalidateDiscovery),
+    ...kmsBackupClient(
+      supports,
+      sendV5,
+      endpoint,
+      transport,
+      signal,
+      (url) => errorHandler.handle401(url),
+      invalidateDiscovery,
+    ),
     ...kmsLocalBackupClient(supports, sendV5),
     ...kmsRekeyClient(supports, sendV5),
     getSiteResync,

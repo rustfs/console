@@ -99,6 +99,7 @@ export interface KmsServiceStatusResponse {
 
 export interface KmsMutationResponse {
   success?: boolean
+  partial?: boolean
   message?: string
   status?: string
 }
@@ -314,12 +315,97 @@ export interface KmsKeyMetadataMutationResponse extends KmsMutationResponse {
   etag?: string
 }
 
-export type KmsBackupResponsibility = "full-material" | "reference-only" | "metadata-plus-external-root"
+export type KmsBackupReadinessState = "NOT_CONFIGURED" | "UNSUPPORTED" | "UNAVAILABLE" | "READY"
 
 export interface KmsBackupStatusResponse {
+  state: KmsBackupReadinessState
+}
+
+export interface KmsBackupCapabilities {
+  status: boolean
+  backup: boolean
+  validateRestore: boolean
+  restore: boolean
+  abortRestore: boolean
+}
+
+export interface KmsBackupArtifact {
+  name: string
+  size_bytes: number
+  sha256: string
+  expire_time: string
+}
+
+export interface KmsBackupResponse {
+  backup_id: string
+  snapshot_generation: string
+  deployment_identity: string
+  artifact_count: number
+  manifest_digest: string
+  operation: string
+  artifact: KmsBackupArtifact
+  archive: Blob
+}
+
+export type KmsRestoreConflictPolicy = "RESTORE_INTO_EMPTY_TARGET"
+
+export interface KmsRestoreValidationIssue {
+  field: string
+  reason: string
+  message?: string
+}
+
+export type KmsRestoreValidationResult =
+  | {
+      valid: true
+      upload: string
+      plan_id: string
+      expire_time: string
+      backup_id: string
+      observed_generation: string
+      conflict_policy: KmsRestoreConflictPolicy
+      issues: []
+    }
+  | {
+      valid: false
+      upload: string
+      issues: KmsRestoreValidationIssue[]
+    }
+
+export interface KmsRestoreRequest {
+  upload: string
+  plan_id: string
+  expire_time: string
+  observed_generation: string
+  confirm_backup_id: string
+  confirm_conflict_policy: KmsRestoreConflictPolicy
+}
+
+export type KmsRestoreOperationState = "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+
+export interface KmsRestoreOperation {
+  restore_id: string
+  operation: string
+  state: KmsRestoreOperationState
+  progress_state?: "COMPLETED" | "INCOMPLETE"
+  etag?: string
+  message?: string
+}
+
+export interface KmsRestoreAbortResponse {
+  restore_id: string
+  target_key_dir: string
+  state: "CANCELED"
+  etag: string
+  aborted: true
+}
+
+export type KmsLocalBackupResponsibility = "full-material" | "reference-only" | "metadata-plus-external-root"
+
+export interface KmsLocalBackupStatusResponse {
   service_status: string
   backend: string | null
-  responsibility: KmsBackupResponsibility | null
+  responsibility: KmsLocalBackupResponsibility | null
   export_supported: boolean
   deployment_identity: string | null
   backup_root: string | null
@@ -330,11 +416,7 @@ export interface KmsBackupStatusResponse {
   unavailable_reason?: string | null
 }
 
-export interface KmsBackupRequest {
-  backup_id?: string
-}
-
-export interface KmsBackupResponse {
+export interface KmsLocalBackupResponse {
   backup_id: string
   snapshot_generation: number | string
   deployment_identity: string
@@ -345,7 +427,7 @@ export interface KmsBackupResponse {
   sanitized_config_included: boolean
 }
 
-export type KmsRestoreBlockerCode =
+export type KmsLocalRestoreBlockerCode =
   | "bundle-corrupted"
   | "bundle-truncated"
   | "unknown-format-version"
@@ -356,35 +438,35 @@ export type KmsRestoreBlockerCode =
   | "deployment-mismatch"
   | "external-dependency-unavailable"
 
-export interface KmsRestoreBlocker {
-  code: KmsRestoreBlockerCode
+export interface KmsLocalRestoreBlocker {
+  code: KmsLocalRestoreBlockerCode
   detail: string
 }
 
-export type KmsRestoreConflictKind =
+export type KmsLocalRestoreConflictKind =
   | "key-already-exists"
   | "version-regression"
   | "generation-regression"
   | "state-regression"
 
-export interface KmsRestoreConflict {
+export interface KmsLocalRestoreConflict {
   key_id: string
-  kind: KmsRestoreConflictKind
+  kind: KmsLocalRestoreConflictKind
   detail: string
 }
 
-export interface KmsRestoreExternalMismatch {
+export interface KmsLocalRestoreExternalMismatch {
   dependency: string
   expected: string
   observed: string
 }
 
-export interface KmsRestoreDryRunReport {
+export interface KmsLocalRestoreDryRunReport {
   backup_id: string
   target_deployment_identity: string
-  blockers: KmsRestoreBlocker[]
-  conflicts: KmsRestoreConflict[]
-  external_mismatches: KmsRestoreExternalMismatch[]
+  blockers: KmsLocalRestoreBlocker[]
+  conflicts: KmsLocalRestoreConflict[]
+  external_mismatches: KmsLocalRestoreExternalMismatch[]
 }
 
 export interface KmsSanitizedConfig {
@@ -398,32 +480,32 @@ export interface KmsSanitizedConfig {
   backend_reference: Record<string, unknown>
 }
 
-export interface KmsRestoreConfigComparison {
+export interface KmsLocalRestoreConfigComparison {
   bundle: KmsSanitizedConfig
   current: KmsSanitizedConfig
   identical: boolean
 }
 
-export interface KmsRestoreDryRunRequest {
+export interface KmsLocalRestoreDryRunRequest {
   bundle: string
   observed_generation?: string
 }
 
-export interface KmsRestoreDryRunResponse {
+export interface KmsLocalRestoreDryRunResponse {
   plan_id?: string
-  report: KmsRestoreDryRunReport
-  config_comparison?: KmsRestoreConfigComparison | null
+  report: KmsLocalRestoreDryRunReport
+  config_comparison?: KmsLocalRestoreConfigComparison | null
 }
 
-export type KmsRestoreConflictPolicy = "restore-into-empty-target"
+export type KmsLocalRestoreConflictPolicy = "restore-into-empty-target"
 
-export interface KmsRestoreRequest extends KmsRestoreDryRunRequest {
+export interface KmsLocalRestoreRequest extends KmsLocalRestoreDryRunRequest {
   plan_id: string
   confirm_backup_id: string
-  confirm_conflict_policy: KmsRestoreConflictPolicy
+  confirm_conflict_policy: KmsLocalRestoreConflictPolicy
 }
 
-export interface KmsRestoreReport {
+export interface KmsLocalRestoreReport {
   backup_id: string
   snapshot_generation: number | string
   restored_key_ids: string[]
@@ -431,30 +513,9 @@ export interface KmsRestoreReport {
   resumed: boolean
 }
 
-export interface KmsRestoreAbortRequest {
-  confirm_target_key_dir: string
-}
-
-export interface KmsRestoreAbortResponse {
+export interface KmsLocalRestoreAbortResponse {
   target_key_dir: string
   aborted: boolean
-}
-
-export interface KmsDeleteKeyOptions {
-  pending_window_in_days?: number
-}
-
-export interface KmsCancelDeletionRequest {
-  key_id: string
-}
-
-export interface KmsKeyLifecycleRequest {
-  key_id: string
-}
-
-export interface KmsKeyLifecycleResponse extends KmsMutationResponse {
-  key_id?: string
-  key_metadata?: KmsKeyMetadata | null
 }
 
 export interface KmsRekeyStartRequest {

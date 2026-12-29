@@ -48,7 +48,7 @@ export function validateInquiry({ services, company, email }: Inquiry) {
 
 export function inquiryText(draft: Inquiry, t: (key: string) => string) {
   return [
-    t("Please send a quote for the following RustFS enterprise support services."),
+    t("I would like to discuss the following RustFS enterprise support services."),
     "",
     `${t("Services")}: ${draft.services.map((service) => t(SERVICE_LABELS[service])).join(", ")}`,
     `${t("Estimated storage capacity")}: ${t(draft.capacity)}`,
@@ -63,7 +63,8 @@ export function inquiryText(draft: Inquiry, t: (key: string) => string) {
 
 // Never put contact fields in headers. If a client might truncate the draft, offer the full text for copying instead.
 export function inquiryMailto(body: string) {
-  const content = encodeURIComponent(body.toWellFormed().replace(/\r\n?|\n/g, "\r\n"))
+  // Replace only unpaired surrogates, including in browsers without String.toWellFormed.
+  const content = encodeURIComponent(body.replace(/[\uD800-\uDFFF]/gu, "\uFFFD").replace(/\r\n?|\n/g, "\r\n"))
   const url = `mailto:${SUPPORT_EMAIL}?subject=RustFS%20Enterprise%20Support&body=${content}`
   return url.length <= 1800 ? url : null
 }

@@ -86,7 +86,14 @@ function QuickResults({ close }: { close: () => void }) {
   }, [info, getSystemInfo, revision])
 
   const links = pageLinks(navs, canAccessPath)
-  if (showSupport) links.push({ label: "Enterprise support", href: "/support", section: "Administration" })
+  if (showSupport) {
+    links.push({
+      label: "Get Help",
+      href: "/support",
+      section: "Administration",
+      keywords: ["Community Support", "Enterprise Support", "Slack Channel", "RustFS documentation"],
+    })
+  }
   const pages = matchQuickLinks(links, query, (key) => t(key))
   const match = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase())
   const openPage = (href: string) => {

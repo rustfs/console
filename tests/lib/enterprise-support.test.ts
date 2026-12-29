@@ -5,14 +5,18 @@ import { getNavigationBreadcrumbs } from "../../lib/navigation-breadcrumbs"
 import { supportContext } from "../../lib/enterprise-support"
 
 test("only the five recognized workspaces preselect an enterprise service", () => {
-  for (const [source, service] of Object.entries({
-    expand: "expansion",
-    status: "operations",
-    migration: "migration",
-    site: "architecture",
-    buckets: "capacity",
-  }))
-    assert.deepEqual(supportContext(source), { source, service })
+  for (const [source, [service, href]] of Object.entries({
+    expand: ["expansion", "/pool-expand"],
+    status: ["operations", "/status"],
+    migration: ["migration", "/on-demand-migration"],
+    site: ["architecture", "/site-replication"],
+    buckets: ["capacity", "/browser"],
+  })) {
+    const context = supportContext(source)
+    assert.equal(context?.source, source)
+    assert.equal(context?.service, service)
+    assert.equal(context?.href, href)
+  }
   for (const other of [null, "", "private-bucket", "expand?host=internal", "__proto__", "toString"]) {
     assert.equal(supportContext(other), undefined)
   }
@@ -40,5 +44,5 @@ test("support breadcrumbs are translated and do not echo the source query", () =
     canAccessPath: () => true,
     t: (key) => "translated:" + key,
   })
-  assert.deepEqual(items, [{ label: "translated:Administration" }, { label: "translated:Enterprise support" }])
+  assert.deepEqual(items, [{ label: "translated:Administration" }, { label: "translated:Get Help" }])
 })

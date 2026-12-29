@@ -12,6 +12,8 @@ const ui = moduleUrl(`
   export const context = {}
   export const useTranslation = () => ({ t: key => key })
   export const usePathname = () => context.path
+  export const useSearchParams = () => new URLSearchParams(context.query)
+  export const notFound = () => { throw new Error("Not found") }
   export const usePermissions = () => context
   export const getThemeId = () => context.theme
   export const useSidebar = () => context
@@ -32,19 +34,51 @@ function load(file: string, dependencies: Record<string, string>) {
   )
 }
 
+const common = {
+  "next/link": ui,
+  "next/navigation": ui,
+  "react-i18next": ui,
+  "@/components/ui/button": ui,
+  "@/hooks/use-enterprise-support": load("hooks/use-enterprise-support.ts", {
+    "@/hooks/use-permissions": ui,
+    "@/lib/theme/manifest": ui,
+  }),
+  "@/lib/utils": new URL("../../lib/utils.ts", import.meta.url).href,
+  "@/lib/enterprise-support": new URL("../../lib/enterprise-support.ts", import.meta.url).href,
+}
 const { EnterpriseSupportLink, EnterpriseSupportPrompt } = await import(
   load("components/enterprise/entry.tsx", {
-    "next/link": ui,
-    "next/navigation": ui,
-    "react-i18next": ui,
+    ...common,
     "@/components/ui/sidebar": ui,
-    "@/components/ui/button": ui,
-    "@/hooks/use-enterprise-support": load("hooks/use-enterprise-support.ts", {
-      "@/hooks/use-permissions": ui,
-      "@/lib/theme/manifest": ui,
-    }),
     "@/hooks/use-local-storage": new URL("../../hooks/use-local-storage.ts", import.meta.url).href,
-    "@/lib/utils": new URL("../../lib/utils.ts", import.meta.url).href,
+  })
+)
+
+const controls = moduleUrl(`
+  import { createElement as h } from "${import.meta.resolve("react")}"
+  export default () => null
+  export const SupportContact = () => null
+  export const Dialog = ({ open, children }) => open ? h("div", { role: "dialog" }, children) : null
+  export const DialogContent = ({ children }) => children
+  export const DialogTitle = ({ children }) => h("h2", null, children)
+  export const DialogHeader = DialogContent, DialogFooter = DialogContent, DialogBody = DialogContent, DialogDescription = DialogContent
+  export const InquiryForm = ({ initialService }) => h("output", null, initialService)
+`)
+const { default: SupportPage } = await import(
+  load("app/(dashboard)/support/page.tsx", {
+    ...common,
+    "next/image": controls,
+    "@/components/page": load("components/page.tsx", common),
+    "@/components/page-header": load("components/page-header.tsx", common),
+    "@/components/dialog": controls,
+    "@/components/enterprise/catalog": load("components/enterprise/catalog.tsx", {
+      ...common,
+      "./contact": controls,
+      "@/components/dialog": controls,
+    }),
+    "@/components/enterprise/contact": controls,
+    "@/components/enterprise/inquiry": controls,
+    "@/lib/routes": new URL("../../lib/routes.ts", import.meta.url).href,
   })
 )
 
@@ -78,6 +112,7 @@ function setup(t: TestContext) {
     isAdmin: true,
     hasResolvedAdmin: true,
     path: "/browser",
+    query: "",
   })
   return { container, render: (element: ReactNode) => act(async () => root.render(element)) }
 }
@@ -108,23 +143,23 @@ test("the sidebar retains its compact preference and keeps support reachable on 
   await show()
   const link = () => container.querySelector("a")!
   assert.equal(link().getAttribute("href"), "/support")
-  assert.ok(link().textContent.includes("Explore services"))
+  assert.ok(link().textContent.includes("View help"))
   await act(async () => container.querySelector("button")!.click())
   await render(null)
   await show()
-  assert.equal(link().textContent, "Enterprise support")
+  assert.equal(link().textContent, "Get Help")
   assert.equal(container.querySelector("button")?.getAttribute("aria-expanded"), "false")
   context.state = "collapsed"
   await show()
-  assert.equal(link().getAttribute("aria-label"), "Enterprise support")
+  assert.equal(link().getAttribute("aria-label"), "Get Help")
   assert.equal(container.querySelector("button"), null)
   context.isMobile = true
   await show()
   await act(async () => container.querySelector("button")!.click())
-  assert.ok(link().textContent.includes("Explore services"))
+  assert.ok(link().textContent.includes("View help"))
   context.path = "/support/"
   await show()
-  assert.equal(link().textContent, "Enterprise support")
+  assert.equal(link().textContent, "Get Help")
   assert.equal(container.querySelector("button"), null)
   assert.equal(link().getAttribute("aria-current"), "page")
   await act(async () => link().click())
@@ -144,4 +179,49 @@ test("each suggestion carries only its fixed source and can be dismissed indepen
   assert.equal(container.querySelector("aside"), null)
   await render(createElement(EnterpriseSupportLink))
   assert.equal(container.querySelector("a")?.getAttribute("href"), "/support")
+})
+
+test("Get Help shows both support options and lets a chosen service override the referring workspace", async (t) => {
+  const { container, render } = setup(t)
+  context.query = "source=expand"
+  await render(createElement(SupportPage))
+  assert.equal(container.querySelector("h1")?.textContent, "Get Help")
+  assert.deepEqual(
+    Array.from(container.querySelectorAll("h2"), (item) => item.textContent),
+    ["Community Support", "Enterprise Support"],
+  )
+  const [community, enterprise] = container.querySelectorAll("section")
+  assert.match(community.textContent, /Slack Channel/)
+  assert.deepEqual(
+    Array.from(community.querySelectorAll("a"), (item) => item.getAttribute("href")),
+    ["https://docs.rustfs.com"],
+  )
+  assert.equal(enterprise.querySelectorAll("ul li").length, 5)
+  const services = Array.from(enterprise.querySelectorAll("button")).filter((button) => !button.closest("footer"))
+  assert.deepEqual(
+    services.map((button) => button.textContent.trim()),
+    [
+      "Architecture review",
+      "Data migration",
+      "Cluster expansion",
+      "Operational support",
+      "Capacity planning",
+      "Custom integration",
+      "Deployment guidance",
+      "Version compatibility review",
+    ],
+  )
+  assert.equal(enterprise.querySelector('[aria-current="true"]')?.textContent, "Cluster expansion")
+  const compatibility = services.find((button) => button.textContent === "Version compatibility review")
+  assert.ok(compatibility)
+  await act(async () => compatibility.click())
+  const dialog = container.querySelector('[role="dialog"]')!
+  assert.equal(dialog.querySelector("h2")?.textContent, "Version compatibility review")
+  assert.equal(dialog.querySelectorAll("ol li").length, 3)
+  const action = Array.from(dialog.querySelectorAll("button")).find(
+    (button) => button.textContent === "Get Enterprise Support",
+  )
+  assert.ok(action)
+  await act(async () => action.click())
+  assert.equal(dialog.querySelector("output")?.textContent, "compatibility")
 })

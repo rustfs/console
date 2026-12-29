@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { inquiryMailto, inquiryText, inquiryWebsite, newInquiry, validateInquiry } from "../../lib/enterprise-inquiry"
-import { SERVICE_LABELS, SUPPORT_EMAIL, type SupportSource } from "../../lib/enterprise-support"
+import { SERVICE_LABELS, SUPPORT_EMAIL, SUPPORT_SERVICES, type SupportSource } from "../../lib/enterprise-support"
 
 test("a new inquiry contains only the requested service and no earlier contact details", () => {
   const migration = newInquiry("migration")
@@ -23,6 +23,18 @@ test("missing fields get separate errors and a contact can request multiple serv
   const text = inquiryText(draft, (key) => key)
   assert.ok(text.includes(SERVICE_LABELS.migration + ", " + SERVICE_LABELS.capacity))
   assert.ok(text.includes(draft.email))
+})
+
+test("the full support catalog includes deployment and compatibility in the localized preview", () => {
+  const draft = newInquiry()
+  draft.services = [...SUPPORT_SERVICES]
+  const labels = new Map([
+    ["Deployment guidance", "部署指导"],
+    ["Version compatibility review", "版本兼容性评估"],
+  ])
+  const text = inquiryText(draft, (key) => labels.get(key) ?? key)
+  assert.ok(text.includes("部署指导"))
+  assert.ok(text.includes("版本兼容性评估"))
 })
 
 test("contact fields cannot inject additional lines or contain invalid addresses", () => {
@@ -62,7 +74,9 @@ test("a mail draft keeps Unicode, reserved characters and line breaks strictly i
 test("long encoded mail drafts stay available to copy without producing a truncated URL", () => {
   assert.equal(inquiryMailto("存储".repeat(200)), null)
   assert.ok(inquiryMailto("valid".repeat(200)))
-  assert.ok(inquiryMailto("text\ud83d"))
+  const malformed = inquiryMailto("🗄️text\ud83d")
+  assert.ok(malformed)
+  assert.equal(new URL(malformed).searchParams.get("body"), "🗄️text\uFFFD")
 })
 
 test("the contact page receives only the static attribution and never arbitrary source data", () => {

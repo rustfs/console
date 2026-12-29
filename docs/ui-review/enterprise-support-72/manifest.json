@@ -2,7 +2,7 @@
   "evidence_key": "enterprise-support-72",
   "date": "2026-12-29",
   "before_commit": "4f43b8f35c67d26ff8dbd9f8944c27817f3cce70",
-  "implementation_tree_before_evidence": "364b85f8e0d9e68381ca20608b827d881c86df94",
+  "implementation_tree_before_evidence": "f9cb7fd853729effb6dad2e13234ebd3f350509b",
   "routes": [
     "/support",
     "/browser",
@@ -11,7 +11,7 @@
     "/status",
     "/site-replication"
   ],
-  "evidence": "Chrome rendered both production exports under /rustfs/console against the same local RustFS 1.1.0 server and a private project-assets bucket. Each language includes six matched comparisons and the new workflows at desktop and mobile widths. The support catalog is new. Inquiries use fictional contact details and stay in the browser. No external contact, storage mutation or maintenance operation was triggered by the captures.",
+  "evidence": "Chrome rendered production exports under /rustfs/console against local RustFS 1.1.0 with a private project-assets bucket. The 12 baseline images were verified against the unchanged main revision. All 44 after images were recaptured for Get Help. Each language includes six matched comparisons and the new workflows at desktop and mobile widths. The Get Help page and its centered dialogs are new. Inquiries use fictional contact details and stay in the browser. No external contact, storage mutation or maintenance operation was triggered by the captures.",
   "captures": [
     {
       "file": "before-en-buckets.png",
@@ -102,7 +102,7 @@
       "theme": "light",
       "state": "buckets",
       "version": "after",
-      "sha256": "032f51e860beec277daab8f40ac46e3e64f335ec3d6520e08fd3af09b6f3aa55"
+      "sha256": "89ca475e78c7f0840a55b37c7a4c0b052cf8a30f1d9967331ea2fc39248a72b2"
     },
     {
       "file": "after-en-expand.png",
@@ -115,7 +115,7 @@
       "theme": "light",
       "state": "expand",
       "version": "after",
-      "sha256": "0b6d9ed946d9cc099a127d9f0fe3937d3aca6d4b008779f350eb350f85f4de61"
+      "sha256": "5f48a618ab4c7f144373ef5c385925c4d388238fdaa7842a51bdc8ee44ce2591"
     },
     {
       "file": "after-en-context.png",
@@ -123,12 +123,12 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "en-US",
       "theme": "light",
       "state": "context",
       "version": "after",
-      "sha256": "83b001c9dfb8ad0c4e253ae3e44d69e82acb6955f87241dc23ff7896702b0c6e"
+      "sha256": "80cf08b03c573b68e2e20e8f4d304490eb77a9c8379ea1c241e0efe3f3e9858d"
     },
     {
       "file": "after-en-migration.png",
@@ -141,7 +141,7 @@
       "theme": "light",
       "state": "migration",
       "version": "after",
-      "sha256": "513d9b525459a7bdd16fa0d12b548be8ea5a38e83bda906449b38170dd94fa1f"
+      "sha256": "d7cc0c7d20d22844ef24e20b6dcdab8c5c570212e93ff8b42c728e854913f122"
     },
     {
       "file": "after-en-status.png",
@@ -154,7 +154,7 @@
       "theme": "light",
       "state": "status",
       "version": "after",
-      "sha256": "14274100c9d7032ebdca27ef952b5f2ed23155aa086c67593c88ce3e8fc4259d"
+      "sha256": "149fd1ade4c74f684ce891c09abb3fecca4c0b26027448de073e759dd538d745"
     },
     {
       "file": "after-en-site.png",
@@ -167,7 +167,7 @@
       "theme": "light",
       "state": "site",
       "version": "after",
-      "sha256": "e5c9320eb1f5cc260e8739bd118818254ea25b8c342a92e61b6c3bd044cf4ce5"
+      "sha256": "45e7e5e1db793d7dfc2d8cafd58a477c55ce213291ee7673deb596eae225ca84"
     },
     {
       "file": "after-en-buckets-mobile.png",
@@ -180,7 +180,7 @@
       "theme": "light",
       "state": "buckets-mobile",
       "version": "after",
-      "sha256": "f4a890db1b8ce9adc613c8030fb559968740414e6e9ac9889ba511efee213fb9"
+      "sha256": "16603df85c74ffa64b6d3c538536d1744ba48bbdd8a9765a739531360600e79e"
     },
     {
       "file": "after-en-sidebar-mobile.png",
@@ -193,7 +193,7 @@
       "theme": "light",
       "state": "sidebar-mobile",
       "version": "after",
-      "sha256": "548cecfe9faebfaa1dd980f7aff4f3242c45b594107e8ef565915accc299a20e"
+      "sha256": "c1251f1c88cb3fa82fac246406bb2cefdddce6be8da0c2bb9ac03c116a7c413c"
     },
     {
       "file": "after-en-catalog-mobile.png",
@@ -206,7 +206,20 @@
       "theme": "light",
       "state": "catalog-mobile",
       "version": "after",
-      "sha256": "20c66c25f5a1902b5bc6dce9a266e9a72ba162707df28e5a72817ddf78ac6842"
+      "sha256": "2a2893eb177ee6e4ff10113c803c2ab634954952e1aecddf7f947aca2f7a272a"
+    },
+    {
+      "file": "after-en-service-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "service-mobile",
+      "version": "after",
+      "sha256": "2713de4b8acfef73141745c7d7b170c8988c9cf15b0871ca253a94350feb49b0"
     },
     {
       "file": "after-en-inquiry-mobile.png",
@@ -219,7 +232,7 @@
       "theme": "light",
       "state": "inquiry-mobile",
       "version": "after",
-      "sha256": "33fb50bc6153f5c83430c6cadb68389e6038630f10c5b7e4e2bc9f5b48e50ac9"
+      "sha256": "1f9efad2f10163b3df221527121554589b54648de11b18d98009c7b103e1ff1c"
     },
     {
       "file": "after-en-preview-mobile.png",
@@ -232,7 +245,7 @@
       "theme": "light",
       "state": "preview-mobile",
       "version": "after",
-      "sha256": "7a02ec630702d93a414e303cea73fe326cfa2e80f7f56669871ee1c4e5bfbb45"
+      "sha256": "7bb919c7209518234d4c0e772cc67b1c88bb8191cec546c6f213d8394daa95b9"
     },
     {
       "file": "after-en-catalog.png",
@@ -240,12 +253,12 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "en-US",
       "theme": "light",
       "state": "catalog",
       "version": "after",
-      "sha256": "02343fcdb2f81597b7f017eaff526912e2b25d83e076141f4e91a1e39bafb056"
+      "sha256": "4b0d008ec26992c208e1e1e55a98a52233d1a07028a77c2e64e01181b65772f4"
     },
     {
       "file": "after-en-service.png",
@@ -258,7 +271,7 @@
       "theme": "light",
       "state": "service",
       "version": "after",
-      "sha256": "2b7b4d52f1435d20b5d3c498cec7b02355efd4b58f6045153e9dd214dc0dde77"
+      "sha256": "59e7f09b53b0806aff0566c97e6410583ab9b66058259e556a4755f02096ce34"
     },
     {
       "file": "after-en-inquiry.png",
@@ -271,7 +284,7 @@
       "theme": "light",
       "state": "inquiry",
       "version": "after",
-      "sha256": "edb7e70e9ead6d23d2eaf0ee3d8727c87bb47069d04d43516f387cf30c069a21"
+      "sha256": "53596c10c5e87a7b945a9e31c6a2a4e5a1c720b02af786fc4816d4f0a660e32a"
     },
     {
       "file": "after-en-preview.png",
@@ -284,7 +297,7 @@
       "theme": "light",
       "state": "preview",
       "version": "after",
-      "sha256": "41af6d97c1d6e08560e2b58c6a9d09d8153997470855365d305c061ee7fe9ea7"
+      "sha256": "105d5eedb517abb92ef2a7aa5ef8322e26ee3eb0cdf77dae0c8c162e262c0194"
     },
     {
       "file": "after-en-validation.png",
@@ -297,33 +310,7 @@
       "theme": "light",
       "state": "validation",
       "version": "after",
-      "sha256": "04a0fc1d1b5feb225f02f2b005e42c11a72e456ec476adee8aac8181ec9d6961"
-    },
-    {
-      "file": "after-en-comparison.png",
-      "viewport": {
-        "width": 1440,
-        "height": 960
-      },
-      "fullPage": true,
-      "locale": "en-US",
-      "theme": "light",
-      "state": "comparison",
-      "version": "after",
-      "sha256": "4de8c729a58ba1b89a5567b75bdb18e6b45f92301f76795ae5be6979b149a27c"
-    },
-    {
-      "file": "after-en-faq.png",
-      "viewport": {
-        "width": 1440,
-        "height": 960
-      },
-      "fullPage": true,
-      "locale": "en-US",
-      "theme": "light",
-      "state": "faq",
-      "version": "after",
-      "sha256": "aa6397c543014f8f701fa7037f63e7ae834d9e29e30002f0d82159996d283bdd"
+      "sha256": "b1053d0a3fee62e78103a1112a2354aa3a69795f05e22e01fd6b1b4e456ff73e"
     },
     {
       "file": "after-en-compact.png",
@@ -336,7 +323,7 @@
       "theme": "light",
       "state": "compact",
       "version": "after",
-      "sha256": "ff37f43945e2fc853a0f3a44d64b445941cd85e5afff9a883a965abd2d7978f0"
+      "sha256": "359f1f330279c0f678d3f77e31cba9c55487c065a954e1a1b234921c18dfcc02"
     },
     {
       "file": "after-en-catalog-dark.png",
@@ -344,12 +331,25 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "en-US",
       "theme": "dark",
       "state": "catalog-dark",
       "version": "after",
-      "sha256": "f2516276be991e1d14f756692e7c11ac30aa4d013065648908792c4198ab99b1"
+      "sha256": "d562ce79a25c9103317b39597489c9b38eb3d9742a313dbddf8c8d287aac8845"
+    },
+    {
+      "file": "after-en-service-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "service-dark",
+      "version": "after",
+      "sha256": "8e1ad33bf3bafc01a3631003eb860be0198e671165399a9b58ab82b277f5e15a"
     },
     {
       "file": "after-en-inquiry-dark.png",
@@ -362,7 +362,7 @@
       "theme": "dark",
       "state": "inquiry-dark",
       "version": "after",
-      "sha256": "720972e1518b3745cd9aa606f97e3d2e0e8d5ad3e11c37d224b006748b3bc845"
+      "sha256": "5659e54b393235dc917ce60f5bf62d33334d682eac35ec4ccbc932ace37523db"
     },
     {
       "file": "after-en-migration-dark.png",
@@ -375,7 +375,7 @@
       "theme": "dark",
       "state": "migration-dark",
       "version": "after",
-      "sha256": "36b6282c7846b37e53e32f432abb7a8ec2f932391d74bbff72884ede0a9e9d0c"
+      "sha256": "bb2fb315eb9613fdeeec6902e5ce207e86c9894eae66947771166aa18ece3f33"
     },
     {
       "file": "before-zh-buckets.png",
@@ -466,7 +466,7 @@
       "theme": "light",
       "state": "buckets",
       "version": "after",
-      "sha256": "da989c276fd1d17a19ecff42a45ae024c442a4cd29c949c09e30bac747f5e7af"
+      "sha256": "fdcfe284eddf991ceb1d9be22fe605b86dd9f6270518993c69f185515bb370b3"
     },
     {
       "file": "after-zh-expand.png",
@@ -479,7 +479,7 @@
       "theme": "light",
       "state": "expand",
       "version": "after",
-      "sha256": "d370e394b431d313808e2373c5c4768154d2588ef9d46c2218c025a4b66cbf0a"
+      "sha256": "9bfba714d98055e2c09a2a00daeb04f5a086dbbb08992c223b44fd716238efe4"
     },
     {
       "file": "after-zh-context.png",
@@ -487,12 +487,12 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "zh-CN",
       "theme": "light",
       "state": "context",
       "version": "after",
-      "sha256": "fb2c98aaf1f2e3bc5b639bab2b30e30a10ae64a6cd530f0106ba6dbf5fcb1a49"
+      "sha256": "11c7fc4db2e54258585e8a39715c34a1fec111d822e4cda4c89899e9b849b652"
     },
     {
       "file": "after-zh-migration.png",
@@ -505,7 +505,7 @@
       "theme": "light",
       "state": "migration",
       "version": "after",
-      "sha256": "5f3731b0185d24684f3987c07c344554ee4380f6da5691b5787e8f8c129a990b"
+      "sha256": "bd947ee91532d2d6f6a7c37d3650e697353cbbd50e18156bd6488aadcfe1ac72"
     },
     {
       "file": "after-zh-status.png",
@@ -518,7 +518,7 @@
       "theme": "light",
       "state": "status",
       "version": "after",
-      "sha256": "fb1f41aabd87decede6b1d32197022d7c00dd926738aeb3117d784e7de81c13a"
+      "sha256": "291d1ed2bf7bd6955731fc4688abc2f997e29f379e70bf4170e3a1f36ae7bc16"
     },
     {
       "file": "after-zh-site.png",
@@ -531,7 +531,7 @@
       "theme": "light",
       "state": "site",
       "version": "after",
-      "sha256": "496f97d6d2caa5d2d00bf6d43fa8f1c9b20865606634d55ab791c3846c1e2450"
+      "sha256": "4ca704f24ee1fe3ed25329992a81af6e30ccb80d30e0c84d2d3481a43a5ae35c"
     },
     {
       "file": "after-zh-buckets-mobile.png",
@@ -544,7 +544,7 @@
       "theme": "light",
       "state": "buckets-mobile",
       "version": "after",
-      "sha256": "fe378a096e6c9602b48dd5bdebaea1d23dfab92c1f55f5f18782f05fdd1169ef"
+      "sha256": "85801e3580cd8945f4f562450a2a23708d0107e5672026d02a6f8683f3fdb0b4"
     },
     {
       "file": "after-zh-sidebar-mobile.png",
@@ -557,7 +557,7 @@
       "theme": "light",
       "state": "sidebar-mobile",
       "version": "after",
-      "sha256": "a8a7a8b905758e05613a610781c3ef8b90ee25326fec3435bc9834407b5f45a7"
+      "sha256": "d76c24097cb905ed2c283f4924144c96a727c64d17c8f32a2ba4ab6d89152cf4"
     },
     {
       "file": "after-zh-catalog-mobile.png",
@@ -570,7 +570,20 @@
       "theme": "light",
       "state": "catalog-mobile",
       "version": "after",
-      "sha256": "6345aa0082c877493486b640786135ba2949eac3d467d75d29eebbf077e1d2e2"
+      "sha256": "d81fdbd1161f8b243fba2450da9ee0663f42d8d1d5b7ac575e917692e6d1a94a"
+    },
+    {
+      "file": "after-zh-service-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "light",
+      "state": "service-mobile",
+      "version": "after",
+      "sha256": "609a9ebaddc4fede081b6c4321529c322950bcf6cfbdc79b2a6bc0ac289673d9"
     },
     {
       "file": "after-zh-inquiry-mobile.png",
@@ -583,7 +596,7 @@
       "theme": "light",
       "state": "inquiry-mobile",
       "version": "after",
-      "sha256": "5271e27a826868b28c332dae767860c235582099db1457b64c20f12a482d6f3a"
+      "sha256": "6d30e1073d424ef6e9be3488a32b8038872e2e6c9c907d69be7fc7cc075f25f0"
     },
     {
       "file": "after-zh-preview-mobile.png",
@@ -596,7 +609,7 @@
       "theme": "light",
       "state": "preview-mobile",
       "version": "after",
-      "sha256": "98ffc62c847c8b7494d884811e7466c080035e9e9da30a2311dcd0db703b618b"
+      "sha256": "fa6c61566a0575f1f52009d85c54267a39a99148a1dd928a82f817a07c4553e5"
     },
     {
       "file": "after-zh-catalog.png",
@@ -604,12 +617,12 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "zh-CN",
       "theme": "light",
       "state": "catalog",
       "version": "after",
-      "sha256": "f7fa3701b66cfb187e374bf598e0d4d1f0c63191dbe3ef6a9ae5f17b5c882885"
+      "sha256": "6c555bf2b87e369ccd9ece7e8ebb75e939eb1f4a3baa79108d43b2cb1f09536e"
     },
     {
       "file": "after-zh-service.png",
@@ -622,7 +635,7 @@
       "theme": "light",
       "state": "service",
       "version": "after",
-      "sha256": "23e4f2ca10e62dddb024792449da463b9d44073e4d44f5be7c0a3a1119ab5031"
+      "sha256": "9713e9cdd8eb2e88bf30e5ca02469cf00aeb7d1f12a6e440c590474abd8540c0"
     },
     {
       "file": "after-zh-inquiry.png",
@@ -635,7 +648,7 @@
       "theme": "light",
       "state": "inquiry",
       "version": "after",
-      "sha256": "563d3e0468a2b0a5547d8e4c50762704e4bb19a712f6fdd7d429cf2bc520d7f7"
+      "sha256": "1be6451c019f66bd2456728712772aca91e4dc9cadd5ad7a2a2e722014f2fa86"
     },
     {
       "file": "after-zh-preview.png",
@@ -648,7 +661,7 @@
       "theme": "light",
       "state": "preview",
       "version": "after",
-      "sha256": "f27e20e992aadd190ae656f579ada2c70f5989f3f8e3849fbc5361e8fd16e536"
+      "sha256": "3edc5279bc53fa2b2ea3dfb5f24f3f31e17147218f6fb03534e849621397b56e"
     },
     {
       "file": "after-zh-validation.png",
@@ -661,33 +674,7 @@
       "theme": "light",
       "state": "validation",
       "version": "after",
-      "sha256": "c375849725ae959cd8766b3315be42678f293fe13d9e11ab708c63075c3c1bef"
-    },
-    {
-      "file": "after-zh-comparison.png",
-      "viewport": {
-        "width": 1440,
-        "height": 960
-      },
-      "fullPage": true,
-      "locale": "zh-CN",
-      "theme": "light",
-      "state": "comparison",
-      "version": "after",
-      "sha256": "5958ba3d8eb2ff9d6857c46a232b23cac8312d1212a053850581132bbc505ef4"
-    },
-    {
-      "file": "after-zh-faq.png",
-      "viewport": {
-        "width": 1440,
-        "height": 960
-      },
-      "fullPage": true,
-      "locale": "zh-CN",
-      "theme": "light",
-      "state": "faq",
-      "version": "after",
-      "sha256": "ce87c8abb621093672134b0d7aeb1df1de2aed0c805485d284c2931ba292e557"
+      "sha256": "bc665fc594f863aa662ea777169f7d520e47c522e2c9f908c876ca500b6c3b37"
     },
     {
       "file": "after-zh-compact.png",
@@ -700,7 +687,7 @@
       "theme": "light",
       "state": "compact",
       "version": "after",
-      "sha256": "92c78e7f9bd9700ccb3c2e7492351c739f1e54a83398e9e09fc928dd2f534fec"
+      "sha256": "2bb5feac9073d09f962dbb8d443d286ffd0efd5a574d14eefd6f2410ddaf1b8f"
     },
     {
       "file": "after-zh-catalog-dark.png",
@@ -708,12 +695,25 @@
         "width": 1440,
         "height": 960
       },
-      "fullPage": false,
+      "fullPage": true,
       "locale": "zh-CN",
       "theme": "dark",
       "state": "catalog-dark",
       "version": "after",
-      "sha256": "b17e93bb1cac887474305c2ad6f4a31bdd7a074f5c91578c6aa1375bbc14f4ad"
+      "sha256": "311e8411ba18fd05b28cea76e10d61002aa704c9291457d2490520b27e4f6b86"
+    },
+    {
+      "file": "after-zh-service-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "service-dark",
+      "version": "after",
+      "sha256": "96bf4bf858e9bf2534a3a7ea9cdf9a004755381b4a5458d6ac8908850169a91c"
     },
     {
       "file": "after-zh-inquiry-dark.png",
@@ -726,7 +726,7 @@
       "theme": "dark",
       "state": "inquiry-dark",
       "version": "after",
-      "sha256": "abd08333ba8c7e10b33410ff5f7be7e2415fa009aa108316c0383c8e04829845"
+      "sha256": "f60613e9f71002ee614130bd758acaa6b971a10737b1be404fceb6b366d33191"
     },
     {
       "file": "after-zh-migration-dark.png",
@@ -739,7 +739,7 @@
       "theme": "dark",
       "state": "migration-dark",
       "version": "after",
-      "sha256": "84d53769bd6394d8c2e3cddad707a94830d0ad4650892f919e38db368f6322fa"
+      "sha256": "9ea680f3008842cb8080d1889995f909980c39dfba9e7548403bb0a9b3b0bc0e"
     }
   ]
 }

@@ -3,7 +3,14 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
-import { RiArrowRightLine, RiArrowUpSLine, RiCloseLine, RiCustomerService2Line } from "@remixicon/react"
+import {
+  RiArrowRightLine,
+  RiArrowUpSLine,
+  RiCloseLine,
+  RiCustomerService2Line,
+  RiQuestionLine,
+  RiArrowRightSLine,
+} from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { useSidebar } from "@/components/ui/sidebar"
 import { useEnterpriseSupport } from "@/hooks/use-enterprise-support"
@@ -21,32 +28,35 @@ export function EnterpriseSupportLink() {
 
   const iconOnly = state === "collapsed" && !isMobile
   const active = pathname === "/support" || pathname === "/support/"
-  const toggleLabel = compact ? t("Expand enterprise support card") : t("Collapse enterprise support card")
+  const toggleLabel = compact ? t("Expand help card") : t("Collapse help card")
 
   return (
     <div className={cn("relative bg-selection/50 hover:bg-selection", active && "bg-selection text-link")}>
       <Link
         href="/support"
         aria-current={active ? "page" : undefined}
-        aria-label={t("Enterprise support")}
-        title={t("Enterprise support")}
+        aria-label={t("Get Help")}
+        title={t("Get Help")}
         onNavigate={() => setOpenMobile(false)}
         className={cn(
           "block wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring",
           iconOnly ? "grid size-8 place-items-center" : "p-3",
         )}
       >
-        <span className={cn("flex items-center gap-2 text-[13px] font-semibold", !iconOnly && "pe-8 sm:pe-5")}>
-          <RiCustomerService2Line className="size-4 shrink-0 text-link" aria-hidden />
-          {!iconOnly && t("Enterprise support")}
+        <span
+          className={cn("flex items-center gap-2 text-[13px] font-semibold", !iconOnly && !active && "pe-8 sm:pe-5")}
+        >
+          <RiQuestionLine className="size-4 shrink-0 text-link" aria-hidden />
+          {!iconOnly && t("Get Help")}
+          {!iconOnly && active && <RiArrowRightSLine aria-hidden className="ms-auto size-4 rtl:rotate-180" />}
         </span>
         {!iconOnly && !compact && !active && (
           <>
             <span className="mt-1.5 block text-xs text-muted-foreground">
-              {t("Get deployment and operations help from the RustFS team.")}
+              {t("View community and enterprise support options.")}
             </span>
             <span className="mt-2 flex items-center gap-1.5 text-xs font-medium text-link">
-              {t("Explore services")}
+              {t("View help")}
               <RiArrowRightLine className="size-3.5 shrink-0 rtl:rotate-180" aria-hidden />
             </span>
           </>
@@ -107,7 +117,7 @@ export function EnterpriseSupportPrompt({ source }: { source: SupportSource }) {
   const prompt = prompts[source]
   return (
     <aside
-      aria-label={t("Enterprise support")}
+      aria-label={t("Enterprise Support")}
       className="relative flex flex-wrap items-center gap-x-3.5 border-s-2 border-brand bg-selection/50 p-4 pe-12 wrap-anywhere sm:ps-5"
     >
       <RiCustomerService2Line className="hidden size-5 shrink-0 text-link sm:block" aria-hidden />

@@ -11,7 +11,10 @@ import { listingTimestamp, parseUint64, readTags, sectionState, validEtag } from
 
 const utf8 = new TextEncoder()
 
-export function objectRequestBody(bucket: string, input: InspectObjectRequest | SearchObjectVersionsRequest) {
+export function objectRequestBody(
+  bucket: string,
+  input: (InspectObjectRequest | SearchObjectVersionsRequest) & { includeActions?: boolean; requestId?: string },
+) {
   if (
     !validBucket(bucket) ||
     typeof input.object !== "string" ||
@@ -29,7 +32,9 @@ export function objectRequestBody(bucket: string, input: InspectObjectRequest | 
   return body
 }
 
-type TagWriter = (request: ModifyObjectTagsRequest) => Promise<ModifyObjectTagsResponse>
+type TagWriter = (
+  request: ModifyObjectTagsRequest & { revision: string },
+) => Promise<ModifyObjectTagsResponse & { revision?: string }>
 type TagChange = Pick<ModifyObjectTagsRequest, "upsert" | "remove">
 interface ObjectTags {
   values: ReturnType<typeof readTags>
@@ -69,6 +74,7 @@ function objectTags(
   input: InspectObjectRequest,
   version: string | undefined,
   values: ObjectTags["values"],
+  revision: string,
   etag?: string,
   write?: TagWriter,
 ): ObjectTags {
@@ -80,7 +86,9 @@ function objectTags(
       const expected = mergedTags(values, { upsert, remove })
       // Preserve a current-version selector. The inspected revision also pins the resolved version.
       const result = await write({
-        ...input,
+        object: input.object,
+        ...(input.versionId !== undefined && { versionId: input.versionId }),
+        revision,
         etag,
         ...(upsert?.length && { upsert }),
         ...(remove?.length && { remove }),
@@ -95,12 +103,17 @@ function objectTags(
       const next = readTags(result.tags)
       if (next.length !== expected.size || next.some(({ Key, Value }) => expected.get(Key) !== Value))
         throw new Error("Unexpected object tag set")
-      return objectTags(input, version, next, result.etag, write)
+      return objectTags(input, version, next, result.revision ?? revision, result.etag, write)
     },
   }
 }
 
-export function inspection(input: InspectObjectRequest, value: InspectObjectResponse, writeTags?: TagWriter) {
+export function inspection(
+  input: InspectObjectRequest,
+  value: InspectObjectResponse & { objectLockEnabled?: boolean },
+  writeTags?: TagWriter,
+  partial = false,
+) {
   if (
     value?.object !== input.object ||
     typeof value.revision !== "string" ||
@@ -109,11 +122,12 @@ export function inspection(input: InspectObjectRequest, value: InspectObjectResp
     (value.versionId !== undefined && (typeof value.versionId !== "string" || !value.versionId))
   )
     throw new Error("Invalid object generation")
-  const info = value.info
-  if (sectionState(value.metadata) !== "AVAILABLE" || !info || value.metadata.stale)
+  const metadataState = value.metadata ? sectionState(value.metadata) : "UNAVAILABLE"
+  const info = metadataState === "AVAILABLE" ? value.info : undefined
+  if ((!info && (!partial || metadataState === "AVAILABLE")) || value.metadata?.stale)
     throw new Error("Unavailable object metadata")
   if (
-    info.userMetadata !== undefined &&
+    info?.userMetadata !== undefined &&
     (!info.userMetadata ||
       typeof info.userMetadata !== "object" ||
       Array.isArray(info.userMetadata) ||
@@ -123,17 +137,19 @@ export function inspection(input: InspectObjectRequest, value: InspectObjectResp
   const metadata = {
     Key: value.object,
     VersionId: value.versionId,
-    ContentLength: parseUint64(info.sizeBytes),
-    ContentType: info.contentType,
-    ETag: info.contentEtag,
-    LastModified: listingTimestamp(info.lastModified),
-    Metadata: info.userMetadata,
-    StorageClass: info.storageClass,
-    CacheControl: info.cacheControl,
-    ContentDisposition: info.contentDisposition,
-    ContentEncoding: info.contentEncoding,
-    ContentLanguage: info.contentLanguage,
-    Expires: listingTimestamp(info.expiresAt),
+    ...(info && {
+      ContentLength: parseUint64(info.sizeBytes),
+      ContentType: info.contentType,
+      ETag: info.contentEtag,
+      LastModified: listingTimestamp(info.lastModified),
+      Metadata: info.userMetadata,
+      StorageClass: info.storageClass,
+      CacheControl: info.cacheControl,
+      ContentDisposition: info.contentDisposition,
+      ContentEncoding: info.contentEncoding,
+      ContentLanguage: info.contentLanguage,
+      Expires: listingTimestamp(info.expiresAt),
+    }),
   }
 
   // Failure to decode an optional section must not turn an unavailable value into an editable default.
@@ -153,6 +169,7 @@ export function inspection(input: InspectObjectRequest, value: InspectObjectResp
       input,
       value.versionId,
       readTags(value.tagSet),
+      value.revision,
       value.tags.etag,
       value.tags.canEdit === true ? writeTags : undefined,
     )
@@ -167,12 +184,25 @@ export function inspection(input: InspectObjectRequest, value: InspectObjectResp
       throw new Error("Invalid object retention")
     return rule
   })
-  return { metadata, revision: value.revision, tags, legalHold, retention }
+  return {
+    metadata,
+    metadataState,
+    revision: value.revision,
+    tags,
+    legalHold,
+    retention,
+    canEditHold: value.legalHold?.canEdit,
+    canEditRetention: value.retention?.canEdit,
+    objectLockEnabled: value.objectLockEnabled,
+  }
 }
 
 export type Inspection = ReturnType<typeof inspection>
 
-export function versionPage(input: SearchObjectVersionsRequest, value: SearchObjectVersionsResponse) {
+export function versionPage(
+  input: SearchObjectVersionsRequest,
+  value: SearchObjectVersionsResponse & { headRevision?: string },
+) {
   if (!Array.isArray(value?.objectVersions)) throw new Error("Missing object versions")
   checkPage(
     { pageSize: input.pageSize || 50, pageToken: input.pageToken },
@@ -196,6 +226,9 @@ export function versionPage(input: SearchObjectVersionsRequest, value: SearchObj
     ids.add(row.versionId)
     return {
       Key: row.object,
+      HeadRevision: value.headRevision,
+      Revision: (row as { revision?: string }).revision,
+      Actions: (row as { allowedActions?: string[] }).allowedActions,
       VersionId: row.versionId,
       IsLatest: row.latest,
       DeleteMarker: row.deleteMarker,

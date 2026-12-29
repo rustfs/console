@@ -107,3 +107,22 @@ test("changing server search or deleted view drops the old cursor even when both
   assert.equal(shouldResetObjectListPagination(scope, { ...scope, deletedView: "only" }), true)
   assert.equal(shouldResetObjectListPagination(scope, { ...scope, search: "b" }), true)
 })
+
+test("SHOW keeps live objects implicit even if the server projects the current version", () => {
+  const versionId = "6584cab1-63b7-46fd-bdcf-946b97451f14"
+  const page = {
+    commonPrefixes: [],
+    versioning: available,
+    versioningMode: "ENABLED" as const,
+    objectEntries: [
+      { object: directory.prefix + "live", versionId, revision: "current" },
+      { object: directory.prefix + "live-null", versionId: "null" },
+      { object: directory.prefix + "gone", versionId, deleteMarker: true },
+    ],
+  }
+  const [live, suspended, marker] = objectPage(directory, page).Contents
+  assert.equal(live.Revision, "current")
+  assert.ok(!("VersionId" in live))
+  assert.ok(!("VersionId" in suspended))
+  assert.equal(marker.VersionId, versionId)
+})

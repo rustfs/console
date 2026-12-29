@@ -73,6 +73,7 @@ export function objectQuery(query: ObjectQuery) {
   const params = pageQuery(query)
   if (query.prefix) params.set("prefix", query.prefix)
   params.set("delimiter", "/")
+  params.set("includeActions", "true")
   params.set("deletedView", query.deletedView)
   if (query.search?.trim()) params.set("search", query.search.trim())
   return params
@@ -127,7 +128,13 @@ export function bucketPage(
   return { rows, nextPageToken: value.nextPageToken }
 }
 
-export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse) {
+export function objectPage(
+  query: ObjectQuery,
+  value: ListObjectEntriesResponse & {
+    bucketEtag?: string
+    prefixActions?: { prefix: string; allowedActions: string[] }[]
+  },
+) {
   if (!Array.isArray(value?.objectEntries) || !Array.isArray(value.commonPrefixes))
     throw new Error("Invalid object list")
   checkPage(query, value.objectEntries.length + value.commonPrefixes.length, value.nextPageToken)
@@ -143,7 +150,8 @@ export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse)
       prefix.slice(query.prefix.length, -1).includes("/")
     )
       throw new Error("Invalid directory prefix")
-    return { Prefix: prefix }
+    const actions = value.prefixActions?.find((item) => item.prefix === prefix)?.allowedActions
+    return { Prefix: prefix, ...(actions && { Actions: actions }) }
   })
   const contents = value.objectEntries.map((item) => {
     if (
@@ -156,15 +164,22 @@ export function objectPage(query: ObjectQuery, value: ListObjectEntriesResponse)
       (query.deletedView === "ONLY" && !item.deleteMarker)
     )
       throw new Error("Invalid directory entry")
+    const projection = item as { revision?: string; allowedActions?: string[] }
     return {
       Key: item.object,
-      ...(item.versionId !== undefined && { VersionId: item.versionId }),
+      ...(projection.revision && { Revision: projection.revision }),
+      ...(item.contentEtag && { ETag: item.contentEtag }),
+      ...(projection.allowedActions && { Actions: projection.allowedActions }),
+      // SHOW may project the current version ID. Only a marker is an explicit
+      // version selection here. Selecting the live version would permanently delete it.
+      ...(item.deleteMarker && item.versionId !== undefined && { VersionId: item.versionId }),
       Size: item.sizeBytes === undefined ? undefined : parseUint64(item.sizeBytes),
       LastModified: listingTimestamp(item.lastModified),
       Deleted: item.deleteMarker === true,
     }
   })
   return {
+    ...(value.bucketEtag && { BucketEtag: value.bucketEtag }),
     CommonPrefixes: prefixes,
     Contents: contents,
     NextContinuationToken: value.nextPageToken,

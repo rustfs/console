@@ -218,20 +218,7 @@ export function capabilityCheckGroups(
       }
       if (action !== "s3:ListBucket" && action !== "s3:ListBucketVersions") delete target.prefix
       if (action.startsWith("s3:")) {
-        const signedDownload =
-          capability === "objects.download" ||
-          capability === "objects.share" ||
-          capability === "objects.version.download"
-        target.authType = context.authType ?? (signedDownload ? "REST-QUERY-STRING" : "REST-HEADER")
-        if (
-          (capability === "objects.preview" || capability === "objects.version.preview") &&
-          context.authType === undefined
-        ) {
-          return [
-            { action, context: target },
-            { action, context: { ...target, authType: "REST-QUERY-STRING" as const } },
-          ]
-        }
+        target.authType = context.authType ?? (capability === "objects.share" ? "REST-QUERY-STRING" : "REST-HEADER")
       }
       return [{ action, context: target }]
     }),

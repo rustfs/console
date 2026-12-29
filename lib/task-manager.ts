@@ -6,6 +6,8 @@ export interface TaskLifecycleStatus<TStatus extends string> {
   completed: TStatus
   failed: TStatus
   canceled: TStatus
+  paused?: TStatus
+  canceling?: TStatus
 }
 
 export interface ManagedTask<TStatus extends string = string> {
@@ -21,6 +23,7 @@ export interface ManagedTask<TStatus extends string = string> {
 export interface TaskHandler<TTask extends ManagedTask> {
   lifecycle: TaskLifecycleStatus<TTask["status"]>
   perform: (task: TTask) => Promise<void>
+  cancel?: (task: TTask) => Promise<void>
   shouldRetry?: (task: TTask, error: unknown) => boolean
   isCanceledError?: (error: unknown) => boolean
   maxRetries?: number
@@ -43,6 +46,8 @@ export interface TaskManagerApi<TTask extends ManagedTask> {
   getTasks(): readonly TTask[]
   enqueue(tasks: readonly TTask[]): void
   cancelTask(taskId: string): boolean
+  pauseTask(taskId: string): boolean
+  resumeTask(taskId: string): boolean
   cancelAll(): void
   removeFinishedTask(taskId: string): boolean
   clearFinishedTasks(): void
@@ -113,9 +118,39 @@ export class TaskManager<TTask extends ManagedTask> implements TaskManagerApi<TT
     this.schedulePump()
   }
 
+  pauseTask(taskId: string) {
+    const task = this.tasks.find((t) => t.id === taskId)
+    if (!task) return false
+    const { lifecycle } = this.getHandler(task)
+    if (!lifecycle.paused || (task.status !== lifecycle.pending && task.status !== lifecycle.running)) return false
+    task.status = lifecycle.paused
+    task.abortController?.abort()
+    this.notify()
+    return true
+  }
+
+  resumeTask(taskId: string) {
+    const task = this.tasks.find((t) => t.id === taskId)
+    if (!task || task.abortController) return false
+    const { lifecycle } = this.getHandler(task)
+    if (!lifecycle.paused || (task.status !== lifecycle.paused && task.status !== lifecycle.failed)) return false
+    task.status = lifecycle.pending
+    task.retryCount = 0
+    task.error = undefined
+    this.retryAvailableAt.delete(task)
+    this.notify()
+    this.schedulePump()
+    return true
+  }
+
   cancelTask(taskId: string): boolean {
     const task = this.tasks.find((candidate) => candidate.id === taskId)
-    if (!task || !this.isActive(task)) return false
+    if (
+      !task ||
+      (!this.isActive(task) &&
+        !(this.getHandler(task).cancel && task.status === this.getHandler(task).lifecycle.failed))
+    )
+      return false
 
     this.cancelActiveTask(task)
     this.notify()
@@ -264,11 +299,12 @@ export class TaskManager<TTask extends ManagedTask> implements TaskManagerApi<TT
       }
       this.notify()
     } catch (error) {
-      this.resolveTaskError(task, handler, error)
+      if (task.status === lifecycle.running) this.resolveTaskError(task, handler, error)
     } finally {
       stopWatchingProgress()
       this.progressWatchers.delete(stopWatchingProgress)
       task.abortController = undefined
+      if (task.status === lifecycle.paused) this.notify()
       this.activeCount = Math.max(0, this.activeCount - 1)
       this.schedulePump()
     }
@@ -318,8 +354,25 @@ export class TaskManager<TTask extends ManagedTask> implements TaskManagerApi<TT
   }
 
   private cancelActiveTask(task: TTask) {
-    const lifecycle = this.getHandler(task).lifecycle
+    const { lifecycle, cancel } = this.getHandler(task)
     task.abortController?.abort()
+    if (!this.disposed && cancel && lifecycle.canceling) {
+      task.status = lifecycle.canceling
+      this.retryAvailableAt.delete(task)
+      void cancel(task)
+        .then(
+          () => {
+            task.status = lifecycle.canceled
+            task.error = undefined
+          },
+          (error) => {
+            task.status = lifecycle.failed
+            task.error = getErrorMessage(error)
+          },
+        )
+        .finally(() => this.notify())
+      return
+    }
     task.status = lifecycle.canceled
     task.error = undefined
     this.retryAvailableAt.delete(task)
@@ -331,7 +384,7 @@ export class TaskManager<TTask extends ManagedTask> implements TaskManagerApi<TT
 
   private isActive(task: TTask): boolean {
     const lifecycle = this.getHandler(task).lifecycle
-    return task.status === lifecycle.pending || task.status === lifecycle.running
+    return task.status === lifecycle.pending || task.status === lifecycle.running || task.status === lifecycle.paused
   }
 
   private isFinished(task: TTask): boolean {

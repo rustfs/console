@@ -4,16 +4,13 @@ import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
-import { isMissingObject, isUrlAddressableKey } from "@/lib/s3-location"
+import { isMissingObject } from "@/lib/s3-location"
 import { ObjectSummary } from "@/components/object/summary"
-import { ObjectShareDialog } from "@/components/object/share-dialog"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 
 interface ObjectViewProps {
   bucketName: string
@@ -23,24 +20,23 @@ interface ObjectViewProps {
 export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { headObject, getSignedUrl } = useObject(bucketName)
+  const { downloadObject } = useObject(bucketName)
   const { inspectObject } = useAdmin()
   const { canCapability, checkCapability } = usePermissions()
   const context = { bucket: bucketName, objectKey }
   const canRead = canCapability("objects.view", context)
   const canDownload = canCapability("objects.download", context)
-  const shareAllowed = isUrlAddressableKey(objectKey) && canCapability("objects.share", context)
   useCapabilityChecks(
     objectKey
       ? [
           { capability: "objects.view", context },
           { capability: "objects.download", context },
-          { capability: "objects.share", context },
         ]
       : [],
   )
   const [result, setResult] = React.useState<{
     scope: object
+    revision?: string
     data: Record<string, unknown> | null
     denied?: boolean
     missing?: boolean
@@ -52,8 +48,6 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   )
   const object = canRead && result?.scope === scope ? result.data : undefined
 
-  const canShare = shareAllowed && !(result?.scope === scope && result.missing)
-
   React.useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -61,8 +55,9 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
       const read = async () => {
         const projection = await inspectObject(bucketName, { object: objectKey }, signal)
         if (signal.aborted) return
-        const meta = projection ? projection.metadata : await headObject(objectKey)
-        if (!signal.aborted) setResult({ scope, data: { ...meta, Key: objectKey } })
+        if (!projection) throw new Error("Object details unavailable")
+        const meta = projection.metadata
+        if (!signal.aborted) setResult({ scope, revision: projection.revision, data: { ...meta, Key: objectKey } })
       }
       void read().catch((error) => {
         if (!signal.aborted)
@@ -70,7 +65,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
       })
     }
     return () => controller.abort()
-  }, [bucketName, objectKey, canRead, headObject, inspectObject, scope])
+  }, [bucketName, objectKey, canRead, inspectObject, scope])
 
   const download = async () => {
     if (!canDownload || !objectKey) return
@@ -80,8 +75,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         return
       }
       const filename = objectKey.split("/").pop() ?? ""
-      const url = await getSignedUrl(objectKey, 3600, getAttachmentContentDisposition(filename))
-      downloadUrl(url, filename)
+      await downloadObject(objectKey, filename, undefined, result?.scope === scope ? result.revision : undefined)
       message.success(t("Download ready"))
     } catch (err) {
       message.error((err as Error)?.message ?? t("Download Failed"))
@@ -89,7 +83,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   }
 
   const identifiers = objectKey ? (
-    <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} etag={object?.ETag} canShare={canShare} />
+    <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} etag={object?.ETag} />
   ) : null
 
   return (
@@ -101,7 +95,6 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
             {t("Download")}
           </Button>
         ) : null}
-        {canShare && <ObjectShareDialog bucketName={bucketName} objectKey={objectKey} />}
       </div>
 
       {!canRead ? (

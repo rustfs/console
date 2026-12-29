@@ -5,7 +5,7 @@ import { useState, useMemo, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
-import { RiAddLine, RiRefreshLine, RiSettings5Line, RiDeleteBin5Line } from "@remixicon/react"
+import { RiAddLine, RiRefreshLine } from "@remixicon/react"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
@@ -13,6 +13,7 @@ import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
+import { TaskStatsButton } from "@/components/tasks/stats-button"
 import { OpenLocation } from "@/components/buckets/open-location"
 import { BucketNewForm } from "@/components/buckets/new-form"
 import { BucketUsageOverview } from "@/components/buckets/usage-overview"
@@ -20,7 +21,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import { kvHref } from "@/lib/kv-cache/workspace"
 import { useS3Ready } from "@/contexts/s3-context"
-import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -56,21 +56,13 @@ function BrowserBucketsPage() {
   const router = useRouter()
   const message = useMessage()
   const dialog = useDialog()
-  const {
-    canCapability,
-    checkCapability,
-    mayCapability,
-    userInfo,
-    isLoading: accountInfoLoading,
-    hasFetchedPolicy,
-  } = usePermissions()
-  const { deleteBucket } = useBucket()
+  const { checkCapability, mayCapability, userInfo, isLoading: accountInfoLoading, hasFetchedPolicy } = usePermissions()
   const { names: cacheBuckets } = useKvDirectory()
   const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const page = useBucketPage({ view: "FULL", search: searchTerm, forceOnMount: true })
+  const page = useBucketPage({ view: "FULL", search: searchTerm, forceOnMount: true, managementOnly: true })
   const { rows: data, error: loadError, pending, policyLoading, admin } = page
   const canCreateBucket = hasFetchedPolicy && mayCapability("bucket.create")
   const endpointNotFound = usesDefaultEndpoint && loadError === "endpoint"
@@ -209,29 +201,12 @@ function BrowserBucketsPage() {
           <Button size="sm" variant="outline" onClick={() => router.push(kvHref(bucket.Name))}>
             {t("KV cache buckets")}
           </Button>
-        ) : admin || bucket.deleteBucket === null ? (
+        ) : (
           <BucketActions
             bucket={bucket.Name}
             settings={() => router.push(`/buckets?bucket=${encodeURIComponent(bucket.Name)}`)}
-            remove={bucket.deleteBucket === null ? undefined : () => confirmDelete(bucket)}
+            remove={bucket.deleteBucket ? () => confirmDelete(bucket) : undefined}
           />
-        ) : (
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(bucket.Name)}`)}
-            >
-              <RiSettings5Line className="size-4" aria-hidden />
-              <span>{t("Settings")}</span>
-            </Button>
-            {canCapability("bucket.delete", { bucket: bucket.Name }) ? (
-              <Button variant="outline" size="sm" onClick={() => confirmDelete(bucket)}>
-                <RiDeleteBin5Line className="size-4" aria-hidden />
-                <span>{t("Delete")}</span>
-              </Button>
-            ) : null}
-          </div>
         ),
     } satisfies BucketActionsMeta,
   })
@@ -260,7 +235,8 @@ function BrowserBucketsPage() {
         message.error(t("Access Denied"))
         return
       }
-      await deleteBucket(row)
+      if (!row.deleteBucket) throw new Error(t("Unavailable"))
+      await row.deleteBucket()
       message.success(t("Delete Success"))
       page.refresh()
     } catch (error: unknown) {
@@ -278,6 +254,7 @@ function BrowserBucketsPage() {
         actions={
           <>
             {!endpointNotFound && <OpenLocation />}
+            {!endpointNotFound && <TaskStatsButton />}
             {endpointNotFound ? (
               <Link href="/config" className={buttonVariants({ variant: "outline" })}>
                 {t("Server Configuration")}
@@ -352,10 +329,10 @@ function BrowserBucketsPage() {
       <BucketPages {...page} />
       {!pending && !loadError && !formVisible && !searchTerm && <EnterpriseSupportPrompt source="buckets" />}
       <BucketNewForm
+        managementOnly
         show={formVisible && !endpointNotFound}
         onShowChange={setFormVisible}
         onProvisioned={page.recordProvisioned}
-        onLegacyChange={page.refresh}
       />
     </Page>
   )
@@ -374,6 +351,7 @@ export default function BrowserPage() {
         key={JSON.stringify([bucketName, keyPath])}
         bucketName={bucketName}
         keyPath={keyPath}
+        exact={searchParams.get("exact") === "true"}
         preview={preview}
         previewKey={previewKey}
       />

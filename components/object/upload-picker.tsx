@@ -41,6 +41,7 @@ interface ObjectUploadPickerProps {
   bucketName: string
   prefix: string
   canUpload?: boolean
+  bucketEtag?: string
   onSuccess?: () => void
 }
 
@@ -217,6 +218,7 @@ export function ObjectUploadPicker({
   bucketName,
   prefix,
   canUpload = false,
+  bucketEtag,
   onSuccess,
 }: ObjectUploadPickerProps) {
   const { t } = useTranslation()
@@ -456,7 +458,7 @@ export function ObjectUploadPicker({
       for (let i = 0; i < tasks.length; i += batchSize) {
         const batch = tasks.slice(i, i + batchSize)
         addUploadFiles(
-          batch.map((b) => ({ file: b.file, key: b.key })),
+          batch.map((b) => ({ file: b.file, key: b.key, bucketEtag })),
           bucketName,
         )
         processed += batch.length

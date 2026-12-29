@@ -212,7 +212,6 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
   const searchParams = new URLSearchParams()
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const emptyTasks: unknown[] = []
-  const bucketApi = { headBucket: async () => ({}), selectObjectEntries: async () => undefined }
   const permissions = {
     canAction: () => false,
     canCapability: () => true,
@@ -221,11 +220,12 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
     retryPermissions: () => {},
   }
   const objectApi = {
-    inspectObject: async () => undefined,
-    getObjectInfo: (key: string) => {
+    selectObjectEntries: async () => undefined,
+    objects: { download: async () => ({ uri: "/rustfs/admin/media/objectDownloads/preview" }) },
+    inspectObject: (_bucket: string, { object: key }: { object: string }) => {
       const d = Promise.withResolvers<Record<string, unknown>>()
       pendingPreview.set(key, d)
-      return d.promise
+      return d.promise.then((metadata) => ({ metadata, revision: "g1" }))
     },
     getSignedUrl: async () => "https://example.test/file",
   }
@@ -237,7 +237,6 @@ test("P2-5b: BrowserContent ignores stale preview responses when switching previ
       if (name === "useSearchParams") return searchParams
       if (name === "useMessage") return feedback
       if (name === "useTasks") return emptyTasks
-      if (name === "useBucket") return bucketApi
       if (name === "usePermissions") return permissions
       if (name === "useObject" || name === "useAdmin") return objectApi
       const props = (args[0] ?? {}) as Props

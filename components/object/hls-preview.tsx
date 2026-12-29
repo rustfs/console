@@ -4,19 +4,19 @@ import { useEffect, useRef, useState } from "react"
 import type Hls from "hls.js"
 import type { LoaderCallbacks, LoaderConfiguration, LoaderContext } from "hls.js"
 import { useTranslation } from "react-i18next"
-import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
+import type { ObjectMedia } from "@/lib/admin-object-client"
 import { createHlsPreviewSource } from "@/lib/hls-preview"
 
 interface HlsPreviewProps {
-  bucketName: string
   objectKey: string
-  url: string
+  ticket: ObjectMedia
   className: string
 }
 
-export function HlsPreview({ bucketName, objectKey, url, className }: HlsPreviewProps) {
+export function HlsPreview({ objectKey, ticket, className }: HlsPreviewProps) {
   const { t } = useTranslation()
-  const { getSignedUrl } = useObject(bucketName)
+  const { objects } = useAdmin()
   const videoRef = useRef<HTMLVideoElement>(null)
   const [failed, setFailed] = useState(false)
 
@@ -50,10 +50,7 @@ export function HlsPreview({ bucketName, objectKey, url, className }: HlsPreview
           return
         }
 
-        const source = createHlsPreviewSource(url, bucketName, objectKey, (key, versionId) =>
-          getSignedUrl(key, 3600, undefined, versionId),
-        )
-
+        const source = createHlsPreviewSource(ticket, objects)
         class ObjectLoader extends FetchLoader {
           override load(
             context: LoaderContext,
@@ -88,7 +85,7 @@ export function HlsPreview({ bucketName, objectKey, url, className }: HlsPreview
       cancelled = true
       destroyPlayer()
     }
-  }, [bucketName, getSignedUrl, objectKey, url])
+  }, [objects, ticket])
 
   if (failed) {
     return (

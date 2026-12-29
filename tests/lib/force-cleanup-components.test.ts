@@ -11,6 +11,7 @@ import type { TaskItem as TaskItemComponent } from "../../components/tasks/item"
 import type { AnyTask } from "../../contexts/task-context"
 
 type ObjectListProps = React.ComponentProps<typeof ObjectListComponent>
+type FixtureProps = Omit<ObjectListProps, "reader"> & Partial<Pick<ObjectListProps, "reader">>
 type UiProps = {
   children?: React.ReactNode
   render?: React.ReactElement<React.ButtonHTMLAttributes<HTMLButtonElement>>
@@ -171,7 +172,7 @@ async function importComponent(relativePath: string) {
         specifier === "react" ||
         specifier === "react/jsx-runtime" ||
         (specifier.startsWith("@/lib/") && !specifier.includes("feedback"))
-      if (realImport && specifier !== "@/lib/functions") {
+      if (realImport && specifier !== "@/lib/functions" && specifier !== "@/lib/object-media") {
         const url = specifier.startsWith("@/")
           ? new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href
           : import.meta.resolve(specifier)
@@ -210,7 +211,7 @@ const consequences =
 
 async function mount(
   t: TestContext,
-  initialProps: ObjectListProps,
+  initialProps: FixtureProps,
   versioning: string = "Suspended",
   options: {
     selectedKeys?: string[]
@@ -238,6 +239,7 @@ async function mount(
   const folders = [fullKey, "other/", "/", "///"]
   const folderTasks: unknown[][] = []
   const objectTasks: unknown[][] = []
+  const mediaReads: unknown[] = []
   const errors: string[] = []
   const successes: string[] = []
   const renames: unknown[][] = []
@@ -276,12 +278,30 @@ async function mount(
       renames.push(args)
     },
   }
-  const admin = { getObjectDeletion: async () => options.deletion, getObjectTransfer: async () => options.transfer }
+  const admin = {
+    getObjectZipDownload: async (prefixes?: boolean) => (prefixes && options.legacyPrefixes ? undefined : options.zip),
+    objects: {},
+    getObjectDeletion: async () =>
+      options.deletion ??
+      (async (target: string, body: unknown) => {
+        if (!submissionAllowed) throw Object.assign(new Error("denied"), { status: 403 })
+        const input = JSON.parse(JSON.stringify(body))
+        if (input.scope === "PREFIX") folderTasks.push([target, input])
+        else objectTasks.push([target, input])
+        return { name: "operations/delete", state: "RUNNING" }
+      }),
+    getObjectTransfer: async () =>
+      options.transfer ??
+      (async (input: { destination: { object: string } }) => {
+        if (input.destination.object === options.deniedTarget) throw Object.assign(new Error("denied"), { status: 403 })
+        renames.push([input])
+        return { name: "operations/move", state: "RUNNING" }
+      }),
+  }
   const legacyZip = t.mock.fn<(path: string, body: unknown) => Promise<never>>(async () => {
     throw new Error("offline")
   })
   const versioningApi = {
-    getObjectZipDownload: async (prefixes?: boolean) => (prefixes && options.legacyPrefixes ? undefined : options.zip),
     getBucketVersioning: t.mock.fn(async () => {
       if (versioning === "unknown") return new Promise<never>(() => {})
       if (versioning === "denied") throw new Error("AccessDenied")
@@ -300,6 +320,7 @@ async function mount(
     useTranslation: () => ({ t: translate }),
     useMessage: () => feedback,
     useApi: () => ({ post: legacyZip }),
+    saveMedia: async (_: unknown, ticket: unknown, filename: string) => mediaReads.push({ ticket, filename }),
     useAdmin: () => admin,
     useKvDirectory: () => ({ names: new Set(options.kv ? [bucket] : []) }),
     useObject: () => objectApi,
@@ -343,7 +364,21 @@ async function mount(
   const container = browser.document.createElement("div")
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
-  let props = initialProps
+  let props: ObjectListProps = {
+    reader: async () => ({
+      CommonPrefixes: folders.map((Prefix) => ({ Prefix })),
+      Contents: ["file.txt", "literal-object/", ...(options.extraFiles ?? [])].map((Key) => ({
+        Key,
+        LastModified: "",
+        Size: 1n,
+        Deleted: false,
+      })),
+      NextContinuationToken: undefined,
+      versioning: versioning === "denied" ? "PERMISSION_DENIED" : versioning === "unknown" ? "UNKNOWN" : "AVAILABLE",
+      versioningEnabled: versioning === "Enabled",
+    }),
+    ...initialProps,
+  }
   const render = async (changes: Partial<ObjectListProps> = {}) => {
     props = { ...props, ...changes }
     await React.act(async () => root.render(React.createElement(ObjectList, props)))
@@ -380,6 +415,7 @@ async function mount(
     openMenu,
     folderTasks,
     objectTasks,
+    mediaReads,
     errors,
     successes,
     renames,
@@ -411,10 +447,11 @@ async function mount(
     },
   }
 }
-const props: ObjectListProps = { bucket, path: "", onOpenInfo() {}, onUploadClick() {}, onPreview() {} }
+const props: FixtureProps = { bucket, path: "", onOpenInfo() {}, onUploadClick() {}, onPreview() {} }
 
 test("object rows prefetch no force cleanup or unused version-list operations", async (t) => {
   const ui = await mount(t, props, "Enabled")
+  await ui.openMenu(fullKey)
   const checks = ui.prefetched.flat()
   assert.equal(
     checks.some(({ capability }) => capability === "objects.version.list"),
@@ -428,9 +465,11 @@ test("object rows prefetch no force cleanup or unused version-list operations", 
     ),
     false,
   )
-  assert.ok(
-    checks.some(({ capability, context }) => capability === "objects.forceCleanup" && context?.objectKey === fullKey),
+  assert.equal(
+    checks.some(({ capability }) => capability === "objects.forceCleanup"),
+    false,
   )
+  assert.ok(ui.findButton("Force Cleanup Folder"))
 })
 
 test("opening an all-version delete dialog requests selected version-list permissions on demand", async (t) => {
@@ -515,22 +554,17 @@ for (const pinned of [true, false]) {
 }
 
 test("issuing a ZIP ticket hands the transfer to the browser without reporting completion", async (t) => {
-  const url = "https://management.example.test/proxy/rustfs/admin/media/v5/objectZipDownloads/zip.zip?token=sample"
-  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], zip: async () => url })
-  const view = ui.container.ownerDocument.defaultView
-  assert.ok(view)
-  const link = t.mock.method(view.HTMLAnchorElement.prototype, "click", () => {})
+  const ticket = "/rustfs/admin/media/objectDownloads/zip-sample"
+  const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt"], zip: async () => ticket })
   await ui.click(ui.findButton("Download"))
-  assert.equal(link.mock.callCount(), 1)
-  const anchor = link.mock.calls[0].this as { href: string; rel: string }
-  assert.equal(anchor.href, url)
-  assert.equal(anchor.rel, "noreferrer")
+  assert.deepEqual(ui.mediaReads, [{ ticket, filename: bucket + ".zip" }])
   assert.deepEqual(ui.successes, [])
   assert.deepEqual(ui.errors, [])
 })
 
 test("missing ZIP support does not start legacy download permission checks", async (t) => {
   const ui = await mount(t, props, "Enabled", { selectedKeys: ["file.txt", fullKey] })
+  await ui.openMenu(fullKey)
   const checks = ui.prefetched.flat()
   assert.equal(
     checks.some(({ capability, context }) => capability === "objects.download" && context?.authType === "REST-HEADER"),
@@ -563,8 +597,11 @@ for (const versioning of ["unknown", "denied", "Suspended"]) {
       await ui.click(ui.findButton("Delete", dialog))
     }
     assert.deepEqual(ui.objectTasks, [
-      [["file.txt"], bucket, undefined],
-      [selectedKeys, bucket, undefined],
+      [bucket, { scope: "BATCH", items: [{ object: "file.txt" }], allVersions: false, confirm: true }],
+      [
+        bucket,
+        { scope: "BATCH", items: selectedKeys.map((object) => ({ object })), allVersions: false, confirm: true },
+      ],
     ])
     assert.deepEqual(ui.folderTasks, [])
   })
@@ -613,8 +650,8 @@ test("deletion in a versioned bucket only removes all versions when explicitly s
     await ui.click(ui.findButton("Delete", dialog))
   }
   assert.deepEqual(ui.objectTasks, [
-    [["file.txt"], bucket, undefined],
-    [["file.txt"], bucket, undefined, { deleteAllVersions: true }],
+    [bucket, { scope: "BATCH", items: [{ object: "file.txt" }], allVersions: false, confirm: true }],
+    [bucket, { scope: "BATCH", items: [{ object: "file.txt" }], allVersions: true, confirm: true }],
   ])
 })
 
@@ -631,9 +668,9 @@ test("losing all-version permission blocks a selected all-version deletion", asy
   assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
-test("the copy object URL action is only offered for live, addressable object rows", async (t) => {
+test("no object row builds an external data address, even for ordinary keys", async (t) => {
   const ui = await mount(t, props, "Enabled", { extraFiles: ["./unsafe.txt"] })
-  assert.ok(ui.findButton("Copy object URL", await ui.openMenu("file.txt")))
+  assert.equal(ui.findButton("Copy object URL", await ui.openMenu("file.txt")), null)
   assert.equal(ui.findButton("Copy object URL", await ui.openMenu(fullKey)), null)
   assert.equal(ui.findButton("Copy object URL", await ui.openMenu("./unsafe.txt")), null)
 })
@@ -729,7 +766,9 @@ test("folder force cleanup confirms the exact bucket and prefix with irreversibl
   assert.ok(dialog.textContent?.includes(consequences))
   assert.equal(dialog.querySelector('input[type="checkbox"]'), null)
   await ui.click(ui.findButton("Force Cleanup Folder", dialog))
-  assert.deepEqual(ui.folderTasks, [[fullKey, bucket, { forceDelete: true }]])
+  assert.deepEqual(ui.folderTasks, [
+    [bucket, { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true, confirmForce: true }],
+  ])
   assert.deepEqual(ui.objectTasks, [])
   assert.equal(ui.container.querySelector('[role="alertdialog"]'), null)
 })
@@ -762,24 +801,36 @@ test("an account without force cleanup permission retains ordinary deletion only
 })
 
 for (const selectedKeys of [[fullKey], ["file.txt", fullKey]]) {
-  test("legacy all-version deletion blocks folders before enqueueing any task: " + selectedKeys.length, async (t) => {
-    const ui = await mount(t, props, "Enabled", { selectedKeys, allowAllVersions: true })
-    await ui.click(ui.findButton("Delete Selected"))
-    const dialog = ui.container.querySelector('[role="alertdialog"]')
-    assert.ok(dialog)
-    assert.match(dialog.textContent ?? "", /select files only/)
-    assert.equal(dialog.querySelector("#object-list-delete-all-versions"), null)
-    assert.deepEqual(ui.folderTasks, [])
-    assert.deepEqual(ui.objectTasks, [])
-    await ui.click(ui.findButton("Delete", dialog))
-    assert.deepEqual(ui.folderTasks, [[fullKey, bucket]])
-    assert.deepEqual(ui.objectTasks, selectedKeys.length === 1 ? [] : [[["file.txt"], bucket, undefined]])
-  })
+  test(
+    "only explicit confirmation includes all versions for selected directories " + selectedKeys.length,
+    async (t) => {
+      const ui = await mount(t, props, "Enabled", { selectedKeys, allowAllVersions: true })
+      await ui.click(ui.findButton("Delete Selected"))
+      const dialog = ui.container.querySelector('[role="alertdialog"]')!
+      const toggle = dialog.querySelector("#object-list-delete-all-versions")
+      assert.ok(toggle)
+      assert.deepEqual(ui.objectTasks, [])
+      await ui.click(toggle)
+      await ui.click(ui.findButton("Delete", dialog))
+      assert.deepEqual(ui.objectTasks, [
+        [
+          bucket,
+          {
+            scope: "BATCH",
+            items: selectedKeys.map((key) => (key === fullKey ? { prefix: key } : { object: key })),
+            confirm: true,
+            allVersions: true,
+          },
+        ],
+      ])
+      assert.deepEqual(ui.folderTasks, [])
+    },
+  )
 }
 
-test("mixed scopes only submit the exact displayed selection and require each prefix to be confirmed", async (t) => {
-  const deletion = t.mock.fn(async () => ({ name: "operations/job", state: "SUCCEEDED" }))
+test("a mixed batch matches every displayed selector without a second prefix job", async (t) => {
   const files = ["file.txt", "other+&%.txt"]
+  const deletion = t.mock.fn(async () => ({ name: "operations/delete", state: "SUCCEEDED" }))
   const ui = await mount(t, props, "Enabled", {
     selectedKeys: [...files, fullKey, "other/"],
     extraFiles: files.slice(1),
@@ -787,29 +838,26 @@ test("mixed scopes only submit the exact displayed selection and require each pr
     allowAllVersions: true,
   })
   await ui.click(ui.findButton("Delete Selected"))
-  const dialog = () => ui.container.querySelector('[role="alertdialog"]')!
+  const dialog = ui.container.querySelector('[role="alertdialog"]')!
   assert.deepEqual(
-    Array.from(dialog().querySelectorAll("bdi"), (el) => el.textContent),
-    files,
+    Array.from(dialog.querySelectorAll("bdi"), (el) => el.textContent),
+    [...files, fullKey, "other/"],
   )
-  await ui.click(ui.findButton("Delete", dialog()))
-  assert.equal(deletion.mock.callCount(), 1)
-  assert.deepEqual(deletion.mock.calls[0].arguments, [
-    bucket,
-    { scope: "SELECTION", confirm: true, allVersions: false, objects: files.map((object) => ({ object })) },
-  ])
-  assert.equal(dialog().querySelector("bdi")?.textContent, fullKey)
-  assert.deepEqual(ui.successes, [])
-  await ui.click(dialog().querySelector("#object-list-delete-all-versions"))
-  await ui.click(ui.findButton("Delete", dialog()))
-  assert.deepEqual(deletion.mock.calls[1].arguments, [
-    bucket,
-    { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true },
-  ])
-  assert.equal(dialog().querySelector("bdi")?.textContent, "other/")
-  assert.deepEqual(ui.successes, [])
-  await ui.click(ui.findButton("Cancel", dialog()))
-  assert.equal(deletion.mock.callCount(), 2)
+  await ui.click(ui.findButton("Delete", dialog))
+  assert.deepEqual(
+    deletion.mock.calls.map((x) => x.arguments),
+    [
+      [
+        bucket,
+        {
+          scope: "BATCH",
+          confirm: true,
+          allVersions: false,
+          items: [...files.map((object) => ({ object })), { prefix: fullKey }, { prefix: "other/" }],
+        },
+      ],
+    ],
+  )
   assert.deepEqual(ui.folderTasks, [])
   assert.deepEqual(ui.objectTasks, [])
 })
@@ -909,7 +957,7 @@ test("the ordinary deletion confirmation never converts a literal object with a 
   await ui.click(ui.findButton("Delete", ui.container.querySelector('[role="alertdialog"]')!))
   assert.deepEqual(deletion.mock.calls[0].arguments, [
     bucket,
-    { scope: "EXACT", object: "literal-object/", allVersions: false, confirm: true },
+    { scope: "BATCH", items: [{ object: "literal-object/" }], allVersions: false, confirm: true },
   ])
   assert.deepEqual(ui.folderTasks, [])
   assert.deepEqual(ui.objectTasks, [])
@@ -931,7 +979,10 @@ test("ordinary folder deletion does not opt into force cleanup", async (t) => {
   const dialog = ui.container.querySelector('[role="alertdialog"]')
   assert.ok(dialog)
   await ui.click(ui.findButton("Delete", dialog))
-  assert.deepEqual(ui.folderTasks, [[fullKey, bucket]])
+  assert.deepEqual(ui.folderTasks, [])
+  assert.deepEqual(ui.objectTasks, [
+    [bucket, { scope: "BATCH", items: [{ prefix: fullKey }], allVersions: false, confirm: true }],
+  ])
 })
 
 for (const versioning of ["unknown", "Enabled", "Suspended"]) {
@@ -948,7 +999,9 @@ for (const versioning of ["unknown", "Enabled", "Suspended"]) {
     assert.ok(confirm)
     assert.equal((confirm as unknown as HTMLButtonElement).disabled, false)
     await ui.click(confirm)
-    assert.deepEqual(ui.folderTasks, [[fullKey, bucket, { forceDelete: true }]])
+    assert.deepEqual(ui.folderTasks, [
+      [bucket, { scope: "PREFIX", prefix: fullKey, confirm: true, allVersions: true, confirmForce: true }],
+    ])
   })
 }
 
@@ -974,16 +1027,16 @@ test("failed cleanup tasks retain the backend failure in a visible alert", async
   const ui = await mount(t, props)
   const error = "InvalidRequest: Object Lock is configured for this bucket"
   const task: AnyTask = {
-    kind: "delete-folder",
+    kind: "upload",
+    file: new File(["x"], "item"),
+    createRequestId: "upload-1",
+    key: fullKey,
     id: "cleanup-1",
-    prefix: fullKey,
     bucketName: bucket,
-    forceDelete: true,
     status: "failed",
     progress: 0,
     displayName: fullKey,
     actionLabel: "Force Cleanup Folder",
-    subInfo: "",
     error,
   }
   await React.act(async () => ui.root.render(React.createElement(TaskItem, { task })))
@@ -994,16 +1047,16 @@ test("failed cleanup tasks retain the backend failure in a visible alert", async
 test("successful tasks do not display stale backend errors", async (t) => {
   const ui = await mount(t, props)
   const task: AnyTask = {
-    kind: "delete-folder",
+    kind: "upload",
+    file: new File(["x"], "item"),
+    createRequestId: "upload-1",
+    key: fullKey,
     id: "cleanup-1",
-    prefix: fullKey,
     bucketName: bucket,
-    forceDelete: true,
     status: "completed",
     progress: 100,
     displayName: fullKey,
     actionLabel: "Force Cleanup Folder",
-    subInfo: "",
     error: "old failure",
   }
   await React.act(async () => ui.root.render(React.createElement(TaskItem, { task })))

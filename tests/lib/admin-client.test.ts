@@ -274,7 +274,11 @@ test("hourly lifecycle never replays a denied, stale or lost Admin write on v4",
 
 const provisionMethods = ["ProvisionBucket", "ResumeBucketProvisioning", "GetOperation"]
 const objectMethods = ["CreateObjectDeletion", "CreateObjectTransfer", "GetOperation", "ListOperationResults"]
-const objectOffer = { ...capabilities, methods: [...capabilities.methods, ...objectMethods] }
+const objectOffer = {
+  ...capabilities,
+  methods: [...capabilities.methods, ...objectMethods],
+  features: ["OBJECT_MANAGEMENT_V2/CreateObjectDeletion", "OBJECT_MANAGEMENT_V2/CreateObjectTransfer"],
+}
 const moveRequest = {
   source: { bucket: "photos", object: "a+%2F& 汉字" },
   destination: { bucket: "backup", object: "archive/a+%2F& 汉字" },
@@ -282,7 +286,7 @@ const moveRequest = {
 }
 const exactDelete = { scope: "EXACT", object: moveRequest.source.object, confirm: true, allVersions: false } as const
 
-test("object jobs keep legacy S3 only before choosing a supported route", async () => {
+test("object jobs stay unavailable before choosing a supported management route", async () => {
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
@@ -318,7 +322,7 @@ test("object transfer after a lost POST only reads the same job and distinguishe
     const sending = submit(moveRequest)
     await new Promise((resolve) => setImmediate(resolve))
     assert.deepEqual(JSON.parse(String(options[1]?.body)), moveRequest)
-    assert.equal(new URL(requests[1]).pathname, "/proxy/rustfs/admin/v5/objectTransfers")
+    assert.equal(new URL(requests[1]).pathname, "/proxy/rustfs/admin/objectTransfers")
     const id = new URL(requests[1]).searchParams.get("requestId")
     assert.match(id ?? "", /^[a-f0-9-]{36}$/)
     lost.reject(new TypeError("connection reset"))
@@ -504,7 +508,7 @@ test("object deletion keeps the operation, exact selection and pagination bound 
   const sending = submit("photos", input)
   await new Promise((resolve) => setImmediate(resolve))
   const url = new URL(requests[1])
-  assert.equal(url.pathname, "/proxy/rustfs/admin/v5/buckets/photos/objectDeletions")
+  assert.equal(url.pathname, "/proxy/rustfs/admin/buckets/photos/objectDeletions")
   assert.deepEqual(JSON.parse(String(options[1]?.body)), input)
   const name = "operations/object-deletion-" + url.searchParams.get("requestId")
   const metadata = { target: "buckets/photos", state: "PENDING", resultsAvailable: false, cancelable: true }
@@ -691,7 +695,13 @@ test("object job HTTP rejection never falls back and unknown replies cannot repo
       await assert.rejects(job.read())
     } else await assert.rejects(submit("photos", exactDelete), { status })
     assert.equal(options.filter((item) => item?.method === "POST").length, 1)
-    assert.ok(requests.every((url) => url.startsWith(origin + "/rustfs/admin/v5/")))
+    assert.ok(
+      requests.every((url, i) =>
+        i === 1
+          ? new URL(url).pathname === "/proxy/rustfs/admin/buckets/photos/objectDeletions"
+          : url.startsWith(origin + "/rustfs/admin/v5/"),
+      ),
+    )
   }
 })
 
@@ -2128,7 +2138,7 @@ test("signs the selected management address once with STS and never follows a re
   })
   const requests: Request[] = []
   const payloads = [
-    { ...detailCapabilities, methods: Object.keys(adminV5), features: ["OBJECT_DELETED_VIEW"] },
+    { ...detailCapabilities, methods: Object.keys(adminV5), features: ["OBJECT_MANAGEMENT_V2/ListObjectEntries"] },
     measured,
     units,
     moduleSwitches,
@@ -2198,7 +2208,7 @@ test("signs the selected management address once with STS and never follows a re
       sampleUrl,
       origin + "/rustfs/admin/v5/bucketSummaries?pageSize=50&filter=bucket%20%3A%20%22red%20fox%22",
       origin +
-        "/rustfs/admin/v5/buckets/photos/objectEntries?pageSize=100&prefix=%E7%9B%AE%E5%BD%95%20%2B%25%2F&delimiter=%2F&deletedView=HIDE",
+        "/rustfs/admin/buckets/photos/objectEntries?pageSize=100&prefix=%E7%9B%AE%E5%BD%95%20%2B%25%2F&delimiter=%2F&includeActions=true&deletedView=HIDE",
     ],
   )
   for (const request of requests) {
@@ -2212,7 +2222,10 @@ test("signs the selected management address once with STS and never follows a re
       method: "GET",
       url: request.url.replace(origin, new URL(origin).origin),
       datetime: request.headers.get("X-Amz-Date")!,
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(request.url.includes("objectEntries") && { "X-RustFS-Admin-Contract": "distributed-v2" }),
+      },
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
@@ -4147,7 +4160,7 @@ test("KV cancellation during discovery skips both the overview and the engine fa
 
 const listingCapabilities = {
   ...capabilities,
-  features: ["OBJECT_DELETED_VIEW"],
+  features: ["OBJECT_MANAGEMENT_V2/ListObjectEntries"],
   methods: ["GetApiCapabilities", "ListBucketSummaries", "ListObjectEntries"],
   supportedViews: [{ method: "ListBucketSummaries", views: ["BASIC", "FULL", "CATALOG"] }],
 }
@@ -4161,7 +4174,7 @@ const directory = {
 const directoryBody = { objectEntries: [], commonPrefixes: [], versioning: { state: "NOT_CONFIGURED" } }
 const zipOffer = {
   ...listingCapabilities,
-  features: ["ZIP_PREFIX_SELECTION"],
+  features: ["OBJECT_MANAGEMENT_V2/CreateObjectZipDownload", "OBJECT_MANAGEMENT_V2/ReadObjectDownload"],
   methods: [...listingCapabilities.methods, "CreateObjectZipDownload"],
 }
 const zipId = "2837e54e-a409-4d8e-b907-caf9380db3d6"
@@ -4175,20 +4188,29 @@ const zipSelection = {
 }
 const zipTicket = {
   name: "objectZipDownloads/" + zipId,
-  artifact: "/rustfs/admin/media/v5/objectZipDownloads/" + zipId + ".zip?token=v2.a-b.abc_d",
+  artifact: "/rustfs/admin/media/objectDownloads/zip-" + zipId,
   expireTime: "2099-01-01T00:00:00Z",
 }
 
 test("ZIP creation binds literal keys, optional versions and prefixes to one management request", async (t) => {
   t.mock.method(crypto, "randomUUID", () => zipId)
-  const f = fixture([Response.json(zipOffer), Response.json(zipTicket)], "auto", baseUrl, "CreateObjectZipDownload")
+  const f = fixture(
+    [Response.json(zipOffer), Response.json(zipTicket)],
+    "auto",
+    baseUrl,
+    "CreateObjectZipDownload,ReadObjectDownload",
+  )
   const create = await f.client.getObjectZipDownload(true)
   assert.ok(create)
-  assert.equal(await create(zipSelection), origin + zipTicket.artifact)
+  assert.deepEqual(await create(zipSelection), {
+    uri: zipTicket.artifact,
+    expireTime: zipTicket.expireTime,
+    contentType: "application/zip",
+  })
   assert.equal(f.requests.length, 2)
   assert.match(
     f.requests[1],
-    /\/proxy\/rustfs\/admin\/v5\/objectZipDownloads\?requestId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    /\/proxy\/rustfs\/admin\/objectZipDownloads\?requestId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   )
   assert.equal(f.options[1]?.method, "POST")
   assert.deepEqual(JSON.parse(String(f.options[1]?.body)), {
@@ -4197,12 +4219,13 @@ test("ZIP creation binds literal keys, optional versions and prefixes to one man
     objects: [{ object: "目录 +%/plain?.txt", versionId: "null" }],
     prefixes: ["目录 +%/nested/"],
     fileName: "目录 +%.zip",
+    delivery: "ADMIN_MEDIA",
   })
 })
 
 test("ZIP selection rejects empty, mixed, ambiguous and out-of-scope paths before creating a ticket", async () => {
-  const f = fixture([Response.json(zipOffer)], "auto", baseUrl, "CreateObjectZipDownload")
-  const create = await f.client.getObjectZipDownload()
+  const f = fixture([Response.json(zipOffer)], "auto", baseUrl, "CreateObjectZipDownload,ReadObjectDownload")
+  const create = await f.client.getObjectZipDownload(true)
   assert.ok(create)
   const [item, folder] = zipSelection.rows
   for (const rows of [
@@ -4219,12 +4242,17 @@ test("ZIP selection rejects empty, mixed, ambiguous and out-of-scope paths befor
   assert.deepEqual(f.requests, [probe])
 })
 
-test("ZIP negotiation only selects native before dispatch and never retries an expired or rejected ticket", async (t) => {
+test("ZIP negotiation requires management support and never retries an expired or rejected ticket", async (t) => {
   t.mock.method(crypto, "randomUUID", () => zipId)
   const disabled = fixture([], "legacy")
   assert.equal(await disabled.client.getObjectZipDownload(), undefined)
   assert.deepEqual(disabled.requests, [])
-  const old = fixture([Response.json(listingCapabilities)], "auto", baseUrl, "CreateObjectZipDownload")
+  const old = fixture(
+    [Response.json(listingCapabilities)],
+    "auto",
+    baseUrl,
+    "CreateObjectZipDownload,ReadObjectDownload",
+  )
   assert.equal(await old.client.getObjectZipDownload(), undefined)
   assert.deepEqual(old.requests, [probe])
   for (const response of [
@@ -4237,11 +4265,16 @@ test("ZIP negotiation only selects native before dispatch and never retries an e
       { artifact: "//other.example.test" + zipTicket.artifact },
       { artifact: zipTicket.artifact + "&token=again" },
       { artifact: zipTicket.artifact + "#download" },
-      { artifact: zipTicket.artifact.replace("/v5/", "/v4/") },
+      { artifact: zipTicket.artifact.replace("/media/", "/media/v5/") },
     ].map((change) => Response.json({ ...zipTicket, ...change })),
   ]) {
-    const f = fixture([Response.json(zipOffer), response], "auto", baseUrl, "CreateObjectZipDownload")
-    const create = await f.client.getObjectZipDownload()
+    const f = fixture(
+      [Response.json(zipOffer), response],
+      "auto",
+      baseUrl,
+      "CreateObjectZipDownload,ReadObjectDownload",
+    )
+    const create = await f.client.getObjectZipDownload(true)
     assert.ok(create)
     await assert.rejects(create(zipSelection))
     assert.equal(f.requests.length, 2)
@@ -4751,7 +4784,7 @@ test("bucket filters and literal prefixes, raw object keys and cursors survive o
     assert.equal(searchParams.get("pageToken"), index % 2 ? token : null)
     assert.equal(
       pathname,
-      "/proxy/rustfs/admin/v5/" + (index <= 1 ? "bucketSummaries" : "buckets/photos/objectEntries"),
+      "/proxy/rustfs/admin/" + (index <= 1 ? "v5/bucketSummaries" : "buckets/photos/objectEntries"),
     )
     if (index <= 1) {
       assert.equal(searchParams.get("filter"), 'bucket : "hello \\"notes\\""')
@@ -4824,7 +4857,11 @@ test("directory access failures, timeouts and ambiguous bucket segments cannot s
 })
 
 const detailMethods = ["GetBucketSettings", "InspectObject", "SearchObjectVersions"]
-const detailsProbe = { ...capabilities, methods: detailMethods }
+const detailsProbe = {
+  ...capabilities,
+  methods: detailMethods,
+  features: ["OBJECT_MANAGEMENT_V2/InspectObject", "OBJECT_MANAGEMENT_V2/SearchObjectVersions"],
+}
 const target = { object: "目录 +%/item\n☃?#" }
 const kvSettings = {
   name: "buckets/photos/settings",
@@ -5234,7 +5271,11 @@ const detailBody = {
 }
 
 const objectTagMethods = "InspectObject,ModifyObjectTags"
-const objectTagOffer = { ...capabilities, methods: [...detailMethods, "ModifyObjectTags"] }
+const objectTagOffer = {
+  ...detailsProbe,
+  methods: [...detailMethods, "ModifyObjectTags"],
+  features: [...detailsProbe.features, "OBJECT_MANAGEMENT_V2/ModifyObjectTags"],
+}
 const inspectedTags = {
   ...detailBody,
   info: { sizeBytes: "0", contentEtag: '"content"' },
@@ -5272,14 +5313,18 @@ test("object tag edits use only the inspected tag revision, exact key and origin
     const cleared = await first.modify({ remove: ["标签", "other"] })
     assert.deepEqual(cleared.values, [])
     assert.equal(cleared.etag, '"tags-3"')
-    const prefix = origin + "/rustfs/admin/v5/buckets/photos/objects:"
+    const prefix = origin + "/rustfs/admin/buckets/photos/objects:"
     assert.deepEqual(f.requests, [probe, prefix + "inspect", prefix + "modifyTags", prefix + "modifyTags"])
     const scope = versionId ? { ...target, versionId } : target
     assert.deepEqual(
-      f.options.slice(2).map((option) => JSON.parse(String(option?.body))),
+      f.options.slice(2).map((option) => {
+        const { requestId, ...input } = JSON.parse(String(option?.body))
+        assert.match(requestId, /^[0-9a-f-]{36}$/)
+        return input
+      }),
       [
-        { ...scope, etag: '"tags-1"', ...tagChange },
-        { ...scope, etag: '"tags-2"', remove: ["标签", "other"] },
+        { ...scope, revision: inspectedTags.revision, etag: '"tags-1"', ...tagChange },
+        { ...scope, revision: inspectedTags.revision, etag: '"tags-2"', remove: ["标签", "other"] },
       ],
     )
   }
@@ -5360,7 +5405,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   const requests: Request[] = []
   const vectorKeys = ["单键 +%/🗝", "key\u0000", "Key"]
   const bodies = [
-    { ...capabilities, methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"] },
+    { ...detailsProbe, methods: [...detailMethods, "CheckVectorKeys", "QueryVectorsByKey", "VerifyKvEntryRead"] },
     kvSettings,
     { ...detailBody, versionId: "null" },
     { objectVersions: [] },
@@ -5407,16 +5452,25 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
     [
       probe,
       prefix + "settings?sections=policy&sections=tags",
-      prefix + "objects:inspect",
-      prefix + "objectVersions:search",
+      origin + "/rustfs/admin/buckets/photos/objects:inspect",
+      origin + "/rustfs/admin/buckets/photos/objectVersions:search",
       vectorCheckUrl,
       vectorQueryUrl,
       verifyUrl,
     ],
   )
   for (const [index, request] of requests.entries()) {
-    const json = [undefined, undefined, inspect, history, { keys: vectorKeys }, byKey, verify][index]
+    const json = [
+      undefined,
+      undefined,
+      { ...inspect, includeActions: true },
+      { object: history.object, includeActions: true, pageSize: history.pageSize, pageToken: history.pageToken },
+      { keys: vectorKeys },
+      byKey,
+      verify,
+    ][index]
     const headers = new Headers({ Accept: "application/json" })
+    if (index === 2 || index === 3) headers.set("X-RustFS-Admin-Contract", "distributed-v2")
     assert.equal(request.method, json ? "POST" : "GET")
     assert.equal(request.redirect, "error")
     assert.equal(request.headers.get("X-Amz-Security-Token"), "session")
@@ -5453,7 +5507,14 @@ test("each read-only details method can be switched off before dispatch, never m
   for (const [index, method] of detailMethods.entries()) {
     for (const turnOff of ["client", "server"]) {
       const enabled = detailMethods.filter((name) => name !== method)
-      const discovery = turnOff === "server" ? { ...capabilities, methods: enabled } : detailsProbe
+      const discovery =
+        turnOff === "server"
+          ? {
+              ...capabilities,
+              methods: enabled,
+              features: detailsProbe.features.filter((feature) => feature !== "OBJECT_MANAGEMENT_V2/" + method),
+            }
+          : detailsProbe
       const { client, requests } = fixture(
         [Response.json(discovery), ...payloads.filter((_, i) => i !== index).map((value) => Response.json(value))],
         "auto",
@@ -10220,7 +10281,7 @@ test("a confirmed navigation read cannot retry, grant disabled quota edits or ac
   }
 })
 
-test("the object reader requires the deleted-view feature before choosing a protocol and on the next page", async (t) => {
+test("the object reader requires the distributed list feature before dispatch and on the next page", async (t) => {
   const old = { ...listingCapabilities, features: ["ZIP_PREFIX_SELECTION"] }
   const legacy = fixture([Response.json(old)])
   assert.equal(await legacy.client.selectObjectEntries(), undefined)
@@ -10235,23 +10296,32 @@ test("the object reader requires the deleted-view feature before choosing a prot
   assert.deepEqual(current.requests, [probe, probe])
 })
 
-test("exact ZIP entries preserve their version without prefix support and a changed selection cannot send prefixes", async (t) => {
+test("exact ZIP entries preserve their version and no selection is submitted after media support is revoked", async (t) => {
   t.mock.method(crypto, "randomUUID", () => zipId)
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
   const f = fixture(
-    [Response.json({ ...zipOffer, features: [] }), Response.json(zipTicket)],
+    [
+      Response.json(zipOffer),
+      Response.json(zipTicket),
+      Response.json({ ...zipOffer, features: ["OBJECT_MANAGEMENT_V2/CreateObjectZipDownload"] }),
+    ],
     "auto",
     baseUrl,
-    "CreateObjectZipDownload",
+    "CreateObjectZipDownload,ReadObjectDownload",
   )
-  assert.equal(await f.client.getObjectZipDownload(true), undefined)
   const create = await f.client.getObjectZipDownload(false)
   assert.ok(create)
-  await assert.rejects(create(zipSelection), /capability changed/)
+  await assert.rejects(create(zipSelection), /selection changed/)
   await create({ ...zipSelection, rows: [zipSelection.rows[0]] })
   assert.deepEqual(JSON.parse(String(f.options[1]?.body)).objects, [
     { object: zipSelection.rows[0].Key, versionId: "null" },
   ])
-  assert.equal(f.requests.length, 2)
+  now += 61000
+  assert.equal(await f.client.getObjectZipDownload(), undefined)
+  await assert.rejects(create({ ...zipSelection, rows: [zipSelection.rows[0]] }), /capability changed/)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2], probe)
 })
 
 test("a server without candidate paging still returns its initial rules but no continuation actions", async () => {
@@ -10764,7 +10834,7 @@ test("default discovery uses native account, permissions, scanner and ZIP withou
   t.mock.method(crypto, "randomUUID", () => zipId)
   const methods = [...accountCapabilities.methods, "GetScannerProgress", "CreateObjectZipDownload"]
   const f = fixture([
-    Response.json({ ...accountCapabilities, methods, features: ["ZIP_PREFIX_SELECTION"] }),
+    Response.json({ ...accountCapabilities, methods, features: zipOffer.features }),
     Response.json(currentAccount),
     Response.json({ results: [{ id: "0", decision: "ALLOWED" }] }),
     Response.json({ enabled: true, state: "scanning", cycle: 7, objects: { scanned: 125 } }),
@@ -10780,13 +10850,17 @@ test("default discovery uses native account, permissions, scanner and ZIP withou
   assert.equal(progress?.objects.scanned, 125)
   const create = await f.client.getObjectZipDownload(true)
   assert.ok(create)
-  assert.equal(await create(zipSelection), origin + zipTicket.artifact)
+  assert.deepEqual(await create(zipSelection), {
+    uri: zipTicket.artifact,
+    expireTime: zipTicket.expireTime,
+    contentType: "application/zip",
+  })
   assert.deepEqual(f.requests, [
     probe,
     sessionUrl,
     accountUrl + ":checkPermissions",
     origin + "/rustfs/admin/v5/scanner/progress",
-    origin + "/rustfs/admin/v5/objectZipDownloads?requestId=" + zipId,
+    origin + "/rustfs/admin/objectZipDownloads?requestId=" + zipId,
   ])
 })
 
@@ -10980,4 +11054,264 @@ test("a stored site repair UUID resolves through its named V5 operation only", a
   assert.equal((await f.client.getSiteRepairOperation(id, f.session.signal)).name, name)
   await assert.rejects(f.client.getSiteRepairOperation(id, f.session.signal), { status: 404 })
   assert.deepEqual(f.requests, [probe, ...Array(2).fill(origin + "/rustfs/admin/v5/" + name)])
+})
+
+const recoveredMethods = ["ListOperations", "GetOperation", "CancelOperation", "ListOperationResults"]
+const recoveredOffer = { ...capabilities, methods: recoveredMethods }
+test("object job history reopens a deletion without re-submitting it and reconciles stop through GET", async () => {
+  const id = "object-deletion-5a79a671-cb15-4b5d-be0d-1c912488aee1"
+  const name = "operations/" + id
+  const metadata = { target: "buckets/photos", state: "RUNNING", resultsAvailable: false, cancelable: true }
+  const running = { name, done: false, metadata }
+  const cancelled = {
+    name,
+    done: true,
+    metadata: { ...metadata, state: "CANCELLED", resultsAvailable: true, cancelable: false },
+    error: { code: 1 },
+  }
+  const { client, requests, options } = fixture(
+    [
+      Response.json(recoveredOffer),
+      Response.json({ operations: [running], nextPageToken: "next" }),
+      Response.json(running),
+      Response.json({}),
+      Response.json(cancelled),
+      Response.json({ results: [{ name: name + "/results/0", state: "SUCCEEDED", sequence: "1", inputIndex: 0 }] }),
+      Response.json({ operations: [] }),
+    ],
+    "auto",
+    baseUrl,
+    recoveredMethods.join(","),
+  )
+  const page = await client.listObjectOperations("photos")
+  assert.equal(page.nextPageToken, "next")
+  const row = page.rows[0]
+  assert.ok(row.kind === "job")
+  const job = await row.open()
+  assert.equal(job.state, "RUNNING")
+  assert.ok(job.cancel)
+  const result = await job.cancel()
+  assert.equal(result.state, "CANCELLED")
+  assert.equal((await result.results!()).items[0].state, "SUCCEEDED")
+  await client.listObjectOperations("photos", page.nextPageToken)
+  assert.equal(new URL(requests[1]).searchParams.get("target"), "buckets/photos")
+  assert.equal(new URL(requests[6]).searchParams.get("pageToken"), "next")
+  assert.ok(requests[3].endsWith("/operations/" + id + ":cancel"))
+  assert.equal(options.filter((o) => o?.method === "POST").length, 1)
+})
+test("object history rejects unrelated names or targets before a detail request", async () => {
+  const { client, requests } = fixture(
+    [
+      Response.json(recoveredOffer),
+      Response.json({
+        operations: [
+          { name: "operations/object-upload-a", metadata: { target: "objectUploads/b", state: "CANCELLED" } },
+        ],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    recoveredMethods.join(","),
+  )
+  await assert.rejects(client.listObjectOperations(), /Invalid object operation/)
+  assert.equal(requests.length, 2)
+})
+test("cancel-only history keeps only the original upload and cancellation identifiers", async () => {
+  const cancelRequestId = "2ef61b96-2800-47f2-9b70-0ce7bcb3e3f9"
+  const { client, requests } = fixture(
+    [
+      Response.json(recoveredOffer),
+      Response.json({
+        operations: [
+          {
+            name: "operations/object-upload-a",
+            done: false,
+            metadata: {
+              target: "objectUploads/a",
+              state: "STOPPING",
+              cancelRequestId,
+              bucket: "secret",
+              object: "hidden",
+            },
+          },
+        ],
+      }),
+    ],
+    "auto",
+    baseUrl,
+    recoveredMethods.join(","),
+  )
+  const { rows } = await client.listObjectOperations()
+  assert.equal(new URL(requests[1]).searchParams.get("target"), "objectUploads")
+  assert.deepEqual(rows, [{ kind: "upload", id: "a", state: "STOPPING", cancelRequestId }])
+})
+
+test("an explicit tag-only projection never fabricates denied metadata or forwards the section selection into a write", async () => {
+  const f = fixture(
+    [
+      Response.json(objectTagOffer),
+      Response.json({
+        ...inspectedTags,
+        metadata: { state: "PERMISSION_DENIED" },
+        info: { sizeBytes: "11", userMetadata: { key: "hidden" } },
+      }),
+      Response.json(tagReceipt),
+    ],
+    "auto",
+    baseUrl,
+    objectTagMethods,
+  )
+  const result = await f.client.inspectObject("photos", { ...target, sections: ["tags", "metadata"] })
+  assert.equal(result?.metadataState, "PERMISSION_DENIED")
+  assert.equal(result?.metadata.Metadata, undefined)
+  assert.ok(result?.tags.data?.modify)
+  await result.tags.data.modify(tagChange)
+  assert.deepEqual(JSON.parse(String(f.options[1]?.body)).sections, ["tags", "metadata"])
+  assert.equal(Object.hasOwn(JSON.parse(String(f.options[2]?.body)), "sections"), false)
+})
+test("object browser requires management listing even when a legacy bucket listing would otherwise be available", async () => {
+  const f = fixture([], "legacy")
+  await assert.rejects(
+    f.client.listBucketSummaries({ view: "FULL", pageSize: 30 }, undefined, true),
+    /Bucket listing capability changed/,
+  )
+  assert.equal(f.requests.length, 0)
+})
+
+const managementOffer = {
+  ...capabilities,
+  methods: ["GetApiCapabilities", "ListBucketSummaries", "GetOperation", "ListOperationResults", "ListOperations"],
+  features: ["OBJECT_MANAGEMENT_V2"],
+}
+test("distributed discovery enables the complete management object contract without local V5 object methods", async () => {
+  const { client, requests, options } = fixture([
+    Response.json(managementOffer),
+    Response.json(summaryBody),
+    Response.json(directoryBody),
+    Response.json(inspectedTags),
+    Response.json({ objectVersions: [] }),
+  ])
+  assert.deepEqual((await client.listBucketSummaries(listing, undefined, true))?.rows, [])
+  const list = await client.selectObjectEntries()
+  assert.ok(list)
+  assert.deepEqual((await list({ ...directory, deletedView: "SHOW" })).Contents, [])
+  assert.ok((await client.inspectObject("photos", target))?.tags.data?.modify)
+  assert.deepEqual((await client.searchObjectVersions("photos", target))?.rows, [])
+  assert.ok(await client.getObjectTransfer())
+  assert.ok(await client.getObjectDeletion())
+  assert.ok(await client.getObjectZipDownload(true))
+  assert.equal(await client.getKvEntryDeletion("photos", ["k"], undefined, new AbortController().signal), undefined)
+  assert.equal(requests.length, 5)
+  for (const [i, path] of requests.entries()) {
+    assert.ok(path.startsWith(origin + "/rustfs/admin/" + (i < 2 ? "v5/" : "buckets/")))
+    if (i >= 2) assert.equal(new Headers(options[i]?.headers).get("X-RustFS-Admin-Contract"), "distributed-v2")
+  }
+})
+test("a legacy V5 offer never selects new object operations, writes or media solely by method name", async () => {
+  const { client, requests } = fixture([
+    Response.json({
+      ...managementOffer,
+      methods: Object.keys(adminV5),
+      features: ["OBJECT_DELETED_VIEW", "ZIP_PREFIX_SELECTION"],
+    }),
+  ])
+  assert.equal(await client.selectObjectEntries(), undefined)
+  assert.equal(await client.getObjectTransfer(), undefined)
+  assert.equal(await client.getObjectDeletion(), undefined)
+  assert.equal(await client.getObjectZipDownload(), undefined)
+  assert.equal(await client.inspectObject("photos", target), undefined)
+  await assert.rejects(client.objects.request("CreateObjectUpload", { bucket: "photos", body: "{}" }), /capability/)
+  await assert.rejects(
+    client.objects.read({ uri: "/rustfs/admin/media/objectDownloads/id", expireTime: "2099-01-01T00:00:00Z" }),
+    /capability/,
+  )
+  assert.deepEqual(requests, [probe])
+})
+test("a partial object offer permits cancellation and one read without granting uploads or other methods", async () => {
+  const { client, requests } = fixture([
+    Response.json({
+      ...managementOffer,
+      methods: Object.keys(adminV5),
+      features: [
+        "OBJECT_MANAGEMENT_V2/GetObjectUpload",
+        "OBJECT_MANAGEMENT_V2/DeleteObjectUpload",
+        "OBJECT_MANAGEMENT_V2/ListObjectEntries",
+      ],
+    }),
+    Response.json(directoryBody),
+    Response.json({ etag: '"cancel"' }),
+    Response.json({ state: "ABORTED" }),
+  ])
+  const list = await client.selectObjectEntries()
+  assert.ok(list)
+  assert.deepEqual((await list(directory)).Contents, [])
+  assert.equal(await client.inspectObject("photos", target), undefined)
+  assert.equal(await client.getObjectTransfer(), undefined)
+  assert.equal(await client.getObjectDeletion(), undefined)
+  await assert.rejects(client.objects.request("CreateObjectUpload", { bucket: "photos", body: "{}" }), /capability/)
+  assert.equal(
+    (
+      await client.objects.request("GetObjectUpload", {
+        upload: "up",
+        feature: "UPLOAD_CANCEL_VIEW",
+        query: new URLSearchParams({ view: "CANCEL_CONDITION" }),
+      })
+    ).etag,
+    '"cancel"',
+  )
+  assert.equal(
+    (
+      await client.objects.request("DeleteObjectUpload", {
+        upload: "up",
+        feature: "UPLOAD_CANCEL_VIEW",
+        query: new URLSearchParams({ etag: '"cancel"', requestId: zipId }),
+      })
+    ).state,
+    "ABORTED",
+  )
+  assert.equal(requests.length, 4)
+})
+
+test("upload-only history discovery permits the exact paged target without enabling any other operations", async () => {
+  const offer = { ...capabilities, features: ["OBJECT_UPLOAD_HISTORY"] }
+  const completeRequestId = "94cd4161-5cc4-470f-a28f-a294186ff69c"
+  const { client, requests } = fixture([
+    Response.json(offer),
+    Response.json({
+      operations: [
+        {
+          name: "operations/object-upload-up",
+          done: false,
+          metadata: { target: "objectUploads/up", state: "UNKNOWN", completeRequestId },
+        },
+      ],
+      nextPageToken: "cursor",
+    }),
+    Response.json({ operations: [] }),
+  ])
+  const page = await client.listObjectOperations()
+  assert.deepEqual(page.rows, [{ kind: "upload", id: "up", state: "UNKNOWN", completeRequestId }])
+  await client.listObjectOperations(undefined, page.nextPageToken)
+  await assert.rejects(client.listObjectOperations("photos"), /history unavailable/)
+  assert.equal(await client.getOperation("operations/object-upload-up"), undefined)
+  await assert.rejects(client.objects.request("GetObjectUpload", { upload: "up" }), /capability/)
+  await assert.rejects(client.objects.request("CompleteObjectUpload", { upload: "up", body: "{}" }), /capability/)
+  assert.equal(requests.length, 3)
+  for (const [index, url] of requests.slice(1).entries()) {
+    const { pathname, searchParams } = new URL(url)
+    assert.equal(pathname, "/proxy/rustfs/admin/v5/operations")
+    assert.equal(searchParams.get("target"), "objectUploads")
+    assert.equal(searchParams.get("pageToken"), index ? "cursor" : null)
+  }
+})
+test("object history requires ListOperations locally and does not infer upload history from other feature names", async () => {
+  for (const [methods, features] of [
+    ["GetBucketQuota", ["OBJECT_UPLOAD_HISTORY"]],
+    ["ListOperations", ["OBJECT_MANAGEMENT_V2", "OBJECT_MANAGEMENT_V2/GetObjectUpload"]],
+    ["ListOperations", ["OBJECT_UPLOAD_HISTORY/extra"]],
+  ] as const) {
+    const { client, requests } = fixture([Response.json({ ...capabilities, features })], "auto", baseUrl, methods)
+    await assert.rejects(client.listObjectOperations(), /history unavailable/)
+    assert.deepEqual(requests, [probe])
+  }
 })

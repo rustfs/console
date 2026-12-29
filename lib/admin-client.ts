@@ -1,3 +1,5 @@
+import { createObjectClient } from "./admin-object-client"
+import { objectRoutes, type ObjectMethod } from "./admin-object-contract"
 import type { ApiClient, ApiTransport } from "./api-client"
 import type { IApiErrorHandler } from "@/types/api"
 import { readCapabilities } from "./admin-capabilities"
@@ -237,8 +239,11 @@ import {
 import { normalizeBucketCorsConfig, type BucketCorsConfiguration } from "./bucket-cors"
 import { validTags, type CacheTag } from "./kv-cache/settings"
 import { inspection, versionPage, objectRequestBody } from "./admin-objects"
-import { deletionBody, objectJob, transferBody } from "./admin-object-jobs"
-import type { CreateObjectDeletionRequest, CreateObjectTransferRequest } from "./admin-v5-contract"
+import { deletionBody, objectJob, objectOperations, transferBody } from "./admin-object-jobs"
+import type {
+  Deletion as CreateObjectDeletionRequest,
+  Transfer as CreateObjectTransferRequest,
+} from "./admin-object-jobs"
 import { adminRequestHeaders } from "./admin-request-headers"
 import { randomUUID } from "./functions"
 import { healJobId, healStatus } from "./admin-heal"
@@ -356,6 +361,7 @@ const autoMethods = [
   "CancelBucketBackfill",
   "GetBucketReplication",
   "GetOperation",
+  "ListOperations",
   "ListOperationResults",
   "CreateObjectTransfer",
   "CreateObjectDeletion",
@@ -618,7 +624,10 @@ export function createAdminClient(
         ),
     }
   }
-  const configured = methods?.split(",").map((name) => name.trim()) ?? Object.keys(adminV5)
+  const configured = methods?.split(",").map((name) => name.trim()) ?? [
+    ...Object.keys(adminV5),
+    ...Object.keys(objectRoutes),
+  ]
   const fileOptIn = configured.includes("ListPools") && configured.includes("GetOperation") ? fileActions : []
   const enabled: readonly AdminMethod[] = [...autoMethods, ...fileOptIn, ...poolMovementMethods(configured)].filter(
     (method) => configured.includes(method),
@@ -661,6 +670,31 @@ export function createAdminClient(
     const offer = await capabilities()
     return advertised(offer, method, view) && (!feature || offer.features?.includes(feature) === true)
   }
+
+  // V5 method names only describe the local V5 routes, not the distributed object contract.
+  function objectAvailable(offer: GetApiCapabilitiesResponse, method: ObjectMethod) {
+    return (
+      configured.includes(method) &&
+      !!offer.features?.some(
+        (feature) => feature === "OBJECT_MANAGEMENT_V2" || feature === "OBJECT_MANAGEMENT_V2/" + method,
+      )
+    )
+  }
+
+  async function supportsObject(method: ObjectMethod) {
+    return configured.includes(method) && objectAvailable(await capabilities(), method)
+  }
+
+  const objects = createObjectClient(
+    endpoint,
+    transport,
+    signal,
+    (url) => errorHandler.handle401(url),
+    adminError,
+    async (method) => {
+      if (!(await supportsObject(method))) throw new Error("Object management capability changed")
+    },
+  )
 
   function candidatePaging(offer: GetApiCapabilitiesResponse, parent: AdminMethod, list: AdminMethod, view?: string) {
     return (
@@ -1354,13 +1388,13 @@ export function createAdminClient(
   }
 
   // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
-  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
+  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal, managementOnly = false) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     const offer = enabled.includes("ListBucketSummaries") ? await capabilities() : undefined
     scope.throwIfAborted()
     if (!offer || !advertised(offer, "ListBucketSummaries", query.view)) {
-      if (query.pageToken) throw new Error("Bucket listing capability changed")
+      if (managementOnly || query.pageToken) throw new Error("Bucket listing capability changed")
       return undefined
     }
     const remove = async (bucket: string, etag: string) => {
@@ -1380,25 +1414,70 @@ export function createAdminClient(
   const listObjectEntries: ObjectReader = async (query, request) => {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (!(await supports("ListObjectEntries", undefined, "OBJECT_DELETED_VIEW")))
-      throw new Error("Object listing capability changed")
+    if (!(await supportsObject("ListObjectEntries"))) throw new Error("Object listing capability changed")
     return objectPage(
       query,
-      await sendV5(adminV5.ListObjectEntries, { bucket: query.bucket, query: objectQuery(query), scope }),
+      await objects.request("ListObjectEntries", { bucket: query.bucket, query: objectQuery(query), scope }),
     )
   }
 
   async function selectObjectEntries() {
-    return (await supports("ListObjectEntries", undefined, "OBJECT_DELETED_VIEW")) ? listObjectEntries : undefined
+    return (await supportsObject("ListObjectEntries")) ? listObjectEntries : undefined
   }
 
-  async function objectSubmitter(method: "CreateObjectTransfer" | "CreateObjectDeletion") {
+  function objectLookup(id: string, scope?: AbortSignal) {
+    let cancelId: string | undefined
+    return {
+      cancel: async () => {
+        if (!(await supports("CancelOperation"))) throw new Error("Object operation cancellation unavailable")
+        cancelId ??= randomUUID()
+        const result = await sendV5(adminV5.CancelOperation, {
+          id,
+          scope,
+          body: JSON.stringify({ requestId: cancelId }),
+        })
+        if (!result || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length)
+          throw new Error("Invalid object cancellation")
+      },
+      read: async () => {
+        if (!(await supports("GetOperation"))) throw new Error("Object operation lookup unavailable")
+        return sendV5(adminV5.GetOperation, { id, scope })
+      },
+      results: async (query: URLSearchParams) => {
+        if (!(await supports("ListOperationResults"))) throw new Error("Object operation results unavailable")
+        return sendV5(adminV5.ListOperationResults, { id, query, scope })
+      },
+    }
+  }
+
+  async function listObjectOperations(bucket?: string, pageToken?: string, request?: AbortSignal) {
+    if (bucket !== undefined && !validBucket(bucket)) throw new Error("Invalid operation bucket")
+    const scope = request ? AbortSignal.any([signal, request]) : signal
+    scope.throwIfAborted()
+    const offer = enabled.includes("ListOperations") ? await capabilities() : undefined
+    if (
+      !offer ||
+      (!advertised(offer, "ListOperations") &&
+        !(bucket === undefined && offer.features?.includes("OBJECT_UPLOAD_HISTORY")))
+    )
+      throw new Error("Object operation history unavailable")
+    const page = { pageSize: 20, pageToken }
+    const query = pageQuery(page)
+    query.set("target", bucket === undefined ? "objectUploads" : "buckets/" + bucket)
+    const result = await sendV5(adminV5.ListOperations, { query, scope })
+    checkPage(page, result.operations.length, result.nextPageToken)
+    return objectOperations(result, bucket, (id) =>
+      objectJob("operations/" + id, bucket!, undefined, objectLookup(id, scope)),
+    )
+  }
+
+  async function objectSubmitter(method: "CreateObjectTransfer" | "CreateObjectDeletion", kv = false) {
     const deletion = method === "CreateObjectDeletion"
     const available = async () => {
       if (!enabled.includes(method)) return false
       const offer = await capabilities()
       const has = (name: AdminMethod) => enabled.includes(name) && advertised(offer, name)
-      if (!has(method)) return false
+      if (!(kv ? has(method) : objectAvailable(offer, method))) return false
       if (!has("GetOperation") || (deletion && !has("ListOperationResults")))
         throw new Error("Object operation lookup unavailable")
       return true
@@ -1411,15 +1490,11 @@ export function createAdminClient(
       const requestId = randomUUID()
       const id = (deletion ? "object-deletion-" : "object-transfer-") + requestId
       return objectJob("operations/" + id, bucket, JSON.parse(body), {
-        write: () => sendV5(adminV5[method], { bucket, body, query: new URLSearchParams({ requestId }), scope }),
-        read: async () => {
-          if (!(await supports("GetOperation"))) throw new Error("Object operation lookup unavailable")
-          return sendV5(adminV5.GetOperation, { id, scope })
+        write: () => {
+          const options = { bucket, body, query: new URLSearchParams({ requestId }), scope }
+          return kv ? sendV5(adminV5[method], options) : objects.request(method, options)
         },
-        results: async (query) => {
-          if (!(await supports("ListOperationResults"))) throw new Error("Object operation results unavailable")
-          return sendV5(adminV5.ListOperationResults, { id, query, scope })
-        },
+        ...objectLookup(id, scope),
       })
     }
   }
@@ -1444,7 +1519,7 @@ export function createAdminClient(
   ) {
     const scope = AbortSignal.any([signal, request])
     scope.throwIfAborted()
-    const submit = await objectSubmitter("CreateObjectDeletion")
+    const submit = await objectSubmitter("CreateObjectDeletion", true)
     scope.throwIfAborted()
     if (!submit) return undefined
     if (!validCacheBucket(bucket)) throw new Error("Invalid KV bucket")
@@ -1457,20 +1532,19 @@ export function createAdminClient(
     }
   }
 
-  const supportsZip = (hasPrefixes: boolean) =>
-    supports("CreateObjectZipDownload", undefined, hasPrefixes ? "ZIP_PREFIX_SELECTION" : undefined)
-
   async function getObjectZipDownload(hasPrefixes = false): Promise<ObjectZipCreator | undefined> {
-    if (!(await supportsZip(hasPrefixes))) return undefined
+    if (!(await supportsObject("CreateObjectZipDownload")) || !(await supportsObject("ReadObjectDownload")))
+      return undefined
     return async (selection) => {
       const payload = objectZipSelection(selection)
-      if (!(await supportsZip(Boolean(payload.prefixes?.length)))) throw new Error("ZIP download capability changed")
-      const body = JSON.stringify(payload)
+      if (!hasPrefixes && payload.prefixes?.length) throw new Error("ZIP selection changed")
+      const body = JSON.stringify({ ...payload, delivery: "ADMIN_MEDIA" })
       const requestId = randomUUID()
-      const route = adminV5.CreateObjectZipDownload
-      const root = endpoint.resolveUrl(route.path).slice(0, -route.path.length)
-      const ticket = await sendV5(route, { query: new URLSearchParams({ requestId }), body })
-      return root + objectZipArtifact(requestId, ticket)
+      const ticket = await objects.request("CreateObjectZipDownload", {
+        query: new URLSearchParams({ requestId }),
+        body,
+      })
+      return objectZipArtifact(requestId, ticket)
     }
   }
 
@@ -2321,42 +2395,51 @@ export function createAdminClient(
     return saved
   }
 
-  async function inspectObject(bucket: string, input: InspectObjectRequest, request?: AbortSignal) {
+  async function inspectObject(
+    bucket: string,
+    input: InspectObjectRequest & { sections?: ("metadata" | "tags" | "retention" | "legalHold")[] },
+    request?: AbortSignal,
+  ) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     if (!enabled.includes("InspectObject")) return undefined
     const offer = await capabilities()
-    if (!advertised(offer, "InspectObject")) return undefined
+    if (!objectAvailable(offer, "InspectObject")) return undefined
     const selector = { object: input.object, ...(input.versionId !== undefined && { versionId: input.versionId }) }
-    const body = objectRequestBody(bucket, selector)
-    const editable = enabled.includes("ModifyObjectTags") && advertised(offer, "ModifyObjectTags")
+    const body = objectRequestBody(bucket, {
+      ...selector,
+      ...(input.sections && { sections: input.sections }),
+      includeActions: true,
+    })
+    const editable = objectAvailable(offer, "ModifyObjectTags")
     return inspection(
       selector,
-      await sendV5(adminV5.InspectObject, { bucket, body, scope }),
+      await objects.request("InspectObject", { bucket, body, scope }),
       editable
         ? async (change) => {
             scope.throwIfAborted()
-            const body = objectRequestBody(bucket, change)
-            if (!(await supports("ModifyObjectTags"))) throw new Error("Object tagging capability changed")
-            return sendV5(adminV5.ModifyObjectTags, { bucket, body, scope })
+            const body = objectRequestBody(bucket, { ...change, requestId: randomUUID() })
+            return objects.request("ModifyObjectTags", { bucket, body, scope })
           }
         : undefined,
+      !!input.sections,
     )
   }
 
   async function searchObjectVersions(bucket: string, input: SearchObjectVersionsRequest, request?: AbortSignal) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
-    if (!(await supports("SearchObjectVersions"))) {
+    if (!(await supportsObject("SearchObjectVersions"))) {
       if (input.pageToken !== undefined) throw new Error("Version listing capability changed")
       return undefined
     }
     const body = objectRequestBody(bucket, {
       object: input.object,
+      includeActions: true,
       pageSize: input.pageSize,
       pageToken: input.pageToken,
     })
-    return versionPage(input, await sendV5(adminV5.SearchObjectVersions, { bucket, body, scope }))
+    return versionPage(input, await objects.request("SearchObjectVersions", { bucket, body, scope }))
   }
 
   async function getRunningStatus(sections: StatusSection[], request: AbortSignal) {
@@ -2861,10 +2944,12 @@ export function createAdminClient(
     getGroupForView,
     getGroupForEdit,
     getPolicyForView,
+    objects,
     listBucketSummaries,
     getObjectZipDownload,
     getObjectTransfer,
     getObjectDeletion,
+    listObjectOperations,
     getKvEntryDeletion,
     selectObjectEntries,
     getBucketSettings,

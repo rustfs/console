@@ -8,26 +8,31 @@ import { RiCheckLine, RiCloseLine } from "@remixicon/react"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { TaskPanel } from "./panel"
+import { TaskHistory } from "./history"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 
-export function TaskStatsButton() {
+export function TaskStatsButton({ bucket }: { bucket?: string }) {
   const { t } = useTranslation()
   const tasks = useTasks()
   const taskManager = useTaskManager()
   const { isTaskPanelOpen, setTaskPanelOpen } = useTaskPanelOpen()
 
-  const pending = tasks.filter((task) => task.status === "pending")
-  const processing = tasks.filter((task) => task.status === "running")
+  const pending = tasks.filter((task) => task.status === "pending" || task.status === "paused")
+  const processing = tasks.filter((task) => task.status === "running" || task.status === "canceling")
   const completed = tasks.filter((task) => task.status === "completed")
   const failed = tasks.filter((task) => task.status === "failed")
   const active = pending.length + processing.length
   const total = tasks.length
 
-  if (total === 0) return null
+  const [view, setView] = React.useState("local")
+  const selected = view === "local" && !total ? "uploads" : view
 
   return (
     <Drawer open={isTaskPanelOpen} onOpenChange={setTaskPanelOpen} swipeDirection="right">
       <DrawerTrigger render={<Button variant="outline" />}>
-        {active > 0 ? (
+        {total === 0 ? (
+          t("Task Management")
+        ) : active > 0 ? (
           <div className="flex items-center gap-2">
             <Spinner className="size-3 text-muted-foreground" />
             <span>
@@ -52,7 +57,28 @@ export function TaskStatsButton() {
             <RiCloseLine aria-hidden />
           </DrawerClose>
         </DrawerHeader>
-        <TaskPanel tasks={tasks} onClearFinishedTasks={() => taskManager.clearFinishedTasks()} />
+        <div className="p-5">
+          <NativeSelect
+            aria-label={t("Task Management")}
+            value={selected}
+            onChange={(event) => setView(event.target.value)}
+          >
+            {total > 0 && <NativeSelectOption value="local">{t("Local")}</NativeSelectOption>}
+            <NativeSelectOption value="uploads">{t("Upload")}</NativeSelectOption>
+            {bucket && <NativeSelectOption value="operations">{t("Operations")}</NativeSelectOption>}
+          </NativeSelect>
+        </div>
+        {selected === "local" ? (
+          <TaskPanel tasks={tasks} onClearFinishedTasks={() => taskManager.clearFinishedTasks()} />
+        ) : (
+          isTaskPanelOpen && (
+            <TaskHistory
+              key={selected + bucket}
+              bucket={selected === "operations" ? bucket : undefined}
+              onResume={() => setView("local")}
+            />
+          )
+        )}
       </DrawerContent>
     </Drawer>
   )

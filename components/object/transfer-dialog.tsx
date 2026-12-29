@@ -16,9 +16,7 @@ import {
 } from "@/components/dialog"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
-import { useS3 } from "@/contexts/s3-context"
 import { useAdmin } from "@/contexts/api-context"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import type { ObjectJob } from "@/lib/admin-object-jobs"
@@ -26,21 +24,15 @@ import { useBucketPage } from "@/hooks/use-bucket-page"
 import { BucketPages } from "@/components/buckets/pages"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { buildBucketPath } from "@/lib/bucket-path"
-import { useMessage } from "@/lib/feedback/message"
-import {
-  ObjectTransferError,
-  transferObject,
-  validateObjectTransfer,
-  type ObjectTransferProgress,
-  type ObjectTransferRequest,
-} from "@/lib/object-transfer"
+import { validateObjectTransfer, type ObjectTransferRequest } from "@/lib/object-transfer"
 
 interface ObjectTransferDialogProps {
   mode: ObjectTransferRequest["mode"]
   bucket: string
   objectKey: string
+  sourceRevision?: string
+  expectedSourceContentEtag?: string
   onClose: () => void
-  onRefresh: () => void
   onJob: (job: ObjectJob, destination: { bucket: string; object: string }) => void
   returnFocus: () => HTMLElement | null
 }
@@ -49,36 +41,35 @@ export function ObjectTransferDialog({
   mode,
   bucket,
   objectKey,
+  sourceRevision,
+  expectedSourceContentEtag,
   onClose,
-  onRefresh,
   onJob,
   returnFocus,
 }: ObjectTransferDialogProps) {
   const { t } = useTranslation()
-  const client = useS3()
   const { getObjectTransfer } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
-  const message = useMessage()
-  const { mayCapability, checkAction } = usePermissions()
+  const { mayCapability } = usePermissions()
   const [targetBucket, setTargetBucket] = React.useState(bucket)
   const [targetKey, setTargetKey] = React.useState(objectKey)
   const suggestions = useBucketPage({
     view: "BASIC",
     manualEntry: true,
+    managementOnly: true,
     search: targetBucket === bucket ? "" : targetBucket,
   })
   const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])].filter(
     (name) => !kvBuckets.has(name),
   )
   const [validation, setValidation] = React.useState<ReturnType<typeof validateObjectTransfer>>(null)
-  const [error, setError] = React.useState<ObjectTransferError | null>(null)
-  const [progress, setProgress] = React.useState<ObjectTransferProgress | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  const [submitting, setSubmitting] = React.useState(false)
   const submittingRef = React.useRef(false)
   const bucketRef = React.useRef<HTMLInputElement>(null)
   const keyRef = React.useRef<HTMLInputElement>(null)
   const id = React.useId()
   const request: ObjectTransferRequest = { mode, sourceBucket: bucket, sourceKey: objectKey, targetBucket, targetKey }
-  const submitting = progress !== null
   const action = mode === "copy" ? t("Copy") : t("Move")
   const sourceCapability = mode === "copy" ? "objects.copy" : "objects.move"
   const sourceContext = { bucket, objectKey }
@@ -101,7 +92,7 @@ export function ObjectTransferDialog({
   }, [submitting])
 
   const submit = async () => {
-    if (submittingRef.current || error?.copied) return
+    if (submittingRef.current) return
     const nextValidation = validateObjectTransfer(request)
     setValidation(nextValidation)
     setError(null)
@@ -110,18 +101,19 @@ export function ObjectTransferDialog({
       return
     }
     if (!canTransfer) {
-      setError(new ObjectTransferError("You do not have permission to transfer this object to the destination."))
+      setError("You do not have permission to transfer this object to the destination.")
       return
     }
 
     submittingRef.current = true
-    setProgress({ phase: "preparing", copiedBytes: 0, totalBytes: 0 })
-    let legacy = false
+    setSubmitting(true)
     try {
       const submit = await getObjectTransfer()
       if (submit) {
         const job = await submit({
           source: { bucket, object: objectKey },
+          sourceRevision,
+          expectedSourceContentEtag,
           destination: { bucket: targetBucket, object: targetKey },
           mode: mode === "copy" ? "COPY" : "MOVE",
         })
@@ -129,51 +121,23 @@ export function ObjectTransferDialog({
         onClose()
         return
       }
-      legacy = true
-      await transferObject(client, request, setProgress, async (checks) => {
-        const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
-        return allowed.every(Boolean)
-      })
-      message.success(mode === "copy" ? t("Object copied") : t("Object moved"))
-      onRefresh()
-      onClose()
+      throw new Error("Object transfer unavailable")
     } catch (cause) {
-      if (!legacy) {
-        const status = (cause as { status?: number })?.status
-        setError(
-          new ObjectTransferError(
-            status === 403
-              ? "You do not have permission to transfer this object to the destination."
-              : status === 409
-                ? "The source changed or the destination already exists. Refresh and choose a different destination."
-                : "Request failed",
-          ),
-        )
-        return
-      }
+      const status = (cause as { status?: number })?.status
       setError(
-        cause instanceof ObjectTransferError
-          ? cause
-          : new ObjectTransferError(
-              "Copy could not be confirmed. The source was not deleted. Check the destination before retrying.",
-              false,
-              cause,
-            ),
+        status === 403
+          ? "You do not have permission to transfer this object to the destination."
+          : status === 409
+            ? "The source changed or the destination already exists. Refresh and choose a different destination."
+            : "Request failed",
       )
-      onRefresh()
     } finally {
       submittingRef.current = false
-      setProgress(null)
+      setSubmitting(false)
     }
   }
 
   const targetPrefix = targetKey.slice(0, targetKey.lastIndexOf("/") + 1)
-  const progressLabel =
-    progress?.phase === "deleting"
-      ? t("Removing the source object")
-      : progress?.phase === "copying"
-        ? t("Copying object")
-        : t("Preparing object transfer")
 
   return (
     <Dialog
@@ -231,7 +195,7 @@ export function ObjectTransferDialog({
                     setValidation(null)
                     setError(null)
                   }}
-                  disabled={submitting || error?.copied}
+                  disabled={submitting}
                   autoComplete="off"
                   spellCheck={false}
                   dir="ltr"
@@ -273,7 +237,7 @@ export function ObjectTransferDialog({
                     setValidation(null)
                     setError(null)
                   }}
-                  disabled={submitting || error?.copied}
+                  disabled={submitting}
                   autoComplete="off"
                   spellCheck={false}
                   dir="ltr"
@@ -297,36 +261,19 @@ export function ObjectTransferDialog({
             {error ? (
               <Alert variant="destructive" role="alert">
                 <AlertDescription>
-                  <p>{t(error.message)}</p>
-                  {error.cause instanceof Error ? <p className="break-words">{t(error.cause.message)}</p> : null}
-                  {error.copied ? (
-                    <p className="break-all">
-                      <bdi>
-                        {targetBucket}/{targetKey}
-                      </bdi>
-                    </p>
-                  ) : null}
+                  <p>{t(error)}</p>
                   <Link className="underline" href={buildBucketPath(targetBucket, targetPrefix)} onClick={onClose}>
                     {t("View destination")}
                   </Link>
                 </AlertDescription>
               </Alert>
             ) : null}
-            {progress ? (
+            {submitting ? (
               <div className="flex flex-col gap-2" role="status" aria-live="polite">
                 <div className="flex items-center gap-2">
                   <Spinner aria-hidden />
-                  <span>{progressLabel}</span>
+                  <span>{t("Preparing object transfer")}</span>
                 </div>
-                {progress.totalBytes > 5 * 1024 ** 3 && progress.phase === "copying" ? (
-                  <Progress
-                    className="w-full"
-                    aria-label={t("Copying object")}
-                    max={progress.totalBytes}
-                    value={progress.copiedBytes}
-                  />
-                ) : null}
-                <p className="text-xs text-muted-foreground">{t("Keep this page open until the transfer finishes.")}</p>
               </div>
             ) : null}
           </DialogBody>
@@ -338,14 +285,12 @@ export function ObjectTransferDialog({
               disabled={submitting}
               onClick={onClose}
             >
-              {error?.copied ? t("Close") : t("Cancel")}
+              {t("Cancel")}
             </Button>
-            {!error?.copied ? (
-              <Button type="submit" className="min-h-11 sm:min-h-0" disabled={submitting || !canTransfer}>
-                {submitting ? <Spinner data-icon="inline-start" aria-hidden /> : null}
-                {action}
-              </Button>
-            ) : null}
+            <Button type="submit" className="min-h-11 sm:min-h-0" disabled={submitting || !canTransfer}>
+              {submitting ? <Spinner data-icon="inline-start" aria-hidden /> : null}
+              {action}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

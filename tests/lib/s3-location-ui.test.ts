@@ -132,7 +132,7 @@ const addressActions = await loadModule("components/buckets/address-actions.tsx"
   ...copyImports,
 })
 const { BucketAddressActions } = addressActions.module as {
-  BucketAddressActions: React.ComponentType<{ bucketName: string }>
+  BucketAddressActions: React.ComponentType<{ bucketName: string; managementOnly?: boolean }>
 }
 
 type TestButton = { textContent: string | null; getAttribute(name: string): string | null; click(): void }
@@ -187,7 +187,7 @@ test("S3 context exposes the configured host and endpoint for identifier views",
   assert.match(source, /endpoint: currentClient\?\.endpoint \?\? null/)
 })
 
-test("object identifiers show copyable S3 URI, ARN, and encoded object URL", async (t) => {
+test("object identifiers copy only S3 URI and ARN without building a data URL", async (t) => {
   const ui = await mount(t, "https://objects.example.test/s3/")
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a b/c+中文 %.txt" }))
 
@@ -196,26 +196,22 @@ test("object identifiers show copyable S3 URI, ARN, and encoded object URL", asy
   assert.match(text, /s3:\/\/team\/a b\/c\+中文 %\.txt/)
   assert.match(text, /ARN/)
   assert.match(text, /arn:aws:s3:::team\/a b\/c\+中文 %\.txt/)
-  assert.match(text, /Object URL/)
-  assert.match(text, /https:\/\/objects\.example\.test\/s3\/team\/a%20b\/c%2B%E4%B8%AD%E6%96%87%20%25\.txt/)
-  assert.match(text, /Copying the address does not grant access\./)
-  assert.equal(ui.container.querySelectorAll("dl dt").length, 3)
-  assert.equal(ui.container.querySelectorAll("dl dd [dir='ltr']").length, 3)
+  assert.doesNotMatch(text, /Object URL/)
+  assert.doesNotMatch(text, /https:\/\/objects\.example\.test\/s3\/team\/a%20b\/c%2B%E4%B8%AD%E6%96%87%20%25\.txt/)
+  assert.doesNotMatch(text, /Copying the address does not grant access\./)
+  assert.equal(ui.container.querySelectorAll("dl dt").length, 2)
+  assert.equal(ui.container.querySelectorAll("dl dd [dir='ltr']").length, 2)
 
   const buttons = ui.buttons()
   assert.deepEqual(
     buttons.map((button) => button.getAttribute("title")),
-    ["Copy Object URL", "Copy S3 URI", "Copy ARN"],
+    ["Copy S3 URI", "Copy ARN"],
   )
   for (const button of buttons) await ui.click(button)
-  assert.deepEqual(state.copied, [
-    "https://objects.example.test/s3/team/a%20b/c%2B%E4%B8%AD%E6%96%87%20%25.txt",
-    "s3://team/a b/c+中文 %.txt",
-    "arn:aws:s3:::team/a b/c+中文 %.txt",
-  ])
+  assert.deepEqual(state.copied, ["s3://team/a b/c+中文 %.txt", "arn:aws:s3:::team/a b/c+中文 %.txt"])
 })
 
-test("ETag copies exactly as returned and sharing guidance follows permission", async (t) => {
+test("ETag copies exactly as returned and external sharing is unavailable", async (t) => {
   const ui = await mount(t, "https://objects.example.test")
   const props = { bucketName: "team", objectKey: "test", etag: '"abc-2"' }
   await ui.render(React.createElement(ObjectIdentifiers, props))
@@ -224,12 +220,12 @@ test("ETag copies exactly as returned and sharing guidance follows permission", 
   assert.ok(button)
   await ui.click(button)
   assert.deepEqual(state.copied, [props.etag])
-  await ui.render(React.createElement(ObjectIdentifiers, { ...props, canShare: true, etag: undefined }))
-  assert.match(ui.container.textContent ?? "", /Use Share/)
+  await ui.render(React.createElement(ObjectIdentifiers, { ...props, etag: undefined }))
+  assert.doesNotMatch(ui.container.textContent ?? "", /Use Share/)
   assert.doesNotMatch(ui.container.textContent ?? "", /ETag/)
 })
 
-test("object identifiers reuse the Console API prefix only for Console-origin endpoints", async (t) => {
+test("object identifiers omit the Console proxy URL", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/proxy/"
   t.after(() => {
@@ -239,10 +235,10 @@ test("object identifiers reuse the Console API prefix only for Console-origin en
   const ui = await mount(t, "https://console.example.test", "https://console.example.test")
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
 
-  assert.match(ui.container.textContent ?? "", /https:\/\/console\.example\.test\/proxy\/team\/a\.txt/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /https:\/\/console\.example\.test\/proxy\/team\/a\.txt/)
 })
 
-test("object identifiers copy a runtime S3 endpoint verbatim even on the management origin", async (t) => {
+test("object identifiers never offer a runtime S3 endpoint even on the management origin", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
   t.after(() => {
@@ -253,12 +249,11 @@ test("object identifiers copy a runtime S3 endpoint verbatim even on the managem
   state.runtimeEndpoint = true
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
   const copyUrl = ui.buttons().find((button) => button.getAttribute("title") === "Copy Object URL")
-  assert.ok(copyUrl)
-  await ui.click(copyUrl)
-  assert.deepEqual(state.copied, ["https://console.example.test/team/a.txt"])
+  assert.equal(copyUrl, undefined)
+  assert.deepEqual(state.copied, [])
 })
 
-test("object identifiers leave external S3 endpoints unprefixed", async (t) => {
+test("object identifiers omit external S3 endpoints", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/proxy"
   t.after(() => {
@@ -269,7 +264,7 @@ test("object identifiers leave external S3 endpoints unprefixed", async (t) => {
   await ui.render(React.createElement(ObjectIdentifiers, { bucketName: "team", objectKey: "a.txt" }))
 
   const text = ui.container.textContent ?? ""
-  assert.match(text, /https:\/\/s3\.example\.test\/s3\/team\/a\.txt/)
+  assert.doesNotMatch(text, /https:\/\/s3\.example\.test\/s3\/team\/a\.txt/)
   assert.doesNotMatch(text, /proxy/)
 })
 
@@ -386,4 +381,15 @@ test("the bucket menu omits unavailable API addresses and reports clipboard fail
   await ui.click(menu[0])
   assert.deepEqual(state.copied, [])
   assert.deepEqual(state.messages, ["Copy Failed"])
+})
+
+test("the object browser can copy bucket identifiers without resolving an S3 data address", async (t) => {
+  const ui = await mount(t, "https://objects.example.test:9443/s3/")
+  await ui.render(React.createElement(BucketAddressActions, { bucketName: "archive", managementOnly: true }))
+  const menu = ui.buttons().filter((button) => button.getAttribute("role") === "menuitem")
+  assert.deepEqual(
+    menu.map((item) => item.textContent),
+    ["Copy S3 URI", "Copy ARN"],
+  )
+  assert.doesNotMatch(ui.container.textContent ?? "", /Bucket API URL|objects\.example\.test/)
 })

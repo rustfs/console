@@ -37,21 +37,25 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
       setFailed("denied")
     } else setFailed("unavailable")
   }, [])
-  const refresh = React.useCallback(async () => {
-    if (refreshing.current || !job.read) return
-    refreshing.current = true
-    setBusy(true)
-    try {
-      setJob(await job.read())
-      setFailed(undefined)
-      setPolls((n) => n + 1)
-    } catch (error) {
-      readFailed(error)
-    } finally {
-      setBusy(false)
-      refreshing.current = false
-    }
-  }, [job, readFailed])
+  const refresh = React.useCallback(
+    async (stop = false) => {
+      const load = stop ? job.cancel : job.read
+      if (refreshing.current || !load) return
+      refreshing.current = true
+      setBusy(true)
+      try {
+        setJob(await load())
+        setFailed(undefined)
+        setPolls((n) => n + 1)
+      } catch (error) {
+        readFailed(error)
+      } finally {
+        setBusy(false)
+        refreshing.current = false
+      }
+    },
+    [job, readFailed],
+  )
   React.useEffect(() => {
     if (job.state === "SUCCEEDED" && !done.current) {
       done.current = true
@@ -195,6 +199,11 @@ export function ObjectJobDialog({ initial, title, onSuccess, onClose }: JobProps
           <Button variant="outline" onClick={onClose}>
             {t("Close")}
           </Button>
+          {job.cancel && !failed && (
+            <Button variant="destructive" disabled={busy} onClick={() => void refresh(true)}>
+              {t("Stop")}
+            </Button>
+          )}
           {(job.read || details) && (
             <Button onClick={() => void (job.read ? refresh() : showResults(details))} disabled={busy}>
               {busy && <Spinner data-icon="inline-start" aria-hidden />}

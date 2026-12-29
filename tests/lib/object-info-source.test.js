@@ -2,12 +2,14 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 
-test("object info loads legal hold with the dedicated object lock API", () => {
-  const hookSource = fs.readFileSync("hooks/use-object.ts", "utf8")
-  const componentSource = fs.readFileSync("components/object/info.tsx", "utf8")
-
-  assert.equal(hookSource.includes("GetObjectLegalHoldCommand"), true)
-  assert.equal(componentSource.includes("objectApi.getObjectLegalHold(key)"), true)
+test("object protection displays the current projection and submits a conditional change", () => {
+  const hook = fs.readFileSync("hooks/use-object.ts", "utf8")
+  const info = fs.readFileSync("components/object/info.tsx", "utf8")
+  assert.match(hook, /UpdateObjectProtection/)
+  assert.match(hook, /bindCurrent:\s*true/)
+  assert.match(info, /projection\.legalHold\.data/)
+  assert.match(info, /legalHoldEnabled:\s*enabled/)
+  assert.doesNotMatch(info, /GetObjectLegalHoldCommand|useS3\(/)
 })
 
 test("object info retention confirm uses an explicit click handler", () => {
@@ -18,13 +20,14 @@ test("object info retention confirm uses an explicit click handler", () => {
   assert.equal(source.includes("<DateTimePicker"), true)
   assert.equal(source.includes("portalContainer={retentionDialogContentRef}"), true)
   assert.match(source, /onClick=\{\(\) => void submitRetention\(\)\}/)
-  assert.match(source, /objectApi\.putObjectRetention\(resolvedObjectKey/)
+  assert.match(source, /objectApi\.updateProtection\(\s*resolvedObjectKey/)
 })
 
 test("object info tag add uses the resolved object key and an explicit click handler", () => {
   const source = fs.readFileSync("components/object/info.tsx", "utf8")
 
-  assert.match(source, /objectApi\.putObjectTags\(resolvedObjectKey/)
+  assert.match(source, /await modifyTags\(/)
+  assert.match(source, /inspectObject\(\s*bucketName,\s*\{ object: key,\s*sections:/)
   assert.match(source, /onSubmit=\{\(e\) => \{\s*e\.preventDefault\(\)\s*void submitTagForm\(\)\s*\}\}/)
   assert.match(source, /onClick=\{\(\) => void submitTagForm\(\)\}/)
 })

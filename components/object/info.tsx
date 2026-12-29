@@ -44,26 +44,18 @@ import type { Inspection } from "@/lib/admin-objects"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import { useDialog } from "@/lib/feedback/dialog"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { createObjectPreviewInfo } from "@/lib/object-preview"
 import {
   getDefaultObjectRetentionDate,
   getMinimumObjectRetentionDate,
-  isObjectLegalHoldEnabled,
   isObjectRetentionDateInFuture,
   shouldShowObjectRetentionAction,
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
-import { isMissingObject, isUrlAddressableKey } from "@/lib/s3-location"
+import { isMissingObject } from "@/lib/s3-location"
 import { ObjectSummary } from "@/components/object/summary"
-import { ObjectShareDialog } from "@/components/object/share-dialog"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
-import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
-import { useS3 } from "@/contexts/s3-context"
 
 interface ObjectInfoProps {
   bucketName: string
@@ -81,7 +73,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const objectApi = useObject(bucketName)
   const { inspectObject } = useAdmin()
   const { canCapability, mayCapability, checkCapability, hasPendingChecks } = usePermissions()
-  const client = useS3()
 
   const [inspection, setInspection] = React.useState<Inspection | null>()
   const [inspectError, setInspectError] = React.useState<{ message: string; missing: boolean }>()
@@ -114,8 +105,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     }),
     [bucketName, resolvedObjectKey],
   )
-  const legacy = inspection === null
-  const active = !!resolvedObjectKey && open && (legacy || showActions)
+  const active = !!resolvedObjectKey && open && showActions
   const readable = (state?: string) => state === "AVAILABLE" || state === "NOT_CONFIGURED"
   const sectionLabel = (state?: string) =>
     state === "NOT_CONFIGURED"
@@ -125,27 +115,24 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         : t("Unavailable")
   const canDownloadObject = active && canCapability("objects.download", objectPermissionContext)
   const canPreviewObject = active && canCapability("objects.preview", objectPermissionContext)
-  const canViewObjectTags = legacy && active && canCapability("objects.tag.view", objectPermissionContext)
   const modifyTags = inspection?.tags.data?.modify
-  const canEditObjectTags =
-    active && (legacy ? mayCapability("objects.tag.edit", objectPermissionContext) : !!modifyTags)
+  const canEditObjectTags = active && !!modifyTags
   const canViewVersions =
     active && canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
   const canEditLegalHold =
     active &&
-    (legacy || readable(inspection?.legalHold.state)) &&
+    !inspectError?.missing &&
+    inspection?.canEditHold !== false &&
+    inspection?.objectLockEnabled !== false &&
     mayCapability("objects.legalHold.edit", objectPermissionContext)
   const canEditRetention =
     active &&
-    (legacy || readable(inspection?.retention.state)) &&
-    mayCapability("objects.retention.edit", objectPermissionContext)
-  const canShareObject =
-    active &&
     !inspectError?.missing &&
-    isUrlAddressableKey(resolvedObjectKey) &&
-    canCapability("objects.share", objectPermissionContext)
+    inspection?.canEditRetention !== false &&
+    inspection?.objectLockEnabled !== false &&
+    mayCapability("objects.retention.edit", objectPermissionContext)
   useCapabilityChecks(
-    active && legacy
+    active
       ? [
           { capability: "objects.download", context: objectPermissionContext },
           { capability: "objects.preview", context: objectPermissionContext },
@@ -154,7 +141,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
           { capability: "objects.version.list", context: { bucket: bucketName, prefix: resolvedObjectKey } },
           { capability: "objects.legalHold.edit", context: objectPermissionContext },
           { capability: "objects.retention.edit", context: objectPermissionContext },
-          { capability: "objects.share", context: objectPermissionContext },
         ]
       : [],
   )
@@ -164,13 +150,20 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
 
   const loadObjectInfo = React.useCallback(
     async (key: string, requestId: number, signal?: AbortSignal) => {
-      const projection = await inspectObject(bucketName, { object: key }, signal)
+      const projection = await inspectObject(
+        bucketName,
+        { object: key, sections: ["metadata", "tags", "retention", "legalHold"] },
+        signal,
+      )
       if (requestId !== requestIdRef.current) return false
       setInspectError(undefined)
-      setInspection(projection ?? null)
-      const info = projection ? projection.metadata : await objectApi.headObject(key)
+      if (!projection) throw new Error("Object inspection unavailable")
+      setInspection(projection)
+      const info = projection.metadata
       if (requestId !== requestIdRef.current) return false
-      setObject(info as Record<string, unknown>)
+      setObject(
+        projection.metadataState && projection.metadataState !== "AVAILABLE" ? null : (info as Record<string, unknown>),
+      )
       if (projection) {
         setTags(projection.tags.data?.values ?? [])
         setLockStatus(projection.legalHold.data ?? false)
@@ -178,69 +171,10 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         setRetention(rule?.mode ?? "")
         setRetainUntilDate(rule?.retainUntilTime ?? "")
         setRetentionMode(rule?.mode ?? "GOVERNANCE")
-      } else setLockStatus(isObjectLegalHoldEnabled(info))
-      return !projection
-    },
-    [objectApi, bucketName, inspectObject],
-  )
-
-  const fetchTags = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectTags(key)
-        if (requestId !== requestIdRef.current) return
-        setTags(response)
-      } catch {
-        if (requestId !== requestIdRef.current) return
-        setTags([])
       }
     },
-    [objectApi],
+    [bucketName, inspectObject],
   )
-
-  const fetchRetention = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectRetention(key)
-        if (requestId !== requestIdRef.current) return
-        setRetention(response.Mode ?? "")
-        setRetainUntilDate(response.RetainUntilDate ?? "")
-        setRetentionMode(response.Mode === "COMPLIANCE" ? "COMPLIANCE" : "GOVERNANCE")
-      } catch {
-        if (requestId !== requestIdRef.current) return
-        setRetention("")
-        setRetainUntilDate("")
-      }
-    },
-    [objectApi],
-  )
-
-  const fetchLegalHold = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectLegalHold(key)
-        if (requestId !== requestIdRef.current) return
-        if (response.Status) {
-          setLockStatus(isObjectLegalHoldEnabled(response))
-        }
-      } catch {
-        // Keep the HeadObject fallback state when a server does not support the dedicated legal hold API.
-      }
-    },
-    [objectApi],
-  )
-
-  const loadObjectInfoRef = React.useRef(loadObjectInfo)
-  const fetchTagsRef = React.useRef(fetchTags)
-  const fetchRetentionRef = React.useRef(fetchRetention)
-  const fetchLegalHoldRef = React.useRef(fetchLegalHold)
-
-  React.useEffect(() => {
-    loadObjectInfoRef.current = loadObjectInfo
-    fetchTagsRef.current = fetchTags
-    fetchRetentionRef.current = fetchRetention
-    fetchLegalHoldRef.current = fetchLegalHold
-  }, [loadObjectInfo, fetchTags, fetchRetention, fetchLegalHold])
 
   React.useEffect(() => {
     const requestId = ++requestIdRef.current
@@ -259,25 +193,15 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       setLockStatus(false)
       setRetention("")
       setRetainUntilDate("")
-      loadObjectInfoRef
-        .current(key, requestId, controller.signal)
-        .then((current) => {
-          if (!current || requestId !== requestIdRef.current) return
-          return Promise.all([
-            fetchTagsRef.current(key, requestId),
-            fetchRetentionRef.current(key, requestId),
-            fetchLegalHoldRef.current(key, requestId),
-          ])
+      void loadObjectInfo(key, requestId, controller.signal).catch((error) => {
+        if (requestId !== requestIdRef.current) return
+        setInspectError({
+          message: error?.status === 403 ? t("Access Denied") : t("Object details unavailable"),
+          missing: isMissingObject(error),
         })
-        .catch((error) => {
-          if (requestId !== requestIdRef.current) return
-          setInspectError({
-            message: error?.status === 403 ? t("Access Denied") : t("Object details unavailable"),
-            missing: isMissingObject(error),
-          })
-          message.error(t("Failed to fetch object info"))
-          setObject(null)
-        })
+        message.error(t("Failed to fetch object info"))
+        setObject(null)
+      })
     } else {
       setObject(null)
       setTags([])
@@ -289,7 +213,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       requestIdRef.current += 1
       controller.abort()
     }
-  }, [open, bucketName, objectKey, inspectObject, message, t])
+  }, [open, bucketName, objectKey, loadObjectInfo, message, t])
 
   const download = async () => {
     if (!canDownloadObject || !resolvedObjectKey) return
@@ -299,8 +223,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         return
       }
       const filename = resolvedObjectKey.split("/").pop() ?? ""
-      const url = await objectApi.getSignedUrl(resolvedObjectKey, 3600, getAttachmentContentDisposition(filename))
-      downloadUrl(url, filename)
+      await objectApi.downloadObject(resolvedObjectKey, filename, undefined, inspection?.revision)
       message.success(t("Download ready"))
     } catch (err) {
       message.error((err as Error)?.message ?? t("Download Failed"))
@@ -311,53 +234,42 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     if (!resolvedObjectKey) return
     try {
       const key = resolvedObjectKey
-      const version = versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId
+      const version = versionId
       if (!(await checkCapability("objects.version.preview", { bucket: bucketName, objectKey: key, versionId }))) {
         message.error(t("Access Denied"))
         return
       }
-      const [head, signed] = await Promise.all([
-        inspectObject(bucketName, { object: key, versionId: version }).then(async (projection) =>
-          projection
-            ? projection.metadata
-            : client.send(
-                new HeadObjectCommand({
-                  Bucket: bucketName,
-                  Key: key,
-                  VersionId: version,
-                }),
-              ),
-        ),
-        getSignedUrl(
-          client,
-          new GetObjectCommand({
-            Bucket: bucketName,
-            Key: key,
-            VersionId: version,
-          }),
-          { expiresIn: 3600 },
-        ).then((url) => prefixPresignedUrl(client, url, bucketName)),
-      ])
-      const data = createObjectPreviewInfo(key, { ...head, SignedUrl: signed }, version)
+      const projection = await inspectObject(bucketName, { object: key, versionId: version })
+      if (!projection) throw new Error(t("Preview unavailable"))
+      const data = createObjectPreviewInfo(key, { ...projection.metadata, Revision: projection.revision }, version)
       setShowVersions(false)
       onPreview({ key, data })
     } catch (err) {
       message.error((err as Error)?.message ?? t("Failed to fetch versions"))
     }
   }
-  const toggleLegalHold = async () => {
+  const refreshProtection = () => {
+    const id = requestIdRef.current
+    void loadObjectInfo(resolvedObjectKey, id).catch(() => {
+      if (id === requestIdRef.current) {
+        setInspection(undefined)
+        setRetention("")
+        setLockStatus(false)
+      }
+    })
+  }
+  const toggleLegalHold = async (enabled: boolean) => {
     if (!canEditLegalHold || !resolvedObjectKey) return
     const requestId = requestIdRef.current
-    const enabled = !lockStatus
     const legalHoldStatus = enabled ? "ON" : "OFF"
     try {
       if (!(await checkCapability("objects.legalHold.edit", { ...objectPermissionContext, legalHoldStatus }))) {
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.setLegalHold(resolvedObjectKey, enabled)
+      await objectApi.updateProtection(resolvedObjectKey, { legalHoldEnabled: enabled }, inspection?.revision)
       if (requestId !== requestIdRef.current) return
-      setLockStatus(enabled)
+      refreshProtection()
       message.success(t("Update Success"))
     } catch (err) {
       if (requestId !== requestIdRef.current) return
@@ -379,20 +291,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         if (requestId !== requestIdRef.current) return
         setInspection({ ...inspection, tags: { ...inspection.tags, data: next } })
         setTags(next.values)
-      } else if (legacy) {
-        const next = removing ? tags.filter((tag) => tag.Key !== change) : [...tags, change]
-        const requestTags = Object.fromEntries(
-          next.filter((tag) => tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
-        )
-        const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
-        if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
-          message.error(t("Access Denied"))
-          return
-        }
-        if (requestId !== requestIdRef.current) return
-        await objectApi.putObjectTags(resolvedObjectKey, nextTags)
-        if (requestId !== requestIdRef.current) return
-        setTags(nextTags)
       } else return
       if (!removing) setTagFormValue({ Key: "", Value: "" })
       message.success(removing ? t("Delete Success") : t("Create Success"))
@@ -413,7 +311,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     if (!canEditObjectTags || updatingTagsRef.current) return
     const Key = tagFormValue.Key.trim()
     const Value = tagFormValue.Value.trim()
-    if (!Key || (legacy && !Value)) {
+    if (!Key) {
       message.error(t("Please fill in the correct format"))
       return
     }
@@ -463,10 +361,15 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
+      if (!requestRetention.RetainUntilDate) throw new Error(t("The retain until date must be in the future"))
+      await objectApi.updateProtection(
+        resolvedObjectKey,
+        { retention: { mode: requestRetention.Mode, retainUntilTime: requestRetention.RetainUntilDate } },
+        inspection?.revision,
+      )
       message.success(t("Update Success"))
       setShowRetentionView(false)
-      void fetchRetention(resolvedObjectKey, requestIdRef.current)
+      refreshProtection()
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -499,9 +402,9 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
+      await objectApi.updateProtection(resolvedObjectKey, { clearRetention: true }, inspection?.revision)
       message.success(t("Update Success"))
-      void fetchRetention(resolvedObjectKey, requestIdRef.current)
+      refreshProtection()
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -510,7 +413,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
     }
   }
 
-  const hasMoreActions = canViewObjectTags || canEditObjectTags || canViewVersions || showRetentionAction
+  const hasMoreActions = canEditObjectTags || canViewVersions || showRetentionAction
   const metadata = Object.entries(object?.Metadata ?? {})
   return (
     <>
@@ -541,7 +444,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11">
-              {!legacy && (inspection || inspectError) && (
+              {(inspection || inspectError) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -551,12 +454,10 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                   {t("Actions")}
                 </Button>
               )}
-              {!legacy &&
-                showActions &&
+              {showActions &&
                 !canDownloadObject &&
                 !canPreviewObject &&
                 !canViewVersions &&
-                !canShareObject &&
                 !canEditObjectTags &&
                 !canEditRetention &&
                 !canEditLegalHold && (
@@ -576,7 +477,6 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                   {t("Preview")}
                 </Button>
               ) : null}
-              {canShareObject && <ObjectShareDialog inDrawer bucketName={bucketName} objectKey={resolvedObjectKey} />}
               {hasMoreActions && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -588,7 +488,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                     <span className="max-sm:sr-only">{t("More actions")}</span>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-max min-w-36 max-sm:[&_[role=menuitem]]:min-h-11">
-                    {(canViewObjectTags || canEditObjectTags) && (
+                    {canEditObjectTags && (
                       <DropdownMenuItem onClick={() => setShowTagView(true)}>
                         <RiPriceTag3Line aria-hidden />
                         {t("Set Tags")}
@@ -626,12 +526,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
               </p>
             )}
             <div className="border-t pt-5">
-              <ObjectIdentifiers
-                bucketName={bucketName}
-                objectKey={resolvedObjectKey}
-                etag={object?.ETag}
-                canShare={canShareObject}
-              />
+              <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} etag={object?.ETag} />
             </div>
             <details className="group border-t pt-3">
               <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
@@ -643,10 +538,21 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                   <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
                     {t("Legal Hold")}
                   </label>
-                  {!legacy &&
-                  (!readable(inspection?.legalHold.state) ||
-                    (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold)) ? (
-                    <span>{sectionLabel(inspection?.legalHold.state)}</span>
+                  {!readable(inspection?.legalHold.state) ||
+                  (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold) ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{sectionLabel(inspection?.legalHold.state)}</span>
+                      {canEditLegalHold && (
+                        <>
+                          <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(true)}>
+                            {t("Enable")}
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(false)}>
+                            {t("Disable")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   ) : (
                     <Switch
                       id="object-legal-hold"

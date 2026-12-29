@@ -9,6 +9,7 @@ import { RiAddLine, RiRefreshLine, RiSettings5Line, RiDeleteBin5Line } from "@re
 import { Button, buttonVariants } from "@/components/ui/button"
 import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
@@ -338,6 +339,7 @@ function BrowserBucketsPage() {
       />
 
       <BucketPages {...page} />
+      {!pending && !loadError && !formVisible && !searchTerm && <EnterpriseSupportPrompt source="buckets" />}
       <BucketNewForm
         show={formVisible && !endpointNotFound}
         onShowChange={setFormVisible}

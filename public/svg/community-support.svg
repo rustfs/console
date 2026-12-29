@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 226">
+<defs>
+<linearGradient id="shieldFace" x1=".1" x2=".76" y1="0" y2=".97">
+ <stop stop-color="#479cff"/><stop offset=".46" stop-color="#0062ff"/><stop offset="1" stop-color="#003dc5"/>
+</linearGradient>
+<linearGradient id="shieldEdge" x1=".8" x2=".24" y1="0" y2="1">
+ <stop stop-color="#accfff"/><stop offset=".45" stop-color="#5399ff"/><stop offset=".46" stop-color="#0054eb"/><stop offset="1" stop-color="#093cbe"/>
+</linearGradient>
+<linearGradient id="planeTop" x1="0" x2="1" y1="1" y2="0">
+ <stop stop-color="#4c92ff"/><stop offset=".74" stop-color="#abcfff"/><stop offset="1" stop-color="#e0f2ff"/>
+</linearGradient>
+<g id="tile">
+ <path d="M-76 0V8L0 44V36Z" fill="#0062ff"/>
+ <path d="M76 0V8L0 44V36Z" fill="#043eb5"/>
+ <path d="M-76 0 0-36 76 0 0 36Z" fill="url(#planeTop)" stroke="#eaf5ff"/>
+</g>
+</defs>
+ <g stroke="#79aaf2" fill="none" stroke-width="1">
+  <path d="M0 183 125 124 74 100 136 69 249 123 377 62 480 111M0 129 51 154 113 183 309 89 205 40 150 66 89 37M442 168 349 212 250 165 416 86 480 56" opacity=".54"/>
+  <path d="M0 205 86 164 225 230M107 0 425 152 480 125M480 192 395 152 237 226M159 150 42 95 138 49 182 70 321 4M315 216 468 144 263 46 348 6" stroke-dasharray="3 5" opacity=".72"/>
+  <path d="M112 146 182 180 249 148 361 94 423 123M110 148 37 113 146 61 248 110M249 147 343 192 407 161 356 136" stroke="#5c99ff" stroke-width="1.6"/>
+  <path d="M109 167 211 215 314 166M371 65 321 41 288 57" stroke="#5c99ff" stroke-dasharray="4 3"/>
+  <g fill="#0062ff" stroke="none"><path d="M141 61l5-2.5 5 2.5-5 2.5zM337 192l6-3 6 3-6 3zM31 113l6-3 6 3-6 3zM417 123l6-3 6 3-6 3z"/><circle cx="182" cy="180" r="3"/><circle cx="211" cy="215" r="2"/></g>
+ </g>
+
+ <g transform="translate(241 152)">
+  <path d="M-117 8 0-48 117 8 0 64Z" fill="#0062ff" opacity=".08"/>
+  <use href="#tile" transform="scale(1.2 1.1)"/>
+  <path d="M-77 0 0-36 77 0 0 36Z" fill="none" stroke="#fff" opacity=".85"/>
+  <path d="M-59 0 0-26 59 0 0 26Z" fill="#0039ce" opacity=".2"/>
+ </g>
+ <g transform="translate(134 16) skewY(24)">
+  <path d="M0 7 13-4H128V77L115 89H55V113L42 124 12 89H0Z" fill="url(#shieldEdge)"/>
+  <path d="M0 7H115V89H55L42 124 16 89H0Z" fill="#78afff" stroke="#dcebff" stroke-width="1.4"/>
+  <path d="M16 31H94M16 47H76M16 63H52" stroke="white" stroke-width="7"/>
+  <path d="M115 7 128-4V77L115 89Z" fill="#246ad6"/>
+ </g>
+ <g transform="translate(224 75) skewY(-24)">
+  <path d="M-12-11H108L120 1V86H100L73 123 60 111V86H0L-12 73Z" fill="url(#shieldEdge)"/>
+  <path d="M0 1H120V86H100L73 123V86H0Z" fill="url(#shieldFace)" stroke="#d1e9ff" stroke-width="1.4"/>
+  <path d="M-12-11 0 1V86L-12 73Z" fill="#0041c6"/>
+  <g fill="white"><circle cx="31" cy="44" r="8"/><circle cx="60" cy="44" r="8"/><circle cx="89" cy="44" r="8"/></g>
+ </g>
+</svg>

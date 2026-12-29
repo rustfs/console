@@ -282,3 +282,17 @@ test("known object paths survive a single URL decode without normalizing literal
     assert.equal(url.searchParams.get("key") ?? "", key)
   }
 })
+
+test("quick navigation can find a help page by its localized support options", () => {
+  const help = {
+    label: "Get Help",
+    section: "Administration",
+    href: "/support",
+    keywords: ["Enterprise Support", "Slack Channel"],
+  }
+  const translate = (key: string) => (key === "Enterprise Support" ? "企业支持" : key)
+  for (const query of ["get help", "企业支持", "slack", "enterprise"]) {
+    assert.deepEqual(matchQuickLinks([help], query, translate), [help])
+  }
+  assert.deepEqual(matchQuickLinks([help], "storage pool", translate), [])
+})

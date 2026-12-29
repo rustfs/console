@@ -13,6 +13,7 @@ import {
   RiPlayLine,
   RiRefreshLine,
 } from "@remixicon/react"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { OnDemandMigrationBackfillDialog } from "@/components/on-demand-migration/backfill-dialog"
 import { OnDemandMigrationConfigDialog } from "@/components/on-demand-migration/config-dialog"
 import { BucketSettingRow, BucketSettingsSection } from "@/components/buckets/settings-layout"
@@ -775,6 +776,10 @@ export function OnDemandMigrationManagement({ bucketName, renderHeader }: Manage
           </BucketSettingsSection>
         ) : null}
       </div>
+
+      {status?.module_enabled && !status.configured && canEdit && !sourceLocked && !configDialogOpen && !refreshing && (
+        <EnterpriseSupportPrompt source="migration" />
+      )}
 
       <OnDemandMigrationConfigDialog
         open={configDialogOpen && canEdit}

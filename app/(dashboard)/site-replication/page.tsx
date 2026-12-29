@@ -16,6 +16,7 @@ import {
 } from "@remixicon/react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { DataTable } from "@/components/data-table/data-table"
@@ -1449,6 +1450,10 @@ export default function SiteReplicationPage() {
             </section>
           </div>
         </>
+      )}
+
+      {showSetup && canManageSites && !loading && !error && !operationNotice && !newFormOpen && (
+        <EnterpriseSupportPrompt source="site" />
       )}
 
       {job && jobOpen && jobPeer ? (

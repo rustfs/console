@@ -425,14 +425,11 @@ export type CreateIntegrityJobFromManifestResponse = {
   revision: number
   results: Array<{
     state: string
-    source_fingerprint: string | null
     expected_sha256: string | null
     evidence_source: string | null
     source_size: number | null
     target_version_id: string | null
-    detail: string | null
   }>
-  last_error: string | null
   etag: string
 }
 
@@ -6538,14 +6535,11 @@ export type GetIntegrityJobDetailResponse = {
   revision: number
   results: Array<{
     state: string
-    source_fingerprint: string | null
     expected_sha256: string | null
     evidence_source: string | null
     source_size: number | null
     target_version_id: string | null
-    detail: string | null
   }>
-  last_error: string | null
   etag: string
 }
 

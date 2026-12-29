@@ -5,6 +5,7 @@ import { Suspense } from "react"
 import { useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -166,6 +167,7 @@ function RunningStatus() {
           </div>
         )}
       </div>
+      {!waiting && view?.health === "online" && errors.length === 0 && <EnterpriseSupportPrompt source="status" />}
     </Page>
   )
 }

@@ -40,6 +40,7 @@ import { useFirstAccessibleDashboardRoute } from "@/hooks/use-first-accessible-d
 import { canAccessDashboardRoute } from "@/lib/dashboard-route-meta"
 import { isRegularIamSelfAccount } from "@/lib/service-account"
 import { getVisibleNavigation, groupNavigation, isExternalNav, isNavigationItemActive } from "@/lib/sidebar-navigation"
+import { EnterpriseSupportLink } from "@/components/enterprise/entry"
 import { UserDropdown } from "@/components/user/dropdown"
 import { SidebarVersion } from "@/components/sidebars/version"
 import { useDirection } from "@/components/ui/direction"
@@ -273,6 +274,7 @@ export function AppSidebar() {
         </ScrollArea>
       </SidebarContent>
       <SidebarFooter className="mt-auto mx-2 border-t px-0 py-2">
+        <EnterpriseSupportLink />
         <UserDropdown />
       </SidebarFooter>
       <SidebarRail />

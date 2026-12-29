@@ -7,6 +7,7 @@ export interface QuickLink {
   href: string
   section: string
   icon?: string
+  keywords?: string[]
 }
 
 export function pageLinks(navs: NavItem[], allowed: (path: string) => boolean): QuickLink[] {
@@ -41,8 +42,10 @@ export function bucketDestination(bucket: string, allowed: (path: string) => boo
 
 export function matchQuickLinks(links: QuickLink[], query: string, translate: (label: string) => string) {
   const words = query.trim().toLowerCase().split(/\s+/)
-  return links.filter(({ label, section, href }) => {
-    const text = [translate(section), translate(label), section, label, href].join(" ").toLowerCase()
+  return links.filter(({ label, section, href, keywords = [] }) => {
+    const text = [translate(section), translate(label), section, label, href, ...keywords, ...keywords.map(translate)]
+      .join(" ")
+      .toLowerCase()
     return words.every((word) => text.includes(word))
   })
 }

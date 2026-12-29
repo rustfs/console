@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 226">
+<defs>
+<linearGradient id="shieldFace" x1=".1" x2=".76" y1="0" y2=".97">
+ <stop stop-color="#479cff"/><stop offset=".46" stop-color="#0062ff"/><stop offset="1" stop-color="#003dc5"/>
+</linearGradient>
+<linearGradient id="shieldEdge" x1=".8" x2=".24" y1="0" y2="1">
+ <stop stop-color="#accfff"/><stop offset=".45" stop-color="#5399ff"/><stop offset=".46" stop-color="#0054eb"/><stop offset="1" stop-color="#093cbe"/>
+</linearGradient>
+<linearGradient id="planeTop" x1="0" x2="1" y1="1" y2="0">
+ <stop stop-color="#4c92ff"/><stop offset=".74" stop-color="#abcfff"/><stop offset="1" stop-color="#e0f2ff"/>
+</linearGradient>
+<g id="rack">
+ <path d="M1 42 34 25 79 43 42 65Z" fill="#0359e5" opacity=".13"/>
+ <path d="M42 31 73 15V43L42 61Z" fill="var(--side,#014fdd)"/>
+ <path d="M7 17 42 32V61L7 46Z" fill="var(--front,#0062ff)"/>
+ <path d="M7 17 38 1 73 15 42 32Z" fill="var(--top,#96bfff)"/>
+ <path d="M7 17 42 32 73 15M42 32V60M24 15 37 8 54 15 41 22Z" fill="none" stroke="#e0ecfe"/>
+ <g transform="matrix(1 .43 0 1 9 20)">
+  <g id="disk"><rect x="1" width="29" height="4.8" rx=".6" fill="var(--slot,#062f8c)"/><path d="M4 2.4H15" stroke-width="1.4" stroke="#c3dbfe"/><circle cx="26.4" cy="2.4" r="1.13" fill="#fff"/></g>
+  <use href="#disk" y="6.4"/><use href="#disk" y="12.8"/><use href="#disk" y="19.2"/>
+ </g>
+ <path transform="matrix(1 -.56 0 1 49 33)" d="M0 2v10M3 2v10M6 2v10M9 2v10M12 2v10M15 2v10" fill="none" stroke-width="1.5" stroke="#0b2853" opacity=".4"/>
+</g>
+
+<g id="tile">
+ <path d="M-76 0V8L0 44V36Z" fill="#0062ff"/>
+ <path d="M76 0V8L0 44V36Z" fill="#043eb5"/>
+ <path d="M-76 0 0-36 76 0 0 36Z" fill="url(#planeTop)" stroke="#eaf5ff"/>
+</g>
+<g id="checkshield">
+ <path fill="url(#shieldEdge)" d="M-49-36Q-23-38 0-60L13-56Q29-39 53-37L53-9Q53 42-2 65L-14 61Q-49 38-49-5Z"/>
+ <path fill="url(#shieldFace)" stroke="#c2e4ff" stroke-width="1.2" d="M-37-32Q-10-35 13-56Q29-39 53-37V-9Q53 42-2 65Q-37 45-37 0Z"/>
+ <path fill="none" stroke="#fff" opacity=".6" d="M-30-26Q-6-30 12-47Q26-33 46-31V-9Q46 36-1 57Q-30 38-30 0Z"/>
+ <path fill="#0051ee" opacity=".23" d="M12-47Q26-33 46-31V-9Q46 36-1 57L12-47Z"/>
+ <path d="M-15 3 0 19 31-15" stroke="#0032a8" stroke-width="9" opacity=".38" transform="translate(-2 3)" fill="none"/>
+ <path d="M-15 3 0 19 31-15" stroke="#fff" stroke-width="9" fill="none"/>
+</g>
+</defs>
+ <g stroke="#79aaf2" fill="none" stroke-width="1">
+  <path d="M0 183 125 124 74 100 136 69 249 123 377 62 480 111M0 129 51 154 113 183 309 89 205 40 150 66 89 37M442 168 349 212 250 165 416 86 480 56" opacity=".54"/>
+  <path d="M0 205 86 164 225 230M107 0 425 152 480 125M480 192 395 152 237 226M159 150 42 95 138 49 182 70 321 4M315 216 468 144 263 46 348 6" stroke-dasharray="3 5" opacity=".72"/>
+  <path d="M112 146 182 180 249 148 361 94 423 123M110 148 37 113 146 61 248 110M249 147 343 192 407 161 356 136" stroke="#5c99ff" stroke-width="1.6"/>
+  <path d="M109 167 211 215 314 166M371 65 321 41 288 57" stroke="#5c99ff" stroke-dasharray="4 3"/>
+  <g fill="#0062ff" stroke="none"><path d="M141 61l5-2.5 5 2.5-5 2.5zM337 192l6-3 6 3-6 3zM31 113l6-3 6 3-6 3zM417 123l6-3 6 3-6 3z"/><circle cx="182" cy="180" r="3"/><circle cx="211" cy="215" r="2"/></g>
+ </g>
+ <g transform="translate(248 142)">
+  <path d="M-96 17 0-29 96 17 0 63Z" fill="#0062ff" opacity=".09"/>
+  <use href="#tile" y="9"/><use href="#tile" y="-2"/>
+  <path d="M-58-2 0-29 58-2 0 25Z" fill="none" stroke="#fff" opacity=".86"/>
+  <path d="M-41 0 0-18 41 0 0 19Z" fill="#0039ce" opacity=".23"/>
+ </g>
+ <g transform="translate(249 77) skewY(-7) scale(.86 .91)"><use href="#checkshield"/></g>
+ <g style="--front:#639eff;--side:#3776dc;--top:#c2dfff;--slot:#14479f">
+  <use href="#rack" transform="translate(408 58) scale(-.86 .86)"/>
+  <use href="#rack" transform="translate(408 35) scale(-.86 .86)"/>
+ </g>
+ <use href="#rack" transform="translate(72 96) scale(1.02)"/>
+ <use href="#rack" transform="translate(72 68) scale(1.02)"/>
+ <use href="#rack" transform="translate(345 107) scale(.97)"/>
+</svg>

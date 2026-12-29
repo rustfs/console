@@ -370,3 +370,112 @@ test("immediate KMS deletion sends the exact typed ID and the pending revision o
   await assert.rejects(client(["DestroyKmsKey"], []).api.prepareKmsKeyAction("forceDelete", pending, 7))
   assert.equal(await client(["GetKmsKey"], [], methods).api.prepareKmsKeyAction("forceDelete", pending, 7), undefined)
 })
+
+test("KMS key detail impact is opt-in and validated", async () => {
+  const impact = {
+    completeness: "exact",
+    coverage: { scanned: ["bucket-default-encryption"], notScanned: ["object-envelopes"] },
+    references: [{ kind: "bucket-default-encryption", id: "bucket-a", detail: "uses this key" }],
+  }
+  const { api, calls } = client(reads, [
+    current,
+    { ...current, impact },
+    { ...current, impact: { ...impact, completeness: "unknown" } },
+  ])
+  assert.equal((await api.getKmsKey(key.key_id))?.impact, undefined)
+  const detail = await api.getKmsKey(key.key_id, { impact: true })
+  assert.equal(calls[0].path, resource)
+  assert.equal(calls[1].path, resource + "?includeImpact=true")
+  assert.deepEqual(detail?.impact, {
+    completeness: "exact",
+    coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+    references: [{ kind: "bucket-default-encryption", id: "bucket-a", detail: "uses this key" }],
+  })
+  await assert.rejects(api.getKmsKey(key.key_id, { impact: true }))
+})
+
+test("KMS metadata clients return undefined when their v5 methods are not advertised", async () => {
+  const { api, calls } = client([], [])
+  const binding = { key_id: key.key_id, etag: revision }
+  assert.equal(await api.updateKmsKey(binding, "description"), undefined)
+  assert.equal(await api.addKmsKeyTags(binding, [{ key: "label", value: "review" }]), undefined)
+  assert.equal(await api.removeKmsKeyTags(binding, ["label"]), undefined)
+  assert.equal(calls.length, 0)
+})
+
+test("KMS key detail impact rejects malformed reports and accepts explicit null", async () => {
+  const valid = {
+    completeness: "exact",
+    coverage: { scanned: ["bucket-default-encryption"], notScanned: ["object-envelopes"] },
+    references: [{ kind: "bucket-default-encryption", id: "bucket-a", detail: "uses this key" }],
+  }
+  const nullClient = client(reads, [{ ...current, impact: null }])
+  assert.equal((await nullClient.api.getKmsKey(key.key_id, { impact: true }))?.impact, undefined)
+  const malformed = [
+    { ...valid, completeness: "unknown" },
+    { ...valid, coverage: undefined },
+    { ...valid, coverage: { scanned: ["unknown"], notScanned: [] } },
+    { ...valid, coverage: { scanned: ["bucket-default-encryption"], notScanned: ["unknown"] } },
+    { ...valid, references: "not-an-array" },
+    { ...valid, references: [{ kind: "bucket-default-encryption" }] },
+    { ...valid, references: [{ kind: "unexpected-kind", id: "x" }] },
+    { ...valid, references: [{ kind: "bucket-default-encryption", id: "x", detail: 1 }] },
+  ]
+  for (const impact of malformed) {
+    const { api } = client(reads, [{ ...current, impact }])
+    await assert.rejects(api.getKmsKey(key.key_id, { impact: true }), Error, JSON.stringify(impact))
+  }
+})
+
+test("ReloadKms binds the displayed service revision and distinguishes SUCCEEDED vs FAILED operations", async () => {
+  const { api, calls } = client(
+    ["ReloadKms"],
+    [
+      ({ requestId }: { requestId: string }) => ({
+        name: `operations/reload-kms-${requestId}-${revision.slice(1, -1)}`,
+        done: true,
+        metadata: { target: "kms", state: "SUCCEEDED", resultsAvailable: false, cancelable: false },
+        response: running,
+      }),
+      ({ requestId }: { requestId: string }) => ({
+        name: `operations/reload-kms-${requestId}-${revision.slice(1, -1)}`,
+        done: true,
+        metadata: { target: "kms", state: "FAILED", resultsAvailable: false, cancelable: false },
+        error: { code: 9, message: "KMS reload was not applied", details: [] },
+      }),
+    ],
+  )
+  assert.deepEqual(await api.reloadKms(revision), { success: true })
+  assert.deepEqual(await api.reloadKms(revision), { success: false, message: "KMS reload was not applied" })
+  assert.deepEqual(
+    calls.map((c) => [c.method, c.path]),
+    [
+      ["POST", "kms:reload"],
+      ["POST", "kms:reload"],
+    ],
+  )
+  assert.equal(calls[0].body?.etag, revision)
+  assert.match(String(calls[0].body?.requestId), /^[a-f0-9-]{36}$/)
+  assert.notEqual(calls[0].body?.requestId, calls[1].body?.requestId)
+
+  const unsupported = client([], [], ["ReloadKms"])
+  assert.equal(await unsupported.api.reloadKms(revision), undefined)
+  assert.equal(unsupported.calls.length, 0)
+
+  const missingRevision = client(["ReloadKms"], [])
+  await assert.rejects(missingRevision.api.reloadKms(), /Invalid KMS key or revision/)
+  assert.equal(missingRevision.calls.length, 0)
+
+  const wrongName = client(
+    ["ReloadKms"],
+    [
+      {
+        name: "operations/reload-kms-wrong",
+        done: true,
+        metadata: { target: "kms", state: "SUCCEEDED", resultsAvailable: false, cancelable: false },
+        response: running,
+      },
+    ],
+  )
+  await assert.rejects(wrongName.api.reloadKms(revision), /Invalid KMS key or revision/)
+})

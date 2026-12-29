@@ -270,26 +270,133 @@ export interface KmsKeyMetadata {
   version?: number | null
 }
 
+export type KmsKeyImpactScope =
+  | "bucket-default-encryption"
+  | "service-default-key"
+  | "object-envelopes"
+  | "in-progress-multipart-uploads"
+
+export type KmsKeyReferenceKind =
+  | "bucket-default-encryption"
+  | "service-default-key"
+  | "unreadable-source"
+  | "unreadable-resource"
+
+export type KmsKeyImpactCompleteness = "exact" | "observed-only" | "unavailable"
+
+export interface KmsKeyImpactReference {
+  kind: KmsKeyReferenceKind
+  id: string
+  detail?: string
+}
+
+export interface KmsKeyImpactCoverage {
+  scanned: KmsKeyImpactScope[]
+  not_scanned: KmsKeyImpactScope[]
+}
+
+export interface KmsKeyImpactReport {
+  key_id?: string
+  completeness: KmsKeyImpactCompleteness
+  coverage: KmsKeyImpactCoverage
+  references: KmsKeyImpactReference[]
+}
+
 export interface KmsKeyDetailResponse extends KmsMutationResponse {
+  key_metadata?: KmsKeyMetadata | null
+  etag?: string
+  impact?: KmsKeyImpactReport | null
+}
+
+export interface KmsKeyMetadataMutationResponse extends KmsMutationResponse {
+  key_id?: string
   key_metadata?: KmsKeyMetadata | null
   etag?: string
 }
 
-export interface KmsDeleteKeyOptions {
-  pending_window_in_days?: number
+export type KmsBackupReadinessState = "NOT_CONFIGURED" | "UNSUPPORTED" | "UNAVAILABLE" | "READY"
+
+export interface KmsBackupStatusResponse {
+  state: KmsBackupReadinessState
 }
 
-export interface KmsCancelDeletionRequest {
-  key_id: string
+export interface KmsBackupCapabilities {
+  status: boolean
+  backup: boolean
+  validateRestore: boolean
+  restore: boolean
+  abortRestore: boolean
 }
 
-export interface KmsKeyLifecycleRequest {
-  key_id: string
+export interface KmsBackupArtifact {
+  name: string
+  size_bytes: number
+  sha256: string
+  expire_time: string
 }
 
-export interface KmsKeyLifecycleResponse extends KmsMutationResponse {
-  key_id?: string
-  key_metadata?: KmsKeyMetadata | null
+export interface KmsBackupResponse {
+  backup_id: string
+  snapshot_generation: string
+  deployment_identity: string
+  artifact_count: number
+  manifest_digest: string
+  operation: string
+  artifact: KmsBackupArtifact
+  archive: Blob
+}
+
+export type KmsRestoreConflictPolicy = "RESTORE_INTO_EMPTY_TARGET"
+
+export interface KmsRestoreValidationIssue {
+  field: string
+  reason: string
+  message?: string
+}
+
+export type KmsRestoreValidationResult =
+  | {
+      valid: true
+      upload: string
+      plan_id: string
+      expire_time: string
+      backup_id: string
+      observed_generation: string
+      conflict_policy: KmsRestoreConflictPolicy
+      issues: []
+    }
+  | {
+      valid: false
+      upload: string
+      issues: KmsRestoreValidationIssue[]
+    }
+
+export interface KmsRestoreRequest {
+  upload: string
+  plan_id: string
+  expire_time: string
+  observed_generation: string
+  confirm_backup_id: string
+  confirm_conflict_policy: KmsRestoreConflictPolicy
+}
+
+export type KmsRestoreOperationState = "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "UNKNOWN"
+
+export interface KmsRestoreOperation {
+  restore_id: string
+  operation: string
+  state: KmsRestoreOperationState
+  progress_state?: "COMPLETED" | "INCOMPLETE"
+  etag?: string
+  message?: string
+}
+
+export interface KmsRestoreAbortResponse {
+  restore_id: string
+  target_key_dir: string
+  state: "CANCELED"
+  etag: string
+  aborted: true
 }
 
 export interface KmsRekeyStartRequest {

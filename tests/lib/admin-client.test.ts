@@ -3476,7 +3476,7 @@ test("a missing quota method never enables a different protocol", async () => {
   for (const [mode, methods] of [
     ["auto", ""],
     ["auto", "GetAccountUsage,GetOther"],
-    ["auto", "GetBackgroundHeal,GetKmsBackupStatus,GetTlsCertificate"],
+    ["auto", "GetBackgroundHeal,GetTlsCertificate"],
     ["auto", "GetExpiryStatus,GetUsageRecoveryIntent"],
     ["auto", "GetHealSummary"],
     ["auto", "GetReplacementRecovery"],

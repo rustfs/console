@@ -8,6 +8,7 @@ import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
 import type { GroupEditor } from "../../lib/admin-client"
 import { IamImportLookup, type IamImportPreview } from "../../lib/admin-iam-archive"
+import { KmsRestoreUnconfirmed } from "../../lib/admin-kms-backup"
 import { groupMemberOperation } from "../../lib/admin-directory"
 import { TierChangeError, tierWriteUnconfirmed } from "../../lib/admin-tier-changes"
 
@@ -96,6 +97,8 @@ const { ViewDialog } = await import(moduleUrl("components/table-catalog/view-dia
 const { RekeyCard } = await import(moduleUrl("components/sse/rekey-card.tsx"))
 const { default: PoliciesPage } = await import(moduleUrl("app/(dashboard)/policies/page.tsx"))
 const { default: UsersPage } = await import(moduleUrl("app/(dashboard)/users/page.tsx"))
+const { KmsBackupRestoreCard } = await import(moduleUrl("components/sse/backup-restore-card.tsx"))
+const { KeyImpactReport } = await import(moduleUrl("components/sse/key-impact-report.tsx"))
 const { default: UserGroupsPage } = await import(moduleUrl("app/(dashboard)/user-groups/page.tsx"))
 const { default: ImportExportPage } = await import(moduleUrl("app/(dashboard)/import-export/page.tsx"))
 
@@ -106,6 +109,7 @@ async function mount(
   options: {
     allowed?: (action: string, context?: Context) => boolean
     freshAllowed?: (action: string, context?: Context) => boolean | Promise<boolean>
+    capabilityState?: (capability: string, context?: Context) => "allowed" | "denied" | "unknown" | "pending"
     rekeyState?: "idle" | "running"
     importWait?: Promise<unknown>
     previewIamConfig?: (file: File) => Promise<IamImportPreview>
@@ -138,6 +142,36 @@ async function mount(
     kmsStatus?: Record<string, unknown>
     kmsDetailedStatus?: Record<string, unknown>
     kmsKeyList?: Record<string, unknown>
+    kmsBackupCapabilities?:
+      | Record<string, boolean>
+      | Error
+      | Promise<Record<string, boolean>>
+      | (() => Record<string, boolean> | Error | Promise<Record<string, boolean>>)
+    kmsBackupStatus?:
+      | Record<string, unknown>
+      | Error
+      | Promise<Record<string, unknown>>
+      | (() => Record<string, unknown> | Error | Promise<Record<string, unknown>>)
+    kmsBackupCreate?:
+      | Record<string, unknown>
+      | Promise<Record<string, unknown>>
+      | (() => Record<string, unknown> | Promise<Record<string, unknown>>)
+    kmsRestoreValidation?: Record<string, unknown> | Promise<Record<string, unknown>>
+    kmsRestoreResult?: Record<string, unknown> | Promise<Record<string, unknown>>
+    kmsRestoreOperation?: Record<string, unknown> | Promise<Record<string, unknown>>
+    kmsRestoreLookupError?: Error
+    kmsRestoreAbort?: Record<string, unknown> | Promise<Record<string, unknown>>
+    kmsKeyDetail?:
+      | Record<string, unknown>
+      | ((keyId: string, options?: { impact?: boolean }) => Record<string, unknown> | Promise<Record<string, unknown>>)
+    kmsBackupError?: Error
+    kmsValidationError?: Error
+    kmsRestoreError?: Error
+    kmsAbortError?: Error
+    kmsMetadataError?: Error
+    kmsMetadataResult?: Record<string, unknown> | Promise<Record<string, unknown>>
+    kmsReloadError?: Error
+    kmsReloadResult?: Record<string, unknown>
     prepareKeyAction?: ReturnType<typeof import("../../hooks/use-sse").useSSE>["prepareKeyAction"]
     hasFetchedPolicy?: boolean
   } = {},
@@ -154,6 +188,7 @@ async function mount(
   const reads: string[] = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
   let confirmGroupDelete: (() => Promise<void>) | undefined
+  let alertDialogClose: ((open: boolean) => void) | undefined
   let selectUploadFile: ((file: File | null) => void) | undefined
   let selectMembers: ((members: string[]) => void) | undefined
   const errors: string[] = []
@@ -170,6 +205,11 @@ async function mount(
     hasFetchedPolicy: options.hasFetchedPolicy ?? true,
     mayCapability: () => false,
     canCapability: (capability: string) => options.canCapability?.(capability) ?? true,
+    capabilityState: (capability: string, context?: Context) =>
+      options.capabilityState?.(capability, context) ??
+      (capability === "kms.describe" && !(options.allowed?.("kms:DescribeKey", context) ?? true)
+        ? "denied"
+        : "allowed"),
     canAction: (action: string, context?: Context) => options.allowed?.(action, context) ?? true,
     checkAction: async (action: string, context?: Context) => {
       checks.push({ action, context })
@@ -226,6 +266,7 @@ async function mount(
           status: "Running",
           backend_type: "Local",
           healthy: true,
+          service_etag: '"' + "a".repeat(64) + '"',
           config_summary: {
             backend_type: "Local",
             default_key_id: "default-key",
@@ -251,6 +292,141 @@ async function mount(
         requests.push({ method, args: [key.key_id] })
         return { state: "SUCCEEDED" as const }
       }),
+    reloadKMS: async (...args: unknown[]) => {
+      requests.push({ method: "reloadKMS", args })
+      if (options.kmsReloadError) throw options.kmsReloadError
+      return options.kmsReloadResult ?? { success: true }
+    },
+    getKeyDetails: async (keyId: string, detailOptions?: { impact?: boolean }) => {
+      requests.push({ method: "getKeyDetails", args: [keyId, detailOptions] })
+      const fallback = {
+        key_metadata: {
+          key_id: keyId,
+          key_state: "Enabled",
+          description: "fixture key",
+          tags: { name: "key-1", owner: "ops" },
+        },
+        etag: "etag-1",
+        ...(detailOptions?.impact
+          ? {
+              impact: {
+                key_id: keyId,
+                completeness: "exact",
+                coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+                references: [],
+              },
+            }
+          : {}),
+      }
+      if (typeof options.kmsKeyDetail === "function") return options.kmsKeyDetail(keyId, detailOptions)
+      return options.kmsKeyDetail ?? fallback
+    },
+    updateKeyDescription: async (...args: unknown[]) => {
+      requests.push({ method: "updateKeyDescription", args })
+      if (options.kmsMetadataError) throw options.kmsMetadataError
+      return await (options.kmsMetadataResult ?? { success: true })
+    },
+    addKeyTags: async (...args: unknown[]) => {
+      requests.push({ method: "addKeyTags", args })
+      if (options.kmsMetadataError) throw options.kmsMetadataError
+      return await (options.kmsMetadataResult ?? { success: true })
+    },
+    removeKeyTags: async (...args: unknown[]) => {
+      requests.push({ method: "removeKeyTags", args })
+      if (options.kmsMetadataError) throw options.kmsMetadataError
+      return await (options.kmsMetadataResult ?? { success: true })
+    },
+    getKmsBackupCapabilities: async () => {
+      const configured =
+        typeof options.kmsBackupCapabilities === "function"
+          ? await options.kmsBackupCapabilities()
+          : await options.kmsBackupCapabilities
+      if (configured instanceof Error) throw configured
+      return (
+        configured ?? {
+          status: true,
+          backup: true,
+          validateRestore: true,
+          restore: true,
+          abortRestore: true,
+        }
+      )
+    },
+    getKmsBackupStatus: async () => {
+      requests.push({ method: "getKmsBackupStatus", args: [] })
+      const configuredStatus =
+        typeof options.kmsBackupStatus === "function" ? await options.kmsBackupStatus() : await options.kmsBackupStatus
+      if (configuredStatus instanceof Error) throw configuredStatus
+      return configuredStatus ?? { state: "READY" }
+    },
+    createKmsBackup: async (...args: unknown[]) => {
+      requests.push({ method: "createKmsBackup", args })
+      if (options.kmsBackupError) throw options.kmsBackupError
+      const configured =
+        typeof options.kmsBackupCreate === "function" ? options.kmsBackupCreate() : options.kmsBackupCreate
+      return await (configured ?? {
+        backup_id: "backup-1",
+        snapshot_generation: "42",
+        deployment_identity: "deployment-a",
+        artifact_count: 3,
+        manifest_digest: "a".repeat(64),
+        operation: "operations/create-kms-backup-550e8400-e29b-41d4-a716-446655440000",
+        artifact: {
+          name: "artifacts/kms-backup-550e8400-e29b-41d4-a716-446655440000",
+          size_bytes: 512,
+          sha256: "b".repeat(64),
+          expire_time: "2099-01-01T00:00:00Z",
+        },
+        archive: new Blob([new Uint8Array([1, 2, 3])], { type: "application/zip" }),
+      })
+    },
+    validateKmsRestore: async (...args: unknown[]) => {
+      requests.push({ method: "validateKmsRestore", args })
+      if (options.kmsValidationError) throw options.kmsValidationError
+      return await (options.kmsRestoreValidation ?? {
+        valid: true,
+        upload: "uploads/kms-restore-550e8400-e29b-41d4-a716-446655440000",
+        plan_id: "c".repeat(64),
+        expire_time: "2099-01-01T00:00:00Z",
+        backup_id: "backup-1",
+        observed_generation: "42",
+        conflict_policy: "RESTORE_INTO_EMPTY_TARGET",
+        issues: [],
+      })
+    },
+    restoreKms: async (...args: unknown[]) => {
+      requests.push({ method: "restoreKms", args })
+      if (options.kmsRestoreError) throw options.kmsRestoreError
+      return await (options.kmsRestoreResult ?? {
+        restore_id: "550e8400-e29b-41d4-a716-446655440000",
+        operation: "operations/create-kms-restore-550e8400-e29b-41d4-a716-446655440000",
+        state: "SUCCEEDED",
+        progress_state: "COMPLETED",
+        etag: '"' + "a".repeat(64) + '"',
+      })
+    },
+    getKmsRestoreOperation: async (...args: unknown[]) => {
+      requests.push({ method: "getKmsRestoreOperation", args })
+      if (options.kmsRestoreLookupError) throw options.kmsRestoreLookupError
+      return await (options.kmsRestoreOperation ?? {
+        restore_id: "550e8400-e29b-41d4-a716-446655440000",
+        operation: "operations/create-kms-restore-550e8400-e29b-41d4-a716-446655440000",
+        state: "PARTIAL",
+        progress_state: "INCOMPLETE",
+        etag: '"' + "a".repeat(64) + '"',
+      })
+    },
+    abortKmsRestore: async (...args: unknown[]) => {
+      requests.push({ method: "abortKmsRestore", args })
+      if (options.kmsAbortError) throw options.kmsAbortError
+      return await (options.kmsRestoreAbort ?? {
+        restore_id: "550e8400-e29b-41d4-a716-446655440000",
+        target_key_dir: "/keys",
+        state: "CANCELED",
+        etag: '"' + "b".repeat(64) + '"',
+        aborted: true,
+      })
+    },
     getUserCreator: async () => {
       if (options.userDiscoveryError) throw options.userDiscoveryError
       if (!options.createUserV5) return undefined
@@ -408,11 +584,12 @@ async function mount(
       requests.push({ method: "updateNamespaceProperties", args })
     },
   }
+  let activeApi = api
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "usePermissions") return permissions
-      if (name === "useAdmin") return api
+      if (name === "useAdmin") return activeApi
       if (component === UsersPage) {
         if (name === "useResource") return {}
         if (name === "useDialog") return {}
@@ -466,7 +643,7 @@ async function mount(
           name,
         )
       )
-        return api
+        return activeApi
       const value = (args[0] ?? {}) as Props
       if (name === "CommandItem" && options.initialAccess)
         return React.createElement(
@@ -474,7 +651,7 @@ async function mount(
           { type: "button", onClick: value.onSelect as () => void },
           value.value as string,
         )
-      if (name === "Button" || name === "AlertDialogAction" || name === "AlertDialogCancel")
+      if (name === "Button" || name === "AlertDialogAction") {
         return React.createElement(
           "button",
           {
@@ -485,6 +662,22 @@ async function mount(
           },
           value.children,
         )
+      }
+      if (name === "AlertDialogCancel") {
+        return React.createElement(
+          "button",
+          {
+            type: "button",
+            disabled: value.disabled,
+            "aria-label": typeof value["aria-label"] === "string" ? value["aria-label"] : undefined,
+            onClick: () => {
+              ;(value.onClick as (() => void) | undefined)?.()
+              alertDialogClose?.(false)
+            },
+          },
+          value.children,
+        )
+      }
       if (name === "Input" || name === "Textarea") {
         const { name: inputName, id, value: inputValue, disabled, onChange } = value
         inputs.set(String(id ?? inputName), onChange as (event: { target: { value: string } }) => void)
@@ -492,14 +685,58 @@ async function mount(
           id: String(id),
           value: String(inputValue ?? ""),
           disabled,
+          "aria-invalid": value["aria-invalid"],
+          "aria-describedby": value["aria-describedby"],
           onChange: () => {},
         })
       }
+      if (name === "NativeSelect") {
+        return React.createElement(
+          "select",
+          {
+            id: String(value.id),
+            name: value.name as string,
+            value: String(value.value ?? ""),
+            disabled: value.disabled,
+            "aria-describedby": value["aria-describedby"],
+            onChange: (event: React.ChangeEvent<TestInputElement>) =>
+              (value.onChange as ((event: { target: { value: string } }) => void) | undefined)?.(event),
+          },
+          value.children,
+        )
+      }
+      if (name === "NativeSelectOption")
+        return React.createElement("option", { value: value.value as string }, value.children)
       if (name === "Dialog") return value.open ? passthrough(value) : null
+      if (name === "AlertDialog") {
+        if (value.open) alertDialogClose = value.onOpenChange as ((open: boolean) => void) | undefined
+        return value.open ? passthrough(value) : null
+      }
+      if (name === "DropdownMenuItem")
+        return React.createElement(
+          "div",
+          {
+            role: "menuitem",
+            "aria-disabled": value.disabled ? "true" : undefined,
+            onClick: value.disabled ? undefined : (value.onClick as (() => void) | undefined),
+          },
+          value.children,
+        )
       if (name === "UploadZone") {
         selectUploadFile = value.onChange as (file: File | null) => void
         return React.createElement("div", { "data-upload-disabled": String(Boolean(value.disabled)) }, value.children)
       }
+      if (name === "KeyImpactReport") return React.createElement(KeyImpactReport, value as Record<string, unknown>)
+      if (name === "FieldDescription")
+        return React.createElement(
+          "div",
+          {
+            id: value.id as string | undefined,
+            role: value.role as string | undefined,
+            className: value.className as string | undefined,
+          },
+          value.children,
+        )
       if (name === "UserGroupMembers") return React.createElement(UserGroupMembers, value)
       if (name === "Alert") return React.createElement("div", { role: "alert" }, value.children)
       if (name === "IamBatchStatus") return React.createElement(IamBatchStatus, value)
@@ -548,7 +785,7 @@ async function mount(
       }
       if (name === "useDataTable") return { table: { getColumn: () => undefined } }
       if (component === UserGroupPolicies && name === "CommandInput")
-        return React.createElement("input", { ref: value.ref as React.Ref<HTMLInputElement>, type: "search" })
+        return React.createElement("input", { ref: value.ref as React.Ref<TestInputElement>, type: "search" })
       if (component === UserGroupPolicies && name === "CursorPagination")
         return React.createElement("button", { type: "button", onClick: value.next as () => void }, "Next")
       if (name === "useDirectoryPage")
@@ -591,7 +828,7 @@ async function mount(
           checked: !!value.checked,
           type: "checkbox",
           disabled: value.disabled,
-          onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+          onChange: (event: React.ChangeEvent<TestInputElement>) =>
             (value.onCheckedChange as ((checked: boolean) => void) | undefined)?.(event.target.checked),
         })
       if (name === "Select")
@@ -621,9 +858,8 @@ async function mount(
   const container = browser.document.createElement("div")
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
-  await React.act(async () =>
-    root.render(React.createElement(component, { open: true, onOpenChange: () => {}, onSuccess: () => {}, ...props })),
-  )
+  let currentProps: Record<string, unknown> = { open: true, onOpenChange: () => {}, onSuccess: () => {}, ...props }
+  await React.act(async () => root.render(React.createElement(component, currentProps)))
   const button = (label: string) => {
     const result = Array.from(container.querySelectorAll("button")).find(
       (value) => value.textContent === label || value.getAttribute("aria-label") === label,
@@ -656,6 +892,27 @@ async function mount(
       permissions.hasFetchedPolicy = true
       await React.act(async () => root.render(React.createElement(component, props)))
     },
+    rerender: async (nextProps: Record<string, unknown> = {}) => {
+      currentProps = {
+        open: true,
+        onOpenChange: () => {},
+        onSuccess: () => {},
+        ...props,
+        ...nextProps,
+      }
+      await React.act(async () => root.render(React.createElement(component, currentProps)))
+    },
+    swapAdmin: async () => {
+      activeApi = Object.fromEntries(
+        Object.entries(api).map(([key, value]) => [
+          key,
+          typeof value === "function"
+            ? (...callArgs: unknown[]) => (value as (...args: unknown[]) => unknown)(...callArgs)
+            : value,
+        ]),
+      ) as typeof api
+      await React.act(async () => root.render(React.createElement(component, currentProps)))
+    },
     changeLanguage: async (translations: Record<string, string>) => {
       translate = (value: string) => translations[value] ?? value
       await React.act(async () => root.render(React.createElement(component, props)))
@@ -664,9 +921,26 @@ async function mount(
       assert.ok(selectMembers)
       await React.act(async () => selectMembers!(members))
     },
+    menuItem: async (label: string) => {
+      const item = Array.from(container.querySelectorAll('[role="menuitem"]')).find(
+        (element) => element.textContent?.trim() === label,
+      )
+      assert.ok(item, `expected menu item ${label}`)
+      if (item.getAttribute("aria-disabled") === "true") return false
+      await React.act(async () => (item as unknown as HTMLElement).click())
+      return true
+    },
     change: async (id: string, value: string) => {
       assert.ok(inputs.has(id))
       await React.act(async () => inputs.get(id)!({ target: { value } }))
+    },
+    changeSelect: async (id: string, value: string) => {
+      const select = container.querySelector(`select#${id}`)
+      assert.ok(select)
+      await React.act(async () => {
+        ;(select as unknown as { value: string }).value = value
+        select.dispatchEvent(new browser.Event("change", { bubbles: true }))
+      })
     },
     chooseFile: async (file: File | null) => {
       assert.ok(selectUploadFile)
@@ -2103,10 +2377,10 @@ test("a denied rekey action disables the sweep entry", async (t) => {
 
 test("rekey confirmation rechecks permission before starting the sweep", async (t) => {
   const ui = await mount(t, RekeyCard, { rewrapSupported: true }, { freshAllowed: (action) => action !== "kms:Rekey" })
-  const buttons = Array.from(ui.container.querySelectorAll("button")).filter(
-    (button) => button.textContent === "Start Rekey Sweep",
-  )
-  await React.act(async () => buttons.at(-1)!.click())
+  const buttons = () =>
+    Array.from(ui.container.querySelectorAll("button")).filter((button) => button.textContent === "Start Rekey Sweep")
+  await React.act(async () => buttons()[0]!.click())
+  await React.act(async () => buttons().at(-1)!.click())
   assert.equal(ui.checks[0]?.action, "kms:Rekey")
   assert.equal(
     ui.requests.some(({ method }) => method === "startRekey"),
@@ -2719,4 +2993,1562 @@ test("SSE KMS backend picker omits Static when configurable and keeps pre-existi
     assert.equal(staticItem?.getAttribute("data-disabled"), "true")
     assert.equal(ui.button("Reconfigure KMS").disabled, true)
   })
+})
+
+const kmsArchiveFile = new File([new Uint8Array([80, 75, 5, 6])], "kms-backup.zip", { type: "application/zip" })
+const restoreId = "550e8400-e29b-41d4-a716-446655440000"
+const restoreOperationName = `operations/create-kms-restore-${restoreId}`
+const restoreRevision = '"' + "a".repeat(64) + '"'
+
+test("KMS backup status renders V5 readiness and creating a backup rechecks kms:Backup", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, { serviceStatus: "Running", targetKeyDir: "/keys" })
+  await React.act(async () => {})
+  const text = () => ui.container.textContent ?? ""
+  assert.match(text(), /KMS Backup & Restore/)
+  assert.match(text(), /Ready/)
+  assert.match(text(), /\/keys/)
+
+  await ui.change("kms-backup-id", ".hidden")
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.match(text(), /Use 1–128 letters/)
+
+  await ui.change("kms-backup-id", "backup-custom")
+  assert.equal(ui.button("Create Backup").disabled, false)
+  await ui.click("Create Backup")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "createKmsBackup"),
+    [{ method: "createKmsBackup", args: ["backup-custom"] }],
+  )
+  assert.ok(ui.checks.some(({ action }) => action === "kms:Backup"))
+  assert.match(text(), /Backup Created/)
+  assert.match(text(), /a{64}/)
+  assert.equal(ui.button("Download").disabled, false)
+})
+
+test("KMS backup controls stay hidden without kms:Backup", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { allowed: (action) => action === "kms:Restore" })
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore from Backup/)
+  assert.equal(
+    Array.from(ui.container.querySelectorAll("button")).some(
+      (button) => button.textContent?.trim() === "Create Backup",
+    ),
+    false,
+  )
+})
+
+test("KMS restore controls stay hidden without kms:Restore", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { allowed: (action) => action === "kms:Backup" })
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Create Backup/)
+  assert.equal(
+    Array.from(ui.container.querySelectorAll("button")).some(
+      (button) => button.textContent?.trim() === "Preview Restore",
+    ),
+    false,
+  )
+})
+
+test("KMS restore previews upload the archive without writing and execution requires both V5 confirmations", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" } },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.change("kms-restore-generation", "42")
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "validateKmsRestore"),
+    [{ method: "validateKmsRestore", args: [kmsArchiveFile, "42"] }],
+  )
+  assert.ok(ui.checks.some(({ action }) => action === "kms:Restore"))
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "restoreKms"),
+    false,
+  )
+
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+  await ui.click("Restore from Bundle")
+  assert.ok(ui.container.querySelector("#kms-restore-confirm-backup-id"))
+  assert.equal(ui.button("Restore KMS").disabled, true)
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  assert.equal(ui.button("Restore KMS").disabled, true)
+  await ui.change("kms-restore-confirm-backup-id", "wrong")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  assert.equal(ui.button("Restore KMS").disabled, true)
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  assert.equal(ui.button("Restore KMS").disabled, false)
+  await ui.click("Restore KMS")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "restoreKms"),
+    [
+      {
+        method: "restoreKms",
+        args: [
+          {
+            upload: `uploads/kms-restore-${restoreId}`,
+            plan_id: "c".repeat(64),
+            expire_time: "2099-01-01T00:00:00Z",
+            observed_generation: "42",
+            confirm_backup_id: "backup-1",
+            confirm_conflict_policy: "RESTORE_INTO_EMPTY_TARGET",
+          },
+        ],
+      },
+    ],
+  )
+  const restoredText = ui.container.textContent ?? ""
+  assert.match(restoredText, /Restore Completed/)
+  assert.match(restoredText, new RegExp(restoreOperationName))
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+})
+
+test("KMS restore preview rechecks permission before any upload or validate request", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" }, freshAllowed: (action) => action !== "kms:Restore" },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.ok(ui.checks.some(({ action }) => action === "kms:Restore"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "validateKmsRestore"),
+    false,
+  )
+  assert.ok(ui.errors.includes("Access Denied"))
+})
+
+test("KMS restore abort loads the fresh V5 etag, validates target key dir, and rechecks kms:Restore", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      freshAllowed: (action) => action !== "kms:Restore",
+    },
+  )
+  await React.act(async () => {})
+  await ui.change("kms-restore-abort-id", restoreOperationName)
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  assert.ok(ui.checks.some(({ action }) => action === "kms:Restore"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "getKmsRestoreOperation"),
+    false,
+  )
+  assert.ok(ui.errors.includes("Access Denied"))
+})
+
+test("KMS restore abort sends restore ID, confirmed target key directory, and V5 etag", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" } },
+  )
+  await React.act(async () => {})
+  await ui.change("kms-restore-abort-id", restoreOperationName)
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "getKmsRestoreOperation"),
+    [{ method: "getKmsRestoreOperation", args: [restoreId] }],
+  )
+  await ui.change("kms-restore-confirm-target-dir", "/wrong")
+  assert.equal(ui.button("Abort Restore").disabled, true)
+  await ui.change("kms-restore-confirm-target-dir", "/keys")
+  assert.equal(ui.button("Abort Restore").disabled, false)
+  await ui.click("Abort Restore")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "abortKmsRestore"),
+    [{ method: "abortKmsRestore", args: [restoreId, "/keys", restoreRevision] }],
+  )
+  assert.match(ui.container.textContent ?? "", /Restore aborted/)
+})
+
+test("KMS key details edit descriptions and tags with per-key permission checks", async (t) => {
+  const ui = await mount(t, SsePage, {})
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "getKeyDetails"),
+    [{ method: "getKeyDetails", args: ["key-1", undefined] }],
+  )
+
+  await ui.change("kms-key-edit-description", "new description")
+  await ui.click("Save Description")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "updateKeyDescription"),
+    [{ method: "updateKeyDescription", args: ["key-1", "new description", "etag-1"] }],
+  )
+  assert.deepEqual(
+    ui.checks.find(({ action }) => action === "kms:UpdateKeyDescription"),
+    { action: "kms:UpdateKeyDescription", context: { keyId: "key-1" } },
+  )
+
+  await ui.change("kms-key-edit-description", "a".repeat(8193))
+  assert.equal(ui.button("Save Description").disabled, true)
+  assert.match(ui.container.textContent ?? "", /Description must be 8192 bytes or fewer/)
+
+  await ui.change("kms-key-tag-key", "name")
+  await ui.change("kms-key-tag-value", "other")
+  await ui.click("Add Tag")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /The tag key 'name' is reserved/)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "addKeyTags"),
+    false,
+  )
+
+  assert.equal(ui.container.querySelector('button[aria-label="Remove tag name"]'), null)
+  await ui.change("kms-key-tag-key", "owner")
+  await ui.change("kms-key-tag-value", "ops")
+  await ui.click("Add Tag")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "addKeyTags"),
+    [{ method: "addKeyTags", args: ["key-1", { owner: "ops" }, "etag-1"] }],
+  )
+  assert.deepEqual(
+    ui.checks.find(({ action }) => action === "kms:TagResource"),
+    { action: "kms:TagResource", context: { keyId: "key-1" } },
+  )
+
+  await ui.click("Remove tag owner")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "removeKeyTags"),
+    [{ method: "removeKeyTags", args: ["key-1", ["owner"], "etag-1"] }],
+  )
+  assert.deepEqual(
+    ui.checks.find(({ action }) => action === "kms:UntagResource"),
+    { action: "kms:UntagResource", context: { keyId: "key-1" } },
+  )
+})
+
+test("KMS key metadata editors respect an explicit backend capability denial", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsDetailedStatus: { backend_type: "Local", capabilities: { update_key_metadata: false } },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector("#kms-key-edit-description"), null)
+  assert.equal(ui.container.querySelector("#kms-key-tag-key"), null)
+  assert.match(ui.container.textContent ?? "", /owner: ops/)
+})
+
+test("KMS key details check configuration impact on demand", async (t) => {
+  const ui = await mount(t, SsePage, {})
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.click("Check Impact")
+  await React.act(async () => {})
+  assert.ok(
+    ui.requests.some(
+      ({ method, args }) =>
+        method === "getKeyDetails" && (args[1] as { impact?: boolean } | undefined)?.impact === true,
+    ),
+  )
+})
+
+test("KMS configuration impact report preserves completeness and coverage warnings", async (t) => {
+  const ui = await mount(t, KeyImpactReport, {
+    impact: {
+      key_id: "key-1",
+      completeness: "unavailable",
+      coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+      references: [
+        { kind: "bucket-default-encryption", id: "bucket-a", detail: "uses this key" },
+        { kind: "unreadable-source", id: "bucket-c", detail: "access denied" },
+      ],
+    },
+    loading: false,
+    error: null,
+  })
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /Configuration Impact/)
+  assert.match(text, /Unavailable/)
+  assert.match(text, /bucket-a/)
+  assert.match(text, /bucket-c/)
+  assert.match(text, /Object envelopes/)
+  assert.match(text, /An empty or incomplete report never proves a key is unused/)
+})
+
+test("KMS deletion confirmation loads configuration impact before enabling the action", async (t) => {
+  const impact = deferred<Record<string, unknown>>()
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsKeyDetail: async (keyId, detailOptions) => {
+        if (detailOptions?.impact) return impact.promise.then((value) => ({ impact: value }))
+        return { key_metadata: { key_id: keyId, key_state: "Enabled" } }
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Schedule Deletion")
+  await React.act(async () => {})
+  assert.equal(ui.button("Schedule Key Deletion").disabled, true)
+  await React.act(async () => {
+    impact.resolve({
+      key_id: "key-1",
+      completeness: "exact",
+      coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+      references: [{ kind: "bucket-default-encryption", id: "bucket-a", detail: "uses this key" }],
+    })
+  })
+  assert.equal(ui.button("Schedule Key Deletion").disabled, false)
+  assert.ok(
+    ui.requests.some(
+      ({ method, args }) =>
+        method === "getKeyDetails" && (args[1] as { impact?: boolean } | undefined)?.impact === true,
+    ),
+  )
+})
+
+test("KMS deletion explains when DescribeKey denies the impact report", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      allowed: (action) => action !== "kms:DescribeKey",
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Schedule Deletion")
+  await React.act(async () => {})
+  assert.equal(
+    ui.requests.some(({ method }) => method === "getKeyDetails"),
+    false,
+  )
+  assert.match(ui.container.textContent ?? "", /DescribeKey permission is required/)
+  assert.equal(ui.button("Schedule Key Deletion").disabled, false)
+})
+
+test("KMS backup creation rechecks kms:Backup before mutation", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { freshAllowed: (action) => action !== "kms:Backup" })
+  await React.act(async () => {})
+  await ui.click("Create Backup")
+  await React.act(async () => {})
+  assert.ok(ui.checks.some(({ action }) => action === "kms:Backup"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "createKmsBackup"),
+    false,
+  )
+  assert.ok(ui.errors.includes("Access Denied"))
+})
+
+test("KMS backup status unavailability and unsupported capability disable actions fail-closed", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Running", targetKeyDir: "/keys" },
+    {
+      kmsBackupCapabilities: {
+        status: true,
+        backup: false,
+        validateRestore: false,
+        restore: false,
+        abortRestore: false,
+      },
+      kmsBackupStatus: { state: "UNSUPPORTED" },
+    },
+  )
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /This backend or configuration cannot export a RustFS backup bundle/)
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  assert.equal(ui.button("Abort Restore").disabled, true)
+})
+
+test("KMS backup actions wait for backup status before enabling", async (t) => {
+  const pendingStatus = deferred<Record<string, unknown>>()
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Running", targetKeyDir: "/keys" },
+    { kmsBackupStatus: pendingStatus.promise },
+  )
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Loading backup status…/)
+  assert.ok(ui.container.querySelector('[role="status"]'))
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  assert.equal(ui.button("Abort Restore").disabled, true)
+  await React.act(async () => {
+    pendingStatus.resolve({ state: "READY" })
+  })
+  assert.equal(ui.button("Create Backup").disabled, false)
+})
+
+test("KMS restore input validation blocks invalid archive type and generation values", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" } },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(new File(["not zip"], "backup.txt", { type: "text/plain" }))
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  assert.match(ui.container.textContent ?? "", /Only ZIP files are supported/)
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.change("kms-restore-generation", "not-a-number")
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  assert.match(ui.container.textContent ?? "", /Enter a non-negative snapshot generation/)
+  assert.equal(
+    ui.container.querySelector<TestInputElement>("#kms-restore-generation")?.getAttribute("aria-invalid"),
+    "true",
+  )
+})
+
+test("KMS restore preview renders V5 validation issues and blocks restore", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      kmsRestoreValidation: {
+        valid: false,
+        upload: `uploads/kms-restore-${restoreId}`,
+        issues: [{ field: "upload", reason: "KMS_RESTORE_TARGET_NOT_EMPTY" }],
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /Restore preflight found issues/)
+  assert.match(text, /KMS_RESTORE_TARGET_NOT_EMPTY/)
+  assert.equal(ui.button("Restore from Bundle").disabled, true)
+})
+
+test("KMS restore execution rechecks kms:Restore after the preview", async (t) => {
+  let restoreChecks = 0
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      freshAllowed: (action) => {
+        if (action !== "kms:Restore") return true
+        restoreChecks += 1
+        return restoreChecks < 2
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  await ui.click("Restore KMS")
+  await React.act(async () => {})
+  assert.equal(restoreChecks, 2)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "restoreKms"),
+    false,
+  )
+  assert.ok(ui.errors.includes("Access Denied"))
+})
+
+test("KMS key metadata mutations recheck their per-key permissions", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      freshAllowed: (action) =>
+        !action.startsWith("kms:UpdateKeyDescription") &&
+        !action.startsWith("kms:TagResource") &&
+        !action.startsWith("kms:UntagResource"),
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.change("kms-key-edit-description", "changed")
+  await ui.click("Save Description")
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector('button[aria-label="Remove tag name"]'), null)
+  await ui.change("kms-key-tag-key", "owner")
+  await ui.change("kms-key-tag-value", "ops")
+  await ui.click("Add Tag")
+  await React.act(async () => {})
+  await ui.click("Remove tag owner")
+  await React.act(async () => {})
+  const actions = ui.checks.map(({ action }) => action)
+  assert.ok(actions.includes("kms:UpdateKeyDescription"))
+  assert.ok(actions.includes("kms:TagResource"))
+  assert.ok(actions.includes("kms:UntagResource"))
+  assert.equal(
+    ui.requests.some(({ method }) => ["updateKeyDescription", "addKeyTags", "removeKeyTags"].includes(method)),
+    false,
+  )
+  assert.equal(ui.errors.filter((error) => error === "Access Denied").length, 3)
+})
+
+test("KMS configuration impact error state retries in place", async (t) => {
+  let retried = false
+  const ui = await mount(t, KeyImpactReport, {
+    impact: null,
+    loading: false,
+    error: "permission denied",
+    onRetry: () => {
+      retried = true
+    },
+  })
+  assert.match(ui.container.textContent ?? "", /Failed to load configuration impact/)
+  assert.match(ui.container.textContent ?? "", /permission denied/)
+  await ui.click("Retry")
+  assert.equal(retried, true)
+})
+
+test("KMS backup status reports stopped service distinctly and keeps restore enabled", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" } },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  assert.match(ui.container.textContent ?? "", /Start KMS to make SSE and key management available/)
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Preview Restore").disabled, false)
+})
+
+test("KMS backup status error exposes retry and blocks all operations", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { kmsBackupStatus: new Error("status down") })
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Failed to load KMS backup status/)
+  assert.match(ui.container.textContent ?? "", /status down/)
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  assert.equal(ui.button("Abort Restore").disabled, true)
+  assert.equal(ui.button("Refresh").disabled, false)
+  const statusReads = ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length
+  await ui.click("Refresh")
+  await React.act(async () => {})
+  assert.equal(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length, statusReads + 1)
+})
+
+test("KMS backup card renders nothing and reads no status without permission", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { allowed: () => false })
+  await React.act(async () => {})
+  assert.equal((ui.container.textContent ?? "").trim(), "")
+  assert.equal(
+    ui.requests.some(({ method }) => method === "getKmsBackupStatus"),
+    false,
+  )
+})
+
+test("KMS restore-only users don't fetch backup status and retain V5 restore and crash-recovery abort controls", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    { allowed: (action) => action === "kms:Restore" },
+  )
+  await React.act(async () => {})
+  assert.equal(
+    ui.requests.some(({ method }) => method === "getKmsBackupStatus"),
+    false,
+  )
+  assert.match(ui.container.textContent ?? "", /Type the configured target key directory to confirm/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /reported by the backup status/)
+  assert.equal(ui.button("Abort Restore").disabled, true)
+  await ui.change("kms-restore-abort-id", restoreId)
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  await ui.change("kms-restore-confirm-target-dir", "/custom/keys")
+  assert.equal(ui.button("Abort Restore").disabled, false)
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "validateKmsRestore"),
+    [{ method: "validateKmsRestore", args: [kmsArchiveFile, undefined] }],
+  )
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.equal(ui.button("Restore from Bundle").disabled, false)
+  await ui.click("Restore from Bundle")
+  assert.ok(ui.container.querySelector("#kms-restore-confirm-backup-id"))
+})
+
+test("KMS backup status waits for policy loading", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, {}, { hasFetchedPolicy: false })
+  await React.act(async () => {})
+  assert.equal(
+    ui.requests.some(({ method }) => method === "getKmsBackupStatus"),
+    false,
+  )
+  await ui.finishPolicyLoad()
+  await React.act(async () => {})
+  assert.equal(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length, 1)
+})
+
+test("KMS restore execution is blocked while KMS is running even after a clean preflight", async (t) => {
+  const ui = await mount(t, KmsBackupRestoreCard, { serviceStatus: "Running" })
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.match(ui.container.textContent ?? "", /Stop the KMS service before restoring a backup bundle/)
+  assert.equal(ui.button("Restore from Bundle").disabled, true)
+})
+
+test("KMS restore dialog resets on cancel and input changes clear stale preflight state", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured" },
+    { kmsBackupStatus: { state: "UNAVAILABLE" } },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  assert.equal(ui.button("Restore KMS").disabled, false)
+  await ui.click("Cancel")
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+  assert.equal(
+    ui.requests.some(({ method }) => method === "restoreKms"),
+    false,
+  )
+  await ui.click("Restore from Bundle")
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-restore-confirm-backup-id")?.value ?? "", "")
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-restore-conflict-policy")?.value ?? "", "")
+  assert.equal(ui.button("Restore KMS").disabled, true)
+  await ui.click("Cancel")
+  await ui.change("kms-restore-generation", "99")
+  assert.equal(
+    Array.from(ui.container.querySelectorAll("button")).some(
+      (button) => button.textContent?.trim() === "Restore from Bundle",
+    ),
+    false,
+  )
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+})
+
+test("KMS backup and restore preview errors stay inline and recover controls", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Running" },
+    {
+      kmsBackupError: new Error("backup failed"),
+      kmsValidationError: new Error("dry failed"),
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Create Backup")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Failed to create KMS backup/)
+  assert.match(ui.container.textContent ?? "", /backup failed/)
+  assert.ok(ui.errors.includes("backup failed"))
+  assert.equal(ui.button("Create Backup").disabled, false)
+
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Failed to preview KMS restore/)
+  assert.match(ui.container.textContent ?? "", /dry failed/)
+  assert.ok(ui.errors.includes("dry failed"))
+  assert.equal(ui.button("Preview Restore").disabled, false)
+})
+
+test("KMS partial restore populates abort controls and unconfirmed restore recovers via GetOperation", async (t) => {
+  let checked = false
+  const unconfirmed = new KmsRestoreUnconfirmed(restoreOperationName, restoreId, async () => {
+    checked = true
+    return {
+      restore_id: restoreId,
+      operation: restoreOperationName,
+      state: "PARTIAL",
+      progress_state: "INCOMPLETE",
+      etag: restoreRevision,
+    }
+  })
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      kmsRestoreError: unconfirmed,
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  await ui.click("Restore KMS")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /This operation may have taken effect/)
+  assert.match(ui.container.textContent ?? "", new RegExp(restoreOperationName))
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  assert.equal(checked, true)
+  await ui.change("kms-restore-confirm-target-dir", "/keys")
+  assert.equal(ui.button("Abort Restore").disabled, false)
+  await ui.click("Abort Restore")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "abortKmsRestore"),
+    [{ method: "abortKmsRestore", args: [restoreId, "/keys", restoreRevision] }],
+  )
+})
+
+test("KMS metadata editors follow per-key permissions", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      allowed: (action) => !["kms:UpdateKeyDescription", "kms:TagResource", "kms:UntagResource"].includes(action),
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector("#kms-key-edit-description"), null)
+  assert.equal(ui.container.querySelector("#kms-key-tag-key"), null)
+  assert.equal(ui.container.querySelector('button[aria-label="Remove tag owner"]'), null)
+  assert.match(ui.container.textContent ?? "", /fixture key/)
+  assert.match(ui.container.textContent ?? "", /owner: ops/)
+})
+
+test("KMS metadata editors hide for Static backends", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: {
+        status: "Running",
+        backend_type: "Static",
+        healthy: true,
+        config_summary: {
+          backend_type: "Static",
+          default_key_id: "default-key",
+          backend_summary: { key_id: "static-key" },
+        },
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector("#kms-key-edit-description"), null)
+  assert.equal(ui.container.querySelector("#kms-key-tag-key"), null)
+})
+
+test("KMS metadata writes refresh the revision for the next mutation", async (t) => {
+  let detailCalls = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyDetail: async (keyId) => {
+        detailCalls += 1
+        return {
+          key_metadata: {
+            key_id: keyId,
+            key_state: "Enabled",
+            description: "fixture key",
+            tags: { name: "key-1", owner: "ops" },
+          },
+          etag: detailCalls === 1 ? "etag-1" : "etag-2",
+        }
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.change("kms-key-edit-description", "updated description")
+  await ui.click("Save Description")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "updateKeyDescription"),
+    [{ method: "updateKeyDescription", args: ["key-1", "updated description", "etag-1"] }],
+  )
+  await ui.change("kms-key-tag-key", "team")
+  await ui.change("kms-key-tag-value", "core")
+  await ui.click("Add Tag")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "addKeyTags"),
+    [{ method: "addKeyTags", args: ["key-1", { team: "core" }, "etag-2"] }],
+  )
+})
+
+test("KMS metadata server rejection preserves draft input", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsMetadataResult: { success: false, message: "revision changed" } })
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.change("kms-key-edit-description", "draft description")
+  await ui.click("Save Description")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Failed to update key metadata/)
+  assert.match(ui.container.textContent ?? "", /revision changed/)
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-key-edit-description")?.value, "draft description")
+})
+
+test("KMS metadata failures keep the draft and refresh clears the stale revision", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsMetadataError: new Error("metadata unavailable") })
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.change("kms-key-edit-description", "pending description")
+  await ui.click("Save Description")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /metadata unavailable/)
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-key-edit-description")?.value, "pending description")
+  const refresh = Array.from(ui.container.querySelectorAll("button"))
+    .filter((button) => button.textContent?.trim() === "Refresh")
+    .at(-1)
+  assert.ok(refresh)
+  const detailReads = ui.requests.filter(({ method }) => method === "getKeyDetails").length
+  await React.act(async () => refresh.click())
+  await React.act(async () => {})
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /Failed to update key metadata/)
+  assert.ok(ui.requests.filter(({ method }) => method === "getKeyDetails").length > detailReads)
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-key-edit-description")?.value, "pending description")
+})
+
+test("KMS key details render impact content on demand", async (t) => {
+  const ui = await mount(t, SsePage, {})
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.click("Check Impact")
+  await React.act(async () => {})
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /Configuration Impact/)
+  assert.match(text, /Exact/)
+  assert.match(text, /No configuration references found in the scanned sources/)
+  assert.match(text, /never proves a key is unused/)
+})
+
+test("KMS key details impact errors retry and render the recovered report", async (t) => {
+  let impactCalls = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyDetail: async (keyId, detailOptions) => {
+        if (detailOptions?.impact) {
+          impactCalls += 1
+          if (impactCalls === 1) throw new Error("impact unavailable")
+          return {
+            impact: {
+              key_id: keyId,
+              completeness: "observed-only",
+              coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+              references: [{ kind: "service-default-key", id: keyId, detail: "used as default" }],
+            },
+          }
+        }
+        return { key_metadata: { key_id: keyId, key_state: "Enabled", description: "fixture key" } }
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("View Details")
+  await React.act(async () => {})
+  await ui.click("Check Impact")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /impact unavailable/)
+  await ui.click("Retry")
+  await React.act(async () => {})
+  assert.equal(impactCalls, 2)
+  assert.match(ui.container.textContent ?? "", /Observed only/)
+  assert.match(ui.container.textContent ?? "", /used as default/)
+})
+
+test("KMS deletion impact failures block confirmation until a retry succeeds", async (t) => {
+  let impactCalls = 0
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsKeyDetail: async (keyId, detailOptions) => {
+        if (detailOptions?.impact) {
+          impactCalls += 1
+          if (impactCalls === 1) throw new Error("impact down")
+          return {
+            impact: {
+              key_id: keyId,
+              completeness: "exact",
+              coverage: { scanned: ["bucket-default-encryption"], not_scanned: ["object-envelopes"] },
+              references: [],
+            },
+          }
+        }
+        return { key_metadata: { key_id: keyId, key_state: "Enabled" } }
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Schedule Deletion")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /impact down/)
+  assert.equal(ui.button("Schedule Key Deletion").disabled, true)
+  await ui.click("Retry")
+  await React.act(async () => {})
+  assert.equal(impactCalls, 2)
+  assert.equal(ui.button("Schedule Key Deletion").disabled, false)
+})
+
+test("KMS reload rechecks kms:ServiceControl before requesting a reload", async (t) => {
+  const ui = await mount(t, SsePage, {}, { freshAllowed: (action) => action !== "kms:ServiceControl" })
+  await React.act(async () => {})
+  assert.equal(await ui.menuItem("Reload Persisted Configuration"), true)
+  await React.act(async () => {})
+  assert.ok(ui.errors.includes("Access Denied"))
+  assert.equal(
+    ui.requests.some(({ method }) => method === "reloadKMS"),
+    false,
+  )
+  assert.equal(
+    ui.warnings.some((warning) => warning.includes("uncertain")),
+    false,
+  )
+})
+
+test("KMS reload action is not rendered without kms:ServiceControl", async (t) => {
+  const ui = await mount(t, SsePage, {}, { allowed: (action) => action !== "kms:ServiceControl" })
+  await React.act(async () => {})
+  assert.equal(
+    Array.from(ui.container.querySelectorAll('[role="menuitem"]')).some(
+      (item) => item.textContent?.trim() === "Reload Persisted Configuration",
+    ),
+    false,
+  )
+})
+
+test("KMS reload remains available when KMS is NotConfigured and passes the service revision", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: {
+        status: "NotConfigured",
+        backend_type: null,
+        healthy: null,
+        service_etag: restoreRevision,
+        config_summary: null,
+      },
+    },
+  )
+  await React.act(async () => {})
+  assert.equal(await ui.menuItem("Reload Persisted Configuration"), true)
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "reloadKMS"),
+    [{ method: "reloadKMS", args: [restoreRevision] }],
+  )
+})
+
+test("KMS reload stays hidden when ServiceControl is denied on NotConfigured", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsStatus: { status: "NotConfigured", backend_type: null, healthy: null, config_summary: null },
+      allowed: (action) => action !== "kms:ServiceControl",
+    },
+  )
+  await React.act(async () => {})
+  assert.equal(
+    Array.from(ui.container.querySelectorAll('[role="menuitem"]')).some(
+      (item) => item.textContent?.trim() === "Reload Persisted Configuration",
+    ),
+    false,
+  )
+})
+
+test("KMS reload reports server success:false", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsReloadResult: { success: false, message: "Reload rejected by server" } })
+  await React.act(async () => {})
+  await ui.menuItem("Reload Persisted Configuration")
+  await React.act(async () => {})
+  assert.ok(ui.errors.includes("Reload rejected by server"))
+  assert.equal(ui.requests.filter(({ method }) => method === "reloadKMS").length, 1)
+})
+
+test("KMS reload reports thrown errors", async (t) => {
+  const ui = await mount(t, SsePage, {}, { kmsReloadError: new Error("reload exploded") })
+  await React.act(async () => {})
+  await ui.menuItem("Reload Persisted Configuration")
+  await React.act(async () => {})
+  assert.ok(ui.errors.includes("reload exploded"))
+  assert.ok(ui.warnings.some((warning) => warning.includes("uncertain")))
+})
+
+test("KMS reload server denial does not report an uncertain outcome", async (t) => {
+  const denied = Object.assign(new Error("Access Denied"), { status: 403 })
+  const ui = await mount(t, SsePage, {}, { kmsReloadError: denied })
+  await React.act(async () => {})
+  await ui.menuItem("Reload Persisted Configuration")
+  await React.act(async () => {})
+  assert.ok(ui.errors.includes("Access Denied"))
+  assert.equal(
+    ui.warnings.some((warning) => warning.includes("uncertain")),
+    false,
+  )
+})
+
+test("KMS reload surfaces peer divergence warnings and refreshes status", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsReloadResult: {
+        success: true,
+        message: "Persisted KMS configuration reloaded successfully. 1 peer(s) did not reload the new configuration",
+      },
+    },
+  )
+  await React.act(async () => {})
+  const readsBefore = ui.reads.filter((value) => value === "status").length
+  const keyReadsBefore = ui.reads.filter((value) => value === "keys").length
+  await ui.menuItem("Reload Persisted Configuration")
+  await React.act(async () => {})
+  assert.equal(ui.requests.filter(({ method }) => method === "reloadKMS").length, 1)
+  assert.ok(
+    ui.warnings.includes(
+      "Persisted KMS configuration reloaded successfully. 1 peer(s) did not reload the new configuration",
+    ),
+  )
+  assert.ok(ui.reads.filter((value) => value === "status").length > readsBefore)
+  assert.ok(ui.reads.filter((value) => value === "keys").length > keyReadsBefore)
+})
+
+test("KMS impact report renders loading state", async (t) => {
+  const ui = await mount(t, KeyImpactReport, { impact: null, loading: true, error: null })
+  assert.match(ui.container.textContent ?? "", /Checking configuration references…/)
+  assert.ok(ui.container.querySelector('[role="status"]'))
+})
+
+test("KMS impact report renders nothing without impact or error", async (t) => {
+  const ui = await mount(t, KeyImpactReport, { impact: null, loading: false, error: null })
+  assert.equal((ui.container.textContent ?? "").trim(), "")
+})
+
+test("KMS impact report shows observed-only coverage, None placeholders, and optional hidden title", async (t) => {
+  const ui = await mount(t, KeyImpactReport, {
+    impact: {
+      key_id: "key-1",
+      completeness: "observed-only",
+      coverage: { scanned: [], not_scanned: [] },
+      references: [],
+    },
+    loading: false,
+    error: null,
+    hideTitle: true,
+  })
+  const text = ui.container.textContent ?? ""
+  assert.match(text, /Observed only/)
+  assert.match(text, /not evidence that the key is unused/)
+  assert.match(text, /None/)
+  assert.equal(ui.container.querySelector("h3"), null)
+})
+
+test("KMS impact report error omits retry when no handler is provided", async (t) => {
+  const ui = await mount(t, KeyImpactReport, { impact: null, loading: false, error: "unavailable" })
+  assert.equal(
+    Array.from(ui.container.querySelectorAll("button")).some((button) => button.textContent?.trim() === "Retry"),
+    false,
+  )
+})
+
+test("KMS deletion remains available with an explicit warning when an older server omits impact", async (t) => {
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+      kmsKeyDetail: async (keyId) => ({ key_metadata: { key_id: keyId, key_state: "Enabled" } }),
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Schedule Deletion")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /The server did not return a configuration impact report/)
+  assert.equal(ui.button("Schedule Key Deletion").disabled, false)
+})
+
+test("KMS metadata responses are ignored after the drawer switches keys", async (t) => {
+  const pendingUpdate = deferred<Record<string, unknown>>()
+  const ui = await mount(
+    t,
+    SsePage,
+    {},
+    {
+      kmsKeyList: {
+        keys: [
+          { key_id: "key-1", status: "Enabled", tags: { name: "first-key" } },
+          { key_id: "key-2", status: "Enabled", tags: { name: "second-key" } },
+        ],
+      },
+      kmsMetadataResult: pendingUpdate.promise,
+      kmsKeyDetail: async (keyId) => ({
+        key_metadata: {
+          key_id: keyId,
+          key_state: "Enabled",
+          description: keyId === "key-1" ? "first description" : "second description",
+          tags: { owner: keyId === "key-1" ? "first" : "second" },
+        },
+        etag: keyId === "key-1" ? "etag-first" : "etag-second",
+      }),
+    },
+  )
+  await React.act(async () => {})
+  const viewButtons = () =>
+    Array.from(ui.container.querySelectorAll("button")).filter(
+      (button) => button.textContent?.trim() === "View Details",
+    )
+  await React.act(async () => (viewButtons()[0] as unknown as HTMLElement).click())
+  await React.act(async () => {})
+  await ui.change("kms-key-edit-description", "first pending description")
+  await ui.click("Save Description")
+  await React.act(async () => (viewButtons()[1] as unknown as HTMLElement).click())
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-key-edit-description")?.value, "second description")
+  await React.act(async () => {
+    pendingUpdate.resolve({
+      success: true,
+      etag: "etag-first",
+      key_metadata: {
+        key_id: "key-1",
+        key_state: "Enabled",
+        description: "first pending description",
+        tags: { owner: "first" },
+      },
+    })
+  })
+  assert.equal(ui.container.querySelector<TestInputElement>("#kms-key-edit-description")?.value, "second description")
+  assert.doesNotMatch(ui.container.textContent ?? "", /first pending description/)
+  await ui.change("kms-key-tag-key", "team")
+  await ui.change("kms-key-tag-value", "second")
+  await ui.click("Add Tag")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "addKeyTags"),
+    [{ method: "addKeyTags", args: ["key-2", { team: "second" }, "etag-second"] }],
+  )
+})
+
+test("KMS backup status retries when parent KMS status changes after an error", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Running:first", serviceStatus: "Running" },
+    { kmsBackupStatus: new Error("status down") },
+  )
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /status down/)
+  const readsBefore = ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length
+  await ui.rerender({ statusKey: "Configured:second", serviceStatus: "Configured" })
+  await React.act(async () => {})
+  assert.ok(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length > readsBefore)
+})
+
+test("KMS restore preflight is cleared when backup status fails or config changes", async (t) => {
+  let currentStatus: Record<string, unknown> | Error = { state: "UNAVAILABLE" }
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Configured:first", configKey: "config-a", serviceStatus: "Configured" },
+    { kmsBackupStatus: () => currentStatus as Record<string, unknown> },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-b", serviceStatus: "Configured" })
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  currentStatus = new Error("status down")
+  await ui.rerender({ statusKey: "Configured:third", configKey: "config-b", serviceStatus: "Configured" })
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Failed to load KMS backup status/)
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+})
+
+test("KMS restore preflight clears on service status transitions without duplicate backup status fetches", async (t) => {
+  let capabilityReads = 0
+  let currentStatus: Record<string, unknown> = { state: "READY" }
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Running:first", configKey: "config-a", serviceStatus: "Running" },
+    {
+      kmsBackupCapabilities: () => {
+        capabilityReads += 1
+        return {
+          status: true,
+          backup: true,
+          validateRestore: true,
+          restore: true,
+          abortRestore: true,
+        }
+      },
+      kmsBackupStatus: () => currentStatus,
+    },
+  )
+  await React.act(async () => {})
+  assert.equal(capabilityReads, 1)
+  assert.equal(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length, 1)
+
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  currentStatus = { state: "UNAVAILABLE" }
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-a", serviceStatus: "Configured" })
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.equal(capabilityReads, 2)
+  assert.equal(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length, 2)
+
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /Restore preflight found no issues/)
+
+  currentStatus = { state: "READY" }
+  await ui.rerender({ statusKey: "Running:third", configKey: "config-a", serviceStatus: "Running" })
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /Restore preflight found no issues/)
+  assert.equal(capabilityReads, 3)
+  assert.equal(ui.requests.filter(({ method }) => method === "getKmsBackupStatus").length, 3)
+})
+
+test("KMS restore rechecks preflight validity after permission confirmation", async (t) => {
+  const pendingRestoreCheck = deferred<boolean>()
+  let deferRestoreCheck = false
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { statusKey: "Configured:first", configKey: "config-a", serviceStatus: "Configured" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      freshAllowed: (action) => (action === "kms:Restore" && deferRestoreCheck ? pendingRestoreCheck.promise : true),
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  deferRestoreCheck = true
+  await ui.click("Restore KMS")
+  assert.equal(ui.button("Refresh").disabled, true)
+
+  await ui.rerender({ statusKey: "Configured:second", configKey: "config-b", serviceStatus: "Configured" })
+  await React.act(async () => {})
+  await React.act(async () => {
+    pendingRestoreCheck.resolve(true)
+  })
+  assert.equal(
+    ui.requests.some(({ method }) => method === "restoreKms"),
+    false,
+  )
+  assert.equal(ui.button("Refresh").disabled, false)
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+})
+
+for (const describeState of ["pending", "unknown"] as const) {
+  test(`KMS deletion impact gate fails closed while DescribeKey is ${describeState}`, async (t) => {
+    const ui = await mount(
+      t,
+      SsePage,
+      {},
+      {
+        kmsKeyList: { keys: [{ key_id: "key-1", status: "Enabled" }] },
+        allowed: (action) => action !== "kms:DescribeKey",
+        capabilityState: (capability) => (capability === "kms.describe" ? describeState : "allowed"),
+      },
+    )
+    await React.act(async () => {})
+    await ui.click("Schedule Deletion")
+    await React.act(async () => {})
+    assert.equal(
+      ui.requests.some(({ method }) => method === "getKeyDetails"),
+      false,
+    )
+    assert.match(ui.container.textContent ?? "", /Checking configuration references/)
+    assert.equal(ui.button("Schedule Key Deletion").disabled, true)
+  })
+}
+
+test("KMS crash-recovery abort stays available when only AbortKmsRestore capability is advertised", async (t) => {
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Error", targetKeyDir: "/keys" },
+    {
+      kmsBackupCapabilities: {
+        status: false,
+        backup: false,
+        validateRestore: false,
+        restore: false,
+        abortRestore: true,
+      },
+    },
+  )
+  await React.act(async () => {})
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Preview Restore").disabled, true)
+  await ui.change("kms-restore-abort-id", restoreId)
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  await ui.change("kms-restore-confirm-target-dir", "/keys")
+  assert.equal(ui.button("Abort Restore").disabled, false)
+  await ui.click("Abort Restore")
+  await React.act(async () => {})
+  assert.deepEqual(
+    ui.requests.filter(({ method }) => method === "abortKmsRestore"),
+    [{ method: "abortKmsRestore", args: [restoreId, "/keys", restoreRevision] }],
+  )
+})
+
+test("KMS backup card resets backup loading lock on admin swap and ignores stale rejections", async (t) => {
+  const pendingBackup = deferred<Record<string, unknown>>()
+  let backupAttempt = 0
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Running", targetKeyDir: "/keys" },
+    {
+      kmsBackupCreate: () => {
+        backupAttempt += 1
+        return backupAttempt === 1
+          ? pendingBackup.promise
+          : {
+              backup_id: "backup-2",
+              snapshot_generation: "43",
+              deployment_identity: "deployment-b",
+              artifact_count: 2,
+              manifest_digest: "d".repeat(64),
+              operation: "operations/create-kms-backup-550e8400-e29b-41d4-a716-446655440000",
+              artifact: {
+                name: "artifacts/kms-backup-550e8400-e29b-41d4-a716-446655440000",
+                size_bytes: 256,
+                sha256: "e".repeat(64),
+                expire_time: "2099-01-01T00:00:00Z",
+              },
+              archive: new Blob([new Uint8Array([4, 5, 6])], { type: "application/zip" }),
+            }
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.click("Create Backup")
+  assert.equal(ui.button("Create Backup").disabled, true)
+  assert.equal(ui.button("Refresh").disabled, true)
+
+  await ui.swapAdmin()
+  await React.act(async () => {})
+  assert.equal(ui.button("Create Backup").disabled, false)
+  assert.equal(ui.button("Refresh").disabled, false)
+
+  await React.act(async () => {
+    pendingBackup.reject(new Error("aborted previous admin session"))
+  })
+  assert.doesNotMatch(ui.container.textContent ?? "", /aborted previous admin session/)
+  assert.deepEqual(ui.errors, [])
+  assert.equal(ui.button("Create Backup").disabled, false)
+})
+
+test("KMS backup card clears unconfirmed restore state and loading lock on admin swap", async (t) => {
+  const pendingCheck = deferred<{
+    restore_id: string
+    operation: string
+    state: "SUCCEEDED"
+    progress_state: "COMPLETED"
+    etag: string
+  }>()
+  const unconfirmed = new KmsRestoreUnconfirmed(restoreOperationName, restoreId, () => pendingCheck.promise)
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      kmsRestoreError: unconfirmed,
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  await ui.click("Restore KMS")
+  await React.act(async () => {})
+  assert.match(ui.container.textContent ?? "", /This operation may have taken effect/)
+
+  await ui.click("Refresh Status")
+  assert.equal(ui.button("Refresh").disabled, true)
+
+  await ui.swapAdmin()
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /This operation may have taken effect/)
+  assert.equal(ui.button("Refresh").disabled, false)
+
+  await React.act(async () => {
+    pendingCheck.reject(new Error("stale session lookup failure"))
+  })
+  assert.doesNotMatch(ui.container.textContent ?? "", /stale session lookup failure/)
+  assert.deepEqual(ui.errors, [])
+  assert.equal(ui.button("Refresh").disabled, false)
+})
+
+test("KMS unconfirmed restore check failure renders inline error while confirmation dialog is closed", async (t) => {
+  let attempt = 0
+  const unconfirmed = new KmsRestoreUnconfirmed(restoreOperationName, restoreId, async () => {
+    attempt += 1
+    if (attempt === 1) throw new Error("operation status lookup failed")
+    return {
+      restore_id: restoreId,
+      operation: restoreOperationName,
+      state: "SUCCEEDED",
+      progress_state: "COMPLETED",
+      etag: restoreRevision,
+    }
+  })
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      kmsRestoreError: unconfirmed,
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  await ui.click("Restore KMS")
+  await React.act(async () => {})
+
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  assert.equal(ui.container.querySelector("#kms-restore-confirm-backup-id"), null)
+  assert.match(ui.container.textContent ?? "", /operation status lookup failed/)
+  assert.ok(ui.errors.includes("operation status lookup failed"))
+
+  await ui.click("Refresh Status")
+  await React.act(async () => {})
+  assert.doesNotMatch(ui.container.textContent ?? "", /operation status lookup failed/)
+  assert.match(ui.container.textContent ?? "", /Restore Completed/)
+})
+
+test("KMS restore confirmation dialog renders an inline expired alert when the plan expires while open", async (t) => {
+  const expireTime = new Date(Date.now() + 40).toISOString()
+  const ui = await mount(
+    t,
+    KmsBackupRestoreCard,
+    { serviceStatus: "Configured", targetKeyDir: "/keys" },
+    {
+      kmsBackupStatus: { state: "UNAVAILABLE" },
+      kmsRestoreValidation: {
+        valid: true,
+        upload: "uploads/kms-restore-550e8400-e29b-41d4-a716-446655440000",
+        plan_id: "c".repeat(64),
+        expire_time: expireTime,
+        backup_id: "backup-1",
+        observed_generation: "42",
+        conflict_policy: "RESTORE_INTO_EMPTY_TARGET",
+        issues: [],
+      },
+    },
+  )
+  await React.act(async () => {})
+  await ui.chooseFile(kmsArchiveFile)
+  await ui.click("Preview Restore")
+  await React.act(async () => {})
+  await ui.click("Restore from Bundle")
+  await ui.change("kms-restore-confirm-backup-id", "backup-1")
+  await ui.changeSelect("kms-restore-conflict-policy", "RESTORE_INTO_EMPTY_TARGET")
+  assert.equal(ui.button("Restore KMS").disabled, false)
+
+  await React.act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 90))
+  })
+  const alerts = Array.from(ui.container.querySelectorAll('[role="alert"]')).map((node) => node.textContent ?? "")
+  assert.ok(
+    alerts.some((text) => text.includes("Expired") && text.includes("Preview a backup bundle before restoring")),
+  )
+  assert.equal(ui.button("Restore KMS").disabled, true)
 })

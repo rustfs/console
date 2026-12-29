@@ -3,14 +3,22 @@
 import { useCallback } from "react"
 import { useAdmin } from "@/contexts/api-context"
 import type {
+  KmsBackupCapabilities,
+  KmsBackupResponse,
+  KmsBackupStatusResponse,
   KmsConfigPayload,
   KmsCreateKeyRequest,
   KmsKeyDetailResponse,
   KmsKeyListResponse,
   KmsKeyMarker,
+  KmsKeyMetadataMutationResponse,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
   KmsRekeyStartRequest,
+  KmsRestoreAbortResponse,
+  KmsRestoreOperation,
+  KmsRestoreRequest,
+  KmsRestoreValidationResult,
   KmsStartRequest,
 } from "@/types/kms"
 
@@ -49,6 +57,15 @@ export function useSSE() {
   const stopKMS = useCallback(
     async (etag?: string): Promise<KmsMutationResponse> => {
       const result = await admin.stopKms(etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const reloadKMS = useCallback(
+    async (etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.reloadKms(etag)
       if (result) return result
       throw new Error("KMS operation unavailable")
     },
@@ -105,8 +122,8 @@ export function useSSE() {
   )
 
   const getKeyDetails = useCallback(
-    async (keyId: string): Promise<KmsKeyDetailResponse> => {
-      const detail = await admin.getKmsKey(keyId)
+    async (keyId: string, options: { impact?: boolean } = {}): Promise<KmsKeyDetailResponse> => {
+      const detail = await admin.getKmsKey(keyId, options)
       if (detail) return detail
       throw new Error("KMS operation unavailable")
     },
@@ -122,12 +139,99 @@ export function useSSE() {
     [admin],
   )
 
+  const updateKeyDescription = useCallback(
+    async (keyId: string, description: string, etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.updateKmsKey({ key_id: keyId, etag }, description)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const addKeyTags = useCallback(
+    async (keyId: string, tags: Record<string, string>, etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.addKmsKeyTags(
+        { key_id: keyId, etag },
+        Object.entries(tags).map(([key, value]) => ({ key, value })),
+      )
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const removeKeyTags = useCallback(
+    async (keyId: string, tagKeys: string[], etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.removeKmsKeyTags({ key_id: keyId, etag }, tagKeys)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const getKmsBackupCapabilities = useCallback(
+    (): Promise<KmsBackupCapabilities> => admin.getKmsBackupCapabilities(),
+    [admin],
+  )
+
+  const getKmsBackupStatus = useCallback(async (): Promise<KmsBackupStatusResponse> => {
+    const result = await admin.getKmsBackupStatus()
+    if (result) return result
+    throw new Error("KMS operation unavailable")
+  }, [admin])
+
+  const createKmsBackup = useCallback(
+    async (backupId?: string): Promise<KmsBackupResponse> => {
+      const result = await admin.createKmsBackup(backupId)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const validateKmsRestore = useCallback(
+    async (file: File, observedGeneration?: string): Promise<KmsRestoreValidationResult> => {
+      const result = await admin.validateKmsRestore(file, observedGeneration)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const restoreKms = useCallback(
+    async (request: KmsRestoreRequest): Promise<KmsRestoreOperation> => {
+      const result = await admin.createKmsRestore(request)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const getKmsRestoreOperation = useCallback(
+    async (restoreOrOperation: string): Promise<KmsRestoreOperation> => {
+      const result = await admin.getKmsRestoreOperation(restoreOrOperation)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const abortKmsRestore = useCallback(
+    async (restoreOrOperation: string, confirmTargetKeyDir: string, etag: string): Promise<KmsRestoreAbortResponse> => {
+      const result = await admin.abortKmsRestore(restoreOrOperation, confirmTargetKeyDir, etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
   return {
     getKMSStatus,
     configureKMS,
     reconfigureKMS,
     startKMS,
     stopKMS,
+    reloadKMS,
     getConfiguration,
     clearCache,
     getDetailedStatus,
@@ -135,6 +239,16 @@ export function useSSE() {
     getRekeyStatus,
     cancelRekey,
     createKey,
+    updateKeyDescription,
+    addKeyTags,
+    removeKeyTags,
+    getKmsBackupCapabilities,
+    getKmsBackupStatus,
+    createKmsBackup,
+    validateKmsRestore,
+    restoreKms,
+    getKmsRestoreOperation,
+    abortKmsRestore,
     getKeyDetails,
     getKeyList,
     prepareKeyAction: admin.prepareKmsKeyAction,

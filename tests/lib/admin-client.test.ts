@@ -1569,6 +1569,8 @@ test("generated routes use the selected management origin and reverse-proxy pref
     GetBucketQuotaStats: "/buckets/{bucket}/quotaStats",
     GetRuntimeCapabilities: "/runtimeCapabilities",
     GetReleaseInfo: "/releaseInfo",
+    GetServerLicense: "/serverLicense",
+    ImportServerLicense: "/serverLicense:import",
     GetCluster: "/cluster",
     GetClusterSnapshot: "/clusterSnapshot",
     GetStorage: "/storage",
@@ -1779,6 +1781,7 @@ test("generated routes use the selected management origin and reverse-proxy pref
           "CancelBucketBackfill",
           "CancelOperation",
           "CreateUpload",
+          "ImportServerLicense",
           "CreateIamExport",
           "CreateGroup",
           "CreatePolicy",
@@ -3697,6 +3700,82 @@ test("denied, malformed and timed out storage reads preserve the last confirmed 
     assert.deepEqual(store.getSnapshot(), { status: "unavailable", mode: "decimal", canUpdate: false, saving: false })
     await assert.rejects(store.save("binary"))
     assert.deepEqual(requests, [probe, unitsUrl, unitsUrl])
+    assert.deepEqual(handled, [])
+  }
+})
+
+const serviceUrl = `${origin}/rustfs/admin/v5/serverLicense`
+const serviceOffer = { ...capabilities, methods: ["GetServerLicense"] }
+const service = {
+  name: "serverLicense",
+  deploymentId: "97c210e0-ab0c-4473-b76b-321ffd2acfe9",
+  status: "ACTIVE",
+  keyId: "a".repeat(64),
+  licenseId: "01930528-7882-7c8a-9502-7db7aff268fd",
+  planCode: "SUPPORT-PLUS",
+  startsAt: "2026-01-01T00:00:00Z",
+  expiresAt: "2027-01-01T00:00:00Z",
+}
+
+test("support periods use only the advertised v5 read and never expose credential contents", async () => {
+  const { client, requests, options } = fixture([
+    Response.json(serviceOffer),
+    Response.json({ ...service, license: "private", sub: "customer" }),
+    Response.json({ ...service, status: "EXPIRED" }),
+  ])
+  assert.deepEqual(await client.getServerLicense(), {
+    deploymentId: service.deploymentId,
+    planCode: service.planCode,
+    status: service.status,
+    startsAt: service.startsAt,
+    expiresAt: service.expiresAt,
+  })
+  assert.equal((await client.getServerLicense())?.status, "EXPIRED")
+  assert.deepEqual(requests, [probe, serviceUrl, serviceUrl])
+  assert.equal(options[1]?.method, "GET")
+  assert.equal(options[1]?.cache, "no-store")
+  assert.equal(options[1]?.redirect, "error")
+})
+
+test("an unconfigured or empty deployment has no paid plan and a missing method has no fallback", async () => {
+  for (const status of ["UNCONFIGURED", "MISSING"]) {
+    const data = {
+      ...service,
+      status,
+      keyId: status === "MISSING" ? service.keyId : null,
+      licenseId: null,
+      planCode: null,
+      startsAt: null,
+      expiresAt: null,
+    }
+    const { client } = fixture([Response.json(serviceOffer), Response.json(data)])
+    assert.equal((await client.getServerLicense())?.status, status)
+  }
+  const { client, requests } = fixture([Response.json({ ...capabilities, methods: ["ImportServerLicense"] })])
+  assert.equal(await client.getServerLicense(), null)
+  assert.deepEqual(requests, [probe])
+})
+
+test("support rejects malformed reports and keeps permission or service failures local", async () => {
+  for (const patch of [
+    { name: "cluster" },
+    { deploymentId: "" },
+    { status: "UNKNOWN" },
+    { planCode: "bad code" },
+    { startsAt: "invalid" },
+    { expiresAt: service.startsAt },
+    { licenseId: null },
+    { keyId: "wrong" },
+    { status: "MISSING" },
+    { status: "UNCONFIGURED" },
+  ]) {
+    const { client } = fixture([Response.json(serviceOffer), Response.json({ ...service, ...patch })])
+    await assert.rejects(client.getServerLicense(), /Invalid support credential/)
+  }
+  for (const status of [403, 503]) {
+    const { client, requests, handled } = fixture([Response.json(serviceOffer), new Response(null, { status })])
+    await assert.rejects(client.getServerLicense(), { status })
+    assert.deepEqual(requests, [probe, serviceUrl])
     assert.deepEqual(handled, [])
   }
 })

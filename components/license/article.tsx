@@ -3,8 +3,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { buildRoute } from "@/lib/routes"
-import { Page } from "@/components/page"
-import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { SectionNavigation } from "@/components/section-navigation"
 import { getLicenseSections } from "@/lib/license-sections"
@@ -34,10 +32,13 @@ export function LicenseArticle() {
   const sections = useMemo(() => getLicenseSections(licenseContent), [licenseContent])
 
   return (
-    <Page>
-      <PageHeader description={t("Version 2.0, January 2004")}>
-        <h1 className="text-2xl font-bold">{t("License")}</h1>
-      </PageHeader>
+    <section aria-labelledby="apache-heading" className="space-y-5">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id="apache-heading" className="text-base font-semibold">
+          {t("Apache License")}
+        </h2>
+        <span className="text-sm text-muted-foreground">{t("Version 2.0, January 2004")}</span>
+      </div>
 
       {error ? (
         <div role="alert" className="flex flex-wrap items-center gap-4 border border-destructive/30 p-4 text-sm">
@@ -65,6 +66,6 @@ export function LicenseArticle() {
           </article>
         </div>
       ) : null}
-    </Page>
+    </section>
   )
 }

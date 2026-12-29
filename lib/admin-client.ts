@@ -120,6 +120,7 @@ import {
   type ModuleSwitchPayload,
 } from "./module-switches"
 import { readReleaseInfo } from "./version-check"
+import { readServerLicense } from "./server-license"
 import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import type { KvClient } from "./kv-cache/client"
 import { kvDeletionBody, validEntryKey } from "./kv-cache/entries"
@@ -268,6 +269,7 @@ const autoMethods = [
   "UpdateScannerConfig",
   "GetHealJob",
   "GetReleaseInfo",
+  "GetServerLicense",
   "GetClusterSnapshot",
   "GetCluster",
   "GetStorage",
@@ -2453,6 +2455,11 @@ export function createAdminClient(
     throw new Error("Runtime capabilities unavailable")
   })
 
+  const getServerLicense = shareRead(async () => {
+    if (!(await supports("GetServerLicense"))) return null
+    return readServerLicense(await sendV5(adminV5.GetServerLicense))
+  })
+
   const getReleaseInfo = shareRead(async () => {
     if (await supports("GetReleaseInfo")) return readReleaseInfo(await sendV5(adminV5.GetReleaseInfo))
     throw new Error("Release information unavailable")
@@ -2943,6 +2950,7 @@ export function createAdminClient(
     updateStorageUnits,
     getRuntimeCapabilities,
     getReleaseInfo,
+    getServerLicense,
   }
 }
 export type AdminClient = ReturnType<typeof createAdminClient>

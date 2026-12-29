@@ -199,6 +199,11 @@ async function mount(
     allowRename?: boolean
     deniedTarget?: string
     allowAllVersions?: boolean
+    bucketKind?: {
+      bucketKind?: "general" | "directory" | "unknown"
+      isDirectoryBucket?: boolean
+      loading?: boolean
+    }
   } = {},
 ) {
   const browser = new Window()
@@ -218,6 +223,7 @@ async function mount(
     capability: string
     context?: { bucket?: string; objectKey?: string; prefix?: string; authType?: string }
   }[][] = []
+  let bucketKindReloads = 0
   let forceAllowed = true
   let submissionAllowed = true
   let versionDeletionAllowed = options.allowAllVersions === true
@@ -263,6 +269,12 @@ async function mount(
     useApi: () => ({}),
     useObject: () => objectApi,
     useBucket: () => versioningApi,
+    useBucketKind: () => ({
+      ...(options.bucketKind ?? { bucketKind: "general", isDirectoryBucket: false, loading: false }),
+      reload: async () => {
+        bucketKindReloads += 1
+      },
+    }),
     usePermissions: () => ({
       canAction: (action: string) => action === "s3:ListBucket" || action === "s3:GetBucketVersioning",
       hasPendingChecks: () => false,
@@ -337,6 +349,12 @@ async function mount(
     errors,
     renames,
     prefetched,
+    get bucketKindReloads() {
+      return bucketKindReloads
+    },
+    setBucketKind(bucketKind: NonNullable<typeof options.bucketKind>) {
+      options.bucketKind = bucketKind
+    },
     denySubmission() {
       submissionAllowed = false
     },
@@ -509,6 +527,83 @@ test("renaming rechecks the real destination and creates no copy when that key i
   await ui.click(ui.findButton("Rename"))
   assert.deepEqual(ui.renames, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
+})
+
+test("cold directory-bucket navigation waits for HeadBucket and then uses directory rename routing", async (t) => {
+  const ui = await mount(t, { ...props, isDirectoryBucket: false }, "Suspended", {
+    allowRename: true,
+    bucketKind: { bucketKind: "unknown", isDirectoryBucket: false, loading: true },
+  })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Rename", row))
+  await ui.input(ui.container.querySelector('[name="object-rename-name"]'), "renamed.txt")
+  const pendingConfirm = ui.findButton("Rename")
+  assert.ok(pendingConfirm)
+  assert.equal((pendingConfirm as unknown as HTMLButtonElement).disabled, true)
+  await ui.click(pendingConfirm)
+  assert.deepEqual(ui.renames, [], "pending bucket kind must not dispatch a rename")
+
+  ui.setBucketKind({ bucketKind: "directory", isDirectoryBucket: true, loading: false })
+  await ui.render()
+  const directoryConfirm = ui.findButton("Rename")
+  assert.ok(directoryConfirm)
+  assert.equal((directoryConfirm as unknown as HTMLButtonElement).disabled, false)
+  await ui.click(directoryConfirm)
+  assert.equal(ui.renames.length, 1)
+  const [source, target, options] = ui.renames[0] as [
+    string,
+    string,
+    { isDirectoryBucket?: boolean } | ((...args: unknown[]) => unknown),
+  ]
+  assert.equal(source, "file.txt")
+  assert.equal(target, "renamed.txt")
+  assert.equal(typeof options, "object")
+  assert.equal((options as { isDirectoryBucket?: boolean }).isDirectoryBucket, true)
+})
+
+test("failed HeadBucket leaves a cold directory bucket unknown and never runs the general rename fallback", async (t) => {
+  const ui = await mount(t, { ...props, isDirectoryBucket: false }, "Suspended", {
+    allowRename: true,
+    bucketKind: { bucketKind: "unknown", isDirectoryBucket: false, loading: false },
+  })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Rename", row))
+  await ui.input(ui.container.querySelector('[name="object-rename-name"]'), "renamed.txt")
+  const confirm = ui.findButton("Rename")
+  assert.ok(confirm)
+  assert.equal((confirm as unknown as HTMLButtonElement).disabled, true)
+  // Bypass the disabled attribute to verify the confirmation handler itself refuses the unknown bucket kind.
+  ;(confirm as unknown as HTMLButtonElement).disabled = false
+  await ui.click(confirm)
+  assert.deepEqual(ui.renames, [])
+})
+
+test("Refresh and refreshTrigger reload bucket kind after a failed HeadBucket", async (t) => {
+  const ui = await mount(t, { ...props, isDirectoryBucket: false }, "Suspended", {
+    allowRename: true,
+    bucketKind: { bucketKind: "unknown", isDirectoryBucket: false, loading: false },
+  })
+  const row = await ui.openMenu("file.txt")
+  await ui.click(ui.findButton("Rename", row))
+  await ui.input(ui.container.querySelector('[name="object-rename-name"]'), "renamed.txt")
+  const confirm = () => ui.findButton("Rename")
+  assert.equal((confirm() as unknown as HTMLButtonElement).disabled, true)
+
+  const header = ui.container.querySelector("header")!
+  await ui.click(ui.findButton("Refresh", header))
+  assert.equal(ui.bucketKindReloads, 1)
+
+  await ui.render({ refreshTrigger: 1 })
+  assert.equal(ui.bucketKindReloads, 2)
+
+  ui.setBucketKind({ bucketKind: "directory", isDirectoryBucket: true, loading: false })
+  await ui.render()
+  await ui.click(confirm())
+  assert.equal(ui.renames.length, 1)
+  const [source, target, options] = ui.renames[0] as [string, string, { isDirectoryBucket?: boolean }]
+  assert.equal(source, "file.txt")
+  assert.equal(target, "renamed.txt")
+  assert.equal(options.isDirectoryBucket, true)
 })
 
 test("object refresh is available in the header and works without opening a menu", async (t) => {

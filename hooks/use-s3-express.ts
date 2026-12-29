@@ -172,31 +172,46 @@ export function useS3ExpressCapabilities() {
   }
 }
 
+export type BucketKindState = BucketKind | "unknown"
+
+interface BucketKindInfo {
+  bucketName: string
+  bucketKind: BucketKindState
+  zoneId?: string
+  bucketArn?: string
+  bucketRegion?: string
+}
+
+function resolveBucketKindInfo(bucketName: string, cached: CachedBucketKindInfo | undefined): BucketKindInfo {
+  if (cached) {
+    return {
+      bucketName,
+      bucketKind: cached.bucketKind,
+      zoneId: cached.zoneId,
+      bucketArn: cached.bucketArn,
+      bucketRegion: cached.bucketRegion,
+    }
+  }
+  return { bucketName, bucketKind: bucketName ? "unknown" : "general" }
+}
+
 export function useBucketKind(bucketName: string) {
   const client = useS3Optional()
   const cached = bucketName ? getCachedBucketKind(bucketName) : undefined
-  const [info, setInfo] = useState<{
-    bucketKind: BucketKind
-    zoneId?: string
-    bucketArn?: string
-    bucketRegion?: string
-  }>(() =>
-    cached
-      ? {
-          bucketKind: cached.bucketKind,
-          zoneId: cached.zoneId,
-          bucketArn: cached.bucketArn,
-          bucketRegion: cached.bucketRegion,
-        }
-      : { bucketKind: "general" },
-  )
+  const [info, setInfo] = useState<BucketKindInfo>(() => resolveBucketKindInfo(bucketName, cached))
   const [loading, setLoading] = useState<boolean>(Boolean(bucketName && !cached))
   const requestIdRef = useRef(0)
 
   const reload = useCallback(async () => {
-    if (!bucketName || !client) {
-      setInfo({ bucketKind: "general" })
+    if (!bucketName) {
+      setInfo(resolveBucketKindInfo("", undefined))
       setLoading(false)
+      return
+    }
+    if (!client) {
+      const cached = getCachedBucketKind(bucketName)
+      setInfo(resolveBucketKindInfo(bucketName, cached))
+      setLoading(!cached)
       return
     }
     const requestId = ++requestIdRef.current
@@ -209,7 +224,7 @@ export function useBucketKind(bucketName: string) {
           ? detected.bucketArn ||
             buildDirectoryBucketArn(bucketName, detected.bucketRegion || "us-east-1", capCacheData?.accountId)
           : undefined
-      const resolved = { ...detected, bucketArn: resolvedArn }
+      const resolved = { bucketName, ...detected, bucketArn: resolvedArn }
       setInfo(resolved)
       primeBucketKindCache([
         {
@@ -222,18 +237,8 @@ export function useBucketKind(bucketName: string) {
       ])
     } catch {
       if (requestId !== requestIdRef.current) return
-      // Fail safe: preserve cached classification if available; never guess directory from name alone.
-      const fallback = getCachedBucketKind(bucketName)
-      if (fallback) {
-        setInfo({
-          bucketKind: fallback.bucketKind,
-          zoneId: fallback.zoneId,
-          bucketArn: fallback.bucketArn,
-          bucketRegion: fallback.bucketRegion,
-        })
-      } else {
-        setInfo({ bucketKind: "general" })
-      }
+      // Fail safe: preserve cached classification if available; never guess general or directory from failure.
+      setInfo(resolveBucketKindInfo(bucketName, getCachedBucketKind(bucketName)))
     } finally {
       if (requestId === requestIdRef.current) setLoading(false)
     }
@@ -243,28 +248,36 @@ export function useBucketKind(bucketName: string) {
     requestIdRef.current += 1
     const existing = bucketName ? getCachedBucketKind(bucketName) : undefined
     if (existing) {
-      setInfo({
-        bucketKind: existing.bucketKind,
-        zoneId: existing.zoneId,
-        bucketArn: existing.bucketArn,
-        bucketRegion: existing.bucketRegion,
-      })
+      setInfo(resolveBucketKindInfo(bucketName, existing))
       setLoading(false)
       // Still verify via HeadBucket in background when ARN or zoneId is missing for directory buckets
       if (existing.bucketKind === "directory" && (!existing.bucketArn || !existing.zoneId)) {
         void reload()
       }
-      return
+      return () => {
+        requestIdRef.current += 1
+      }
     }
-    setInfo({ bucketKind: "general" })
+    setInfo(resolveBucketKindInfo(bucketName, undefined))
     setLoading(Boolean(bucketName))
     void reload()
+    return () => {
+      requestIdRef.current += 1
+    }
   }, [bucketName, reload])
 
+  const currentInfo =
+    info.bucketName === bucketName
+      ? info
+      : resolveBucketKindInfo(bucketName, bucketName ? getCachedBucketKind(bucketName) : undefined)
+  const currentLoading =
+    info.bucketName === bucketName ? loading : Boolean(bucketName && !getCachedBucketKind(bucketName))
+
   return {
-    ...info,
-    isDirectoryBucket: info.bucketKind === "directory",
-    loading,
+    ...currentInfo,
+    bucketKindKnown: currentInfo.bucketKind !== "unknown",
+    isDirectoryBucket: currentInfo.bucketKind === "directory",
+    loading: currentLoading,
     reload,
   }
 }

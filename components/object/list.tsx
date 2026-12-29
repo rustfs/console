@@ -181,8 +181,31 @@ export function ObjectList({
   const { listObject, getSignedUrl, renameObject } = useObject(bucket)
   const { getBucketVersioning } = useBucket()
   const { canCapability, mayCapability, checkCapability, canAction, checkAction, hasPendingChecks } = usePermissions()
-  const bucketKindInfo = useBucketKind(bucket) as { isDirectoryBucket?: boolean } | null | undefined
-  const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
+  const bucketKindInfo = useBucketKind(bucket) as
+    | {
+        bucketKind?: "general" | "directory" | "unknown"
+        isDirectoryBucket?: boolean
+        loading?: boolean
+        reload?: () => Promise<void>
+      }
+    | null
+    | undefined
+  const reloadBucketKind = bucketKindInfo?.reload
+  const reloadBucketKindRef = React.useRef(reloadBucketKind)
+  React.useEffect(() => {
+    reloadBucketKindRef.current = reloadBucketKind
+  }, [reloadBucketKind])
+  const hookBucketKind =
+    bucketKindInfo?.bucketKind ??
+    (bucketKindInfo?.isDirectoryBucket === true
+      ? "directory"
+      : bucketKindInfo?.isDirectoryBucket === false
+        ? "general"
+        : "unknown")
+  const activeBucketKind = isDirectoryBucketProp === true ? "directory" : hookBucketKind
+  const isDirectoryBucket = activeBucketKind === "directory"
+  const bucketKindUnknown = activeBucketKind === "unknown"
+  const bucketKindLoading = Boolean(bucketKindInfo?.loading)
   const addDeleteKeys = useAddDeleteKeys()
   const addDeleteFolder = useAddDeleteFolder()
   const tasks = useTasks()
@@ -449,6 +472,12 @@ export function ObjectList({
     void fetchObjects({ resetPagination: true })
   }, [fetchObjects])
 
+  const handleRefresh = () => {
+    void reloadBucketKind?.()
+    if (onRefresh) onRefresh()
+    else resetAndFetchObjects()
+  }
+
   const prevRefreshTriggerRef = React.useRef(refreshTrigger)
 
   React.useEffect(() => {
@@ -462,6 +491,7 @@ export function ObjectList({
     prevRefreshTriggerRef.current = refreshTrigger
 
     if (isRefresh || shouldResetPagination) {
+      if (isRefresh) void reloadBucketKindRef.current?.()
       resetAndFetchObjects()
     } else {
       void fetchObjects({ resetPagination: true })
@@ -956,6 +986,12 @@ export function ObjectList({
 
   const handleConfirmRename = async () => {
     if (!renameSourceKey || renameSubmitting || renameSubmittingRef.current || renameDialogScope !== actionScope) return
+    if (bucketKindUnknown) {
+      setRenameError(
+        bucketKindLoading ? t("Loading…") : t("Unable to load this setting. Refresh before making changes."),
+      )
+      return
+    }
 
     const validation = validateObjectRename(renameSourceKey, renameName)
     if (validation) {
@@ -1194,12 +1230,7 @@ export function ObjectList({
                 </span>
               </Button>
             ) : null}
-            <Button
-              ref={refreshButtonRef}
-              type="button"
-              variant="outline"
-              onClick={() => (onRefresh ? onRefresh() : resetAndFetchObjects())}
-            >
+            <Button ref={refreshButtonRef} type="button" variant="outline" onClick={handleRefresh}>
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
@@ -1502,6 +1533,24 @@ export function ObjectList({
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="space-y-3">
+            {bucketKindUnknown ? (
+              bucketKindLoading ? (
+                <p className="text-xs text-muted-foreground" role="status">
+                  {t("Loading…")}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <Alert variant="destructive" role="alert">
+                    <AlertDescription>
+                      {t("Unable to load this setting. Refresh before making changes.")}
+                    </AlertDescription>
+                  </Alert>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void reloadBucketKind?.()}>
+                    {t("Retry")}
+                  </Button>
+                </div>
+              )
+            ) : null}
             {renameError ? (
               <Alert variant="destructive" role="alert">
                 <AlertDescription>{renameError}</AlertDescription>
@@ -1568,6 +1617,7 @@ export function ObjectList({
               disabled={
                 Boolean(renameValidation) ||
                 Boolean(renameClientTokenError) ||
+                bucketKindUnknown ||
                 renameSubmitting ||
                 renameDialogScope !== actionScope
               }

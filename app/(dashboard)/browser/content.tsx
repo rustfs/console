@@ -42,7 +42,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   const { canAction, canCapability, mayCapability, checkCapability, retryPermissions } = usePermissions()
   const { headBucket } = useBucket()
   const bucketKindInfo = useBucketKind(bucketName) as
-    | { isDirectoryBucket?: boolean; zoneId?: string; loading?: boolean }
+    | { isDirectoryBucket?: boolean; zoneId?: string; loading?: boolean; reload?: () => Promise<void> }
     | null
     | undefined
   const isDirectoryBucket = Boolean(bucketKindInfo?.isDirectoryBucket)
@@ -114,6 +114,7 @@ export function BrowserContent({ bucketName, keyPath = "", preview = false, prev
   }
 
   const handleRefresh = () => {
+    void bucketKindInfo?.reload?.()
     retryPermissions()
     setRefreshTrigger((n) => n + 1)
   }

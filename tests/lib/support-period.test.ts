@@ -91,8 +91,15 @@ async function mountSupportPeriod(t: TestContext, responses: LicenseReport[]) {
   browser.document.body.appendChild(container)
   const root = createRoot(container as unknown as Element)
 
-  t.after(async () => {
+  let unmounted = false
+  const unmount = async () => {
+    if (unmounted) return
+    unmounted = true
     await React.act(async () => root.unmount())
+  }
+
+  t.after(async () => {
+    await unmount()
     await browser.happyDOM.close()
     Reflect.deleteProperty(globalThis, mocksKey)
     for (const [name, descriptor] of saved) {
@@ -124,6 +131,7 @@ async function mountSupportPeriod(t: TestContext, responses: LicenseReport[]) {
     details,
     badgeText,
     setVisibility,
+    unmount,
   }
 }
 
@@ -292,4 +300,88 @@ test("SupportPeriod does not spin timers when client clock is already past the s
   await ui.setVisibility("visible")
   assert.equal(ui.loads, 2)
   assert.equal(ui.badgeText(), "Expired")
+})
+
+test("SupportPeriod re-arms a drifted timer when returning to the tab after sleep before expiry", async (t) => {
+  let wallClock = Date.parse("2026-06-01T00:00:00Z")
+  // Mock setTimeout and Date.now separately so OS sleep can advance wall-clock time while pausing monotonic timers.
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  t.mock.method(Date, "now", () => wallClock)
+  const advance = async (ms: number) => {
+    wallClock += ms
+    await React.act(async () => {
+      t.mock.timers.tick(ms)
+    })
+    await React.act(async () => {})
+  }
+
+  const active = {
+    deploymentId,
+    status: "ACTIVE" as const,
+    planCode: "SUPPORT-PLUS",
+    startsAt: "2026-01-01T00:00:00Z",
+    expiresAt: "2026-06-01T00:10:00Z", // 10 minutes from mount
+  } satisfies LicenseReport
+  const expired = { ...active, status: "EXPIRED" as const } satisfies LicenseReport
+
+  const ui = await mountSupportPeriod(t, [active, expired])
+  assert.equal(ui.loads, 1)
+
+  const renewalDetails = ui.details()
+  assert.ok(renewalDetails)
+  renewalDetails.open = true
+
+  // Simulate 8 minutes of OS sleep (wall clock advances while monotonic timers stay paused), waking 2 minutes before expiry.
+  await ui.setVisibility("hidden")
+  wallClock += 8 * 60_000
+  await ui.setVisibility("visible")
+
+  assert.equal(ui.loads, 1)
+  assert.equal(ui.details(), renewalDetails)
+  assert.equal(ui.details()?.open, true)
+
+  // Re-armed timer fires after the remaining 2 minutes + 100ms, not the original pre-sleep 10 minutes.
+  await advance(2 * 60_000 + 99)
+  assert.equal(ui.loads, 1)
+
+  await advance(1)
+  assert.equal(ui.loads, 2)
+  assert.equal(ui.badgeText(), "Expired")
+})
+
+test("SupportPeriod cancels both prior and re-armed timers on unmount after visibility return", async (t) => {
+  let wallClock = Date.parse("2026-06-01T00:00:00Z")
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  t.mock.method(Date, "now", () => wallClock)
+  const advance = async (ms: number) => {
+    wallClock += ms
+    await React.act(async () => {
+      t.mock.timers.tick(ms)
+    })
+    await React.act(async () => {})
+  }
+
+  const active = {
+    deploymentId,
+    status: "ACTIVE" as const,
+    planCode: "SUPPORT-PLUS",
+    startsAt: "2026-01-01T00:00:00Z",
+    expiresAt: "2026-06-01T00:10:00Z",
+  } satisfies LicenseReport
+
+  const ui = await mountSupportPeriod(t, [active])
+  assert.equal(ui.loads, 1)
+
+  await ui.setVisibility("hidden")
+  wallClock += 8 * 60_000
+  await ui.setVisibility("visible")
+  assert.equal(ui.loads, 1)
+
+  await ui.unmount()
+
+  // Advance past both the re-armed deadline (2m + 100ms) and the original pre-sleep deadline (10m + 100ms).
+  await advance(11 * 60_000)
+  await ui.setVisibility("hidden")
+  await ui.setVisibility("visible")
+  assert.equal(ui.loads, 1)
 })

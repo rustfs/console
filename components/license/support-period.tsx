@@ -23,7 +23,7 @@ export function SupportPeriod() {
     if (!transitionAt) return
     const deadline = Date.parse(transitionAt)
     if (!Number.isFinite(deadline)) return
-    // The server is authoritative. Recheck once the current period transitions, including when a hidden tab returns past it.
+    // The server is authoritative. Recheck at the transition, re-arming or reloading when a hidden tab returns.
     const maxTimeout = 2_147_483_647
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = () => {
@@ -36,9 +36,12 @@ export function SupportPeriod() {
     }
     if (deadline > Date.now()) schedule()
     const onVisible = () => {
-      if (document.visibilityState === "visible" && Date.now() >= deadline) {
-        clearTimeout(timer)
+      if (document.visibilityState !== "visible") return
+      clearTimeout(timer)
+      if (Date.now() >= deadline) {
         reload()
+      } else {
+        schedule()
       }
     }
     document.addEventListener("visibilitychange", onVisible)

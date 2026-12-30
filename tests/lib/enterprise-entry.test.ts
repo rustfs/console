@@ -195,6 +195,25 @@ test("site replication highlights disaster recovery planning and preselects it i
   assert.equal(container.querySelector('[role="dialog"] output')?.textContent, "disasterRecovery")
 })
 
+test("community links open the RustFS Slack invitation and documentation without sharing the Console URL", async (t) => {
+  const { container, render } = setup(t)
+  context.query = "source=site"
+  await render(createElement(SupportPage))
+  const links = container.querySelectorAll('section[aria-labelledby="community"] a')
+  assert.equal(links.length, 2)
+  const [slack, docs] = links
+  assert.equal(slack.textContent.trim(), "Join Slack channel")
+  assert.match(
+    slack.getAttribute("href") ?? "",
+    /^https:\/\/join\.slack\.com\/t\/rustfs-community\/shared_invite\/[\w-]+$/,
+  )
+  assert.equal(docs.getAttribute("href"), "https://docs.rustfs.com")
+  for (const link of links) {
+    assert.equal(link.getAttribute("target"), "_blank")
+    assert.equal(link.getAttribute("rel"), "noopener noreferrer")
+  }
+})
+
 test("Get Help shows both support options and lets a chosen service override the referring workspace", async (t) => {
   const { container, render } = setup(t)
   context.query = "source=expand"
@@ -206,10 +225,8 @@ test("Get Help shows both support options and lets a chosen service override the
   )
   const [community, enterprise] = container.querySelectorAll("section")
   assert.match(community.textContent, /Slack Channel/)
-  assert.deepEqual(
-    Array.from(community.querySelectorAll("a"), (item) => item.getAttribute("href")),
-    ["https://docs.rustfs.com"],
-  )
+  assert.match(community.textContent, /A quick resolution is not guaranteed/)
+  assert.equal(enterprise.querySelector('a[href*="join.slack.com"]'), null)
   assert.equal(enterprise.querySelectorAll("ul li").length, 5)
   const services = Array.from(enterprise.querySelectorAll("button")).filter((button) => !button.closest("footer"))
   assert.deepEqual(

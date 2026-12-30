@@ -3578,6 +3578,7 @@
   "Ask the community or browse the documentation.": "اطرح سؤالك على المجتمع أو تصفّح الوثائق.",
   "Support from the RustFS team.": "دعم مباشر من فريق RustFS.",
   "Slack Channel": "قناة Slack",
+  "Join Slack channel": "انضم إلى قناة Slack",
   "Community members volunteer their time. A quick resolution is not guaranteed.": "يتطوع أعضاء المجتمع للإجابة عن الأسئلة، ولا يمكن ضمان حل المشكلة بسرعة.",
   "RustFS documentation": "وثائق RustFS الرسمية",
   "Find guides for installing, configuring and operating RustFS.": "اطّلع على أدلة تثبيت RustFS وإعداده وتشغيله.",

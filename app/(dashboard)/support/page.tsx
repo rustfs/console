@@ -37,7 +37,7 @@ const channels = [
 
 const panelClass =
   "grid min-w-0 grid-rows-[auto_1fr] border bg-card @min-[42rem]/help:row-span-2 @min-[42rem]/help:grid-rows-subgrid @min-[42rem]/help:gap-y-0"
-const docsUrl = "https://docs.rustfs.com"
+const communitySlackUrl = "https://join.slack.com/t/rustfs-community/shared_invite/zt-4m8x639ra-Kwby7yhTHnKI9XDqVkokdA"
 
 function SupportHeader({
   id,
@@ -71,6 +71,20 @@ function SupportHeader({
   )
 }
 
+function CommunityLink({ href, label = href }: { href: string; label?: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex min-h-11 max-w-full items-center gap-2 font-medium text-link hover:underline sm:min-h-8"
+    >
+      <bdi>{label}</bdi>
+      <RiExternalLinkLine className="size-4 shrink-0" aria-hidden />
+    </a>
+  )
+}
+
 function CommunitySupport() {
   const { t } = useTranslation()
   return (
@@ -81,7 +95,7 @@ function CommunitySupport() {
         description={t("Ask the community or browse the documentation.")}
       />
       <div className="grid divide-y px-4 text-sm wrap-anywhere sm:px-5 xl:px-7">
-        <div className="flex flex-col justify-center gap-2 py-5 sm:gap-3 sm:py-7">
+        <div className="flex flex-col items-start justify-center gap-2 py-5 sm:gap-3 sm:py-7">
           <h3 className="flex items-center gap-2.5 text-base font-semibold">
             <RiSlackLine className="size-6 shrink-0 text-link" aria-hidden />
             {t("Slack Channel")}
@@ -89,6 +103,7 @@ function CommunitySupport() {
           <p className="leading-relaxed text-muted-foreground">
             {t("Community members volunteer their time. A quick resolution is not guaranteed.")}
           </p>
+          <CommunityLink href={communitySlackUrl} label={t("Join Slack channel")} />
         </div>
         <div className="flex flex-col items-start justify-center gap-2 py-5 sm:gap-3 sm:py-7">
           <h3 className="flex items-center gap-2.5 text-base font-semibold">
@@ -98,15 +113,7 @@ function CommunitySupport() {
           <p className="leading-relaxed text-muted-foreground">
             {t("Find guides for installing, configuring and operating RustFS.")}
           </p>
-          <a
-            href={docsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-11 max-w-full items-center gap-2 font-medium text-link hover:underline sm:min-h-8"
-          >
-            <bdi>{docsUrl}</bdi>
-            <RiExternalLinkLine className="size-4 shrink-0" aria-hidden />
-          </a>
+          <CommunityLink href="https://docs.rustfs.com" />
         </div>
       </div>
     </section>

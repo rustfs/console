@@ -1,0 +1,88 @@
+{
+  "evidence_key": "v5-bucket-menu-75",
+  "date": "2026-12-30",
+  "before_commit": "08cf423a19a94348a713e771c61753dbe86f5273",
+  "implementation_tree_before_evidence": "67c6f206ad23cb9995166a26c4201d5f336efa43",
+  "route": "/browser/",
+  "evidence": "Chromium loaded the before and after production exports against the same local RustFS instance with only V5 management calls allowed. Each capture shows the main workspace after the first activation of the same bucket action menu and receipt of the permission decision. The mobile table is scrolled to the action column.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 950
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "desktop",
+      "version": "before",
+      "sha256": "5bdca35365ae8958c70bc5c15617a899675b64044f922bf4c8700ec20d39d27d"
+    },
+    {
+      "file": "before-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 950
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "dark",
+      "version": "before",
+      "sha256": "d0832aba8c6e87063175eb6cbf4e64cac7e503be12c7322379201738b4cfa958"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "mobile",
+      "version": "before",
+      "sha256": "20cf754b6e827c521e51bfc453728d250acac0fd67a3af12f7ee8b95b1d4a481"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 950
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "desktop",
+      "version": "after",
+      "sha256": "9cb3684129d15d7aa256ebab0206840fef524f974ee09b45e2271be5818431f5"
+    },
+    {
+      "file": "after-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 950
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "dark",
+      "version": "after",
+      "sha256": "de4abfbb313a76121c212a8898ada8726303db1940bc9692fabbcb4015d9f45e"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "mobile",
+      "version": "after",
+      "sha256": "472c1dfba6001ca7eccd301ce623e694d740501271a2936ee387aff3b44cd098"
+    }
+  ]
+}

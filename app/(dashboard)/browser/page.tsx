@@ -1,7 +1,7 @@
 "use client"
 
 import { useFormatBytes } from "@/contexts/storage-unit-context"
-import { useState, useMemo } from "react"
+import { useState, useMemo, type ReactNode } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
@@ -37,10 +37,18 @@ import { BucketActions } from "@/components/buckets/actions"
 import { BucketPages } from "@/components/buckets/pages"
 import type { BucketRow } from "@/lib/admin-listings"
 import { BrowserContent } from "./content"
-import type { ColumnDef } from "@tanstack/react-table"
+import type { CellContext, ColumnDef } from "@tanstack/react-table"
 
 type BucketViewRow = BucketRow &
   BucketNameRow & { InitialUsage?: boolean; EstimatedUsage?: boolean; ObservedAt?: number }
+
+type BucketActionsMeta = { width: number; render: (bucket: BucketViewRow) => ReactNode }
+
+// TanStack mounts cell renderers as components. Keep this one mounted while the
+// first menu open resolves permissions, but use the current row and callbacks.
+function BucketActionsCell({ column, row }: CellContext<BucketViewRow, unknown>) {
+  return (column.columnDef.meta as BucketActionsMeta).render(row.original)
+}
 
 function BrowserBucketsPage() {
   const { t } = useTranslation()
@@ -193,36 +201,39 @@ function BrowserBucketsPage() {
     id: "actions",
     header: () => t("Actions"),
     enableSorting: false,
-    meta: { width: 200 },
-    cell: ({ row }) =>
-      cacheBuckets.has(row.original.Name) ? (
-        <Button size="sm" variant="outline" onClick={() => router.push(kvHref(row.original.Name))}>
-          {t("KV cache buckets")}
-        </Button>
-      ) : admin || row.original.deleteBucket === null ? (
-        <BucketActions
-          bucket={row.original.Name}
-          settings={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
-          remove={row.original.deleteBucket === null ? undefined : () => confirmDelete(row.original)}
-        />
-      ) : (
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(row.original.Name)}`)}
-          >
-            <RiSettings5Line className="size-4" aria-hidden />
-            <span>{t("Settings")}</span>
+    cell: BucketActionsCell,
+    meta: {
+      width: 200,
+      render: (bucket) =>
+        cacheBuckets.has(bucket.Name) ? (
+          <Button size="sm" variant="outline" onClick={() => router.push(kvHref(bucket.Name))}>
+            {t("KV cache buckets")}
           </Button>
-          {canCapability("bucket.delete", { bucket: row.original.Name }) ? (
-            <Button variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
-              <RiDeleteBin5Line className="size-4" aria-hidden />
-              <span>{t("Delete")}</span>
+        ) : admin || bucket.deleteBucket === null ? (
+          <BucketActions
+            bucket={bucket.Name}
+            settings={() => router.push(`/buckets?bucket=${encodeURIComponent(bucket.Name)}`)}
+            remove={bucket.deleteBucket === null ? undefined : () => confirmDelete(bucket)}
+          />
+        ) : (
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.push(`/buckets?bucket=${encodeURIComponent(bucket.Name)}`)}
+            >
+              <RiSettings5Line className="size-4" aria-hidden />
+              <span>{t("Settings")}</span>
             </Button>
-          ) : null}
-        </div>
-      ),
+            {canCapability("bucket.delete", { bucket: bucket.Name }) ? (
+              <Button variant="outline" size="sm" onClick={() => confirmDelete(bucket)}>
+                <RiDeleteBin5Line className="size-4" aria-hidden />
+                <span>{t("Delete")}</span>
+              </Button>
+            ) : null}
+          </div>
+        ),
+    } satisfies BucketActionsMeta,
   })
 
   const { table } = useDataTable<BucketViewRow>({

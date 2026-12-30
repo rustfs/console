@@ -111,6 +111,7 @@ The 2026-07-11 follow-up reviewed 44 candidate files containing cards, dialogs, 
 | UI-072 | Get Help | Administrators had no single place to find community resources or request enterprise assistance. | Operators could lose context or copy cluster details into an inquiry. | Show both options together, preselect only a fixed service category and let the user review the draft before sharing. | [enterprise-support-72](enterprise-support-72/manifest.json) | Resolved |
 | UI-073 | License | The License page only showed the Apache text. | Operators could not confirm an imported support plan or see its dates. | Display the verified local period, deployment ID and import help. Keep the license text readable if the status request fails. | [support-73](support-73/manifest.json) | Resolved |
 | UI-074 | Get Help | The community Slack description offered no way to join. | Administrators had to find the invitation elsewhere. | Link to the RustFS community in a new tab without sending the Console URL. Keep the dedicated enterprise channel separate. | [community-slack-74](community-slack-74/manifest.json) | Resolved |
+| UI-075 | Browser bucket actions | The first V5 permission response dismissed the open bucket menu. | The first click or keyboard activation lost its target before the action could be chosen. | Keep the action cell mounted while refreshing its row, permission state and callbacks. | [v5-bucket-menu-75](v5-bucket-menu-75/manifest.json) | Resolved |
 
 ## Deferred design debt
 

@@ -31,7 +31,7 @@ export function BucketScopedHeader({
       nameActions={<BucketAddressActions bucketName={bucketName} />}
       description={title}
       href={picker ? href : (getBucketEntryRoute(canAccessPath) ?? href)}
-      backLabel={picker ? t("Change bucket") : t("Buckets")}
+      backLabel={picker ? t("Change bucket") : t("S3 Buckets")}
       actions={actions}
     >
       <BucketNavigation bucketName={bucketName} />

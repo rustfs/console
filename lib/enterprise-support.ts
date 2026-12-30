@@ -29,7 +29,7 @@ const workspaces = {
   migration: { service: "migration", href: "/on-demand-migration", label: "On-demand migration" },
   site: { service: "disasterRecovery", href: "/site-replication", label: "Site Replication" },
   status: { service: "operations", href: "/status", label: "Running Status" },
-  buckets: { service: "capacity", href: "/browser", label: "Buckets" },
+  buckets: { service: "capacity", href: "/browser", label: "S3 Buckets" },
 } as const satisfies Record<string, { service: SupportService; href: string; label: string }>
 
 export type SupportSource = keyof typeof workspaces

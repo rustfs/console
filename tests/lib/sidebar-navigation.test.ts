@@ -82,7 +82,7 @@ test("event-only users retain a bucket entry without browser access or empty gro
   const groups = groupNavigation(getVisibleNavigation(navs, allow("/events")))
   assert.deepEqual(
     groups.map((group) => ({ label: group.label, links: group.items.map((item) => [item.label, item.to]) })),
-    [{ label: "Data Management", links: [["Buckets", "/events"]] }],
+    [{ label: "Data Management", links: [["S3 Buckets", "/events"]] }],
   )
 })
 
@@ -186,12 +186,12 @@ test("bucket-only rule permissions remain valid landing destinations", () => {
 })
 
 test("bucket list breadcrumb contains no duplicate bucket label", () => {
-  assert.deepEqual(breadcrumbs("/browser/"), [{ label: "Buckets", href: undefined }])
+  assert.deepEqual(breadcrumbs("/browser/"), [{ label: "S3 Buckets", href: undefined }])
 })
 
 test("object breadcrumbs preserve bucket and folder paths with encoded identifiers", () => {
   assert.deepEqual(breadcrumbs("/browser/", "bucket=photos&key=2026%2Fdesign+files%2F"), [
-    { label: "Buckets", href: "/browser" },
+    { label: "S3 Buckets", href: "/browser" },
     { label: "photos", href: "/browser?bucket=photos" },
     { label: "2026", href: "/browser?bucket=photos&key=2026%2F" },
     { label: "design files", href: undefined },
@@ -200,7 +200,7 @@ test("object breadcrumbs preserve bucket and folder paths with encoded identifie
 
 test("event-only breadcrumbs never link to an inaccessible browser page", () => {
   assert.deepEqual(breadcrumbs("/events/", "bucket=photos", allow("/events")), [
-    { label: "Buckets", href: "/events" },
+    { label: "S3 Buckets", href: "/events" },
     { label: "photos", href: undefined },
     { label: "Events" },
   ])
@@ -209,7 +209,7 @@ test("event-only breadcrumbs never link to an inaccessible browser page", () => 
 test("old migration deep links retain human labels and bucket context", () => {
   assert.deepEqual(
     breadcrumbs("/on-demand-migration", "bucket=photos").map((item) => item.label),
-    ["Buckets", "photos", "On-demand migration"],
+    ["S3 Buckets", "photos", "On-demand migration"],
   )
 })
 
@@ -257,6 +257,18 @@ test("the bucket submenu highlights only accessible migration and replication ro
       paths,
     )
   }
+})
+
+test("quick navigation distinguishes S3 and KV buckets and groups bucket tools under S3", () => {
+  const links = pageLinks(navs, allow("/browser", "/kv-cache", "/events", "/on-demand-migration"))
+  assert.deepEqual(
+    matchQuickLinks(links, "S3 Buckets", (key) => key).map((item) => item.href),
+    ["/browser", "/on-demand-migration", "/events"],
+  )
+  assert.deepEqual(
+    matchQuickLinks(links, "KV Cache Buckets", (key) => key).map((item) => item.href),
+    ["/kv-cache"],
+  )
 })
 
 test("quick navigation translates labels, follows scoped access and never offers an empty group", () => {

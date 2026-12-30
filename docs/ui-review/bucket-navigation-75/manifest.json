@@ -1,0 +1,194 @@
+{
+  "evidence_key": "bucket-navigation-75",
+  "date": "2026-12-30",
+  "before_commit": "2d4ced2dcb340f8c88180b2abd7077de5ff09dd5",
+  "implementation_tree_before_evidence": "647ed08359d59d96003394816a24f1f53cec2730",
+  "evidence": "Chrome 159 rendered both English production builds against the same local Docker instance of RustFS nightly d56eac3 with Admin v5 enabled. The three buckets are temporary test data. Each pair uses the same viewport, theme and crop. The captures show the top of the page and exclude the account footer.",
+  "checks": [
+    "The 224 px desktop sidebar gives the selected 125 px migration label 135 px of space, up from 111 px. Its row stays 28 px high.",
+    "All three labels fit without clipping in all 16 locales at 1280 × 850 and 320 × 740. Vietnamese migration and French KV labels wrap on desktop.",
+    "Keyboard navigation in the collapsed menu, mobile drawer dismissal and quick search for S3 and KV destinations were exercised."
+  ],
+  "captures": [
+    {
+      "file": "before-on-demand-migration.png",
+      "route": "/on-demand-migration/",
+      "version": "before",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "9306b93bf2048775aba2dfa28948621762ace259be68fb308fb101c48b209fa0"
+    },
+    {
+      "file": "before-browser.png",
+      "route": "/browser/",
+      "version": "before",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "f709afdf43035e218a7bc3c5a7582b31ac065f6665fb79239c743f97541e166e"
+    },
+    {
+      "file": "before-kv-cache.png",
+      "route": "/kv-cache/",
+      "version": "before",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "8c2099b1b3c8cd1a498eb5c6b1d0f30e6899038165e00f8c42f9078b1a1c8ec9"
+    },
+    {
+      "file": "before-dark.png",
+      "route": "/on-demand-migration/",
+      "version": "before",
+      "locale": "en-US",
+      "theme": "dark",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "d98ec1f586bc3012e1b553b95cbf2a2d5dd1f5fc5a3e08cf9857f790b863b8a4"
+    },
+    {
+      "file": "before-mobile.png",
+      "route": "/on-demand-migration/",
+      "version": "before",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 690
+      },
+      "sha256": "e7fb8df6f3703b9db62d56bfacde1584511e5e6b391b0c6333fb239a288ad9bd"
+    },
+    {
+      "file": "after-on-demand-migration.png",
+      "route": "/on-demand-migration/",
+      "version": "after",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "a65b8f894888bcfd520d86b9e95a9ec29205802e5e1f86cbfb4fb2a98782b48c"
+    },
+    {
+      "file": "after-browser.png",
+      "route": "/browser/",
+      "version": "after",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "d6282af9949c97d1e15a68d5bf1e4b4dcb90e704537f2fc0268a48c8f57c57bf"
+    },
+    {
+      "file": "after-kv-cache.png",
+      "route": "/kv-cache/",
+      "version": "after",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "bba8df1ef34018ba4b780ef78c9f6154afd0afe5802121c1f3262faa0e55914b"
+    },
+    {
+      "file": "after-dark.png",
+      "route": "/on-demand-migration/",
+      "version": "after",
+      "locale": "en-US",
+      "theme": "dark",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 610
+      },
+      "sha256": "2f7734b15e9e81762ad037f72e9f52807d00fb84c83c73095f21499d8f795f16"
+    },
+    {
+      "file": "after-mobile.png",
+      "route": "/on-demand-migration/",
+      "version": "after",
+      "locale": "en-US",
+      "theme": "light",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "clip": {
+        "x": 0,
+        "y": 0,
+        "width": 390,
+        "height": 690
+      },
+      "sha256": "108b651c8714b222af97e7461cee8ad6c4645c9e723f047d1aafd88668e69ac7"
+    }
+  ]
+}

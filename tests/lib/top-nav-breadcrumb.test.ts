@@ -96,7 +96,7 @@ test("an events-only account gets one current page and no inaccessible bucket li
       )
       assert.deepEqual(
         [...document.querySelectorAll("a")].map((link) => [link.textContent, link.getAttribute("href")]),
-        [["Buckets", "/events"]],
+        [["S3 Buckets", "/events"]],
       )
       const bucket = document.querySelectorAll('[data-slot="breadcrumb-item"]')[1].firstElementChild!
       assert.equal(bucket.textContent, "photos")
@@ -111,7 +111,7 @@ test("object ancestors remain native links and only the final folder is current"
     assert.deepEqual(
       [...document.querySelectorAll("a")].map((link) => [link.textContent, link.getAttribute("href")]),
       [
-        ["Buckets", "/browser"],
+        ["S3 Buckets", "/browser"],
         ["photos", "/browser?bucket=photos"],
         ["2026", "/browser?bucket=photos&key=2026%2F"],
       ],
@@ -127,7 +127,7 @@ test("a single breadcrumb still identifies the current page", async () => {
   await render("/browser/", "", all, (document) => {
     assert.deepEqual(
       [...document.querySelectorAll('[aria-current="page"]')].map((node) => node.textContent),
-      ["Buckets"],
+      ["S3 Buckets"],
     )
     assert.equal(document.querySelectorAll("a").length, 0)
   })
@@ -168,7 +168,7 @@ test("legacy settings and other buckets retain the object permission check", asy
       (document) => {
         assert.deepEqual(
           [...document.querySelectorAll("a")].map((link) => link.textContent),
-          ["Buckets"],
+          ["S3 Buckets"],
         )
       },
       page,

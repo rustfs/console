@@ -82,7 +82,7 @@ function NavigationLink({ item, sub = false, current }: { item: NavItem; sub?: b
   const content = (
     <>
       <NavIcon name={item.icon} />
-      <span className="flex-1 truncate">{t(item.label)}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal!">{t(item.label)}</span>
       <NavBadge label={item.badge} />
       {external ? <RiExternalLinkLine className="size-3.5 text-muted-foreground" aria-hidden /> : null}
     </>
@@ -109,9 +109,9 @@ function NavigationLink({ item, sub = false, current }: { item: NavItem; sub?: b
     </Link>
   )
   return sub ? (
-    <SidebarMenuSubButton size="sm" className="min-h-11 md:min-h-0" isActive={active} render={link} />
+    <SidebarMenuSubButton size="sm" className="h-auto min-h-11 py-1 md:min-h-7" isActive={active} render={link} />
   ) : (
-    <SidebarMenuButton isActive={active} tooltip={t(item.label)} render={link} />
+    <SidebarMenuButton className="h-auto leading-4" isActive={active} tooltip={t(item.label)} render={link} />
   )
 }
 
@@ -153,7 +153,7 @@ function NavigationGroup({ item }: { item: NavItem }) {
                       className="flex w-full items-center gap-2"
                     >
                       <NavIcon name={child.icon} />
-                      <span className="flex-1 truncate">{t(child.label)}</span>
+                      <span className="min-w-0 flex-1 wrap-anywhere">{t(child.label)}</span>
                       <NavBadge label={child.badge} />
                     </Link>
                   }
@@ -198,7 +198,7 @@ function NavigationGroup({ item }: { item: NavItem }) {
         />
       )}
       <CollapsibleContent className="transition-none!">
-        <SidebarMenuSub className="border-l-0 border-s rtl:-translate-x-px">
+        <SidebarMenuSub className="me-0 border-l-0 border-s pe-0 rtl:-translate-x-px">
           {item.children?.map((child) => (
             <SidebarMenuSubItem key={child.to}>
               <NavigationLink item={child} sub />

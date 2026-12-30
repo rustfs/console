@@ -35,6 +35,15 @@ test("every locale translates the reorganized navigation without falling back to
   }
 })
 
+test("bucket navigation uses distinct names without relabeling generic bucket counts", () => {
+  const enUS = readLocale("en-US.json")
+  assert.equal(enUS["S3 Buckets"], "S3 Buckets")
+  assert.equal(enUS["KV cache buckets"], "KV Cache Buckets")
+  assert.equal(enUS["On-demand migration"], "On-demand Migration")
+  assert.equal(enUS.Buckets, "Buckets")
+  assert.equal(readLocale("zh-CN.json")["S3 Buckets"], "S3 存储桶")
+})
+
 test("Chinese navigation names identify their task and scope", () => {
   const zhCN = readLocale("zh-CN.json")
 

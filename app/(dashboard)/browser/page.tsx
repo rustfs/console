@@ -284,7 +284,7 @@ function BrowserBucketsPage() {
           </>
         }
       >
-        <h1 className="text-2xl font-bold">{t("Buckets")}</h1>
+        <h1 className="text-2xl font-bold">{t("S3 Buckets")}</h1>
       </PageHeader>
 
       {loadError !== "denied" && (
@@ -322,7 +322,7 @@ function BrowserBucketsPage() {
         keepPreviousData={!loadError && !pending}
         table={table}
         isLoading={pending}
-        caption={t("Buckets")}
+        caption={t("S3 Buckets")}
         errorTitle={
           loadError === "denied"
             ? t("You cannot list buckets. Open a known location by name.")

@@ -1825,6 +1825,7 @@
   "PyIceberg example": "PyIceberg-exempel",
   "References": "Referenser",
   "Required": "Obligatoriskt",
+  "S3 Buckets": "S3-buckets",
   "S3 Tables": "S3-tabeller",
   "S3 bucket": "S3-bucket",
   "Schema": "Schema",

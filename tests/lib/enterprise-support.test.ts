@@ -22,6 +22,10 @@ test("only the five recognized workspaces preselect an enterprise service", () =
   }
 })
 
+test("help returns to the S3 bucket list with the same label as the sidebar", () => {
+  assert.equal(supportContext("buckets")?.label, "S3 Buckets")
+})
+
 test("direct support links are restricted to administrators, including query-only suffixes", () => {
   for (const path of [
     "/support",

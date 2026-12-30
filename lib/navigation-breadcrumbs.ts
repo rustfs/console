@@ -35,7 +35,9 @@ export function getNavigationBreadcrumbs({
   if (BUCKET_WORKSPACE_ROUTES.some((path) => path === route)) {
     const bucketName = searchParams.get("bucket") ?? ""
     const entry = getBucketEntryRoute(canAccessPath)
-    const items: NavigationBreadcrumb[] = [{ label: t("Buckets"), href: bucketName ? (entry ?? undefined) : undefined }]
+    const items: NavigationBreadcrumb[] = [
+      { label: t("S3 Buckets"), href: bucketName ? (entry ?? undefined) : undefined },
+    ]
     if (!bucketName) {
       if (route !== "/browser") items.push({ label: t(bucketLabels[route]) })
       return items

@@ -1,8 +1,8 @@
 {
-  "evidence_key": "v5-bucket-menu-75",
+  "evidence_key": "v5-bucket-menu-76",
   "date": "2026-12-30",
-  "before_commit": "08cf423a19a94348a713e771c61753dbe86f5273",
-  "implementation_tree_before_evidence": "67c6f206ad23cb9995166a26c4201d5f336efa43",
+  "before_commit": "dfd35e29a77e8d79e90b4398d43f25651127e118",
+  "implementation_tree_before_evidence": "a7f00c09dbf678d8b5f71e30cb5cc81fcbdef296",
   "route": "/browser/",
   "evidence": "Chromium loaded the before and after production exports against the same local RustFS instance with only V5 management calls allowed. Each capture shows the main workspace after the first activation of the same bucket action menu and receipt of the permission decision. The mobile table is scrolled to the action column.",
   "captures": [
@@ -17,7 +17,7 @@
       "theme": "light",
       "state": "desktop",
       "version": "before",
-      "sha256": "5bdca35365ae8958c70bc5c15617a899675b64044f922bf4c8700ec20d39d27d"
+      "sha256": "eb1ea9ffbd77ec07133817fde98ba0649c575f909889b88b9ac7a951966c283e"
     },
     {
       "file": "before-dark.png",
@@ -30,7 +30,7 @@
       "theme": "dark",
       "state": "dark",
       "version": "before",
-      "sha256": "d0832aba8c6e87063175eb6cbf4e64cac7e503be12c7322379201738b4cfa958"
+      "sha256": "1fbbfaf0cb794c681fb68d0b047fb6754e87d7dc1467ec209541e869cb761a91"
     },
     {
       "file": "before-mobile.png",
@@ -43,7 +43,7 @@
       "theme": "light",
       "state": "mobile",
       "version": "before",
-      "sha256": "20cf754b6e827c521e51bfc453728d250acac0fd67a3af12f7ee8b95b1d4a481"
+      "sha256": "8203807714f37c01e78f307fc0edae8d51ca5d0b38eafa6cb3c97a0e604cef17"
     },
     {
       "file": "after-desktop.png",
@@ -56,7 +56,7 @@
       "theme": "light",
       "state": "desktop",
       "version": "after",
-      "sha256": "9cb3684129d15d7aa256ebab0206840fef524f974ee09b45e2271be5818431f5"
+      "sha256": "5d9bbcadc2a5ff8ab1c29549b3a19b72455116e340cbb6c935c09938aad3db3a"
     },
     {
       "file": "after-dark.png",
@@ -69,7 +69,7 @@
       "theme": "dark",
       "state": "dark",
       "version": "after",
-      "sha256": "de4abfbb313a76121c212a8898ada8726303db1940bc9692fabbcb4015d9f45e"
+      "sha256": "45071f81f17a333a4800d28287653defa1b5bdd0ac34eba6f9881765750b5466"
     },
     {
       "file": "after-mobile.png",
@@ -82,7 +82,7 @@
       "theme": "light",
       "state": "mobile",
       "version": "after",
-      "sha256": "472c1dfba6001ca7eccd301ce623e694d740501271a2936ee387aff3b44cd098"
+      "sha256": "d04561ac482047b5c8074830ab83f5d42b3db7fb71367500b0e42a92fb2507ab"
     }
   ]
 }

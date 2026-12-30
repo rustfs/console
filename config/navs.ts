@@ -11,7 +11,7 @@ export default [
   },
   {
     key: "buckets",
-    label: "Buckets",
+    label: "S3 Buckets",
     to: "/browser",
     icon: "ri:box-3-line",
     children: [

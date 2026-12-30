@@ -90,6 +90,7 @@ export const adminV5 = {
     method: "GET",
     path: "/rustfs/admin/v5/nodes/{node}/healResponsibilities/{responsibility}",
   },
+  GetTopLocks: { method: "GET", path: "/rustfs/admin/v5/topLocks" },
   ListLocks: { method: "GET", path: "/rustfs/admin/v5/locks" },
   GetHealJob: { method: "GET", path: "/rustfs/admin/v5/healJobs/{job}" },
   ListDeleteResidues: { method: "GET", path: "/rustfs/admin/v5/deleteResidues" },
@@ -764,7 +765,20 @@ export type GetOperationResponse = {
         sampleTime?: string
         etag: string
       }
-    | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+    | {
+        name: string
+        reset?: {
+          status: "reset"
+          mode: "full-rebuild"
+          usage_state: "bootstrap-pending"
+          leader_epoch: number
+          next_cycle: number
+          reset_paths: Array<string>
+        }
+        state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"
+        reason?: string
+        updateTime?: string
+      }
     | { name: string; state: "VALIDATED" }
     | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
@@ -1165,7 +1179,20 @@ export type ListOperationsResponse = {
           sampleTime?: string
           etag: string
         }
-      | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+      | {
+          name: string
+          reset?: {
+            status: "reset"
+            mode: "full-rebuild"
+            usage_state: "bootstrap-pending"
+            leader_epoch: number
+            next_cycle: number
+            reset_paths: Array<string>
+          }
+          state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"
+          reason?: string
+          updateTime?: string
+        }
       | { name: string; state: "VALIDATED" }
       | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
       | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
@@ -1635,7 +1662,20 @@ export type CreateIamExportResponse = {
         sampleTime?: string
         etag: string
       }
-    | { name: string; state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"; reason?: string; updateTime?: string }
+    | {
+        name: string
+        reset?: {
+          status: "reset"
+          mode: "full-rebuild"
+          usage_state: "bootstrap-pending"
+          leader_epoch: number
+          next_cycle: number
+          reset_paths: Array<string>
+        }
+        state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"
+        reason?: string
+        updateTime?: string
+      }
     | { name: string; state: "VALIDATED" }
     | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
@@ -1866,6 +1906,29 @@ export type RegenerateMfaRecoveryCodesRequest = { code: string }
 export type RegenerateMfaRecoveryCodesResponse = { recoveryCodes: Array<string>; generateTime: string }
 
 export type BeginMfaChallengeResponse = { required: false } | { required: true; challenge: string; expireTime: string }
+
+export type GetAccountUsageDetailResponse = {
+  buckets: Array<{
+    name: string
+    initial_scan: boolean
+    size?: number
+    objects?: number
+    usage_updated_at?: number
+    usage_value_state?: string
+    observed_usage?: { objects: number; size: number; completed_at: number }
+    scan_progress?: {
+      stage: string
+      updated_at: number
+      objects?: number | null
+      size?: number | null
+      sources_observed: number
+      sources_total: number
+      partial?: boolean
+      converged?: boolean
+      blocker?: string
+    }
+  }>
+}
 
 export type GetAccountUsageResponse = {
   name: "account/usage"
@@ -2294,6 +2357,7 @@ export type CreateHealJobResponse = {
     total?: string
     lastError?: { field: string; reason: string; message?: string }
   }
+  deleteRecoveryDryRunDiscovered?: string
   etag: string
   nextPageToken?: string
   items?: Array<{ field: string; reason: string; message?: string }>
@@ -2432,6 +2496,25 @@ export type GetNodeHealResponsibilityResponse = {
   bucketIncarnationId?: string
 }
 
+export type GetTopLocksResponse = {
+  total: number
+  truncated: boolean
+  capability_note?: string
+  locks: Array<{
+    resource: string
+    bucket: string
+    object: string
+    version?: string
+    type: "READ" | "WRITE"
+    owner: string
+    holder_count: number
+    priority: "LOW" | "NORMAL" | "HIGH" | "CRITICAL"
+    since?: string
+    elapsed_secs: number
+    ttl_secs: number
+  }>
+}
+
 export type ListLocksResponse = {
   locks: Array<{ name: string; target: string; generation: string; etag: string }>
   nextPageToken?: string
@@ -2447,6 +2530,7 @@ export type GetHealJobResponse = {
     total?: string
     lastError?: { field: string; reason: string; message?: string }
   }
+  deleteRecoveryDryRunDiscovered?: string
   etag: string
   nextPageToken?: string
   items?: Array<{ field: string; reason: string; message?: string }>
@@ -2771,6 +2855,14 @@ export type GetExpiryStatusResponse = { name: "expiryStatus"; pending?: string; 
 
 export type GetUsageRecoveryIntentResponse = {
   name: string
+  reset?: {
+    status: "reset"
+    mode: "full-rebuild"
+    usage_state: "bootstrap-pending"
+    leader_epoch: number
+    next_cycle: number
+    reset_paths: Array<string>
+  }
   state: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED"
   reason?: string
   updateTime?: string
@@ -6471,6 +6563,13 @@ export type UpdateHourlyLifecycleResponse = {
 export type GetBucketUsageResponse = {
   name: string
   sampleTime?: string
+  detail?: {
+    bucket: string
+    prefix: string
+    setsReporting: number
+    setsTotal: number
+    usage?: { size: number; objects: number; versions: number; deleteMarkers: number }
+  }
   entries: Array<{ prefix: string; sizeBytes?: string; objects?: string }>
   truncated: boolean
 }

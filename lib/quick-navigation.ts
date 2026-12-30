@@ -30,7 +30,7 @@ export function pageLinks(navs: NavItem[], allowed: (path: string) => boolean): 
     ["/events", "Events"],
     ["/lifecycle", "Lifecycle"],
   ]) {
-    if (allowed(href)) pages.set(href, { href, label, section: "Buckets", icon: "ri:box-3-line" })
+    if (allowed(href)) pages.set(href, { href, label, section: "S3 Buckets", icon: "ri:box-3-line" })
   }
   return [...pages.values()]
 }

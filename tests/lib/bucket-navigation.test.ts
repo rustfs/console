@@ -205,6 +205,7 @@ test("bucket headers retain the bucket identity and rule actions with an accessi
       const header = document.querySelector("header")!
       assert.equal(header.querySelector(".page-heading button")?.textContent, "Copy address for photos")
       assert.equal(header.querySelector(".page-actions button")?.textContent, "Add rule")
+      assert.equal(header.querySelector("a")?.textContent, "S3 Buckets")
       assert.equal(header.querySelector("a")?.getAttribute("href"), canAccessPath("/browser") ? "/browser" : "/events")
       assert.equal(document.querySelectorAll('nav[aria-label="Bucket navigation"]').length, 1)
     })

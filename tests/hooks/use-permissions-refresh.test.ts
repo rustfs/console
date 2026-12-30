@@ -267,6 +267,7 @@ async function mountBrowser(
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
+    BucketActions: ({ bucket }: { bucket: string }) => createElement("button", { "data-actions": bucket }),
     Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) =>
       createElement("button", { onClick }, children),
     EnterpriseSupportPrompt: ({ source }: { source: string }) => createElement("aside", { "data-support": source }),
@@ -293,12 +294,17 @@ async function mountBrowser(
                 "tr",
                 { key: row.Name, "data-bucket": row.Name },
                 table.columns
-                  .filter((column) => ["Name", "Count", "SizeBytes"].includes(column.accessorKey ?? column.id ?? ""))
+                  .filter((column) =>
+                    ["Name", "Count", "SizeBytes", "actions"].includes(column.accessorKey ?? column.id ?? ""),
+                  )
                   .map((column) =>
                     createElement(
                       "td",
                       { key: column.accessorKey ?? column.id, "data-metric": column.accessorKey ?? column.id },
-                      flexRender(column.cell, { row: { original: row } } as CellContext<UsageRow, unknown>),
+                      flexRender(column.cell, {
+                        row: { original: row },
+                        column: { columnDef: column },
+                      } as CellContext<UsageRow, unknown>),
                     ),
                   ),
               ),
@@ -1257,6 +1263,24 @@ test("administrator discovery waits for initial policy invalidation and policy r
   await mounted.resolve(1)
   assert.equal(mounted.getBucketPolicyStatus.mock.callCount(), 1)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
+})
+
+test("the V5 bucket action trigger stays mounted while its delete permission resolves", async (t) => {
+  const mounted = await mountBrowser(t, {
+    isAdmin: true,
+    effective: () => ({ decision: "allowed" }),
+    readPage: async () => ({ rows: [{ Name: "test-bucket", CreationDate: "" }], nextPageToken: undefined }),
+  })
+  await mounted.resolve(0)
+  const trigger = () => mounted.container.querySelector('[data-actions="test-bucket"]')
+  const initial = trigger()
+  assert.ok(initial && "focus" in initial && typeof initial.focus === "function")
+  initial.focus()
+  await act(async () => {
+    assert.equal(await mounted.permissions.checkCapability("bucket.delete", { bucket: "test-bucket" }), true)
+  })
+  assert.ok(trigger() === initial)
+  assert.ok(initial.ownerDocument.activeElement === initial)
 })
 
 test("warm bucket entry shares the navigation batch and never infers creation rights from admin status", async (t) => {

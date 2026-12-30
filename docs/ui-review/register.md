@@ -112,6 +112,7 @@ The 2026-07-11 follow-up reviewed 44 candidate files containing cards, dialogs, 
 | UI-073 | License | The License page only showed the Apache text. | Operators could not confirm an imported support plan or see its dates. | Display the verified local period, deployment ID and import help. Keep the license text readable if the status request fails. | [support-73](support-73/manifest.json) | Resolved |
 | UI-074 | Get Help | The community Slack description offered no way to join. | Administrators had to find the invitation elsewhere. | Link to the RustFS community in a new tab without sending the Console URL. Keep the dedicated enterprise channel separate. | [community-slack-74](community-slack-74/manifest.json) | Resolved |
 | UI-075 | Bucket navigation | The sidebar clipped On-demand migration and used inconsistent bucket names. | Operators could miss the migration destination or confuse the two bucket workspaces. | Distinguish S3 and KV Cache Buckets, reclaim trailing submenu space and wrap long translations within the existing sidebar. | [bucket-navigation-75](bucket-navigation-75/manifest.json) | Resolved |
+| UI-076 | Browser bucket actions | The first V5 permission response dismissed the open bucket menu. | The first click or keyboard activation lost its target before the action could be chosen. | Keep the action cell mounted while refreshing its row, permission state and callbacks. | [v5-bucket-menu-76](v5-bucket-menu-76/manifest.json) | Resolved |
 
 ## Deferred design debt
 

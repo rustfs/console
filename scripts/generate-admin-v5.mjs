@@ -265,6 +265,7 @@ const operationNames = [
   "ListHealResponsibilities",
   "ListNodeHealResponsibilities",
   "GetNodeHealResponsibility",
+  "GetTopLocks",
   "ListLocks",
   "GetHealJob",
   "ListDeleteResidues",
@@ -493,6 +494,7 @@ const detailViews = {
   GetStorage: ["Storage", "StorageDetail"],
   GetClusterSnapshot: ["ClusterSnapshot", "ClusterSnapshotDetail"],
   GetDataUsage: ["DataUsage", "DataUsageDetail"],
+  GetAccountUsage: ["AccountUsage", "AccountUsageDetail"],
   GetHealthReport: ["HealthReport", "HealthReportDetail"],
   GetIntegrityReadiness: ["IntegrityReadiness", "IntegrityReadinessDetail"],
   GetBucketIntegrityInventory: [
@@ -998,17 +1000,31 @@ for (const name of operationNames) {
       ]),
     )
   }
+  if (name === "GetTopLocks") {
+    assert.equal(path, "/topLocks")
+    assert.deepEqual(operation.parameters, [
+      {
+        name: "count",
+        in: "query",
+        required: false,
+        schema: { type: "integer", minimum: 1, maximum: 10000, default: 1000 },
+      },
+    ])
+  }
   if (name === "GetBucketIntegrityInventory" || name === "GetBucketUsage") {
     const usage = name === "GetBucketUsage"
     assert.equal(path, usage ? "/buckets/{bucket}/usage" : "/buckets/{bucket}/integrityInventory")
     const queries = operation.parameters.filter((p) => p.in === "query")
     assert.deepEqual(
       queries.map((p) => p.name),
-      usage ? ["prefix", "maxEntries"] : ["prefix"],
+      usage ? ["view", "prefix", "maxEntries"] : ["prefix"],
     )
     assert.ok(queries.every((p) => !p.required))
-    assert.equal(queries[0].schema.maxLength, 1024)
-    if (usage) assert.deepEqual(queries[1].schema, { type: "integer", minimum: 1, maximum: 10000, default: 1000 })
+    assert.equal(queries.find((p) => p.name === "prefix").schema.maxLength, 1024)
+    if (usage) {
+      assert.deepEqual(queries[0].schema, { type: "string", enum: ["BASIC", "DETAIL"] })
+      assert.deepEqual(queries[2].schema, { type: "integer", minimum: 1, maximum: 10000, default: 1000 })
+    }
   }
   if (name === "GetSiteAdminEndpoint" || name === "RegisterSiteAdminEndpoint") {
     assert.equal(path, "/siteReplication/adminEndpoint")

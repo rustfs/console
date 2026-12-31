@@ -15,6 +15,7 @@ interface Options {
   search?: string
   enabled?: boolean
   manualEntry?: boolean
+  managementOnly?: boolean
   forceOnMount?: boolean
   pageSize?: number
 }
@@ -35,6 +36,7 @@ export function useBucketPage({
   search = "",
   enabled = true,
   manualEntry = false,
+  managementOnly = false,
   forceOnMount = false,
   pageSize = 50,
 }: Options) {
@@ -94,6 +96,7 @@ export function useBucketPage({
           orderBy: request.sort,
         },
         signal,
+        managementOnly,
       )
       if (signal.aborted) return
       if (page) {
@@ -154,7 +157,7 @@ export function useBucketPage({
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request, forceOnMount, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
+  }, [scope, request, forceOnMount, managementOnly, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
 
   const rows = active?.rows
   const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy && !sessionIdentity

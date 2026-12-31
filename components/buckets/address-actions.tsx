@@ -17,10 +17,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { copyToClipboard } from "@/lib/clipboard"
 import { useMessage } from "@/lib/feedback/message"
 
-export function BucketAddressActions({ bucketName }: { bucketName: string }) {
+export function BucketAddressActions({ bucketName, managementOnly }: { bucketName: string; managementOnly?: boolean }) {
   const { t } = useTranslation()
   const message = useMessage()
-  const identifiers = useBucketIdentifiers(bucketName)
+  const identifiers = useBucketIdentifiers(bucketName, managementOnly)
   if (!identifiers) return null
 
   async function copy(value: string) {
@@ -47,7 +47,7 @@ export function BucketAddressActions({ bucketName }: { bucketName: string }) {
             </DialogDescription>
           </DialogHeader>
           <DialogBody>
-            <BucketIdentifiers bucketName={bucketName} />
+            <BucketIdentifiers bucketName={bucketName} managementOnly={managementOnly} />
           </DialogBody>
         </DialogContent>
       </Dialog>

@@ -28,7 +28,7 @@ test("object browser source guards responsive and accessible row actions", async
   assert.ok(rowActionsSource)
   assert.match(rowActionsSource, /size="icon-sm"/)
   assert.match(rowActionsSource, /className="w-max min-w-40 max-w-\[calc\(100vw-2rem\)\]"/)
-  assert.match(rowActionsSource, /!canPreview[\s\S]*!canDelete[\s\S]*return null/)
+  assert.match(rowActionsSource, /!canPreview[\s\S]*!canDelete[\s\S]*noActions &&[\s\S]*t\("Access Denied"\)/)
   assert.match(rowActionsSource, /aria-label=\{`\$\{t\("Actions"\)\}: \$\{displayKey\(key\)\}`\}/)
   assert.match(rowActionsSource, /openRenameDialog\(key, getRowActionTrigger\(row\.id\)\)/)
   assert.match(rowActionsSource, /openDeleteDialog\(\[key\], getRowActionTrigger\(row\.id\)\)/)

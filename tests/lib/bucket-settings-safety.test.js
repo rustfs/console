@@ -385,7 +385,7 @@ test("mobile rule toolbars stack controls instead of forcing two columns", () =>
 
 test("bucket identifiers are available in the page header, leaving access controls first in settings", async () => {
   const browserSource = await readFile(new URL("../../app/(dashboard)/browser/content.tsx", import.meta.url), "utf8")
-  assert.match(browserSource, /<BucketAddressActions bucketName=\{bucketName\} \/>/)
+  assert.match(browserSource, /<BucketAddressActions bucketName=\{bucketName\} managementOnly \/>/)
   assert.doesNotMatch(bucketInfoSource, /BucketIdentifiers|#bucket-identifiers/)
   assert.match(bucketInfoSource, /const settingsNav = \[\s*\{ href: "#access-sharing"/)
 })

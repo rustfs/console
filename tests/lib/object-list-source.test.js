@@ -13,8 +13,8 @@ test("object list normalizes LastModified through the safe date helper", () => {
 test("object list distinguishes access errors from a confirmed empty bucket", () => {
   const source = fs.readFileSync("components/object/list.tsx", "utf8")
 
-  assert.equal(source.includes('console.error("Failed to fetch objects:", error)'), true)
-  assert.equal(source.includes('message.error((error as Error)?.message ?? t("Failed to load objects"))'), true)
+  assert.doesNotMatch(source, /console.error\("Failed to fetch objects:/)
+  assert.equal(source.includes('message.error(t("Failed to load objects"))'), true)
   assert.equal(source.includes("setData([])"), true)
   assert.equal(source.includes('setListError(isAccessDeniedError(error) ? "accessDenied" : "loadFailed")'), true)
   assert.equal(source.includes('listError === "accessDenied"'), true)
@@ -22,13 +22,10 @@ test("object list distinguishes access errors from a confirmed empty bucket", ()
   assert.equal(source.includes("{!listError ? ("), true)
 })
 
-test("object list auto-loads only native S3 batches and requires explicit Admin continuation", () => {
+test("object lists require explicit management continuation without native fallback", () => {
   const source = fs.readFileSync("components/object/list.tsx", "utf8")
-
-  assert.match(
-    source,
-    /useObjectListPagination\(\{\s*loadMoreRef,\s*nextToken: admin \? undefined : nextToken,\s*loading,\s*loadMoreError,\s*loadNextBatch,?\s*\}\)/,
-  )
+  assert.doesNotMatch(source, /useObjectListPagination|listObjectsV2|ListObjectsCommand|GetObjectCommand/)
+  assert.match(source, /fetchObjects\(\{ token: nextToken, append: true \}\)/)
   assert.equal(source.includes("setData((currentRows) => [...currentRows, ...rows])"), true)
   assert.equal(source.includes('t("Rows per page")'), false)
   assert.equal(source.includes('t("Previous Page")'), false)
@@ -51,18 +48,18 @@ test("last modified sorting discloses partial results and keeps continuation vis
   assert.match(source, /\{nextToken \? \(\s+<span[^>]*>\{t\("Loaded objects only"\)\}/)
   assert.match(
     source,
-    /\{data\.length > 0 \|\| nextToken \|\| loadMoreError \? \(\s+<div[\s\S]*?ref=\{loadMoreRef\}[\s\S]*?<Button[\s\S]*?onClick=\{admin && loadMoreError \? resetAndFetchObjects : loadNextBatch\}/,
+    /\{data\.length > 0 \|\| nextToken \|\| loadMoreError \? \(\s+<div[\s\S]*?<Button[\s\S]*?onClick=\{loadMoreError \? resetAndFetchObjects : loadNextBatch\}/,
   )
   assert.equal(source.includes('t("Load next objects")'), true)
   assert.equal(source.includes('t("All objects loaded")'), true)
   assert.match(
     source,
-    /if \(shouldAppend && !\(reader && isAccessDeniedError\(error\)\)\) \{\s+setLoadMoreError\(true\)\s+\} else \{\s+if \(reader\) message\.error/,
+    /if \(shouldAppend && !isAccessDeniedError\(error\)\) \{\s+setLoadMoreError\(true\)\s+\} else \{\s+message\.error/,
   )
   assert.equal(source.includes('role={loadMoreError ? "alert" : undefined}'), true)
   assert.match(
     source,
-    /onClick=\{admin && loadMoreError \? resetAndFetchObjects : loadNextBatch\}[\s\S]*?\{loadMoreError[\s\S]*?t\("Retry"\)/,
+    /onClick=\{loadMoreError \? resetAndFetchObjects : loadNextBatch\}[\s\S]*?\{loadMoreError[\s\S]*?t\("Refresh"\)/,
   )
 })
 
@@ -98,7 +95,7 @@ test("object list shows fixed scroll shortcut buttons only when content overflow
   )
 })
 
-test("object download delegates the signed URL to the browser", () => {
+test("object downloads use the same signed media client everywhere", () => {
   for (const path of [
     "components/object/list.tsx",
     "components/object/info.tsx",
@@ -107,7 +104,8 @@ test("object download delegates the signed URL to the browser", () => {
   ]) {
     const source = fs.readFileSync(path, "utf8")
 
-    assert.match(source, /downloadUrl\(url, filename\)/, path)
+    assert.match(source, /downloadObject\(/, path)
+    assert.doesNotMatch(source, /getSignedUrl|downloadUrl\(/, path)
     assert.doesNotMatch(source, /await fetch\(url\)/, path)
     assert.doesNotMatch(source, /await response\.blob\(\)/, path)
   }

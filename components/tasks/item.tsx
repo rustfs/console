@@ -19,6 +19,8 @@ const statusMap: Record<string, string> = {
   completed: "success",
   failed: "failed",
   canceled: "canceled",
+  paused: "Paused",
+  canceling: "Canceling",
 }
 
 export function TaskItem({ task }: TaskItemProps) {
@@ -26,7 +28,9 @@ export function TaskItem({ task }: TaskItemProps) {
   const formatBytes = useFormatBytes()
   const taskManager = useTaskManager()
 
-  const statusKey = statusMap[task.status] ?? "in progress"
+  const reason = task.status === "failed" ? task.recoveryReason : undefined
+  const expired = reason === "EXPIRED"
+  const statusKey = expired ? "Expired" : reason ? "Unconfirmed" : (statusMap[task.status] ?? "in progress")
   const statusText = `${t(task.actionLabel)} · ${t(statusKey)}`
   const isActive = task.status === "pending" || task.status === "running"
   const isFinished = task.status === "completed" || task.status === "failed" || task.status === "canceled"
@@ -36,16 +40,40 @@ export function TaskItem({ task }: TaskItemProps) {
       <div className="flex items-center justify-between gap-3 group">
         <div className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{task.displayName}</div>
         {isActive && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0"
-            aria-label={t("Cancel")}
-            onClick={() => taskManager.cancelTask(task.id)}
-          >
-            <RiCloseCircleLine className="size-4" aria-hidden />
+          <Button variant="ghost" size="sm" onClick={() => taskManager.pauseTask(task.id)}>
+            {t("Pause")}
           </Button>
         )}
+        {(task.status === "paused" || task.status === "failed") && !expired && !task.cancelRequestId && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!!task.abortController}
+            onClick={() => taskManager.resumeTask(task.id)}
+          >
+            {t(task.status === "paused" ? "Resume" : "Retry original request")}
+          </Button>
+        )}
+        {task.status === "failed" && task.cancelRequestId && (
+          <Button variant="ghost" size="sm" onClick={() => taskManager.cancelTask(task.id)}>
+            {t("Refresh Status")}
+          </Button>
+        )}
+        {(isActive ||
+          task.status === "paused" ||
+          (task.status === "failed" && (task.upload || task.createMayExist) && !task.cancelRequestId)) &&
+          !expired &&
+          !task.cancelDenied && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0"
+              aria-label={t("Cancel")}
+              onClick={() => taskManager.cancelTask(task.id)}
+            >
+              <RiCloseCircleLine className="size-4" aria-hidden />
+            </Button>
+          )}
         {isFinished && (
           <Button
             variant="ghost"
@@ -60,12 +88,12 @@ export function TaskItem({ task }: TaskItemProps) {
       </div>
       <Progress value={task.progress} className="h-[2px]" />
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <div>{task.kind === "upload" ? formatBytes(task.file.size) : task.subInfo}</div>
+        <div>{formatBytes(task.file.size)}</div>
         <div>{statusText}</div>
       </div>
-      {task.status === "failed" && task.error ? (
+      {task.status === "failed" && task.error && !expired ? (
         <p className="break-words text-xs text-destructive" role="alert">
-          {task.error}
+          {reason ?? task.error}
         </p>
       ) : null}
     </div>

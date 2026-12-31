@@ -1,7 +1,5 @@
 "use client"
 
-import { ObjectTransferError } from "@/lib/object-transfer"
-
 import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import Link from "next/link"
@@ -16,7 +14,6 @@ import {
   RiEyeLine,
   RiEdit2Line,
   RiFileCopyLine,
-  RiLink,
   RiFolderTransferLine,
   RiArrowUpSLine,
   RiArrowDownSLine,
@@ -59,13 +56,8 @@ import { DataTable } from "@/components/data-table/data-table"
 import { DANGER_BUTTON_CLASS } from "@/components/danger-button"
 import { Spinner } from "@/components/ui/spinner"
 import { useDataTable } from "@/hooks/use-data-table"
-import { buildObjectUrl } from "@/lib/s3-location"
-import { useS3Location } from "@/hooks/use-s3-location"
-import { copyToClipboard } from "@/lib/clipboard"
 import { useObject } from "@/hooks/use-object"
 import type { ObjectReader } from "@/lib/admin-listings"
-import { useObjectListPagination } from "@/hooks/use-object-list-pagination"
-import { useBucket } from "@/hooks/use-bucket"
 import { useLocalStorage } from "@/hooks/use-local-storage"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { isForceCleanupTarget, type CapabilityCheck } from "@/lib/permission-capabilities"
@@ -73,10 +65,10 @@ import { useAdmin } from "@/contexts/api-context"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import { ObjectJobDialog } from "@/components/object/job-dialog"
 import type { ObjectJob } from "@/lib/admin-object-jobs"
-import type { CreateObjectDeletionRequest } from "@/lib/admin-v5-contract"
+import type { Deletion } from "@/lib/admin-object-jobs"
 import { useMessage } from "@/lib/feedback/message"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
+import { saveMedia } from "@/lib/object-media"
+import { getObjectZipDownloadFilename } from "@/lib/object-zip-download"
 import { formatDateTime } from "@/lib/functions"
 import { cn } from "@/lib/utils"
 import { normalizeDateToIso } from "@/lib/safe-date"
@@ -85,7 +77,6 @@ import {
   OBJECT_LIST_DELETED_VIEW_STORAGE_KEY,
   createObjectListScope,
   deletedObjectAccessibleLabelKey,
-  isDeletedObjectListEntry,
   readObjectListDeletedViewDefault,
   resolveObjectListDeletedView,
   resolveObjectListDisplayState,
@@ -107,14 +98,17 @@ import {
   validateObjectRename,
   type ObjectRenameValidation,
 } from "@/lib/object-rename"
+import { ObjectNewForm } from "@/components/object/new-form"
 import { TaskStatsButton } from "@/components/tasks/stats-button"
 import { ObjectTransferDialog } from "@/components/object/transfer-dialog"
-import { useAddDeleteKeys, useAddDeleteFolder, useTasks } from "@/contexts/task-context"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface ObjectRow {
   Key: string
   VersionId?: string
+  Revision?: string
+  ETag?: string
+  Actions?: string[]
   type: "prefix" | "object"
   Size?: number | bigint
   LastModified: string
@@ -147,25 +141,23 @@ function isAccessDeniedError(error: unknown): boolean {
 }
 
 function ObjectActionGate({
-  defer,
   children,
 }: {
-  defer: boolean
   children: (active: boolean, onOpenChange: (open: boolean) => void, pending: boolean) => React.ReactNode
 }) {
   const [open, setOpen] = React.useState(false)
   const { hasPendingChecks } = usePermissions()
-  return children(!defer || open, setOpen, open && hasPendingChecks())
+  return children(open, setOpen, open && hasPendingChecks())
 }
 
 interface ObjectListProps {
-  reader?: ObjectReader | null | "failed"
+  reader: ObjectReader | null | "failed"
   bucket: string
   heading?: React.ReactNode
   navigation?: React.ReactNode
   path: string
   onOpenInfo: (bucket: string, key: string) => void
-  onUploadClick: () => void
+  onUploadClick: (bucketEtag?: string) => void
   canUpload?: boolean
   onRefresh?: () => void
   refreshTrigger?: number
@@ -188,31 +180,28 @@ export function ObjectList({
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const { getObjectDeletion, getObjectTransfer } = useAdmin()
+  const { getObjectDeletion, getObjectTransfer, objects, getObjectZipDownload } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
-  const bucketUrl = useS3Location(bucket)?.url
-  const { listObject, getSignedUrl, renameObject } = useObject(bucket)
-  const { getBucketVersioning, getObjectZipDownload } = useBucket()
+  const { downloadObject } = useObject(bucket)
+  const bucketEtag = React.useRef<string | undefined>(undefined)
+  const cursors = React.useRef(new Set<string>())
   const {
     canCapability,
     mayCapability,
     checkCapability,
     canAction,
-    checkAction,
     hasPendingChecks,
     isAdmin,
     hasFetchedPolicy,
     isLoading,
   } = usePermissions()
-  const addDeleteKeys = useAddDeleteKeys()
-  const addDeleteFolder = useAddDeleteFolder()
-  const tasks = useTasks()
 
   const [searchTerm, setSearchTerm] = React.useState("")
   const [storedDeletedView, setDeletedView] = useLocalStorage<ObjectListDeletedView>(
     OBJECT_LIST_DELETED_VIEW_STORAGE_KEY,
     readObjectListDeletedViewDefault(),
   )
+  const [creation, setCreation] = React.useState<{ kind: "FILE" | "FOLDER"; etag?: string; scope: string }>()
   const [storedPageSize, setStoredPageSize] = useLocalStorage<unknown>(
     OBJECT_LIST_PAGE_SIZE_STORAGE_KEY,
     OBJECT_LIST_DEFAULT_PAGE_SIZE,
@@ -248,7 +237,7 @@ export function ObjectList({
     let active = true
     getObjectDeletion().then(
       (submit) => {
-        if (active) setDeleteOffer({ source: getObjectDeletion, submit })
+        if (active) setDeleteOffer({ source: getObjectDeletion, submit, failed: !submit })
       },
       () => {
         if (active) setDeleteOffer({ source: getObjectDeletion, failed: true })
@@ -295,28 +284,24 @@ export function ObjectList({
   )
 
   const prefix = path
-  const admin = reader !== undefined
-  const canReadVersioning = reader === undefined && canAction("s3:GetBucketVersioning", { bucket })
-  // The V5 reader authorizes the exact prefix. Other routes may allow upload without listing.
+  // The management reader authorizes the exact prefix. Other routes may allow upload without listing.
   const directRead = typeof reader === "function" && isAdmin
   const refreshingPolicy = directRead && hasFetchedPolicy && isLoading
   const canList = directRead
     ? !refreshingPolicy
-    : (reader === undefined || typeof reader === "function") && canAction("s3:ListBucket", { bucket, prefix })
+    : typeof reader === "function" && canAction("s3:ListBucket", { bucket, prefix })
   const checkingList = refreshingPolicy || (!canList && hasPendingChecks(buildBucketPath(bucket, prefix)))
   const storedSize = resolveObjectListPageSize(storedPageSize)
-  const resolvedPageSize = admin ? Math.min(storedSize, 500) : storedSize
+  const resolvedPageSize = Math.min(storedSize, 500)
   const [submittedSearch, setSubmittedSearch] = React.useState<{ scope: string; term: string }>()
   React.useEffect(() => {
-    if (!admin) return
     const term = searchTerm.trim()
     const timer = window.setTimeout(() => setSubmittedSearch(term ? { scope: actionScope, term } : undefined), 250)
     return () => window.clearTimeout(timer)
-  }, [admin, actionScope, searchTerm])
-  const search = admin && submittedSearch?.scope === actionScope ? submittedSearch.term : ""
-  const requestedView = admin ? deletedView : undefined
+  }, [actionScope, searchTerm])
+  const search = submittedSearch?.scope === actionScope ? submittedSearch.term : ""
+  const requestedView = deletedView
   const onlyDeleted = deletedView === "only"
-  // Legacy ListObjectsV2 has one include-deleted flag. Admin distinguishes all three views.
   const includeDeleted = deletedView !== "hide"
   const listScope = React.useMemo(
     () =>
@@ -336,19 +321,6 @@ export function ObjectList({
     return rows
   }, [data])
   useCapabilityChecks([
-    ...(admin ? [] : data).flatMap<CapabilityCheck>((row) => {
-      const context = { bucket, objectKey: row.Key, prefix }
-      if (row.type === "prefix") {
-        return isForceCleanupTarget(context) ? [{ capability: "objects.forceCleanup" as const, context }] : []
-      }
-      return [
-        { capability: "objects.preview" as const, context },
-        { capability: "objects.download" as const, context },
-        { capability: "objects.copy" as const, context },
-        { capability: "objects.move" as const, context },
-        { capability: "objects.delete" as const, context },
-      ]
-    }),
     ...(deleteDialogForVersionedBucket
       ? deleteDialogKeys
           .filter((key) => removal?.submit || rowsByKey.get(key)?.type !== "prefix")
@@ -372,7 +344,6 @@ export function ObjectList({
   const activeScopeRef = React.useRef(listScope)
   const previousScopeRef = React.useRef(listScope)
   const loadingRef = React.useRef(false)
-  const loadMoreRef = React.useRef<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
     activeScopeRef.current = listScope
@@ -417,10 +388,10 @@ export function ObjectList({
       requestIdRef.current = requestId
       const requestScope = activeScopeRef.current
       inFlight.current?.abort()
-      if (reader === null || reader === "failed") {
+      if (!reader || reader === "failed") {
         loadingRef.current = reader === null
         setLoading(reader === null)
-        setListError(reader === "failed" ? "loadFailed" : null)
+        setListError(reader !== null ? "loadFailed" : null)
         setData([])
         setNextToken(undefined)
         return
@@ -444,34 +415,17 @@ export function ObjectList({
       try {
         const controller = new AbortController()
         inFlight.current = controller
-        const r: {
-          CommonPrefixes?: Array<{ Prefix?: string }>
-          Contents?: Array<{
-            Key?: string
-            VersionId?: string
-            Size?: number | bigint
-            LastModified?: Date | string
-            ETag?: string
-            Deleted?: boolean
-          }>
-          NextContinuationToken?: string
-          versioningEnabled?: boolean
-        } = reader
-          ? await reader(
-              {
-                bucket,
-                prefix,
-                pageSize: resolvedPageSize,
-                pageToken: token,
-                deletedView: requestedView === "only" ? "ONLY" : requestedView === "show" ? "SHOW" : "HIDE",
-                search,
-              },
-              controller.signal,
-            )
-          : await listObject(bucket, prefix || undefined, resolvedPageSize, token, {
-              includeDeleted,
-            })
-
+        const r = await reader(
+          {
+            bucket,
+            prefix,
+            pageSize: resolvedPageSize,
+            pageToken: token,
+            deletedView: requestedView === "only" ? "ONLY" : requestedView === "show" ? "SHOW" : "HIDE",
+            search,
+          },
+          controller.signal,
+        )
         if (
           !shouldApplyObjectListResponse({
             requestId,
@@ -483,12 +437,21 @@ export function ObjectList({
           return
         }
 
-        if (reader) setVersioningEnabledBucket(r.versioningEnabled ? bucket : null)
+        if (!shouldAppend) {
+          bucketEtag.current = r.BucketEtag
+          cursors.current.clear()
+        } else if (bucketEtag.current !== r.BucketEtag) throw new Error("Bucket changed during listing")
+        if (r.NextContinuationToken) {
+          if (cursors.current.has(r.NextContinuationToken)) throw new Error("Repeated listing cursor")
+          cursors.current.add(r.NextContinuationToken)
+        }
+        setVersioningEnabledBucket(r.versioningEnabled ? bucket : null)
         setNextToken(r.NextContinuationToken)
         setListError(null)
 
         const prefixItems: ObjectRow[] = (r.CommonPrefixes ?? []).map((item) => ({
           Key: item.Prefix ?? "",
+          ...(item.Actions && { Actions: item.Actions }),
           type: "prefix" as const,
           Size: 0,
           LastModified: "",
@@ -499,9 +462,12 @@ export function ObjectList({
           Key: item.Key ?? "",
           ...(item.VersionId !== undefined && { VersionId: item.VersionId }),
           type: "object" as const,
-          Size: reader ? item.Size : (item.Size ?? 0),
+          Size: item.Size,
+          ...(item.Revision && { Revision: item.Revision }),
+          ...(item.ETag && { ETag: item.ETag }),
+          ...(item.Actions && { Actions: item.Actions }),
           LastModified: normalizeDateToIso(item.LastModified),
-          deleted: reader ? item.Deleted === true : isDeletedObjectListEntry(item, includeDeleted),
+          deleted: item.Deleted === true,
         }))
 
         const rows = [...prefixItems, ...objectItems]
@@ -511,7 +477,6 @@ export function ObjectList({
           setData(rows)
         }
       } catch (error) {
-        if (!reader) console.error("Failed to fetch objects:", error)
         if (
           shouldApplyObjectListResponse({
             requestId,
@@ -520,15 +485,12 @@ export function ObjectList({
             activeScope: activeScopeRef.current,
           })
         ) {
-          if (reader) {
-            setNextToken(undefined)
-            setVersioningEnabledBucket(null)
-          }
-          if (shouldAppend && !(reader && isAccessDeniedError(error))) {
+          setNextToken(undefined)
+          setVersioningEnabledBucket(null)
+          if (shouldAppend && !isAccessDeniedError(error)) {
             setLoadMoreError(true)
           } else {
-            if (reader) message.error(t("Failed to load objects"))
-            else message.error((error as Error)?.message ?? t("Failed to load objects"))
+            message.error(t("Failed to load objects"))
             setNextToken(undefined)
             setData([])
             setListError(isAccessDeniedError(error) ? "accessDenied" : "loadFailed")
@@ -550,20 +512,7 @@ export function ObjectList({
         }, 200)
       }
     },
-    [
-      bucket,
-      prefix,
-      resolvedPageSize,
-      includeDeleted,
-      listObject,
-      message,
-      t,
-      canList,
-      checkingList,
-      reader,
-      requestedView,
-      search,
-    ],
+    [bucket, prefix, resolvedPageSize, message, t, canList, checkingList, reader, requestedView, search],
   )
 
   const resetAndFetchObjects = React.useCallback(() => {
@@ -591,50 +540,6 @@ export function ObjectList({
     }
   }, [listScope, refreshTrigger, fetchObjects, resetAndFetchObjects])
 
-  const prevDeleteTaskIdsRef = React.useRef<Set<string>>(new Set())
-
-  React.useEffect(() => {
-    const currentDeleteTasks = tasks.filter((t) => t.kind === "delete" || t.kind === "delete-folder")
-    const completedDeleteTasks = currentDeleteTasks.filter((t) => t.status === "completed")
-
-    const newlyCompleted = completedDeleteTasks.filter((t) => !prevDeleteTaskIdsRef.current.has(t.id))
-
-    if (newlyCompleted.length > 0) {
-      const anyActive = currentDeleteTasks.some((t) => ["pending", "running"].includes(t.status))
-      if (!anyActive) {
-        // No more active delete tasks, refresh the list
-        resetAndFetchObjects()
-      }
-    }
-
-    prevDeleteTaskIdsRef.current = new Set(completedDeleteTasks.map((t) => t.id))
-  }, [tasks, resetAndFetchObjects])
-
-  React.useEffect(() => {
-    let cancelled = false
-
-    const loadBucketVersioningStatus = async () => {
-      if (reader !== undefined) return
-      setVersioningEnabledBucket(null)
-      if (!canReadVersioning) return
-
-      try {
-        const { Status } = await getBucketVersioning(bucket)
-        if (!cancelled && Status === "Enabled") {
-          setVersioningEnabledBucket(bucket)
-        }
-      } catch (error) {
-        console.error("Failed to load bucket versioning status:", error)
-      }
-    }
-
-    void loadBucketVersioningStatus()
-
-    return () => {
-      cancelled = true
-    }
-  }, [bucket, getBucketVersioning, canReadVersioning, reader])
-
   const displayKey = React.useCallback(
     (key: string) => {
       if (!prefix) return key
@@ -643,17 +548,10 @@ export function ObjectList({
     [prefix],
   )
 
-  const filteredData = React.useMemo(() => {
-    const term = admin ? "" : searchTerm.trim().toLowerCase()
-    return data.filter((item) => {
-      if (!shouldShowObjectListRow(item, onlyDeleted)) return false
-      if (term) {
-        const key = displayKey(item.Key).toLowerCase()
-        return key.includes(term)
-      }
-      return item.Key !== prefix
-    })
-  }, [admin, data, searchTerm, prefix, displayKey, onlyDeleted])
+  const filteredData = React.useMemo(
+    () => data.filter((item) => item.Key !== prefix && shouldShowObjectListRow(item, onlyDeleted)),
+    [data, prefix, onlyDeleted],
+  )
   const displayState = resolveObjectListDisplayState({
     searchTerm,
     filteredCount: filteredData.length,
@@ -688,8 +586,8 @@ export function ObjectList({
           return
         }
         const filename = key.split("/").pop() ?? ""
-        const url = await getSignedUrl(key, 3600, getAttachmentContentDisposition(filename))
-        downloadUrl(url, filename)
+        const row = rowsByKey.get(key)
+        await downloadObject(key, filename, row?.VersionId, row?.Revision)
         message.success(t("Download ready"))
       } catch (err) {
         message.error((err as Error)?.message ?? t("Download Failed"))
@@ -697,7 +595,7 @@ export function ObjectList({
         loadingMsg.destroy()
       }
     },
-    [bucket, checkCapability, message, t, getSignedUrl],
+    [bucket, checkCapability, message, t, downloadObject, rowsByKey],
   )
 
   const getRenameValidationMessage = React.useCallback(
@@ -778,11 +676,6 @@ export function ObjectList({
             </button>
           )
         },
-        filterFn: (row, _columnId, filterValue) => {
-          if (!filterValue) return true
-          const key = displayKey(row.original.Key ?? "").toLowerCase()
-          return key.includes(String(filterValue).toLowerCase())
-        },
       },
       {
         id: "size",
@@ -808,13 +701,20 @@ export function ObjectList({
         header: () => t("Actions"),
         enableSorting: false,
         cell: ({ row }) => (
-          <ObjectActionGate defer={admin}>
+          <ObjectActionGate>
             {(active, onOpenChange, pending) => {
               const key = row.original.Key
               const isObject = row.original.type === "object"
-              const objectUrl = isObject && !row.original.deleted ? buildObjectUrl(bucketUrl, key) : ""
-              const canPreview = active && isObject && canCapability("objects.preview", { bucket, objectKey: key })
-              const canDownload = active && isObject && canCapability("objects.download", { bucket, objectKey: key })
+              const canPreview =
+                active &&
+                isObject &&
+                (row.original.Actions?.includes("PREVIEW") ?? true) &&
+                canCapability("objects.preview", { bucket, objectKey: key })
+              const canDownload =
+                active &&
+                isObject &&
+                (row.original.Actions?.includes("DOWNLOAD") ?? true) &&
+                canCapability("objects.download", { bucket, objectKey: key })
               const canRename =
                 active && isObject && mayCapability("objects.rename", { bucket, objectKey: key, prefix })
               const canCopy = active && isObject && canCapability("objects.copy", { bucket, objectKey: key })
@@ -831,10 +731,6 @@ export function ObjectList({
 
               const noActions =
                 !canPreview && !canDownload && !canRename && !canCopy && !canMove && !canDelete && !canForceCleanup
-              if (!admin && noActions && !objectUrl) {
-                return null
-              }
-
               return (
                 <DropdownMenu onOpenChange={onOpenChange}>
                   <DropdownMenuTrigger
@@ -851,29 +747,27 @@ export function ObjectList({
                     }
                   />
                   <DropdownMenuContent align="end" className="w-max min-w-40 max-w-[calc(100vw-2rem)]">
-                    {objectUrl && (
-                      <DropdownMenuItem
-                        className={OBJECT_ACTION_MENU_ITEM_CLASS}
-                        onClick={async () => {
-                          try {
-                            await copyToClipboard(objectUrl)
-                            message.success(t("Copy Success"))
-                          } catch {
-                            message.error(t("Copy Failed"))
-                          }
-                        }}
-                      >
-                        <RiLink className="size-4" aria-hidden />
-                        {t("Copy object URL")}
-                      </DropdownMenuItem>
-                    )}
-                    {admin && noActions && (!objectUrl || !active || pending) && (
+                    {noActions && (
                       <DropdownMenuItem disabled>
                         {!active || pending ? t("Loading") : t("Access Denied")}
                       </DropdownMenuItem>
                     )}
                     {canPreview ? (
-                      <DropdownMenuItem className={OBJECT_ACTION_MENU_ITEM_CLASS} onClick={() => onPreview({ key })}>
+                      <DropdownMenuItem
+                        className={OBJECT_ACTION_MENU_ITEM_CLASS}
+                        onClick={() =>
+                          onPreview({
+                            key,
+                            data: row.original.VersionId
+                              ? {
+                                  SelectedVersionId: row.original.VersionId,
+                                  Revision: row.original.Revision,
+                                  ContentLength: row.original.Size,
+                                }
+                              : undefined,
+                          })
+                        }
+                      >
                         <RiEyeLine className="size-4" aria-hidden />
                         {t("Preview")}
                       </DropdownMenuItem>
@@ -917,7 +811,7 @@ export function ObjectList({
                         {t("Move")}
                       </DropdownMenuItem>
                     ) : null}
-                    {canDelete && (objectUrl || canPreview || canDownload || canRename || canCopy || canMove) ? (
+                    {canDelete && (canPreview || canDownload || canRename || canCopy || canMove) ? (
                       <DropdownMenuSeparator />
                     ) : null}
                     {canDelete ? (
@@ -952,13 +846,10 @@ export function ObjectList({
       },
     ],
     [
-      admin,
       formatBytes,
       t,
       displayKey,
       bucketPath,
-      bucketUrl,
-      message,
       onOpenInfo,
       bucket,
       downloadFile,
@@ -1023,27 +914,18 @@ export function ObjectList({
     )
   const canBulkDownload =
     checkedKeys.length > 0 && !!zip?.create && checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false)
-  const hasFolder = deleteDialogKeys.some((key) => rowsByKey.get(key)?.type === "prefix")
-  const legacyFolder = deleteDialogForVersionedBucket && hasFolder && removal && !removal.failed && !removal.submit
   const canDeleteAllVersions =
     deleteDialogForVersionedBucket &&
     !!removal &&
     !removal.failed &&
-    !legacyFolder &&
     deleteDialogKeys.length > 0 &&
     deleteDialogKeys.every(
       (key) =>
         canCapability("objects.version.list", { bucket, prefix: key }) &&
         mayCapability("objects.version.delete", { bucket, objectKey: key }),
     )
-  // A deletion job owns either explicit keys or exactly one displayed prefix.
-  const firstKey = deleteDialogKeys[0]
-  const deletingFolder = rowsByKey.get(firstKey)?.type === "prefix"
-  const confirmKeys = !removal?.submit
-    ? deleteDialogKeys
-    : deletingFolder || deleteAllVersions || firstKey?.endsWith("/")
-      ? deleteDialogKeys.slice(0, 1)
-      : deleteDialogKeys.filter((key) => rowsByKey.get(key)?.type === "object" && !key.endsWith("/")).slice(0, 1000)
+  const confirmKeys = deleteDialogKeys.slice(0, 1000)
+  const deletingFolder = confirmKeys.length === 1 && rowsByKey.get(confirmKeys[0])?.type === "prefix"
 
   function finishObjectJob(success: boolean) {
     setActiveJob(undefined)
@@ -1114,14 +996,9 @@ export function ObjectList({
     const loadingMsg = message.loading(t("Preparing download"), { duration: 0 })
 
     try {
-      const url = await zip.create({ bucket, basePrefix: prefix, rows: selectedRows })
+      const ticket = await zip.create({ bucket, basePrefix: prefix, rows: selectedRows })
       if (requestId !== requestIdRef.current) return
-      // The browser streams the archive. Issuing a ticket cannot confirm its redemption.
-      const link = document.createElement("a")
-      link.href = url
-      link.download = ""
-      link.rel = "noreferrer"
-      link.click()
+      await saveMedia(objects, ticket, getObjectZipDownloadFilename(bucket, prefix))
     } catch (err) {
       if (requestId === requestIdRef.current)
         message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Download Failed"))
@@ -1164,6 +1041,11 @@ export function ObjectList({
         const job = await move({
           mode: "MOVE",
           source: { bucket, object: renameSourceKey },
+          ...(rowsByKey.get(renameSourceKey)?.Revision && { sourceRevision: rowsByKey.get(renameSourceKey)?.Revision }),
+          ...(rowsByKey.get(renameSourceKey)?.ETag && {
+            expectedSourceContentEtag: rowsByKey.get(renameSourceKey)?.ETag,
+          }),
+          ...(bucketEtag.current && { destinationBucketEtag: bucketEtag.current }),
           destination: { bucket, object: targetKey },
         })
         if (actionScopeRef.current !== renameDialogScope) return
@@ -1180,38 +1062,14 @@ export function ObjectList({
         })
         return
       }
-      if (
-        !(await checkCapability("objects.rename", { bucket, objectKey: renameSourceKey, targetObjectKey: targetKey }))
-      ) {
-        message.error(t("Access Denied"))
-        return
-      }
-      if (actionScopeRef.current !== renameDialogScope) return
-      await renameObject(renameSourceKey, targetKey, async (checks) => {
-        if (actionScopeRef.current !== renameDialogScope) return false
-        const allowed = await Promise.all(checks.map(({ action, context }) => checkAction(action, context)))
-        return actionScopeRef.current === renameDialogScope && allowed.every(Boolean)
-      })
-      if (actionScopeRef.current !== renameDialogScope) return
-      message.success(t("Object renamed"))
-      table.resetRowSelection()
-      setRenameDialogOpen(false)
-      setRenameSourceKey("")
-      setRenameName("")
-      resetAndFetchObjects()
+      throw new Error("Object transfer unavailable")
     } catch (err) {
       if (actionScopeRef.current !== renameDialogScope) return
       if ((err as { status?: number })?.status === 403) {
         message.error(t("Access Denied"))
         return
       }
-      if (err instanceof ObjectTransferError && err.copied) {
-        table.resetRowSelection()
-        setRenameDialogOpen(false)
-        setRenameSourceKey("")
-        resetAndFetchObjects()
-      }
-      message.error(err instanceof ObjectTransferError ? t(err.message) : t("Rename Failed"))
+      message.error(t("Rename Failed"))
     } finally {
       loadingMsg.destroy()
       setRenameSubmitting(false)
@@ -1239,24 +1097,27 @@ export function ObjectList({
         message.error(t("Delete Failed"))
         return
       }
-      if (deleteAllVersions && hasFolder && !removal.submit) {
-        message.error(
-          t(
-            "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.",
-          ),
-        )
-        return
-      }
       if (deleteAllVersions && !canDeleteAllVersions) {
         message.error(t("Access Denied"))
         return
       }
       if (removal.submit) {
-        const input: CreateObjectDeletionRequest = deletingFolder
-          ? { scope: "PREFIX", prefix: firstKey, allVersions: deleteAllVersions, confirm: true }
-          : keys.length === 1
-            ? { scope: "EXACT", object: keys[0], allVersions: deleteAllVersions, confirm: true }
-            : { scope: "SELECTION", objects: keys.map((object) => ({ object })), allVersions: false, confirm: true }
+        const input: Deletion = {
+          scope: "BATCH",
+          ...(bucketEtag.current && { bucketEtag: bucketEtag.current }),
+          allVersions: deleteAllVersions,
+          confirm: true,
+          items: keys.map((key) => {
+            const row = rowsByKey.get(key)!
+            return row.type === "prefix"
+              ? { prefix: key }
+              : {
+                  object: key,
+                  ...(!deleteAllVersions && row.Revision && { revision: row.Revision }),
+                  ...(!deleteAllVersions && row.VersionId && { versionId: row.VersionId }),
+                }
+          }),
+        }
         const job = await removal.submit(bucket, input)
         if (actionScopeRef.current !== deleteDialogScope) return
         const selected = new Set(keys)
@@ -1270,31 +1131,6 @@ export function ObjectList({
           remaining: deleteDialogKeys.filter((key) => !selected.has(key)),
         })
         return
-      }
-      const checks = await Promise.all(
-        keys.map((key) => {
-          if (rowsByKey.get(key)?.type === "prefix" && !deleteAllVersions) {
-            return Promise.resolve(
-              isForceCleanupTarget({ bucket, objectKey: key }) &&
-                mayCapability("objects.bulkDelete", { bucket, prefix: key }),
-            )
-          }
-          return deleteAllVersions
-            ? checkCapability("objects.version.list", { bucket, prefix: key })
-            : checkCapability("objects.delete", { bucket, objectKey: key })
-        }),
-      )
-      if (!checks.every(Boolean)) {
-        message.error(t("Access Denied"))
-        return
-      }
-      if (actionScopeRef.current !== deleteDialogScope) return
-      setDeleteDialogOpen(false)
-
-      if (deleteAllVersions) {
-        await handleDeleteAllVersions(keys)
-      } else {
-        await handleDelete(keys)
       }
     } catch (error) {
       if (actionScopeRef.current === deleteDialogScope)
@@ -1322,53 +1158,28 @@ export function ObjectList({
         message.error(t("Access Denied"))
         return
       }
-      addDeleteFolder(forceCleanupTarget.objectKey, forceCleanupTarget.bucket, { forceDelete: true })
-      message.success(t("Delete task created"))
+      const submit = await getObjectDeletion()
+      if (!submit || kvBuckets.has(bucket)) throw new Error(t("Delete Failed"))
+      const job = await submit(bucket, {
+        scope: "PREFIX",
+        prefix: forceCleanupTarget.objectKey,
+        confirmForce: true,
+        allVersions: true,
+        confirm: true,
+      })
+      if (actionScopeRef.current !== actionScope) return
+      setActiveJob({
+        scope: actionScope,
+        job,
+        title: t("Force Cleanup Folder"),
+        success: t("Delete Success"),
+        removed: [forceCleanupTarget.objectKey],
+      })
       setForceCleanupTarget(null)
     } catch (err) {
       message.error((err as Error)?.message ?? t("Delete Failed"))
     } finally {
       setCheckingForceCleanup(false)
-    }
-  }
-
-  const handleDelete = async (keys: string[]) => {
-    try {
-      const rowMap = new Map(data.map((item) => [item.Key, item]))
-      const objectKeys: string[] = []
-      const folderPrefixes: string[] = []
-
-      for (const key of keys) {
-        const row = rowMap.get(key)
-        if (row?.type === "prefix") {
-          folderPrefixes.push(key)
-        } else {
-          objectKeys.push(key)
-        }
-      }
-
-      if (objectKeys.length > 0) {
-        addDeleteKeys(objectKeys, bucket, undefined)
-      }
-      for (const prefix of folderPrefixes) {
-        addDeleteFolder(prefix, bucket)
-      }
-
-      message.success(t("Delete task created"))
-      table.resetRowSelection()
-    } catch (err) {
-      message.error((err as Error)?.message ?? t("Delete Failed"))
-    }
-  }
-
-  const handleDeleteAllVersions = async (keys: string[]) => {
-    try {
-      addDeleteKeys(keys, bucket, undefined, { deleteAllVersions: true })
-
-      message.success(t("Delete task created"))
-      table.resetRowSelection()
-    } catch (err) {
-      message.error((err as Error)?.message ?? t("Delete Failed"))
     }
   }
 
@@ -1380,32 +1191,36 @@ export function ObjectList({
     openDeleteDialog([...checkedKeys], trigger)
   }
 
-  React.useEffect(() => {
-    const col = table.getColumn("object")
-    if (col) col.setFilterValue(admin ? undefined : searchTerm || undefined)
-  }, [admin, searchTerm, table])
-
   const loadNextBatch = React.useCallback(() => {
     if (!nextToken || loadingRef.current) return
     void fetchObjects({ token: nextToken, append: true })
   }, [fetchObjects, nextToken])
-
-  useObjectListPagination({
-    loadMoreRef,
-    nextToken: admin ? undefined : nextToken,
-    loading,
-    loadMoreError,
-    loadNextBatch,
-  })
 
   return (
     <div className="min-w-0 space-y-8">
       <PageHeader
         actions={
           <>
-            <TaskStatsButton />
+            <TaskStatsButton bucket={bucket} />
+            {canUpload && (
+              <DropdownMenu>
+                <DropdownMenuTrigger render={<Button variant="outline" />}>{t("Create")}</DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => setCreation({ kind: "FILE", etag: bucketEtag.current, scope: actionScope })}
+                  >
+                    {t("New File")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => setCreation({ kind: "FOLDER", etag: bucketEtag.current, scope: actionScope })}
+                  >
+                    {t("New Folder")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             {canUpload ? (
-              <Button onClick={onUploadClick}>
+              <Button onClick={() => onUploadClick(bucketEtag.current)}>
                 <RiFileAddLine className="size-4" aria-hidden />
                 <span>
                   {t("Upload File")}/{t("Folder")}
@@ -1428,6 +1243,20 @@ export function ObjectList({
       </PageHeader>
 
       {navigation}
+      {canUpload && creation?.scope === actionScope && (
+        <ObjectNewForm
+          key={actionScope}
+          show
+          onShowChange={(open) => {
+            if (!open) setCreation(undefined)
+          }}
+          bucketName={bucket}
+          prefix={prefix}
+          asPrefix={creation.kind === "FOLDER"}
+          bucketEtag={creation.etag}
+          onSuccess={onRefresh ?? resetAndFetchObjects}
+        />
+      )}
 
       <DataTable
         caption={t("Objects")}
@@ -1436,7 +1265,7 @@ export function ObjectList({
             <SearchInput
               value={searchTerm}
               onChange={setSearchTerm}
-              placeholder={admin ? t("Search") : t("Filter loaded objects")}
+              placeholder={t("Search")}
               clearable
               className="lg:max-w-sm"
             />
@@ -1471,7 +1300,7 @@ export function ObjectList({
                 <SelectContent>
                   <SelectGroup>
                     {OBJECT_LIST_PAGE_SIZE_OPTIONS.map((option) =>
-                      admin && option > 500 ? null : (
+                      option > 500 ? null : (
                         <SelectItem key={option} value={String(option)}>
                           {option}
                         </SelectItem>
@@ -1529,14 +1358,13 @@ export function ObjectList({
           {snapshotChanged ? (
             <span role="status">{t("Previously reported data may be out of date.")}</span>
           ) : (
-            <span>{admin ? t("Loaded objects only") : t("Filtering and sorting apply to loaded objects")}</span>
+            <span>{t("Loaded objects only")}</span>
           )}
         </div>
       ) : null}
 
       {data.length > 0 || nextToken || loadMoreError ? (
         <div
-          ref={loadMoreRef}
           role={loadMoreError ? "alert" : undefined}
           className="flex min-h-10 flex-wrap items-center justify-center gap-3 text-sm text-muted-foreground"
         >
@@ -1549,24 +1377,16 @@ export function ObjectList({
               <Spinner className="size-4" />
               {t("Loading more objects")}
             </span>
-          ) : nextToken && !admin ? (
-            <span>{t("Scroll to load more objects")}</span>
           ) : null}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={admin && loadMoreError ? resetAndFetchObjects : loadNextBatch}
+            onClick={loadMoreError ? resetAndFetchObjects : loadNextBatch}
             aria-disabled={(!nextToken && !loadMoreError) || loading}
             className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           >
-            {loadMoreError
-              ? admin
-                ? t("Refresh")
-                : t("Retry")
-              : nextToken
-                ? t("Load next objects")
-                : t("All objects loaded")}
+            {loadMoreError ? t("Refresh") : nextToken ? t("Load next objects") : t("All objects loaded")}
           </Button>
         </div>
       ) : null}
@@ -1622,13 +1442,6 @@ export function ObjectList({
                       {key}
                     </bdi>
                   ))}
-                </span>
-              )}
-              {legacyFolder && (
-                <span className="mt-2 block">
-                  {t(
-                    "To delete all versions on this server, select files only. Use Force Cleanup Folder separately for folders.",
-                  )}
                 </span>
               )}
               {removal?.failed && (
@@ -1735,9 +1548,10 @@ export function ObjectList({
           mode={transfer.mode}
           bucket={bucket}
           objectKey={transfer.key}
+          sourceRevision={rowsByKey.get(transfer.key)?.Revision}
+          expectedSourceContentEtag={rowsByKey.get(transfer.key)?.ETag}
           returnFocus={returnFocusToAction}
           onClose={() => setTransfer(null)}
-          onRefresh={resetAndFetchObjects}
           onJob={(job, destination) =>
             setActiveJob({
               scope: actionScope,

@@ -35,6 +35,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/data-table/data-table": ["DataTable"],
   "@/hooks/use-data-table": ["useDataTable"],
   "@/components/buckets/open-location": ["OpenLocation"],
+  "@/components/tasks/stats-button": ["TaskStatsButton"],
   "@/components/buckets/new-form": ["BucketNewForm"],
   "@/components/buckets/actions": ["BucketActions"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
@@ -1217,7 +1218,23 @@ test("migration writes and metrics alone do not allow reading management data", 
   assert.equal(mounted.permissions.canAccessPath("/on-demand-migration"), false)
 })
 
-test("signed-only access reaches a known object without acquiring a header read or list grant", async (t) => {
+for (const grant of ["s3:GetObject", "s3:GetObjectTagging", "s3:GetObjectRetention", "s3:PutObjectLegalHold"]) {
+  test("the exact trailing-slash route needs no listing grant for " + grant, async (t) => {
+    const mounted = await mountBrowser(t, {
+      search: "bucket=alice-data&key=folder%2F&exact=true",
+      effective: ({ action, object, authType }) => ({
+        decision: action === grant && object === "folder/" && authType === "REST-HEADER" ? "allowed" : "denied",
+      }),
+    })
+    await mounted.resolve(0, { policy: "" })
+    const context = { bucket: "alice-data", objectKey: "folder/" }
+    assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
+    assert.equal(mounted.permissions.canCapability("objects.download", context), grant === "s3:GetObject")
+    assert.equal(mounted.permissions.canAccessPath("/browser?bucket=alice-data&key=folder%2F"), false)
+    assert.equal(mounted.router.replace.mock.callCount(), 0)
+  })
+}
+test("query-only access cannot grant a header-authenticated private object read", async (t) => {
   const mounted = await mountBrowser(t, {
     search: "bucket=alice-data&key=report.csv",
     effective: ({ action, object, authType }) => ({
@@ -1227,11 +1244,9 @@ test("signed-only access reaches a known object without acquiring a header read 
   })
   await mounted.resolve(0, { policy: "" })
   const context = { bucket: "alice-data", objectKey: "report.csv" }
-  assert.ok(mounted.container.querySelector('[data-scoped-bucket="alice-data"]'))
-  assert.equal(mounted.permissions.canCapability("objects.view", context), false)
-  assert.equal(mounted.permissions.canCapability("objects.preview", context), false)
-  assert.equal(mounted.permissions.canCapability("objects.download", context), true)
-  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  for (const cap of ["objects.view", "objects.preview", "objects.download"] as const)
+    assert.equal(mounted.permissions.canCapability(cap, context), false)
+  assert.equal(mounted.permissions.canAccessPath("/browser?bucket=alice-data&key=report.csv"), false)
 })
 
 test("global bucket discovery does not grant object listing inside a replication-only bucket", async (t) => {
@@ -1933,4 +1948,32 @@ test("missing account capabilities never send credentials through another route"
   await assert.rejects(account.disableMfa("123456", "existing"), /Account operation unavailable/)
   await assert.rejects(account.regenerateRecoveryCodes("123456"), /Account operation unavailable/)
   assert.deepEqual(calls, [])
+})
+
+test("a cancellation-only session reaches its upload history without a list, read or write grant", async (t) => {
+  const mounted = await mountBrowser(t, {
+    admin: {
+      async getAccountSession() {
+        return accountSession("first")
+      },
+      async checkAccountPermissions(checks) {
+        return {
+          results: checks.map(({ id, action }) => ({
+            id,
+            ...(action === "s3:AbortMultipartUpload"
+              ? { decision: "UNKNOWN" as const, potential: true }
+              : { decision: "DENIED" as const }),
+          })),
+        }
+      },
+    },
+    readPage: async () => {
+      throw Object.assign(new Error("denied"), { status: 403 })
+    },
+  })
+  assert.equal(mounted.permissions.canAccessPath("/browser"), true)
+  assert.equal(mounted.permissions.canAccessPath("/browser?bucket=test-bucket"), false)
+  assert.equal(mounted.permissions.canAction("s3:ListAllMyBuckets"), false)
+  assert.equal(mounted.listBuckets.mock.callCount(), 0)
+  assert.equal(mounted.permissions.mayCapability("objects.upload", { bucket: "test-bucket" }), false)
 })

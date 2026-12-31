@@ -19,16 +19,13 @@ import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { copyToClipboard } from "@/lib/clipboard"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { formatDateTime } from "@/lib/functions"
-import { GetObjectCommand } from "@aws-sdk/client-s3"
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
-import { useS3 } from "@/contexts/s3-context"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface VersionRow {
+  Revision?: string
+  HeadRevision?: string
+  Actions?: string[]
   VersionId?: string
   LastModified?: Date
   Size?: number | bigint
@@ -58,12 +55,11 @@ export function ObjectVersions({
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { listObjectVersions, deleteObject, restoreObjectVersion } = useObject(bucketName)
+  const { downloadObject, restoreObjectVersion } = useObject(bucketName)
   const { searchObjectVersions, getObjectDeletion } = useAdmin()
   const { names: kvBuckets } = useKvDirectory()
   const [deletion, setDeletion] = React.useState<{ bucket: string; object: string; job: ObjectJob }>()
   const { canCapability, checkCapability, hasPendingChecks } = usePermissions()
-  const client = useS3()
 
   const request = React.useRef<AbortController | null>(null)
   const cursors = React.useRef(new Set<string>())
@@ -124,17 +120,7 @@ export function ObjectVersions({
           setNext(page.nextPageToken)
           return
         }
-        if (pageToken) throw new Error("Invalid legacy version cursor")
-        if (!(await checkCapability("objects.version.list", { bucket: bucketName, prefix: objectKey }))) {
-          if (!signal.aborted) setError(t("Access Denied"))
-          return
-        }
-        if (signal.aborted) return
-        const response = await listObjectVersions(objectKey)
-        if (!signal.aborted) {
-          setProjected(false)
-          setVersions((response as { Versions?: VersionRow[] }).Versions ?? [])
-        }
+        throw new Error("Version listing unavailable")
       } catch (error) {
         if (signal.aborted) return
         const status = (error as { status?: number })?.status
@@ -144,7 +130,7 @@ export function ObjectVersions({
         if (!signal.aborted) setLoading(false)
       }
     },
-    [allowed, objectKey, bucketName, checkCapability, listObjectVersions, searchObjectVersions, t],
+    [allowed, objectKey, bucketName, searchObjectVersions, t],
   )
 
   React.useEffect(() => {
@@ -171,19 +157,6 @@ export function ObjectVersions({
     [message, t],
   )
 
-  const getSignedUrlWithVersion = React.useCallback(
-    async (key: string, versionId: string, expiresIn = 3600, responseContentDisposition?: string) => {
-      const command = new GetObjectCommand({
-        Bucket: bucketName,
-        Key: key,
-        VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
-        ResponseContentDisposition: responseContentDisposition,
-      })
-      return prefixPresignedUrl(client, await getSignedUrl(client, command, { expiresIn }), bucketName)
-    },
-    [bucketName, client],
-  )
-
   const downloadVersion = React.useCallback(
     async (row: VersionRow) => {
       const versionId = row.VersionId ?? ""
@@ -199,14 +172,13 @@ export function ObjectVersions({
           return
         }
         const filename = objectKey.split("/").pop() ?? ""
-        const url = await getSignedUrlWithVersion(objectKey, versionId, 3600, getAttachmentContentDisposition(filename))
-        downloadUrl(url, filename)
+        await downloadObject(objectKey, filename, versionId, row.Revision)
         message.success(t("Download ready"))
       } catch (err) {
         message.error((err as Error)?.message ?? t("Download Failed"))
       }
     },
-    [bucketName, checkCapability, getSignedUrlWithVersion, objectKey, message, t],
+    [bucketName, checkCapability, downloadObject, objectKey, message, t],
   )
 
   const deleteVersion = React.useCallback(
@@ -226,37 +198,22 @@ export function ObjectVersions({
         const submit = await getObjectDeletion()
         if (submit) {
           const job = await submit(bucketName, {
-            scope: "EXACT",
-            object: objectKey,
-            versionId,
+            scope: "BATCH",
+            items: [{ object: objectKey, versionId, revision: row.Revision }],
             confirm: true,
             allVersions: false,
           })
           setDeletion({ bucket: bucketName, object: objectKey, job })
           return
         }
-        await deleteObject(objectKey, versionId)
-        message.success(t("Delete Success"))
-        await fetchVersions()
-        onRefreshParent()
+        throw new Error("Object deletion unavailable")
       } catch (err) {
         message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Delete Failed"))
       } finally {
         setDeletingVersionId(null)
       }
     },
-    [
-      bucketName,
-      checkCapability,
-      deleteObject,
-      getObjectDeletion,
-      kvBuckets,
-      objectKey,
-      message,
-      t,
-      fetchVersions,
-      onRefreshParent,
-    ],
+    [bucketName, checkCapability, getObjectDeletion, kvBuckets, objectKey, message, t],
   )
   function finishDeletion(success: boolean) {
     setDeletion(undefined)
@@ -281,7 +238,7 @@ export function ObjectVersions({
               message.error(t("Access Denied"))
               return false
             }
-            await restoreObjectVersion(objectKey, versionId)
+            await restoreObjectVersion(objectKey, versionId, row.Revision, row.HeadRevision)
             message.success(t("Restore Success"))
             await fetchVersions()
             onRefreshParent()
@@ -375,13 +332,23 @@ export function ObjectVersions({
               </Button>
             )
           }
+          const allowedAction = (name: string) => row.original.Actions?.includes(name) ?? true
           const canRead = !row.original.DeleteMarker
           const canMutate = versionId !== "00000000-0000-0000-0000-000000000000"
-          const preview = canRead && canCapability("objects.version.preview", objectContext)
+          const preview =
+            (allowedAction("PREVIEW") || allowedAction("DOWNLOAD")) &&
+            canRead &&
+            canCapability("objects.version.preview", objectContext)
           const restore =
-            canRead && canMutate && !row.original.IsLatest && canCapability("objects.version.restore", objectContext)
-          const download = canRead && canCapability("objects.version.download", objectContext)
-          const remove = canMutate && canCapability("objects.version.delete", objectContext)
+            allowedAction("RESTORE") &&
+            canRead &&
+            canMutate &&
+            !row.original.IsLatest &&
+            canCapability("objects.version.restore", objectContext)
+          const download =
+            allowedAction("DOWNLOAD") && canRead && canCapability("objects.version.download", objectContext)
+          const remove =
+            allowedAction("DELETE_VERSION") && canMutate && canCapability("objects.version.delete", objectContext)
           if (projected && !preview && !restore && !download && !remove)
             return (
               <span className="text-muted-foreground">{hasPendingChecks() ? t("Loading") : t("Access Denied")}</span>

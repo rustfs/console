@@ -1,0 +1,62 @@
+{
+  "evidence_key": "admin-objects-3642",
+  "date": "2026-12-29",
+  "before_commit": "f7c86a848a7ced3bab96cff4ab9797ac0ee7a518",
+  "after_commit": "a60306a4383f6f8604f644d93fd8f99055a356f5",
+  "route": "/browser/?bucket=photos",
+  "evidence": "Chromium rendered both production exports using the same local endpoint, controlled responses and sample objects. The menu for lake.jpg no longer offers a direct object URL.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 940
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "object-menu",
+      "version": "before",
+      "sha256": "9bb0b123cf893b6758b283efa41f3fd58a2358219ceb48b059df311da502b732"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 940
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "object-menu",
+      "version": "after",
+      "sha256": "c12234e9535cfa49d1e5a80d2dc9707923acbad981759c5fa136ab97170564fe"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "object-menu",
+      "version": "before",
+      "sha256": "86bb852f1c2caaa0e687d677e82a030701b7a805c47818a4a7c34ce246b5a6e2"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "zh-CN",
+      "theme": "dark",
+      "state": "object-menu",
+      "version": "after",
+      "sha256": "ba045d3f148bafd5e4d3566b3188c93a88b828e62ec965a005a8411eb67c9308"
+    }
+  ]
+}

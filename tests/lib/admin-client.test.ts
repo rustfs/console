@@ -4614,6 +4614,83 @@ test("site discovery can select legacy only before a read; errors, inconsistent 
   }
 })
 const summaryBody = { bucketSummaries: [] }
+const kindOffer = { ...listingCapabilities, features: ["BUCKET_KIND_FILTER"] }
+
+test("bucket kinds select separate server pages and preserve public vector identities", async () => {
+  const item = { name: "buckets/photos", bucket: "photos" }
+  const vector = {
+    ...item,
+    name: "vectorBuckets/photos",
+    kind: "VECTOR",
+    arn: "arn:aws:s3vectors:us-east-1::bucket/photos",
+    createTime: "2026-01-01T00:00:00Z",
+  }
+  const f = fixture([
+    Response.json(kindOffer),
+    Response.json({ bucketSummaries: [{ ...item, kind: "GENERAL" }], nextPageToken: "other" }),
+    Response.json({
+      bucketSummaries: [
+        {
+          ...item,
+          kind: "TABLE",
+          catalogStatus: { state: "AVAILABLE" },
+          catalog: { enabled: true, disableSupported: true },
+        },
+      ],
+    }),
+    Response.json({ bucketSummaries: [vector] }),
+  ])
+  const general = await f.client.listBucketSummaries({ ...listing, kind: "GENERAL", search: "photo" })
+  assert.equal(general?.kind, "GENERAL")
+  assert.equal(general?.nextPageToken, "other")
+  const tables = await f.client.listBucketSummaries({ ...listing, kind: "TABLE", view: "CATALOG" })
+  assert.equal(tables?.rows[0].Catalog?.enabled, true)
+  const vectors = await f.client.listBucketSummaries({ ...listing, kind: "VECTOR", view: "BASIC", search: "pho" })
+  assert.equal(vectors?.rows[0].Name, "photos")
+  assert.equal(vectors?.rows[0].VectorBucketArn, vector.arn)
+  assert.equal(vectors?.rows[0].deleteBucket, undefined)
+  const params = f.requests.slice(1).map((url) => new URL(url).searchParams)
+  assert.deepEqual(
+    params.map((p) => p.get("kind")),
+    ["GENERAL", "TABLE", "VECTOR"],
+  )
+  assert.equal(params[0].get("filter"), 'bucket : "photo"')
+  assert.equal(params[2].get("filter"), null)
+  assert.equal(params[2].get("prefix"), "pho")
+})
+
+test("classifying buckets requires an advertised selector and a catalog grant", async () => {
+  for (const offer of [listingCapabilities, kindOffer]) {
+    const f = fixture([Response.json(offer), Response.json(summaryBody)])
+    let calls = 0
+    const page = await f.client.listBucketSummaries({ ...listing, kind: "GENERAL" }, undefined, async () => {
+      calls++
+      return false
+    })
+    assert.equal(page?.kind, undefined)
+    assert.equal(calls, offer === kindOffer ? 1 : 0)
+    assert.equal(new URL(f.requests[1]).searchParams.has("kind"), false)
+  }
+  const legacy = fixture([Response.json(listingCapabilities)])
+  assert.equal(await legacy.client.listBucketSummaries({ ...listing, kind: "VECTOR" }), undefined)
+  assert.equal(await legacy.client.listBucketSummaries({ ...listing, kind: "TABLE", allowS3: false }), undefined)
+  await assert.rejects(legacy.client.listBucketSummaries({ ...listing, kind: "TABLE", pageToken: "typed" }))
+  assert.deepEqual(legacy.requests, [probe])
+})
+
+test("bucket summaries reject missing or inconsistent family information", async () => {
+  for (const row of [
+    {},
+    { kind: "GENERAL" },
+    { kind: "TABLE", catalogStatus: { state: "AVAILABLE" }, catalog: { enabled: false, disableSupported: true } },
+  ]) {
+    const f = fixture([
+      Response.json(kindOffer),
+      Response.json({ bucketSummaries: [{ name: "buckets/photos", bucket: "photos", ...row }] }),
+    ])
+    await assert.rejects(f.client.listBucketSummaries({ ...listing, view: "CATALOG", kind: "TABLE" }))
+  }
+})
 
 const deleteOffer = { ...listingCapabilities, methods: [...listingCapabilities.methods, "DeleteBucket"] }
 const deleteMethods = "ListBucketSummaries,DeleteBucket"

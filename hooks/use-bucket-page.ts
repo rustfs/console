@@ -5,12 +5,14 @@ import type { SortingState } from "@tanstack/react-table"
 import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
-import type { BucketOrder, BucketRow, BucketView } from "@/lib/admin-listings"
+import type { BucketKind, BucketOrder, BucketRow, BucketView } from "@/lib/admin-listings"
 import { normalizeDateToIso } from "@/lib/safe-date"
 
 const emptyRows: BucketRow[] = []
 
 interface Options {
+  kind?: Exclude<BucketKind, "VECTOR">
+  allowS3?: boolean
   view: BucketView
   search?: string
   enabled?: boolean
@@ -20,6 +22,7 @@ interface Options {
 }
 
 interface Result {
+  kind?: BucketKind
   scope: object
   request: { filter: string; sort: BucketOrder; revision: number }
   rows: BucketRow[]
@@ -32,6 +35,8 @@ interface Result {
 
 export function useBucketPage({
   view,
+  kind = "GENERAL",
+  allowS3 = true,
   search = "",
   enabled = true,
   manualEntry = false,
@@ -59,8 +64,20 @@ export function useBucketPage({
   // Permission refreshes can replace the snapshot with an equivalent policy.
   const policy = JSON.stringify(userPolicy)
   const scope = useMemo(
-    () => ({ ready, checks, manualEntry, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction }),
-    [ready, checks, manualEntry, listBuckets, listBucketSummaries, view, pageSize, policy, checkAction],
+    () => ({
+      ready,
+      checks,
+      manualEntry,
+      listBuckets,
+      listBucketSummaries,
+      view,
+      kind,
+      allowS3,
+      pageSize,
+      policy,
+      checkAction,
+    }),
+    [ready, checks, manualEntry, listBuckets, listBucketSummaries, view, kind, allowS3, pageSize, policy, checkAction],
   )
   const active = result?.scope === scope ? result : undefined
   const local = active?.admin === false && !active.error
@@ -69,10 +86,11 @@ export function useBucketPage({
   const filter = local || denied ? active.request.filter : search.trim()
   const sort = local ? active.request.sort : orderBy
   const cursorScope = useMemo(() => ({ scope, filter, sort }), [scope, filter, sort])
-  const [position, setPosition] = useState<{ cursorScope: object; tokens: string[] }>()
+  const [position, setPosition] = useState<{ cursorScope: object; tokens: string[]; kind?: BucketKind }>()
   const tokens = position?.cursorScope === cursorScope ? position.tokens : undefined
   const permitted = useRef<object | null>(null)
   const token = tokens?.at(-1)
+  const pageKind = token ? position?.kind : scope.kind
   const request = useMemo(() => ({ scope, filter, sort, token, revision }), [scope, filter, sort, token, revision])
   const pending = enabled && (!ready || active?.request !== request)
 
@@ -88,20 +106,28 @@ export function useBucketPage({
       const page = await scope.listBucketSummaries(
         {
           view: scope.view,
+          kind: pageKind,
+          allowS3: scope.allowS3,
           pageSize: scope.pageSize,
           pageToken: request.token,
           search: request.filter,
           orderBy: request.sort,
         },
         signal,
+        // Reuse the navigation permission hint. The server authorizes every page.
+        () => scope.checkAction("admin:GetTableBucket", { bucket: "" }, false),
       )
       if (signal.aborted) return
       if (page) {
-        setResult({ scope, request, admin: true, rows: page.rows, next: page.nextPageToken })
+        setResult({ scope, request, admin: true, kind: page.kind, rows: page.rows, next: page.nextPageToken })
         return
       }
 
-      // ListBucketSummaries enforces ListAllMyBuckets itself. Only the legacy list needs a separate check.
+      if (!scope.allowS3) {
+        setResult({ scope, request, admin: false, rows: [] })
+        return
+      }
+      // Admin authorizes each listing. Only the legacy list needs a separate check.
       if (
         (scope.manualEntry || (scope.view === "FULL" && scope.checks)) &&
         permitted.current !== scope &&
@@ -154,7 +180,7 @@ export function useBucketPage({
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request, forceOnMount, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
+  }, [scope, request, pageKind, forceOnMount, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
 
   const rows = active?.rows
   const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy && !sessionIdentity
@@ -173,7 +199,7 @@ export function useBucketPage({
         : (rows ?? []),
     [local, search, rows],
   )
-  const move = (next: string[]) => setPosition({ cursorScope, tokens: next })
+  const move = (next: string[]) => setPosition({ cursorScope, tokens: next, kind: active?.kind })
   const failed = !!active?.error
   const restart = failed || !!active?.created
   const refresh = useCallback(() => {
@@ -201,6 +227,7 @@ export function useBucketPage({
     rows: visible,
     allRows: rows ?? emptyRows,
     admin: !!active?.admin,
+    kind: active?.kind,
     error: active?.error,
     policyLoading: !!active?.policyLoading,
     pending,

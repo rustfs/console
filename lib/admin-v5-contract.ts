@@ -451,6 +451,8 @@ export type GetOperationResponse = {
     pools?: Array<{
       pool: string
       state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedObjects?: string
+      movedVersions?: string
       movedBytes?: string
       lastError?: { field: string; reason: string; message?: string }
     }>
@@ -554,6 +556,8 @@ export type GetOperationResponse = {
         pools: Array<{
           pool: string
           state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+          movedObjects?: string
+          movedVersions?: string
           movedBytes?: string
           lastError?: { field: string; reason: string; message?: string }
         }>
@@ -692,6 +696,7 @@ export type GetOperationResponse = {
           reason?: string
           canEdit?: boolean
         }
+        consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
         localSite?: string
         healthStatus?: {
           state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -865,6 +870,8 @@ export type ListOperationsResponse = {
       pools?: Array<{
         pool: string
         state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+        movedObjects?: string
+        movedVersions?: string
         movedBytes?: string
         lastError?: { field: string; reason: string; message?: string }
       }>
@@ -968,6 +975,8 @@ export type ListOperationsResponse = {
           pools: Array<{
             pool: string
             state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+            movedObjects?: string
+            movedVersions?: string
             movedBytes?: string
             lastError?: { field: string; reason: string; message?: string }
           }>
@@ -1106,6 +1115,7 @@ export type ListOperationsResponse = {
             reason?: string
             canEdit?: boolean
           }
+          consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
           localSite?: string
           healthStatus?: {
             state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -1348,6 +1358,8 @@ export type CreateIamExportResponse = {
     pools?: Array<{
       pool: string
       state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedObjects?: string
+      movedVersions?: string
       movedBytes?: string
       lastError?: { field: string; reason: string; message?: string }
     }>
@@ -1451,6 +1463,8 @@ export type CreateIamExportResponse = {
         pools: Array<{
           pool: string
           state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+          movedObjects?: string
+          movedVersions?: string
           movedBytes?: string
           lastError?: { field: string; reason: string; message?: string }
         }>
@@ -1589,6 +1603,7 @@ export type CreateIamExportResponse = {
           reason?: string
           canEdit?: boolean
         }
+        consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
         localSite?: string
         healthStatus?: {
           state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -1988,6 +2003,7 @@ export type ListPoolsResponse = {
       progress: {
         startTime?: string
         objectsDecommissioned?: string
+        unresolvedEntryCount?: string
         objectsDecommissionedFailed?: string
         bytesDecommissionedFailed?: string
         state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
@@ -2001,6 +2017,8 @@ export type ListPoolsResponse = {
     rebalanceProgress?: {
       pool: string
       state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+      movedObjects?: string
+      movedVersions?: string
       movedBytes?: string
       lastError?: { field: string; reason: string; message?: string }
     }
@@ -2070,6 +2088,7 @@ export type GetPoolResponse = {
     progress: {
       startTime?: string
       objectsDecommissioned?: string
+      unresolvedEntryCount?: string
       objectsDecommissionedFailed?: string
       bytesDecommissionedFailed?: string
       state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
@@ -2083,6 +2102,8 @@ export type GetPoolResponse = {
   rebalanceProgress?: {
     pool: string
     state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+    movedObjects?: string
+    movedVersions?: string
     movedBytes?: string
     lastError?: { field: string; reason: string; message?: string }
   }
@@ -2279,6 +2300,7 @@ export type CreateDecommissionResponse = {
   progress: {
     startTime?: string
     objectsDecommissioned?: string
+    unresolvedEntryCount?: string
     objectsDecommissionedFailed?: string
     bytesDecommissionedFailed?: string
     state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
@@ -2298,6 +2320,7 @@ export type CancelDecommissionResponse = {
   progress: {
     startTime?: string
     objectsDecommissioned?: string
+    unresolvedEntryCount?: string
     objectsDecommissionedFailed?: string
     bytesDecommissionedFailed?: string
     state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
@@ -2635,6 +2658,7 @@ export type ListDecommissionsResponse = {
     progress: {
       startTime?: string
       objectsDecommissioned?: string
+      unresolvedEntryCount?: string
       objectsDecommissionedFailed?: string
       bytesDecommissionedFailed?: string
       state: "QUEUED" | "RUNNING" | "COMPLETE" | "FAILED" | "CANCELLED"
@@ -2656,6 +2680,8 @@ export type GetRebalanceResponse = {
   pools: Array<{
     pool: string
     state: "NOT_PARTICIPATING" | "RUNNING" | "STOPPING" | "STOPPED" | "FAILED" | "COMPLETED" | "UNKNOWN"
+    movedObjects?: string
+    movedVersions?: string
     movedBytes?: string
     lastError?: { field: string; reason: string; message?: string }
   }>
@@ -2922,6 +2948,7 @@ export type GetSiteReplicationResponse = {
     reason?: string
     canEdit?: boolean
   }
+  consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
   localSite?: string
   healthStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -5954,6 +5981,7 @@ export type UpdateSiteReplicationResponse = {
     reason?: string
     canEdit?: boolean
   }
+  consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
   localSite?: string
   healthStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -6034,6 +6062,7 @@ export type EditSiteReplicationStateResponse = {
     reason?: string
     canEdit?: boolean
   }
+  consistency?: { accountRevision?: string; operationPending: boolean; retryQueueEmpty: boolean }
   localSite?: string
   healthStatus?: {
     state: "AVAILABLE" | "NOT_CONFIGURED" | "PERMISSION_DENIED" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN"
@@ -7581,6 +7610,8 @@ export type ListBucketSummariesResponse = {
   bucketSummaries: Array<{
     name: string
     bucket: string
+    kind?: "GENERAL" | "TABLE" | "VECTOR"
+    arn?: string
     createTime?: string
     etag?: string
     policyStatus?: {

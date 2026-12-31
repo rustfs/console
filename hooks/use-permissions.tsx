@@ -46,7 +46,7 @@ interface PermissionsContextValue {
   mayCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => boolean
   checkCapability: (capability: ConsoleCapability, context?: PermissionResourceContext) => Promise<boolean>
   canAction: (action: string, context?: PermissionResourceContext) => boolean
-  checkAction: (action: string, context?: PermissionResourceContext) => Promise<boolean>
+  checkAction: (action: string, context?: PermissionResourceContext, fresh?: boolean) => Promise<boolean>
   loadAction: (check: ActionPermissionCheck) => Promise<void>
   registerActionChecks: (checks: ActionPermissionCheck[]) => () => void
   hasPendingChecks: (path?: string) => boolean
@@ -476,9 +476,9 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   )
 
   const checkAction = useCallback(
-    async (action: string, context: PermissionResourceContext = {}) => {
+    async (action: string, context: PermissionResourceContext = {}, fresh = true) => {
       if (activePermissionClient.current !== permissionClient) return false
-      const result = await permissionClient.load({ action, context }, true)
+      const result = await permissionClient.load({ action, context }, fresh)
       if (activePermissionClient.current !== permissionClient) return false
       return permissionClient.status === "unsupported" ? legacyAction(action, context) : result.decision === "allowed"
     },

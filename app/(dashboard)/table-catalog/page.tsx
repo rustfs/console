@@ -101,15 +101,21 @@ export default function TableCatalogPage() {
 function TableCatalogRoute() {
   const requested = useSearchParams().get("bucket")
   const { canAction } = usePermissions()
-  useActionChecks([{ action: "s3:ListAllMyBuckets" }, { action: "admin:GetTableCatalog" }])
-  const canList = canAction("s3:ListAllMyBuckets")
+  useActionChecks([
+    { action: "s3:ListAllMyBuckets" },
+    { action: "admin:GetTableCatalog" },
+    { action: "admin:GetTableBucket", context: { bucket: "" } },
+  ])
+  const canListS3 = canAction("s3:ListAllMyBuckets")
+  const canList = canListS3 || canAction("admin:GetTableBucket", { bucket: "" })
   const canReadConfig = canAction("admin:GetTableCatalog")
   // Changing scope must discard previous selections, in-flight reads and open editors.
   return (
     <TableCatalog
-      key={JSON.stringify([requested, canList, canReadConfig])}
+      key={JSON.stringify([requested, canList, canListS3, canReadConfig])}
       requested={requested}
       canList={canList}
+      canListS3={canListS3}
       canReadConfig={canReadConfig}
     />
   )
@@ -118,10 +124,12 @@ function TableCatalogRoute() {
 function TableCatalog({
   requested,
   canList,
+  canListS3,
   canReadConfig,
 }: {
   requested: string | null
   canList: boolean
+  canListS3: boolean
   canReadConfig: boolean
 }) {
   const direct = requested !== null
@@ -148,7 +156,16 @@ function TableCatalog({
 
   const [bucketNames, setBucketNames] = React.useState<string[]>([])
   const [bucketSearch, setBucketSearch] = React.useState("")
-  const summaries = useBucketPage({ view: "CATALOG", enabled: !direct && canList, search: bucketSearch })
+  const [bucketKind, setBucketKind] = React.useState<"TABLE" | "GENERAL">("TABLE")
+  const summaries = useBucketPage({
+    view: "CATALOG",
+    kind: bucketKind,
+    allowS3: canListS3,
+    enabled: !direct && canList,
+    search: bucketSearch,
+  })
+  const choosingBucket = summaries.kind === "GENERAL"
+  const emptyListing = !bucketNames.length && !bucketSearch && !summaries.previous && !summaries.next
   const {
     allRows: catalogRows,
     admin: projected,
@@ -523,6 +540,12 @@ function TableCatalog({
     }
   }, [readBucket, message, selectedBucket, t])
 
+  const switchKind = (kind: "TABLE" | "GENERAL") => {
+    setBucketSearch("")
+    setSelectedBucket("")
+    setBucketKind(kind)
+  }
+
   const handleEnableBucket = () => {
     if (!selectedBucket || !canEnableBucket) return
     dialog.warning({
@@ -536,6 +559,7 @@ function TableCatalog({
             throw new Error(t("Access Denied"))
           const info = await enableTableBucket(selectedBucket)
           setBucketInfo((current) => ({ ...current, [selectedBucket]: info }))
+          if (summaries.kind) switchKind("TABLE")
           message.success(t("Table bucket enabled"))
         } catch (error) {
           const text = errorText(error, t("Unable to enable table bucket."))
@@ -556,7 +580,10 @@ function TableCatalog({
           throw new Error(t("Access Denied"))
         return disableTableBucket(bucket)
       },
-      onDisabled: (bucket, info) => setBucketInfo((current) => ({ ...current, [bucket]: info })),
+      onDisabled: (bucket, info) => {
+        setBucketInfo((current) => ({ ...current, [bucket]: info }))
+        if (summaries.kind) refreshList()
+      },
       dialog,
       message,
       t,
@@ -1016,7 +1043,7 @@ function TableCatalog({
     }
 
     if (direct && !namedBucket) return <p role="alert">{t("Invalid bucket name")}</p>
-    if (!direct && !canList) {
+    if (!direct && (!canList || (!canListS3 && !summaries.kind))) {
       return (
         <EmptyState
           className="min-h-96"
@@ -1026,12 +1053,23 @@ function TableCatalog({
         />
       )
     }
-    if (!bucketNames.length && !bucketSearch && !summaries.previous && !summaries.next) {
+    if (emptyListing) {
+      if (summaries.kind === "TABLE")
+        return (
+          <EmptyState className="min-h-96" icon={<RiTableLine aria-hidden />} title={t("No buckets found")}>
+            {canListS3 && (
+              <Button onClick={() => switchKind("GENERAL")}>
+                <RiAddLine aria-hidden />
+                {t("Enable table bucket")}
+              </Button>
+            )}
+          </EmptyState>
+        )
       return (
         <EmptyState
           className="min-h-96"
           icon={<RiArchiveLine className="size-6" aria-hidden />}
-          title={t("No S3 buckets")}
+          title={summaries.kind ? t("No buckets found") : t("No S3 buckets")}
           description={t("Create a bucket first, then enable it as a table bucket from this page.")}
         >
           {canBrowse && (
@@ -1047,7 +1085,7 @@ function TableCatalog({
     return (
       <CatalogLayout>
         <CatalogBucketPane
-          title={t("Table buckets")}
+          title={choosingBucket ? t("S3 bucket") : t("Table buckets")}
           description={t("Select an S3 bucket to inspect its catalog.")}
           action={
             canBrowse && (
@@ -1065,7 +1103,7 @@ function TableCatalog({
           }
           search={bucketSearch}
           onSearch={setBucketSearch}
-          searchLabel={direct ? undefined : t("Search table buckets")}
+          searchLabel={direct ? undefined : choosingBucket ? t("Search buckets") : t("Search table buckets")}
           names={filteredBuckets}
           selected={selectedBucket}
           onSelect={setSelectedBucket}
@@ -1486,6 +1524,11 @@ function TableCatalog({
             {direct && canList && (
               <Button variant="outline" nativeButton={false} render={<Link href="/table-catalog" />}>
                 {t("Table buckets")}
+              </Button>
+            )}
+            {summaries.kind && canListS3 && (!emptyListing || choosingBucket) && (
+              <Button variant="outline" onClick={() => switchKind(choosingBucket ? "TABLE" : "GENERAL")}>
+                {choosingBucket ? t("Table buckets") : t("Enable table bucket")}
               </Button>
             )}
             <OpenBucketDialog selected={selectedBucket} />

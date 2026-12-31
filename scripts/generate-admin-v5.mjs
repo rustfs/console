@@ -2499,7 +2499,10 @@ for (const name of operationNames) {
   if (name === "ListBucketSummaries" || name === "ListObjectEntries") {
     const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     const listings = name === "ListBucketSummaries"
-    const queryNames = listings ? ["view", "filter", "orderBy"] : ["prefix", "delimiter", "deletedView", "search"]
+    if (listings) assert.deepEqual(parameters.get("kind")?.enum, ["GENERAL", "TABLE", "VECTOR"])
+    const queryNames = listings
+      ? ["view", "kind", "prefix", "filter", "orderBy"]
+      : ["prefix", "delimiter", "deletedView", "search"]
     for (const key of [...queryNames, "pageToken"]) assert.equal(parameters.get(key)?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)

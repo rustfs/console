@@ -17,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { ResourceTable } from "@/components/vectors/resource-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useVectorApi } from "@/contexts/api-context"
+import { useAdmin, useVectorApi } from "@/contexts/api-context"
 import type { IndexSummary, VectorClient } from "@/lib/vectors/client"
 import { bucketArn, checkName, indexArn, vectorHref } from "@/lib/vectors/model"
 import { CreateDialog } from "@/components/vectors/create-dialog"
@@ -65,18 +65,39 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
   const [dialog, setDialog] = useState<"bucket" | "open">()
   const [bucketName, setBucketName] = useState("")
   const [indexName, setIndexName] = useState("")
+  const { listBucketSummaries } = useAdmin()
   const listable = can("ListVectorBuckets")
   const buckets = usePages(
     useCallback(
       async (nextToken: string | undefined, signal: AbortSignal) => {
+        // Keep continuation tokens on the protocol that issued the first page.
+        const native = nextToken?.startsWith("native:")
+        const page = native
+          ? undefined
+          : await listBucketSummaries(
+              { view: "BASIC", kind: "VECTOR", pageSize: 100, search: prefix, pageToken: nextToken },
+              signal,
+            )
+        if (page) {
+          const items = page.rows.map(({ Name, CreationDate, VectorBucketArn }) => {
+            if (!VectorBucketArn || VectorBucketArn !== bucketArn(client.region, Name))
+              throw new Error(t("Request failed"))
+            return {
+              vectorBucketName: Name,
+              vectorBucketArn: VectorBucketArn,
+              creationTime: Date.parse(CreationDate) / 1000,
+            }
+          })
+          return { items, nextToken: page.nextPageToken }
+        }
         const data = await client.call(
           "ListVectorBuckets",
-          { prefix: prefix || undefined, maxResults: 100, nextToken },
+          { prefix: prefix || undefined, maxResults: 100, nextToken: nextToken?.slice("native:".length) },
           signal,
         )
-        return { items: data.vectorBuckets, nextToken: data.nextToken }
+        return { items: data.vectorBuckets, nextToken: data.nextToken && "native:" + data.nextToken }
       },
-      [client, prefix],
+      [client, prefix, listBucketSummaries, t],
     ),
     listable,
   )

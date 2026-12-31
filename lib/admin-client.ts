@@ -1354,7 +1354,7 @@ export function createAdminClient(
   }
 
   // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
-  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
+  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal, canReadKind?: () => Promise<boolean>) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     const offer = enabled.includes("ListBucketSummaries") ? await capabilities() : undefined
@@ -1362,6 +1362,12 @@ export function createAdminClient(
     if (!offer || !advertised(offer, "ListBucketSummaries", query.view)) {
       if (query.pageToken) throw new Error("Bucket listing capability changed")
       return undefined
+    }
+    // Check the catalog grant only when the serving cluster can classify the list.
+    if (query.kind && (!offer.features?.includes("BUCKET_KIND_FILTER") || (canReadKind && !(await canReadKind())))) {
+      if (query.pageToken) throw new Error("Bucket listing capability changed")
+      if (query.kind === "VECTOR" || query.allowS3 === false) return undefined
+      query = { ...query, kind: undefined }
     }
     const remove = async (bucket: string, etag: string) => {
       scope.throwIfAborted()

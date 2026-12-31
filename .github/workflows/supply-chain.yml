@@ -1,0 +1,104 @@
+name: 🔐 Release Supply Chain
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  release-assembly:
+    name: 🧾 Release supply-chain assembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+
+      - name: 📦 Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: 📥 Install dependencies
+        run: pnpm ci
+
+      - name: 🔐 Install pinned PyYAML
+        env:
+          PIP_BREAK_SYSTEM_PACKAGES: "1"
+        run: python3 -m pip install --quiet --disable-pip-version-check --target "${RUNNER_TEMP}/supply-chain-python" pyyaml==6.0.3
+
+      - name: 🧪 Unit tests
+        env:
+          PYTHONPATH: ${{ runner.temp }}/supply-chain-python
+        run: python3 -m unittest scripts/security/test_release_supply_chain.py
+
+      - name: 🏗️ Build production bundle
+        run: pnpm run build
+
+      - name: 🧾 Exercise no-publish release assembly
+        env:
+          PYTHONPATH: ${{ runner.temp }}/supply-chain-python
+        run: |
+          set -euo pipefail
+          version="v$(node -p "require('./package.json').version")"
+          mkdir -p release-assets supply-chain
+          (cd out && zip -r "../release-assets/rustfs-console-${version}.zip" .)
+          zip="release-assets/rustfs-console-${version}.zip"
+          zip_sha="$(sha256sum "$zip" | awk '{print $1}')"
+          cp "$zip" supply-chain/
+          cat > release-assets/build-metadata.json <<EOF
+          {
+            "schema": 1,
+            "version": "${version}",
+            "repository": "${GITHUB_REPOSITORY}",
+            "workflow": "release.yml",
+            "ref": "${GITHUB_REF}",
+            "commit": "${GITHUB_SHA}",
+            "run_id": "${GITHUB_RUN_ID}",
+            "run_attempt": "${GITHUB_RUN_ATTEMPT}",
+            "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "finished_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "artifact": "rustfs-console-${version}.zip",
+            "zip_sha256": "${zip_sha}"
+          }
+          EOF
+          for attempt in 1 2; do
+            python3 scripts/security/generate_release_supply_chain_assets.py \
+              --asset-dir supply-chain \
+              --version "${version}" \
+              --tag "${version}" \
+              --build-type release \
+              --repository "${GITHUB_REPOSITORY}" \
+              --ref "${GITHUB_REF}" \
+              --sha "${GITHUB_SHA}" \
+              --run-id "${GITHUB_RUN_ID}" \
+              --run-attempt "${attempt}" \
+              --pnpm-lock pnpm-lock.yaml \
+              --build-metadata release-assets/build-metadata.json \
+              --update-checksums \
+              --workflow release.yml
+            python3 scripts/security/verify_release_supply_chain_assets.py \
+              --asset-dir supply-chain \
+              --version "${version}"
+          done
+          test -f "supply-chain/rustfs-console-${version}.sbom.cdx.json"
+          test -f "supply-chain/rustfs-console-${version}.provenance.json"

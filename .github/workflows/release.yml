@@ -210,6 +210,34 @@ jobs:
           name: release-build-${{ needs.pre-release-validation.outputs.version }}
           path: release-assets
 
+      - name: 🧾 Generate SBOM and provenance
+        env:
+          RELEASE_VERSION: ${{ needs.pre-release-validation.outputs.version }}
+          BUILD_TYPE: ${{ contains(needs.pre-release-validation.outputs.version, '-') && 'prerelease' || 'release' }}
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --break-system-packages --quiet pyyaml
+          mkdir -p supply-chain
+          zip_path="$(find release-assets -type f -name "rustfs-console-${RELEASE_VERSION}.zip" -print -quit)"
+          if [[ -z "${zip_path}" ]]; then
+            echo "Release zip for ${RELEASE_VERSION} is missing" >&2
+            exit 1
+          fi
+          cp "${zip_path}" supply-chain/
+          python3 scripts/security/generate_release_supply_chain_assets.py \
+            --asset-dir supply-chain \
+            --version "${RELEASE_VERSION}" \
+            --tag "${RELEASE_VERSION}" \
+            --build-type "${BUILD_TYPE}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --sha "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --pnpm-lock pnpm-lock.yaml \
+            --workflow release.yml
+          rm -f "supply-chain/rustfs-console-${RELEASE_VERSION}.zip"
+
       - name: 📝 Generate changelog
         id: changelog
         env:
@@ -235,7 +263,10 @@ jobs:
           body_path: CHANGELOG.md
           draft: false
           prerelease: ${{ contains(needs.pre-release-validation.outputs.version, '-') }}
-          files: release-assets/**/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.zip
+          files: |
+            release-assets/**/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.zip
+            supply-chain/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.sbom.cdx.json
+            supply-chain/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.provenance.json
           fail_on_unmatched_files: true
 
   # ============================================================================

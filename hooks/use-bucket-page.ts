@@ -20,6 +20,7 @@ interface Options {
 
 interface Result {
   kind?: BucketKind
+  unfilteredFallback?: boolean
   scope: object
   request: { filter: string; sort: BucketOrder; revision: number }
   rows: BucketRow[]
@@ -127,6 +128,7 @@ export function useBucketPage({
         request,
         admin: !!page,
         kind: page?.kind,
+        unfilteredFallback: !!scope.kind && !!page && !page.kind,
         rows: page?.rows ?? emptyRows,
         next: page?.nextPageToken,
       })
@@ -136,7 +138,15 @@ export function useBucketPage({
       const error = err as { status?: number; $metadata?: { httpStatusCode?: number } }
       const nativeStatus = error?.$metadata?.httpStatusCode
       const reason = (nativeStatus ?? error?.status) === 403 ? "denied" : nativeStatus === 404 ? "endpoint" : "request"
-      setResult({ scope, request, admin: false, rows: [], error: reason })
+      // A failed search keeps the last effective mode within this permission and listing scope.
+      setResult((current) => ({
+        scope,
+        request,
+        admin: false,
+        rows: [],
+        error: reason,
+        unfilteredFallback: current?.scope === scope && current.unfilteredFallback,
+      }))
     }
     if (request.filter) {
       const timer = window.setTimeout(() => void load().catch(fail), 250)
@@ -179,6 +189,7 @@ export function useBucketPage({
     allRows: rows ?? emptyRows,
     admin: !!active?.admin,
     kind: active?.kind,
+    unfilteredFallback: active?.unfilteredFallback,
     error: active?.error,
     policyLoading: !!active?.policyLoading,
     pending,

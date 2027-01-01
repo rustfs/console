@@ -80,7 +80,6 @@ function BrowserBucketsPage() {
   const kind = canFilter && mode === "GENERAL" ? "GENERAL" : undefined
   const page = useBucketPage({ view: "FULL", kind, search: searchTerm, enabled: !isOwner || !discovering })
   const { rows: data, error: loadError, pending, policyLoading, admin } = page
-  const unfilteredFallback = kind === "GENERAL" && admin && !page.kind
   const canCreateBucket = hasFetchedPolicy && mayCapability("bucket.create")
   const endpointNotFound = usesDefaultEndpoint && loadError === "endpoint"
   const usageLoading = !admin && (accountInfoLoading || !hasFetchedPolicy)
@@ -325,7 +324,7 @@ function BrowserBucketsPage() {
               clearable
               className="max-w-sm"
             />
-            {canFilter && !unfilteredFallback ? (
+            {canFilter && !page.unfilteredFallback ? (
               <ToggleGroup
                 variant="outline"
                 className="flex-wrap"

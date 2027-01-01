@@ -1472,6 +1472,16 @@ test("bucket summary permission denial cannot turn into a native read, extra sna
   assert.equal(mount.container.querySelector("[data-bucket]"), null)
 })
 
+async function searchBuckets({ browser, container }: Awaited<ReturnType<typeof mountBrowser>>, value: string) {
+  const input = container.querySelector("input")
+  assert.ok(input)
+  await act(async () => {
+    input.value = value
+    input.dispatchEvent(new browser.Event("input", { bubbles: true }))
+  })
+  await act(() => browser.happyDOM.waitUntilComplete())
+}
+
 test("the browser only offers General purpose when the server can classify the listing", async (t) => {
   for (const [owner, feature, grant, kind] of [
     [true, true, "allowed", "GENERAL"],
@@ -1488,6 +1498,7 @@ test("the browser only offers General purpose when the server can classify the l
         readPage: async (query, _signal, canReadKind) => {
           const kind = query.kind && (await canReadKind?.()) ? query.kind : undefined
           requested.push(kind)
+          if (query.search === "denied") throw Object.assign(new Error("denied"), { status: 403 })
           return { kind, rows: [{ Name: "photos", CreationDate: "" }], nextPageToken: undefined }
         },
       })
@@ -1495,6 +1506,15 @@ test("the browser only offers General purpose when the server can classify the l
       assert.deepEqual(requested, [kind])
       assert.match(mounted.container.textContent, /All S3 buckets/)
       assert.equal(mounted.container.textContent.includes("General purpose"), kind === "GENERAL")
+      if (grant === "unknown") {
+        await searchBuckets(mounted, "denied")
+        assert.match(mounted.container.textContent, /You cannot list buckets/)
+        assert.doesNotMatch(mounted.container.textContent, /General purpose/)
+        await searchBuckets(mounted, "")
+        assert.match(mounted.container.textContent, /photos/)
+        assert.doesNotMatch(mounted.container.textContent, /General purpose/)
+        assert.deepEqual(requested, [undefined, undefined, undefined])
+      }
     })
   }
 })
@@ -1530,15 +1550,6 @@ test("the S3 browser lists and searches all authorized buckets with mixed Table 
     await act(async () => button.click())
     await act(() => browser.happyDOM.waitUntilComplete())
   }
-  const search = async (value: string) => {
-    const input = container.querySelector("input")
-    assert.ok(input)
-    await act(async () => {
-      input.value = value
-      input.dispatchEvent(new browser.Event("input", { bubbles: true }))
-    })
-    await act(() => browser.happyDOM.waitUntilComplete())
-  }
 
   assert.deepEqual(buckets(), ["photos", "reports"])
   assert.equal(activeMode(), "All S3 buckets")
@@ -1555,7 +1566,7 @@ test("the S3 browser lists and searches all authorized buckets with mixed Table 
   assert.equal(last()?.pageToken, undefined)
   assert.equal(last()?.kind, undefined)
   assert.deepEqual(buckets(), ["photos", "reports"])
-  await search("reports")
+  await searchBuckets(mounted, "reports")
   assert.deepEqual(buckets(), ["reports"])
   await click("General purpose")
   assert.deepEqual(buckets(), [])
@@ -1563,7 +1574,7 @@ test("the S3 browser lists and searches all authorized buckets with mixed Table 
   assert.equal(last()?.search, "reports")
   assert.equal(activeMode(), "All S3 buckets")
   assert.deepEqual(buckets(), ["reports"])
-  await search("denied")
+  await searchBuckets(mounted, "denied")
   assert.match(container.textContent, /You cannot list buckets/)
   await click("General purpose")
   assert.match(container.textContent, /You cannot list buckets/)

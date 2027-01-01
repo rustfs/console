@@ -49,6 +49,7 @@ export function BucketSelector({
         do {
           const page = await listBucketSummaries({ view: "BASIC", pageSize: 100, orderBy: "name", pageToken }, signal)
           signal.throwIfAborted()
+          if (!page) throw new Error("Bucket listing unavailable")
           for (const row of page.rows) names.add(row.Name)
           pageToken = page.nextPageToken
           if (pageToken && tokens.has(pageToken)) throw new Error("Repeated bucket listing cursor")

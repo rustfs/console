@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { act, createElement, useEffect, type ReactNode } from "react"
+import { act, createElement, useEffect, type ReactElement, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { Window } from "happy-dom"
@@ -27,6 +27,8 @@ const mockExports: Record<string, string[]> = {
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiRefreshLine", "RiArchiveLine", "RiSettings5Line", "RiDeleteBin5Line"],
   "@/components/ui/button": ["Button", "buttonVariants"],
+  "@/components/ui/toggle-group": ["ToggleGroup", "ToggleGroupItem"],
+  "@/hooks/use-iam-actions": ["useIamActions"],
   "@/components/ui/spinner": ["Spinner"],
   "@/components/search-input": ["SearchInput"],
   "@/components/page": ["Page"],
@@ -192,6 +194,7 @@ async function mountBrowser(
   t: TestContext,
   options: {
     historicalUsage?: boolean
+    kindFilter?: boolean
     surface?: "Browser" | "BucketList"
     bucketName?: string
     deniedPolicyStatus?: boolean
@@ -282,6 +285,27 @@ async function mountBrowser(
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useAdmin: () => ({ ...admin, listBucketSummaries }),
+    useIamActions: () => ({ hasFeature: (feature: string) => options.kindFilter && feature === "BUCKET_KIND_FILTER" }),
+    ToggleGroup: ({
+      children,
+      value: selected,
+      onValueChange,
+    }: {
+      value: string[]
+      children: ReactElement<{ value: string; children: ReactNode }>[]
+      onValueChange: (values: string[]) => void
+    }) =>
+      children.map(({ props: { value, children } }) =>
+        createElement(
+          "button",
+          { key: value, "aria-pressed": selected.includes(value), onClick: () => onValueChange([value]) },
+          children,
+        ),
+      ),
+    SearchInput: ({ onChange }: { onChange: (value: string) => void }) =>
+      createElement("input", {
+        onInput: (event: React.FormEvent<HTMLInputElement>) => onChange(event.currentTarget.value),
+      }),
     useLegacyReader: () => ({ listBuckets, getBucketPolicyStatus, forceOnMount: options.surface !== "BucketList" }),
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
@@ -292,10 +316,22 @@ async function mountBrowser(
     EnterpriseSupportPrompt: ({ source }: { source: string }) => createElement("aside", { "data-support": source }),
     PageHeader: ({ children, actions }: { children: ReactNode; actions: ReactNode }) =>
       createElement("header", null, children, actions),
-    DataTable: ({ table, errorDescription }: { table: UsageTable; errorDescription?: string }) =>
+    DataTable: ({
+      table,
+      toolbar,
+      errorTitle,
+      errorDescription,
+    }: {
+      table: UsageTable
+      toolbar?: ReactNode
+      errorTitle?: string
+      errorDescription?: string
+    }) =>
       createElement(
         "div",
         null,
+        toolbar,
+        errorTitle,
         errorDescription ? createElement("p", null, errorDescription) : null,
         createElement(
           "output",
@@ -1434,6 +1470,120 @@ test("bucket summary permission denial cannot turn into a native read, extra sna
   assert.equal(mount.requests.length, 1)
   assert.equal(mount.pollTimers.size, 0)
   assert.equal(mount.container.querySelector("[data-bucket]"), null)
+})
+
+async function searchBuckets({ browser, container }: Awaited<ReturnType<typeof mountBrowser>>, value: string) {
+  const input = container.querySelector("input")
+  assert.ok(input)
+  await act(async () => {
+    input.value = value
+    input.dispatchEvent(new browser.Event("input", { bubbles: true }))
+  })
+  await act(() => browser.happyDOM.waitUntilComplete())
+}
+
+test("the browser only offers General purpose when the server can classify the listing", async (t) => {
+  for (const [owner, feature, grant, kind] of [
+    [true, true, "allowed", "GENERAL"],
+    [true, true, "unknown", undefined],
+    [true, false, "allowed", undefined],
+    [false, true, "denied", undefined],
+  ] as const) {
+    await t.test(JSON.stringify({ owner, feature, grant }), async (t) => {
+      const requested: Array<string | undefined> = []
+      const mounted = await mountBrowser(t, {
+        isAdmin: owner,
+        kindFilter: feature,
+        effective: ({ action }) => ({ decision: action === "admin:GetTableBucket" ? grant : "allowed" }),
+        readPage: async (query, _signal, canReadKind) => {
+          const kind = query.kind && (await canReadKind?.()) ? query.kind : undefined
+          requested.push(kind)
+          if (query.search === "denied") throw Object.assign(new Error("denied"), { status: 403 })
+          return { kind, rows: [{ Name: "photos", CreationDate: "" }], nextPageToken: undefined }
+        },
+      })
+      await mounted.resolve(0)
+      assert.deepEqual(requested, [kind])
+      assert.match(mounted.container.textContent, /All S3 buckets/)
+      assert.equal(mounted.container.textContent.includes("General purpose"), kind === "GENERAL")
+      if (grant === "unknown") {
+        await searchBuckets(mounted, "denied")
+        assert.match(mounted.container.textContent, /You cannot list buckets/)
+        assert.doesNotMatch(mounted.container.textContent, /General purpose/)
+        await searchBuckets(mounted, "")
+        assert.match(mounted.container.textContent, /photos/)
+        assert.doesNotMatch(mounted.container.textContent, /General purpose/)
+        assert.deepEqual(requested, [undefined, undefined, undefined])
+      }
+    })
+  }
+})
+
+test("the S3 browser lists and searches all authorized buckets with mixed Table grants and resets both cursors", async (t) => {
+  const canReadTable = (bucket?: string) => bucket !== "reports"
+  const mounted = await mountBrowser(t, {
+    kindFilter: true,
+    effective: ({ action, bucket }) => ({
+      decision:
+        action === "s3:ListAllMyBuckets" || (action === "admin:GetTableBucket" && canReadTable(bucket))
+          ? "allowed"
+          : "denied",
+    }),
+    readPage: async ({ kind, pageToken, search = "" }) => {
+      if (search === "denied") throw Object.assign(new Error("denied"), { status: 403 })
+      const names = pageToken ? ["travel"] : ["photos", "reports"]
+      const rows = names
+        .filter((name) => (!kind || canReadTable(name)) && name.includes(search))
+        .map((Name) => ({ Name, CreationDate: "" }))
+      return { kind, rows, nextPageToken: !pageToken && !search ? (kind ? "general-next" : "all-next") : undefined }
+    },
+  })
+  await mounted.resolve(0)
+  const { browser, container, listBucketSummaries } = mounted
+  const buckets = () =>
+    Array.from(container.querySelectorAll("[data-bucket]"), (row) => row.getAttribute("data-bucket"))
+  const activeMode = () => container.querySelector('button[aria-pressed="true"]')?.textContent
+  const last = () => listBucketSummaries.mock.calls.at(-1)?.arguments[0]
+  const click = async (label: string) => {
+    const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+    await act(() => browser.happyDOM.waitUntilComplete())
+  }
+
+  assert.deepEqual(buckets(), ["photos", "reports"])
+  assert.equal(activeMode(), "All S3 buckets")
+  await click("Next")
+  assert.equal(last()?.pageToken, "all-next")
+  await click("General purpose")
+  assert.equal(last()?.pageToken, undefined)
+  assert.equal(last()?.kind, "GENERAL")
+  assert.equal(activeMode(), "General purpose")
+  assert.deepEqual(buckets(), ["photos"])
+  await click("Next")
+  assert.equal(last()?.pageToken, "general-next")
+  await click("All S3 buckets")
+  assert.equal(last()?.pageToken, undefined)
+  assert.equal(last()?.kind, undefined)
+  assert.deepEqual(buckets(), ["photos", "reports"])
+  await searchBuckets(mounted, "reports")
+  assert.deepEqual(buckets(), ["reports"])
+  await click("General purpose")
+  assert.deepEqual(buckets(), [])
+  await click("All S3 buckets")
+  assert.equal(last()?.search, "reports")
+  assert.equal(activeMode(), "All S3 buckets")
+  assert.deepEqual(buckets(), ["reports"])
+  await searchBuckets(mounted, "denied")
+  assert.match(container.textContent, /You cannot list buckets/)
+  await click("General purpose")
+  assert.match(container.textContent, /You cannot list buckets/)
+  assert.deepEqual(
+    listBucketSummaries.mock.calls
+      .filter(({ arguments: [query] }) => query.search === "denied")
+      .map(({ arguments: [query] }) => query.kind),
+    [undefined, "GENERAL"],
+  )
 })
 
 test("an expired bucket cursor is discarded before a manual refresh, without replay or legacy reads", async (t) => {

@@ -1368,13 +1368,21 @@ export function createAdminClient(
     return policyDetails(name, await sendV5(adminV5.GetPolicy, { id: name }))
   }
 
-  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal) {
+  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal, canReadKind?: () => Promise<boolean>) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     const offer = enabled.includes("ListBucketSummaries") ? await capabilities() : undefined
     scope.throwIfAborted()
     if (!offer || !advertised(offer, "ListBucketSummaries", query.view)) {
+      // The management Vector API can start a list without Admin summaries.
+      if (query.kind === "VECTOR" && !query.pageToken) return undefined
       throw new Error("Bucket listing capability changed")
+    }
+    // Check the catalog grant only when the serving cluster can classify the list.
+    if (query.kind && (!offer.features?.includes("BUCKET_KIND_FILTER") || (canReadKind && !(await canReadKind())))) {
+      if (query.pageToken) throw new Error("Bucket listing capability changed")
+      if (query.kind === "VECTOR" || query.allowS3 === false) return undefined
+      query = { ...query, kind: undefined }
     }
     const remove = async (bucket: string, etag: string) => {
       scope.throwIfAborted()

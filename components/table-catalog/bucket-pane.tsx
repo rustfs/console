@@ -43,7 +43,7 @@ export function CatalogBucketPane({
   const id = useId()
   const { t } = useTranslation()
   return (
-    <aside className="flex min-h-0 flex-col border-b lg:border-b-0 lg:border-e" aria-labelledby={id}>
+    <aside className="flex min-h-0 min-w-0 flex-col border-b lg:border-b-0 lg:border-e" aria-labelledby={id}>
       <div className="space-y-3 border-b p-4">
         <div className="flex flex-col items-start gap-3">
           <div className="min-w-0">

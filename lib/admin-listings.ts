@@ -1,6 +1,7 @@
 import type { ListBucketSummariesResponse, ListObjectEntriesResponse } from "./admin-v5-contract"
 import { listingTimestamp, parseUint64, sectionState, validEtag } from "./admin-values"
 
+export type BucketKind = NonNullable<Summary["kind"]>
 export type BucketView = "BASIC" | "FULL" | "CATALOG"
 export type BucketOrder = "name" | "name desc" | "createTime" | "createTime desc"
 
@@ -12,6 +13,8 @@ export interface PageRequest {
 
 export interface BucketQuery extends PageRequest {
   view: BucketView
+  kind?: BucketKind
+  allowS3?: boolean
   orderBy?: BucketOrder
 }
 
@@ -26,6 +29,7 @@ type Summary = ListBucketSummariesResponse["bucketSummaries"][number]
 
 export interface BucketRow {
   Name: string
+  VectorBucketArn?: string
   CreationDate: string
   Count?: number | bigint
   SizeBytes?: number | bigint
@@ -63,7 +67,10 @@ export function pageQuery({ pageSize, pageToken }: PageRequest) {
 export function bucketQuery(query: BucketQuery) {
   const params = pageQuery(query)
   if (query.view !== "FULL") params.set("view", query.view)
-  if (query.search) params.set("filter", "bucket : " + JSON.stringify(query.search))
+  if (query.kind) params.set("kind", query.kind)
+  if (query.kind === "VECTOR") {
+    if (query.search) params.set("prefix", query.search)
+  } else if (query.search) params.set("filter", "bucket : " + JSON.stringify(query.search))
   if (query.orderBy) params.set("orderBy", query.orderBy)
   return params
 }
@@ -90,13 +97,20 @@ export function bucketPage(
   const rows = value.bucketSummaries.map((item): BucketRow => {
     if (
       !validBucket(item?.bucket) ||
-      item.name !== "buckets/" + item.bucket ||
+      item.kind !== query.kind ||
+      item.name !== (query.kind === "VECTOR" ? "vectorBuckets/" : "buckets/") + item.bucket ||
       names.has(item.bucket) ||
       (item.etag !== undefined && !validEtag(item.etag))
     )
       throw new Error("Invalid bucket identity")
     names.add(item.bucket)
     const row: BucketRow = { Name: item.bucket, CreationDate: listingTimestamp(item.createTime) }
+    if (query.kind === "VECTOR") {
+      if (!row.CreationDate || typeof item.arn !== "string" || !item.arn.endsWith("::bucket/" + item.bucket))
+        throw new Error("Invalid vector bucket summary")
+      row.VectorBucketArn = item.arn
+      return row
+    }
     if (query.view === "FULL") {
       if (remove) {
         const { bucket, etag } = item
@@ -120,12 +134,13 @@ export function bucketPage(
       if (row.CatalogState === "AVAILABLE") {
         if (typeof item.catalog?.enabled !== "boolean" || typeof item.catalog.disableSupported !== "boolean")
           throw new Error("Invalid catalog binding")
+        if (query.kind && item.catalog.enabled !== (query.kind === "TABLE")) throw new Error("Conflicting bucket kind")
         row.Catalog = { enabled: item.catalog.enabled, disableSupported: item.catalog.disableSupported }
       }
     }
     return row
   })
-  return { rows, nextPageToken: value.nextPageToken }
+  return { rows, ...(query.kind && { kind: query.kind }), nextPageToken: value.nextPageToken }
 }
 
 export function objectPage(

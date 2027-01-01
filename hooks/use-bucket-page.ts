@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { SortingState } from "@tanstack/react-table"
 import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
-import type { BucketOrder, BucketRow, BucketView } from "@/lib/admin-listings"
+import type { BucketKind, BucketOrder, BucketRow, BucketView } from "@/lib/admin-listings"
 
 const emptyRows: BucketRow[] = []
 
 interface Options {
+  kind?: Exclude<BucketKind, "VECTOR">
+  allowS3?: boolean
   view: BucketView
   search?: string
   enabled?: boolean
@@ -17,6 +19,8 @@ interface Options {
 }
 
 interface Result {
+  kind?: BucketKind
+  unfilteredFallback?: boolean
   scope: object
   request: { filter: string; sort: BucketOrder; revision: number }
   rows: BucketRow[]
@@ -27,9 +31,17 @@ interface Result {
   error?: "request" | "denied" | "endpoint"
 }
 
-export function useBucketPage({ view, search = "", enabled = true, manualEntry = false, pageSize = 50 }: Options) {
+export function useBucketPage({
+  view,
+  kind,
+  allowS3 = true,
+  search = "",
+  enabled = true,
+  manualEntry = false,
+  pageSize = 50,
+}: Options) {
   const { listBucketSummaries } = useAdmin()
-  const { permissionServiceStatus, hasFetchedPolicy, userPolicy, sessionIdentity } = usePermissions()
+  const { checkAction, permissionServiceStatus, hasFetchedPolicy, userPolicy, sessionIdentity } = usePermissions()
   const checks = permissionServiceStatus !== "unsupported"
   const ready = enabled && (!checks || hasFetchedPolicy)
   const [result, setResult] = useState<Result>()
@@ -48,8 +60,32 @@ export function useBucketPage({ view, search = "", enabled = true, manualEntry =
   // Permission refreshes can replace the snapshot with an equivalent policy.
   const policy = JSON.stringify(userPolicy)
   const scope = useMemo(
-    () => ({ ready, checks, manualEntry, listBucketSummaries, view, pageSize, policy, sessionIdentity }),
-    [ready, checks, manualEntry, listBucketSummaries, view, pageSize, policy, sessionIdentity],
+    () => ({
+      ready,
+      checks,
+      manualEntry,
+      listBucketSummaries,
+      view,
+      kind,
+      allowS3,
+      pageSize,
+      policy,
+      sessionIdentity,
+      checkAction,
+    }),
+    [
+      ready,
+      checks,
+      manualEntry,
+      listBucketSummaries,
+      view,
+      kind,
+      allowS3,
+      pageSize,
+      policy,
+      sessionIdentity,
+      checkAction,
+    ],
   )
   const active = result?.scope === scope ? result : undefined
   // A failed list still permits manual entry. Retry only on refresh or a new permission scope.
@@ -57,9 +93,10 @@ export function useBucketPage({ view, search = "", enabled = true, manualEntry =
   const filter = manual ? active.request.filter : search.trim()
   const sort = orderBy
   const cursorScope = useMemo(() => ({ scope, filter, sort }), [scope, filter, sort])
-  const [position, setPosition] = useState<{ cursorScope: object; tokens: string[] }>()
+  const [position, setPosition] = useState<{ cursorScope: object; tokens: string[]; kind?: BucketKind }>()
   const tokens = position?.cursorScope === cursorScope ? position.tokens : undefined
   const token = tokens?.at(-1)
+  const pageKind = token ? position?.kind : scope.kind
   const request = useMemo(() => ({ scope, filter, sort, token, revision }), [scope, filter, sort, token, revision])
   const pending = enabled && (!ready || active?.request !== request)
 
@@ -74,22 +111,42 @@ export function useBucketPage({ view, search = "", enabled = true, manualEntry =
       const page = await scope.listBucketSummaries(
         {
           view: scope.view,
+          kind: pageKind,
+          allowS3: scope.allowS3,
           pageSize: scope.pageSize,
           pageToken: request.token,
           search: request.filter,
           orderBy: request.sort,
         },
         signal,
+        // Reuse the navigation permission hint. The server authorizes every page.
+        () => scope.checkAction("admin:GetTableBucket", { bucket: "" }, false),
       )
       if (signal.aborted) return
-      setResult({ scope, request, admin: true, rows: page.rows, next: page.nextPageToken })
+      setResult({
+        scope,
+        request,
+        admin: !!page,
+        kind: page?.kind,
+        unfilteredFallback: !!scope.kind && !!page && !page.kind,
+        rows: page?.rows ?? emptyRows,
+        next: page?.nextPageToken,
+      })
     }
     const fail = (err: unknown) => {
       if (signal.aborted) return
       const error = err as { status?: number; $metadata?: { httpStatusCode?: number } }
       const nativeStatus = error?.$metadata?.httpStatusCode
       const reason = (nativeStatus ?? error?.status) === 403 ? "denied" : nativeStatus === 404 ? "endpoint" : "request"
-      setResult({ scope, request, admin: false, rows: [], error: reason })
+      // A failed search keeps the last effective mode within this permission and listing scope.
+      setResult((current) => ({
+        scope,
+        request,
+        admin: false,
+        rows: [],
+        error: reason,
+        unfilteredFallback: current?.scope === scope && current.unfilteredFallback,
+      }))
     }
     if (request.filter) {
       const timer = window.setTimeout(() => void load().catch(fail), 250)
@@ -100,10 +157,10 @@ export function useBucketPage({ view, search = "", enabled = true, manualEntry =
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request])
+  }, [scope, request, pageKind])
 
   const rows = active?.rows
-  const move = (next: string[]) => setPosition({ cursorScope, tokens: next })
+  const move = (next: string[]) => setPosition({ cursorScope, tokens: next, kind: active?.kind })
   const failed = !!active?.error
   const restart = failed || !!active?.created
   const refresh = useCallback(() => {
@@ -131,6 +188,8 @@ export function useBucketPage({ view, search = "", enabled = true, manualEntry =
     rows: rows ?? emptyRows,
     allRows: rows ?? emptyRows,
     admin: !!active?.admin,
+    kind: active?.kind,
+    unfilteredFallback: active?.unfilteredFallback,
     error: active?.error,
     policyLoading: !!active?.policyLoading,
     pending,

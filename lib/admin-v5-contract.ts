@@ -8105,6 +8105,8 @@ export type ListBucketSummariesResponse = {
   bucketSummaries: Array<{
     name: string
     bucket: string
+    kind?: "GENERAL" | "TABLE" | "VECTOR"
+    arn?: string
     createTime?: string
     etag?: string
     policyStatus?: {

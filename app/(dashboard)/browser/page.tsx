@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiRefreshLine } from "@remixicon/react"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
@@ -21,6 +22,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { useKvDirectory } from "@/components/kv-cache/directory"
 import { kvHref } from "@/lib/kv-cache/workspace"
 import { useS3Ready } from "@/contexts/s3-context"
+import { useIamActions } from "@/hooks/use-iam-actions"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -56,13 +58,27 @@ function BrowserBucketsPage() {
   const router = useRouter()
   const message = useMessage()
   const dialog = useDialog()
-  const { checkCapability, mayCapability, userInfo, isLoading: accountInfoLoading, hasFetchedPolicy } = usePermissions()
+  const {
+    checkCapability,
+    mayCapability,
+    userInfo,
+    isLoading: accountInfoLoading,
+    hasFetchedPolicy,
+    canAction,
+    isOwner,
+  } = usePermissions()
+  const { hasFeature, loading: discovering } = useIamActions()
   const { names: cacheBuckets } = useKvDirectory()
   const { usesDefaultEndpoint } = useS3Ready()
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const page = useBucketPage({ view: "FULL", search: searchTerm })
+  // An account-wide Table grant can still exclude individual S3 buckets.
+  const [selection, setSelection] = useState<"ALL" | "GENERAL">()
+  const canFilter = hasFeature("BUCKET_KIND_FILTER") && (isOwner || canAction("admin:GetTableBucket", { bucket: "" }))
+  const mode = selection ?? (isOwner ? "GENERAL" : "ALL")
+  const kind = canFilter && mode === "GENERAL" ? "GENERAL" : undefined
+  const page = useBucketPage({ view: "FULL", kind, search: searchTerm, enabled: !isOwner || !discovering })
   const { rows: data, error: loadError, pending, policyLoading, admin } = page
   const canCreateBucket = hasFetchedPolicy && mayCapability("bucket.create")
   const endpointNotFound = usesDefaultEndpoint && loadError === "endpoint"
@@ -299,13 +315,42 @@ function BrowserBucketsPage() {
 
       <DataTable
         toolbar={
-          <SearchInput
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder={t("Search")}
-            clearable
-            className="max-w-sm"
-          />
+          <>
+            <SearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              placeholder={t("Search")}
+              aria-label={t("Search buckets")}
+              clearable
+              className="max-w-sm"
+            />
+            {canFilter && !page.unfilteredFallback ? (
+              <ToggleGroup
+                variant="outline"
+                className="flex-wrap"
+                aria-label={t("S3 Buckets")}
+                value={[mode]}
+                onValueChange={([next]) => {
+                  if (next === "ALL" || next === "GENERAL") setSelection(next)
+                }}
+              >
+                <ToggleGroupItem
+                  value="ALL"
+                  className="min-h-11 underline-offset-4 aria-pressed:border-primary aria-pressed:underline sm:min-h-0"
+                >
+                  {t("All S3 buckets")}
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="GENERAL"
+                  className="min-h-11 underline-offset-4 aria-pressed:border-primary aria-pressed:underline sm:min-h-0"
+                >
+                  {t("General purpose")}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            ) : (
+              <span className="text-sm text-muted-foreground">{t("All S3 buckets")}</span>
+            )}
+          </>
         }
         keepPreviousData={!loadError && !pending}
         table={table}

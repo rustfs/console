@@ -480,6 +480,60 @@ test("an aborted KV read cannot publish a late miss, and an unclassified 404 sta
   assert.equal(read.mock.callCount(), 2)
 })
 
+test("Vector bucket pages keep opaque tokens on the API that served the first page", async (t) => {
+  const { default: VectorsPage } = await load("../../app/(dashboard)/vectors/page.tsx")
+  const { usePages } = await load("../../components/vectors/shared.tsx")
+  for (const typed of [true, false]) {
+    await t.test(typed ? "Admin summaries" : "management Vector API", async (t) => {
+      const calls: string[] = []
+      const admin = {
+        listBucketSummaries: async ({ pageToken }: { pageToken?: string }) => {
+          calls.push("admin/" + (pageToken ?? ""))
+          if (!typed) return undefined
+          return {
+            rows: [
+              {
+                Name: "photos",
+                VectorBucketArn: "arn:aws:s3vectors:us-east-1::bucket/photos",
+                CreationDate: "2026-01-01T00:00:00Z",
+              },
+            ],
+            nextPageToken: pageToken ? undefined : "native:opaque",
+          }
+        },
+      }
+      const client = {
+        region: "us-east-1",
+        call: async (action: string, { nextToken }: { nextToken?: string }) => {
+          calls.push(action + "/" + (nextToken ?? ""))
+          return { vectorBuckets: [{ vectorBucketName: "photos" }], nextToken: nextToken ? undefined : "admin:opaque" }
+        },
+      }
+      let more: (() => void) | undefined
+      await mount(t, React.createElement(VectorsPage), {
+        useRouter: () => ({}),
+        useSearchParams: () => new URLSearchParams(),
+        useVectorApi: () => client,
+        useAdmin: () => admin,
+        useAccess: () => ({ can: () => true, canCreateBucket: () => false }),
+        usePages,
+        serviceUnavailable: () => false,
+        Tabs: () => null,
+        More: ({ page }: { page: { more?: () => void } }) => {
+          more = page.more
+          return null
+        },
+      })
+      assert.ok(more)
+      await React.act(async () => more?.())
+      assert.deepEqual(
+        calls,
+        typed ? ["admin/", "admin/native:opaque"] : ["admin/", "ListVectorBuckets/", "ListVectorBuckets/admin:opaque"],
+      )
+    })
+  }
+})
+
 const { WriteDialog } = await load("../../components/vectors/write-dialog.tsx")
 const vectorScope = { vectorBucketName: "docs", indexName: "titles" }
 const draft = { key: "doc-1", data: { float32: [1, 0] }, metadata: { title: "Draft" } }
@@ -1126,6 +1180,121 @@ const { ObjectTransferDialog } = (await load(
   "../../components/object/transfer-dialog.tsx",
 )) as typeof import("../../components/object/transfer-dialog")
 
+test("the bucket selector discards an incomplete listing before auto-selecting a bucket", async (t) => {
+  const { BucketSelector } = await load("../../components/buckets/selector.tsx")
+  const onChange = t.mock.fn()
+  const listBucketSummaries = t.mock.fn(async ({ pageToken }: { pageToken?: string }) =>
+    pageToken ? undefined : { rows: [{ Name: "orders" }], nextPageToken: "next" },
+  )
+  const { container } = await mount(t, React.createElement(BucketSelector, { value: null, onChange }), {
+    useAdmin: () => ({ listBucketSummaries }),
+    cn: () => "",
+  })
+  assert.equal(listBucketSummaries.mock.callCount(), 2)
+  assert.equal(onChange.mock.callCount(), 0)
+  assert.match(container.textContent, /No options available/)
+})
+
+async function mountTableCatalog(t: TestContext, api: { listBucketSummaries: Mock }) {
+  const { default: TableCatalogPage } = await load("../../app/(dashboard)/table-catalog/page.tsx")
+  const { CatalogBucketPane } = await load("../../components/table-catalog/bucket-pane.tsx")
+  const permissions = {
+    hasFetchedPolicy: true,
+    canAction: (action: string) => action !== "admin:GetTableCatalog",
+    canAccessPath: () => false,
+    checkAction: async () => true,
+  }
+  return mount(t, React.createElement(TableCatalogPage), {
+    useSearchParams: () => new URLSearchParams(),
+    usePermissions: () => permissions,
+    useAdmin: () => api,
+    useBucketPage,
+    useMessage: () => ({}),
+    useDialog: () => ({}),
+    cn: () => "",
+    useCatalogPages: () => ({ items: [] }),
+    useTableCatalog: () => ({}),
+    TABLE_CATALOG_PREFIX: () => "/iceberg",
+    resolveTableCatalogPrefix: () => "/iceberg",
+    PageHeader: ({ actions }: { actions: React.ReactNode }) => actions,
+    CatalogBucketPane,
+    SearchInput: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
+      React.createElement("input", {
+        defaultValue: value,
+        onInput: (e: React.FormEvent<HTMLInputElement>) => onChange(e.currentTarget.value),
+      }),
+    BucketPages: ({ next }: { next?: () => void }) => React.createElement("button", { onClick: next }, "Next"),
+    Button: ({ children, onClick }: React.ComponentProps<"button">) =>
+      React.createElement("button", { onClick }, children),
+  })
+}
+
+test("editing an empty Table bucket search retains focus during and after the next request", async (t) => {
+  const delayed = Promise.withResolvers<{ kind: string; rows: { Name: string }[] }>()
+  const api = {
+    listBucketSummaries: async ({ kind, search }: { kind: string; search: string }) => {
+      if (search === "zzz") return delayed.promise
+      return { kind, rows: search ? [] : [{ Name: "orders" }] }
+    },
+  }
+  const { container, browser } = await mountTableCatalog(t, api)
+  const input = container.querySelector("input")
+  assert.ok(input)
+  input.focus()
+  const edit = async (value: string) => {
+    await React.act(async () => {
+      input.value = value
+      input.dispatchEvent(new browser.Event("input", { bubbles: true }))
+    })
+    await React.act(() => browser.happyDOM.waitUntilComplete())
+  }
+  assert.match(container.textContent, /orders/)
+  await edit("zzzz")
+  assert.match(container.textContent, /No matching buckets/)
+  await edit("zzz")
+  assert.ok(browser.document.activeElement === input)
+  assert.equal(container.querySelector('aside [role="status"]')?.textContent, "Loading…")
+  await React.act(async () => delayed.resolve({ kind: "TABLE", rows: [] }))
+  assert.ok(browser.document.activeElement === input)
+  assert.match(container.textContent, /No matching buckets/)
+  await edit("")
+  assert.ok(browser.document.activeElement === input)
+  assert.match(container.textContent, /orders/)
+})
+
+test("the S3 picker can return to Table buckets during a request and after a failure", async (t) => {
+  const delayed = Promise.withResolvers<{ kind: string; rows: { Name: string }[] }>()
+  const requests: string[] = []
+  let attempts = 0
+  const api = {
+    listBucketSummaries: async ({ kind, pageToken }: { kind: string; pageToken?: string }) => {
+      requests.push(kind + (pageToken ?? ""))
+      if (kind === "TABLE") return { kind, rows: [{ Name: "orders" }], nextPageToken: "next" }
+      if (++attempts === 1) return delayed.promise
+      throw new Error("S3 listing unavailable")
+    },
+  }
+  const { container } = await mountTableCatalog(t, api)
+  const click = (name: string) =>
+    React.act(async () => {
+      const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === name)
+      assert.ok(button, name)
+      button.click()
+    })
+
+  await click("Next")
+  await click("Enable table bucket")
+  await click("Table buckets")
+  await React.act(async () => delayed.resolve({ kind: "GENERAL", rows: [{ Name: "late" }] }))
+  assert.match(container.textContent, /orders/)
+  assert.doesNotMatch(container.textContent, /late/)
+  await click("Enable table bucket")
+  assert.match(container.textContent, /Unable to list S3 buckets/)
+  await click("Table buckets")
+  assert.match(container.textContent, /orders/)
+  assert.deepEqual(requests, ["TABLE", "TABLEnext", "GENERAL", "TABLE", "GENERAL", "TABLE"])
+})
+
 test("transfer bucket suggestions respect listing grants independently of the destination", async (t) => {
   for (const [mode, kind, expected] of [
     ["copy", "v5", ["BASIC"]],
@@ -1153,8 +1322,8 @@ test("transfer bucket suggestions respect listing grants independently of the de
         },
       }
       const api = {
-        listBucketSummaries: async ({ view }: { view: string }) => {
-          calls.push(view)
+        listBucketSummaries: async ({ view, kind: filter }: { view: string; kind?: string }) => {
+          calls.push(filter ?? view)
           if (kind === "v5-denied") throw Object.assign(new Error("denied"), { status: 403 })
           if (kind === "v5") return { rows: [{ Name: "archive", CreationDate: "2026-01-01" }] }
           throw Object.assign(new Error("Listing unavailable"), { status: kind.endsWith("-denied") ? 403 : 501 })

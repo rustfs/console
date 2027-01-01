@@ -54,6 +54,6 @@ export async function fetchMfaChallenge(
       }
     }
   } catch {
-    // AssumeRole remains authoritative when the challenge status is unknown.
+    // The management session endpoint remains authoritative when the challenge status is unknown.
   }
 }

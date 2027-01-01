@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { STSClient } from "@aws-sdk/client-sts"
-import { getStsToken } from "@/lib/sts"
-import { StsEndpointUnavailableError } from "@/lib/sts-error"
+import { getStsToken } from "../fixtures/legacy/sts"
+import { StsEndpointUnavailableError } from "../fixtures/legacy/sts-error"
 import type { SiteConfig } from "@/types/config"
 
 const config: SiteConfig = {

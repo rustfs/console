@@ -161,7 +161,12 @@ async function mount(
     deleteObject: async (...args: unknown[]) => mutations.push(args),
     restoreObjectVersion: async (...args: unknown[]) => mutations.push(args),
     createBucket: async (...args: unknown[]) => mutations.push(args),
-    getBucketProvisioner: async () => undefined,
+    getBucketProvisioner: async () => async (body: { bucket: string }) => {
+      if (!(await permissions.checkCapability("bucket.create", { bucket: body.bucket })))
+        return { state: "FAILED", status: 403 }
+      mutations.push([body])
+      return { state: "SUCCEEDED" }
+    },
     headBucket: t.mock.fn(async () => ({})),
     selectObjectEntries: async () => {
       if (options.directoryMode === "failed") throw new Error("Discovery failed")
@@ -747,7 +752,7 @@ test("version deletion rechecks permission before mutating after a dialog has be
   assert.deepEqual(ui.errors, ["Access Denied"])
 })
 
-test("a scoped bucket-creation grant checks the typed bucket name and rechecks before creation", async (t) => {
+test("a scoped bucket-creation grant checks the typed bucket name and handles a write denied during provisioning", async (t) => {
   const ui = await mount(
     t,
     BucketNewForm,

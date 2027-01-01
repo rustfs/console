@@ -421,14 +421,45 @@ test("KV deletion binds the exact selection, recovers a lost response by GET onl
   )
 })
 
-test("KV deletion selects the legacy engine only before choosing a supported job", async () => {
+test("cluster cache deletion chooses a bound management operation only after discovery", async () => {
+  const tag = '"' + "a".repeat(64) + '"'
+  const methods = ["GetApiCapabilities", "GetKvOverview"]
+  const { client, requests } = fixture(
+    [Response.json({ ...capabilities, methods })],
+    "auto",
+    baseUrl,
+    [...objectMethods, "GetKvOverview"].join(","),
+  )
+  const signal = new AbortController().signal
+  assert.equal(await client.getKvEntryDeletion("photos", ["one"], tag, signal), undefined)
+  await assert.rejects(
+    client.getKvEntryDeletion("photos", ["one", "one"], tag, signal),
+    /Invalid KV deletion selection/,
+  )
+  assert.deepEqual(requests, [probe])
+  for (const status of [403, 501]) {
+    const blocked = fixture(
+      [new Response(null, { status })],
+      "auto",
+      baseUrl,
+      [...objectMethods, "GetKvOverview"].join(","),
+    )
+    await assert.rejects(blocked.client.getKvEntryDeletion("photos", ["one"], tag, signal))
+    assert.deepEqual(blocked.requests, [probe])
+  }
+})
+
+test("KV deletion requires an authorized binding when a local job is unavailable", async () => {
   const signal = new AbortController().signal
   for (const { client, requests } of [
     fixture([], "legacy", baseUrl, objectMethods.join(",")),
     fixture([Response.json(capabilities)], "auto", baseUrl, objectMethods.join(",")),
     fixture([Response.json(objectOffer)], "auto", baseUrl, "GetBucketQuota"),
   ]) {
-    assert.equal(await client.getKvEntryDeletion("photos", ["one"], undefined, signal), undefined)
+    await assert.rejects(
+      client.getKvEntryDeletion("photos", ["one"], undefined, signal),
+      /KV deletion capability unavailable/,
+    )
     assert.ok(requests.every((request) => request === probe))
   }
   const { client, requests } = fixture([Response.json(objectOffer)], "auto", baseUrl, "CreateObjectDeletion")
@@ -2186,7 +2217,7 @@ test("signs the selected management address once with STS and never follows a re
   await client.listNotificationTargets({ pageSize: 50, pageToken: "opaque +%/" })
   await client.getRuntimeCapabilities()
   await client.getReleaseInfo()
-  await client.getKvOverview(engine, "photos", true)
+  await client.getKvOverview("photos", true)
   await client.listBucketSummaries({ ...listing, search: "red fox" })
   const read = await client.selectObjectEntries()
   assert.ok(read)
@@ -3905,7 +3936,6 @@ const sampleItem = {
   lastModified: "2026-02-03T04:05:06Z",
 }
 const engine: Pick<KvClient, "placement"> = { placement: async () => assert.fail("unexpected engine probe") }
-const noNativeRead = { ...engine, verify: async () => assert.fail("unexpected native value read") }
 const verifyUrl = origin + "/rustfs/admin/v5/buckets/photos/kvEntries:verifyRead"
 const verifyMethods = "GetKvOverview,VerifyKvEntryRead"
 const verifyCapabilities = { ...capabilities, methods: verifyMethods.split(",") }
@@ -3923,9 +3953,8 @@ test("KV verification reuses the displayed binding and keeps zero bytes distinct
     baseUrl,
     verifyMethods,
   )
-  const { bindingEtag } = await client.getKvOverview(engine, "photos", false)
-  const bound = bindKvClient(noNativeRead, "photos", bindingEtag, client)
-  const run = (key: string) => client.verifyKvEntryRead(bound, "photos", key, bindingEtag)
+  const { bindingEtag } = await client.getKvOverview("photos", false)
+  const run = (key: string) => client.verifyKvEntryRead("photos", key, bindingEtag)
   assert.deepEqual(await run("a/ +%"), { state: "readable", bytesVerified: 0n })
   assert.deepEqual(await run("🚀".repeat(256)), { state: "readable", bytesVerified: 9007199254740993n })
   assert.deepEqual(await run("absent"), { state: "missing" })
@@ -3933,7 +3962,7 @@ test("KV verification reuses the displayed binding and keeps zero bytes distinct
   assert.deepEqual(JSON.parse(options[2]?.body as string), { key: "a/ +%", bindingEtag: overview.bindingEtag })
 })
 
-test("native explicit reads still check placement when a verified binding or the method is unavailable", async () => {
+test("explicit reads require a verified binding and the V5 method", async () => {
   for (const [mode, methods, available, binding] of [
     ["legacy", verifyMethods, verifyCapabilities, undefined],
     ["auto", "VerifyKvEntryRead", verifyCapabilities, undefined],
@@ -3942,25 +3971,8 @@ test("native explicit reads still check placement when a verified binding or the
     ["auto", verifyMethods, kvCapabilities, overview.bindingEtag],
   ] as const) {
     const { client, requests } = fixture([Response.json(available), Response.json(overview)], mode, baseUrl, methods)
-    const native: string[] = []
-    const bound = bindKvClient(
-      {
-        placement: async (name: string) => {
-          native.push("placement:" + name)
-          return { ...placement, raw: "{}" }
-        },
-        verify: async (name: string, key: string) => {
-          native.push("read:" + name + "/" + key)
-          return "missing" as const
-        },
-      },
-      "photos",
-      binding,
-      client,
-    )
-    assert.deepEqual(await client.verifyKvEntryRead(bound, "photos", "entry", binding), { state: "missing" })
-    assert.deepEqual(native, binding ? ["read:photos/entry"] : ["placement:photos", "read:photos/entry"])
-    assert.deepEqual(requests, mode === "legacy" ? [] : binding ? [probe, kvUrl] : [probe])
+    await assert.rejects(client.verifyKvEntryRead("photos", "entry", binding), /verification capability unavailable/)
+    assert.deepEqual(requests, mode === "legacy" ? [] : [probe])
   }
   const { client, requests } = fixture(
     [Response.json(kvCapabilities), Response.json({ ...overview, bindingEtag: '"changed"' })],
@@ -3968,15 +3980,15 @@ test("native explicit reads still check placement when a verified binding or the
     baseUrl,
     verifyMethods,
   )
-  const old = bindKvClient(noNativeRead, "photos", overview.bindingEtag, client)
-  await assert.rejects(client.verifyKvEntryRead(old, "photos", "entry", overview.bindingEtag), /binding changed/)
+  const old = bindKvClient(engine, "photos", overview.bindingEtag, client)
+  await assert.rejects(old.placement("photos"), /binding changed/)
   assert.deepEqual(requests, [probe, kvUrl])
 })
 
 test("invalid KV targets and unquoted or oversized bindings never reach either read protocol", async () => {
   const { client, requests } = fixture([Response.json(verifyCapabilities)], "auto", baseUrl, verifyMethods)
   const run = (key: string, etag = overview.bindingEtag, bucket = "photos") =>
-    client.verifyKvEntryRead(noNativeRead, bucket, key, etag)
+    client.verifyKvEntryRead(bucket, key, etag)
   for (const key of ["", "bad\u0000key", "bad/../key", "🚀".repeat(257), "\uD800"])
     await assert.rejects(run(key), /Invalid KV target/)
   for (const etag of ["", "binding", 'W/"weak"', '""', '"x"y"'])
@@ -3989,8 +4001,7 @@ test("invalid KV targets and unquoted or oversized bindings never reach either r
 test("KV verification errors never turn into misses or trigger a native replay", async () => {
   const responses: Array<Response | Promise<Response>> = [Response.json(verifyCapabilities)]
   const { client, session, requests } = fixture(responses, "auto", baseUrl, verifyMethods)
-  const run = (signal?: AbortSignal) =>
-    client.verifyKvEntryRead(noNativeRead, "photos", "key", overview.bindingEtag, signal)
+  const run = (signal?: AbortSignal) => client.verifyKvEntryRead("photos", "key", overview.bindingEtag, signal)
   const invalid = [
     null,
     {},
@@ -4037,7 +4048,7 @@ test("one overview returns exact placement and up to four samples, copying only 
       sample: [sampleItem],
     }),
   ])
-  const result = await client.getKvOverview(engine, "photos", true)
+  const result = await client.getKvOverview("photos", true)
   assert.deepEqual(requests, [probe, sampleUrl])
   assert.equal(result.bindingEtag, overview.bindingEtag)
   assert.deepEqual(JSON.parse(result.placement.raw), placement)
@@ -4060,7 +4071,7 @@ test("a denied or unavailable sample keeps placement without a list retry, disti
       Response.json(kvCapabilities),
       Response.json({ ...overview, sampleState, ...(sampleState === "AVAILABLE" ? { sample: [] } : {}) }),
     ])
-    const result = await client.getKvOverview(engine, "photos", true)
+    const result = await client.getKvOverview("photos", true)
     assert.equal(result.placement.version, placement.version)
     assert.deepEqual(
       result.sample,
@@ -4076,7 +4087,7 @@ test("a placement-only KV request never includes samples, and a recreated bindin
     Response.json(overview),
     Response.json({ ...overview, bindingEtag: '"binding-2"' }),
   ])
-  const snapshot = await client.getKvOverview(engine, "photos", false)
+  const snapshot = await client.getKvOverview("photos", false)
   assert.equal(snapshot.sample, undefined)
   const bound = bindKvClient(
     { ...engine, remove: async () => assert.fail("unexpected delete") },
@@ -4091,21 +4102,11 @@ test("a placement-only KV request never includes samples, and a recreated bindin
   assert.deepEqual(requests, [probe, kvUrl, kvUrl])
 })
 
-test("only a known missing KV overview can select native placement; v5 request and schema failures never do", async () => {
-  const legacyPlacement = { ...placement, raw: "{}" }
+test("missing KV overview, service failure and invalid response all fail without a native retry", async () => {
   const old = fixture([Response.json(capabilities)])
-  assert.deepEqual(await old.client.getKvOverview({ placement: async () => legacyPlacement }, "photos", true), {
-    placement: legacyPlacement,
-  })
+  await assert.rejects(old.client.getKvOverview("photos", true), /overview capability unavailable/)
   assert.deepEqual(old.requests, [probe])
   const ok = { ...overview, sampleState: "AVAILABLE", sample: [sampleItem] }
-  let engineReads = 0
-  const native = {
-    placement: async () => {
-      engineReads++
-      return legacyPlacement
-    },
-  }
   for (const response of [
     new Response(null, { status: 403 }),
     new Response(null, { status: 404 }),
@@ -4130,8 +4131,7 @@ test("only a known missing KV overview can select native placement; v5 request a
     Response.json(overview),
   ]) {
     const { client, requests } = fixture([Response.json(kvCapabilities), response])
-    await assert.rejects(client.getKvOverview(native, "photos", true))
-    assert.equal(engineReads, 0)
+    await assert.rejects(client.getKvOverview("photos", true))
     assert.deepEqual(requests, [probe, sampleUrl])
   }
 })
@@ -4142,10 +4142,10 @@ test("KV reads reject unsolicited samples and timeouts without inspecting the en
     Response.json({ ...overview, sampleState: "AVAILABLE", sample: [] }),
   ]
   const { client, requests } = fixture(responses)
-  await assert.rejects(client.getKvOverview(engine, "photos", false), /Unexpected KV sample/)
+  await assert.rejects(client.getKvOverview("photos", false), /Unexpected KV sample/)
   const timeout = Promise.reject<Response>(new DOMException("timeout", "TimeoutError"))
   responses.push(timeout)
-  await assert.rejects(client.getKvOverview(engine, "photos", true), { name: "TimeoutError" })
+  await assert.rejects(client.getKvOverview("photos", true), { name: "TimeoutError" })
   assert.deepEqual(requests, [probe, kvUrl, sampleUrl])
 })
 
@@ -4153,7 +4153,7 @@ test("KV cancellation during discovery skips both the overview and the engine fa
   const gate = Promise.withResolvers<Response>()
   const { client, requests } = fixture([gate.promise])
   const controller = new AbortController()
-  const reading = client.getKvOverview(engine, "photos", true, controller.signal)
+  const reading = client.getKvOverview("photos", true, controller.signal)
   controller.abort()
   gate.resolve(Response.json(kvCapabilities))
   await assert.rejects(reading, { name: "AbortError" })
@@ -4721,7 +4721,7 @@ test("a stale page, error or malformed delete receipt cannot replay or switch pr
 test("listing method and view controls are independent and choose legacy only before a request", async () => {
   const legacy = fixture([], "legacy")
   assert.equal(await legacy.client.selectObjectEntries(), undefined)
-  assert.equal(await legacy.client.listBucketSummaries(listing), undefined)
+  await assert.rejects(legacy.client.listBucketSummaries(listing), /Bucket listing capability changed/)
   assert.deepEqual(legacy.requests, [])
   const bucketOnly = fixture(
     [Response.json(listingCapabilities), Response.json(summaryBody)],
@@ -4738,7 +4738,7 @@ test("listing method and view controls are independent and choose legacy only be
     baseUrl,
     "ListObjectEntries",
   )
-  assert.equal(await objectOnly.client.listBucketSummaries(listing), undefined)
+  await assert.rejects(objectOnly.client.listBucketSummaries(listing), /Bucket listing capability changed/)
   const read = await objectOnly.client.selectObjectEntries()
   assert.ok(read)
   assert.deepEqual((await read(directory)).Contents, [])
@@ -4748,13 +4748,13 @@ test("listing method and view controls are independent and choose legacy only be
     Response.json(summaryBody),
   ])
   for (const view of ["BASIC", "CATALOG"] as const)
-    assert.equal(await full.client.listBucketSummaries({ ...listing, view }), undefined)
+    await assert.rejects(full.client.listBucketSummaries({ ...listing, view }), /Bucket listing capability changed/)
   assert.deepEqual((await full.client.listBucketSummaries(listing))?.rows, [])
   assert.equal(full.requests.length, 2)
   const explicit = fixture([
     Response.json({ ...listingCapabilities, supportedViews: [{ method: "ListBucketSummaries", views: ["BASIC"] }] }),
   ])
-  assert.equal(await explicit.client.listBucketSummaries(listing), undefined)
+  await assert.rejects(explicit.client.listBucketSummaries(listing), /Bucket listing capability changed/)
   assert.deepEqual(explicit.requests, [probe])
 })
 
@@ -5444,7 +5444,7 @@ test("signs raw UTF-8 JSON once on literal action paths and signs both settings 
   assert.ok(search)
   assert.deepEqual((await search.load()).items, [])
   const verify = { key: " 目录/键+%🗝 ", bindingEtag: overview.bindingEtag }
-  assert.deepEqual(await client.verifyKvEntryRead(noNativeRead, "photos", verify.key, verify.bindingEtag), {
+  assert.deepEqual(await client.verifyKvEntryRead("photos", verify.key, verify.bindingEtag), {
     state: "readable",
     bytesVerified: 0n,
   })
@@ -11174,7 +11174,7 @@ test("an explicit tag-only projection never fabricates denied metadata or forwar
 test("object browser requires management listing even when a legacy bucket listing would otherwise be available", async () => {
   const f = fixture([], "legacy")
   await assert.rejects(
-    f.client.listBucketSummaries({ view: "FULL", pageSize: 30 }, undefined, true),
+    f.client.listBucketSummaries({ view: "FULL", pageSize: 30 }),
     /Bucket listing capability changed/,
   )
   assert.equal(f.requests.length, 0)
@@ -11193,7 +11193,7 @@ test("distributed discovery enables the complete management object contract with
     Response.json(inspectedTags),
     Response.json({ objectVersions: [] }),
   ])
-  assert.deepEqual((await client.listBucketSummaries(listing, undefined, true))?.rows, [])
+  assert.deepEqual((await client.listBucketSummaries(listing))?.rows, [])
   const list = await client.selectObjectEntries()
   assert.ok(list)
   assert.deepEqual((await list({ ...directory, deletedView: "SHOW" })).Contents, [])
@@ -11202,7 +11202,10 @@ test("distributed discovery enables the complete management object contract with
   assert.ok(await client.getObjectTransfer())
   assert.ok(await client.getObjectDeletion())
   assert.ok(await client.getObjectZipDownload(true))
-  assert.equal(await client.getKvEntryDeletion("photos", ["k"], undefined, new AbortController().signal), undefined)
+  await assert.rejects(
+    client.getKvEntryDeletion("photos", ["k"], undefined, new AbortController().signal),
+    /KV deletion capability unavailable/,
+  )
   assert.equal(requests.length, 5)
   for (const [i, path] of requests.entries()) {
     assert.ok(path.startsWith(origin + "/rustfs/admin/" + (i < 2 ? "v5/" : "buckets/")))

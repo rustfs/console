@@ -28,7 +28,7 @@ export function validatedPlacement(data: Omit<KvPlacement, "raw">) {
   return { version: data.version, hash: data.hash, replicas: data.replicas, nodes }
 }
 
-// Mutations still use the engine. Their existing binding preflight must reject a recreated bucket.
+// Revalidate the selected binding before confirming a mutation.
 export function bindKvClient<T extends Pick<KvClient, "placement">>(
   client: T,
   bucket: string,
@@ -40,7 +40,7 @@ export function bindKvClient<T extends Pick<KvClient, "placement">>(
     ...client,
     async placement(name: string, signal?: AbortSignal) {
       if (name !== bucket) throw new Error("KV binding changed")
-      const current = await admin.getKvOverview(client, bucket, false, signal)
+      const current = await admin.getKvOverview(bucket, false, signal)
       if (current.bindingEtag !== bindingEtag) throw new Error("KV binding changed")
       return current.placement
     },

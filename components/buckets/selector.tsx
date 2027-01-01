@@ -5,7 +5,7 @@ import { useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
 import { cn } from "@/lib/utils"
 
 interface BucketSelectorProps {
@@ -31,37 +31,41 @@ export function BucketSelector({
   description,
 }: BucketSelectorProps) {
   const { t } = useTranslation()
-  const { listBuckets } = useBucket()
+  const { listBucketSummaries } = useAdmin()
 
   const [buckets, setBuckets] = useState<Array<{ label: string; value: string }>>([])
   const [loading, setLoading] = useState(true)
   const hasAutoSelected = useRef(false)
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     const load = async () => {
       setLoading(true)
       try {
-        const response = await listBuckets()
-        const list = (response?.Buckets ?? [])
-          .filter((b): b is { Name: string } => Boolean(b?.Name))
-          .map((b) => ({
-            label: b.Name,
-            value: b.Name,
-          }))
-          .sort((a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label))
-        if (!cancelled) setBuckets(list)
+        const names = new Set<string>()
+        const tokens = new Set<string>()
+        let pageToken: string | undefined
+        do {
+          const page = await listBucketSummaries({ view: "BASIC", pageSize: 100, orderBy: "name", pageToken }, signal)
+          signal.throwIfAborted()
+          for (const row of page.rows) names.add(row.Name)
+          pageToken = page.nextPageToken
+          if (pageToken && tokens.has(pageToken)) throw new Error("Repeated bucket listing cursor")
+          if (pageToken) tokens.add(pageToken)
+        } while (pageToken)
+        setBuckets(Array.from(names, (name) => ({ label: name, value: name })))
       } catch {
-        if (!cancelled) setBuckets([])
+        if (!signal.aborted) setBuckets([])
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       }
     }
     load()
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [listBuckets])
+  }, [listBucketSummaries])
 
   useEffect(() => {
     if (!loading && buckets.length > 0 && value === null && !hasAutoSelected.current) {

@@ -12,7 +12,6 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { Button } from "@/components/ui/button"
-import type { KvClient } from "@/lib/kv-cache/client"
 import { validEntryKey } from "@/lib/kv-cache/entries"
 import { useAdmin } from "@/contexts/api-context"
 
@@ -23,7 +22,7 @@ export type VerificationControls = {
   results: ReadonlyMap<string, Verification>
 }
 
-export function useVerification(client: KvClient, bucket: string, bindingEtag?: string) {
+export function useVerification(bucket: string, bindingEtag?: string) {
   const admin = useAdmin()
   const { t } = useTranslation()
   const { canAction, checkAction } = usePermissions()
@@ -64,7 +63,7 @@ export function useVerification(client: KvClient, bucket: string, bindingEtag?: 
         record("failed")
         return
       }
-      const result = await admin.verifyKvEntryRead(client, bucket, key, bindingEtag, signal)
+      const result = await admin.verifyKvEntryRead(bucket, key, bindingEtag, signal)
       record(result.state, result.bytesVerified)
     } catch {
       record("failed")

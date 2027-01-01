@@ -62,7 +62,7 @@ function QuickResults({ close }: { close: () => void }) {
   const [revision, setRevision] = useState(0)
   const list = canAction("s3:ListAllMyBuckets")
   const info = canAction("admin:ServerInfo")
-  const bucketPage = useBucketPage({ view: "BASIC", enabled: list, search: query, pageSize: 12, forceOnMount: true })
+  const bucketPage = useBucketPage({ view: "BASIC", enabled: list, search: query, pageSize: 12 })
   const buckets = bucketPage.rows.map((row) => row.Name)
   const [nodes, setNodes] = useState<string[] | null>()
 

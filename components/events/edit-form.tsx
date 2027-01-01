@@ -4,7 +4,7 @@ import * as React from "react"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -18,18 +18,12 @@ import {
 } from "@/components/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { useBucket } from "@/hooks/use-bucket"
-import { usePermissions } from "@/hooks/use-permissions"
-import { useEventTarget } from "@/hooks/use-event-target"
 import { useMessage } from "@/lib/feedback/message"
 import {
-  buildNotificationFilterRules,
   EVENT_OPTIONS,
   extractNotificationFilterValues,
   getEventSelection,
-  toS3Events,
   updateEventSelection,
-  updateNotificationRule,
   type NotificationFormV5,
   type NotificationItem,
 } from "@/lib/events"
@@ -40,9 +34,8 @@ interface EventsEditFormProps {
   onOpenChange: (open: boolean) => void
   bucketName: string
   subscription: NotificationItem | null
-  onSuccess?: () => void
   disabled?: boolean
-  native?: NotificationFormV5
+  native: NotificationFormV5
 }
 
 export function EventsEditForm({
@@ -50,48 +43,22 @@ export function EventsEditForm({
   onOpenChange,
   bucketName,
   subscription,
-  onSuccess,
   disabled = false,
   native,
 }: EventsEditFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { getEventTargetArnList } = useEventTarget()
-  const { putBucketNotifications, listBucketNotifications } = useBucket()
-  const { checkCapability } = usePermissions()
 
   const [resourceName, setResourceName] = useState("")
   const [prefix, setPrefix] = useState("")
   const [suffix, setSuffix] = useState("")
   const [events, setEvents] = useState<string[]>([])
-  const [legacyArns, setArnList] = useState<string[]>([])
-  const arnList = native?.arns ?? legacyArns
+  const arnList = native.arns
   const [arnLoading, setArnLoading] = useState(false)
-  const [arnError, setArnError] = useState("")
-  const [arnReloadVersion, setArnReloadVersion] = useState(0)
   const [resourceNameError, setResourceNameError] = useState("")
   const [eventsError, setEventsError] = useState("")
   const [saveError, setSaveError] = useState("")
   const [submitting, setSubmitting] = useState(false)
-
-  const loadArnList = useCallback(async () => {
-    setArnLoading(true)
-    setArnError("")
-    try {
-      const res = (await getEventTargetArnList()) as string[]
-      setArnList(res ?? [])
-    } catch {
-      setArnList([])
-      setArnError(t("Unable to load event targets."))
-    } finally {
-      setArnLoading(false)
-    }
-  }, [getEventTargetArnList, t])
-
-  const legacy = !native
-  useEffect(() => {
-    if (open && legacy) scheduleMicrotask(() => loadArnList())
-  }, [arnReloadVersion, legacy, loadArnList, open])
 
   const loadMore = async () => {
     if (!native?.loadMore) return
@@ -157,7 +124,7 @@ export function EventsEditForm({
   }
 
   const handleSubmit = async () => {
-    if (disabled || submitting || arnLoading || arnError) {
+    if (disabled || submitting || arnLoading) {
       if (disabled) {
         message.warning(t("Notify is disabled. Enable notify before managing bucket event subscriptions."))
       }
@@ -174,42 +141,14 @@ export function EventsEditForm({
     setSubmitting(true)
     setSaveError("")
     try {
-      if (native) {
-        await native.save({
-          target: resourceName,
-          events: updateEventSelection(events, subscription.events),
-          prefix: prefix || undefined,
-          suffix: suffix || undefined,
-        })
-        message.success(t("Update Success"))
-        onOpenChange(false)
-        return
-      }
-      const uniqueS3Events = toS3Events(events)
-
-      if (!uniqueS3Events.length) {
-        message.error(t("No valid events found after conversion"))
-        return
-      }
-
-      const filterRules = buildNotificationFilterRules(subscription.filterRules, prefix, suffix)
-
-      const currentResponse = await listBucketNotifications(bucketName)
-      const currentNotifications = (currentResponse ?? {}) as unknown as Record<string, unknown>
-      const updated = updateNotificationRule(currentNotifications, subscription, {
-        arn: resourceName,
-        events: uniqueS3Events,
-        filterRules,
+      await native.save({
+        target: resourceName,
+        events: updateEventSelection(events, subscription.events),
+        prefix: prefix || undefined,
+        suffix: suffix || undefined,
       })
-
-      if (!updated) throw new Error(t("Configuration changed. Refresh and try again."))
-
-      if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      await putBucketNotifications(bucketName, updated)
       message.success(t("Update Success"))
       onOpenChange(false)
-      onSuccess?.()
     } catch (error) {
       console.error("Failed to update bucket notification:", error)
       const msg = (error as Error)?.message || t("Update Failed")
@@ -264,21 +203,6 @@ export function EventsEditForm({
                 {saveError}
               </div>
             ) : null}
-            {arnError ? (
-              <Alert variant="destructive">
-                <AlertTitle>{t("Unable to load event targets.")}</AlertTitle>
-                <AlertDescription>{t("Refresh to try again.")}</AlertDescription>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                  onClick={() => setArnReloadVersion((value) => value + 1)}
-                >
-                  {t("Refresh")}
-                </Button>
-              </Alert>
-            ) : null}
 
             <DialogSection title={t("Configuration")}>
               <Field>
@@ -290,7 +214,7 @@ export function EventsEditForm({
                       setResourceName(value ?? "")
                       if (value) setResourceNameError("")
                     }}
-                    disabled={disabled || submitting || arnLoading || Boolean(arnError) || !arnOptions.length}
+                    disabled={disabled || submitting || arnLoading || !arnOptions.length}
                   >
                     <SelectTrigger
                       id="event-edit-resource-name"
@@ -321,9 +245,7 @@ export function EventsEditForm({
                   </Button>
                 )}
                 {arnLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
-                {!arnLoading && !arnError && arnList.length === 0 ? (
-                  <FieldDescription>{t("No Data")}</FieldDescription>
-                ) : null}
+                {!arnLoading && arnList.length === 0 ? <FieldDescription>{t("No Data")}</FieldDescription> : null}
                 {resourceNameError ? (
                   <FieldDescription id="event-edit-resource-name-error" role="alert" className="text-destructive">
                     {resourceNameError}
@@ -417,11 +339,7 @@ export function EventsEditForm({
             >
               {t("Cancel")}
             </Button>
-            <Button
-              type="submit"
-              className="w-full sm:w-auto"
-              disabled={disabled || submitting || arnLoading || Boolean(arnError)}
-            >
+            <Button type="submit" className="w-full sm:w-auto" disabled={disabled || submitting || arnLoading}>
               {submitting ? t("Saving…") : t("Save")}
             </Button>
           </DialogFooter>

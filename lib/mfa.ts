@@ -20,14 +20,7 @@ export const TOTP_CODE_LENGTH = 6
  */
 export const RECOVERY_CODE_LENGTH = 20
 
-/**
- * Error code the server returns from `AssumeRole` when the identity has a second
- * factor enrolled and the request carried none.
- *
- * Matched as a substring because the server embeds it in a human-readable
- * message, and because the AWS SDK surfaces STS errors with varying envelopes
- * depending on how the response is parsed.
- */
+/** The management session response uses this signal to request a second factor. */
 export const ERR_MFA_REQUIRED = "MultiFactorAuthRequired"
 
 /** Characters the server's recovery-code alphabet excludes. */

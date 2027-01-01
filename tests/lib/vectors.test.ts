@@ -1,3 +1,5 @@
+import { ApiClient } from "../../lib/api-client"
+import { AwsClient } from "../../lib/aws4fetch"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
@@ -47,7 +49,14 @@ const index: IndexInfo = {
   },
 }
 const creds = { accessKeyId: "example", secretAccessKey: "test-key", sessionToken: "test-session", region: "us-east-1" }
-const client = createVectorClient("https://example.test", creds)
+function vectors(base: string) {
+  const signer = new AwsClient({ ...creds, service: "s3" })
+  return createVectorClient(
+    new ApiClient(signer, { management: true, baseUrl: base + "/rustfs/admin/v5" }),
+    creds.region,
+  )
+}
+const client = vectors("https://example.test")
 const form: QueryForm = {
   mode: "vector",
   topK: 3,
@@ -192,7 +201,7 @@ test("a missing key cannot fall through to a custom vector", async (t) => {
 })
 test("hybrid requests fetch the selected key and use only its data", async (t) => {
   t.mock.method(globalThis, "fetch", async (r: Request) => {
-    assert.equal(new URL(r.url).pathname, "/GetVectors")
+    assert.equal(new URL(r.url).pathname, "/rustfs/admin/consoleVectors/GetVectors")
     assert.deepEqual(await r.json(), { ...scope, keys: [sample.key], returnData: true })
     return Response.json({ vectors: [sample] })
   })
@@ -233,21 +242,23 @@ test("SigV4 signs the exact UTF-8 request with the session token and sends the p
   })
   const input = { ...scope, vectors: [sample] }
   t.mock.method(globalThis, "fetch", async (r: Request) => {
-    assert.equal(r.url, "https://example.test/rustfs/api/PutVectors")
+    assert.equal(r.url, "https://example.test/rustfs/api/rustfs/admin/consoleVectors/PutVectors")
     assert.equal(r.method, "POST")
     const body = await r.text()
     assert.deepEqual(JSON.parse(body), input)
     assert.equal(r.headers.get("x-amz-content-sha256"), createHash("sha256").update(body).digest("hex"))
     assert.equal(r.headers.get("x-amz-security-token"), creds.sessionToken)
-    assert.match(r.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    assert.match(r.headers.get("authorization") ?? "", /us-east-1\/s3\/aws4_request/)
     return Response.json({})
   })
-  await createVectorClient("https://example.test/rustfs/api/", creds).call("PutVectors", input)
+  await vectors("https://example.test/rustfs/api").call("PutVectors", input)
 })
 test("tag requests distinguish literal plus signs from spaces", async (t) => {
   t.mock.method(globalThis, "fetch", async (r: Request) => {
-    assert.equal(new URL(r.url).pathname, "/tags/" + encodeURIComponent(index.indexArn))
-    assert.equal(new URL(r.url).search, "?tagKeys=a%20b&tagKeys=a%2Bb")
+    assert.equal(new URL(r.url).pathname, "/rustfs/admin/consoleVectors/UntagResource")
+    assert.equal(r.method, "POST")
+    assert.equal(new URL(r.url).search, "")
+    assert.deepEqual(await r.json(), { resourceArn: index.indexArn, tagKeys: ["a b", "a+b"] })
     return new Response(null, { status: 204 })
   })
   await client.untag(index.indexArn, ["a b", "a+b"])
@@ -550,7 +561,7 @@ test("write-only and declined previews stay unknown, other failures do not repla
 test("a preview without a negotiated check uses the original 100-key native batches", async (t) => {
   const received: string[][] = []
   t.mock.method(globalThis, "fetch", async (request: Request) => {
-    assert.equal(new URL(request.url).pathname, "/GetVectors")
+    assert.equal(new URL(request.url).pathname, "/rustfs/admin/consoleVectors/GetVectors")
     const body = await request.json()
     assert.deepEqual(body, { ...scope, keys: body.keys })
     received.push(body.keys)
@@ -630,7 +641,7 @@ test("a missing key-query capability keeps the native route, while denial and ca
   ])
 })
 
-test("a runtime vector endpoint keeps its own path instead of appending the management prefix", async (t) => {
+test("vector writes stay on the configured management prefix", async (t) => {
   const saved = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/management"
   t.after(() => {
@@ -638,17 +649,11 @@ test("a runtime vector endpoint keeps its own path instead of appending the mana
     else process.env.NEXT_PUBLIC_API_PREFIX = saved
   })
   t.mock.method(globalThis, "fetch", async (request: Request) => {
-    assert.equal(request.url, "https://objects.example.test/vectors/PutVectors")
-    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    assert.equal(request.url, "https://console.example.test/management/rustfs/admin/consoleVectors/PutVectors")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3\/aws4_request/)
     return Response.json({})
   })
-  await createVectorClient(
-    "https://objects.example.test/vectors",
-    creds,
-    undefined,
-    "https://objects.example.test/vectors",
-    true,
-  ).call("PutVectors", {
+  await vectors("https://console.example.test/management").call("PutVectors", {
     ...scope,
     vectors: [sample],
   })
@@ -663,14 +668,14 @@ test("subpath Console endpoints keep the host path before the proxy prefix", asy
   })
   const serverHost = "https://console.example.test/tenant"
   t.mock.method(globalThis, "fetch", async (request: Request) => {
-    assert.equal(request.url, "https://console.example.test/tenant/proxy/ListVectorBuckets")
-    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3vectors\/aws4_request/)
+    assert.equal(request.url, "https://console.example.test/tenant/proxy/rustfs/admin/consoleVectors/ListVectorBuckets")
+    assert.match(request.headers.get("authorization") ?? "", /us-east-1\/s3\/aws4_request/)
     return Response.json({ vectorBuckets: [] })
   })
-  await createVectorClient(serverHost, creds, undefined, serverHost).call("ListVectorBuckets", {})
+  await vectors(serverHost + "/proxy").call("ListVectorBuckets", {})
 })
 
-test("standalone vector endpoints keep their own base path without the Console prefix", async (t) => {
+test("standalone vector reads use the selected management endpoint", async (t) => {
   const previous = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/console-api"
   t.after(() => {
@@ -678,11 +683,8 @@ test("standalone vector endpoints keep their own base path without the Console p
     else process.env.NEXT_PUBLIC_API_PREFIX = previous
   })
   t.mock.method(globalThis, "fetch", async (request: Request) => {
-    assert.equal(request.url, "https://data.example.test/s3/ListVectorBuckets")
+    assert.equal(request.url, "https://console.example.test/console-api/rustfs/admin/consoleVectors/ListVectorBuckets")
     return Response.json({ vectorBuckets: [] })
   })
-  await createVectorClient("https://data.example.test/s3", creds, undefined, "https://console.example.test").call(
-    "ListVectorBuckets",
-    {},
-  )
+  await vectors("https://console.example.test/console-api").call("ListVectorBuckets", {})
 })

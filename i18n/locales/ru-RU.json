@@ -711,7 +711,7 @@
   "Local filesystem": "Локальная файловая система",
   "Login": "Вход",
   "Login Failed": "Ошибка входа",
-  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Не удалось подключиться к конечной точке данных для обмена учётными данными через STS. Проверьте адрес конечной точки и доступ из браузера.",
+  "Could not reach the management endpoint. Check the address and your connection.": "Не удалось подключиться к точке управления. Проверьте адрес и подключение.",
   "Login Problems?": "Проблемы со входом?",
   "Login Success": "Вход успешен",
   "Login with {name}": "Войти через {name}",

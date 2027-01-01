@@ -14,7 +14,6 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { validCacheBucket, kvErrorCode } from "@/lib/kv-cache/workspace"
-import { invalidateBucketsCache } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import type { KvClient } from "@/lib/kv-cache/client"
 import { useOperationSignal } from "./use-operation"
@@ -57,7 +56,6 @@ export function OpenDialog({
       }
       if (signal.aborted) return
       await client.create(bucket)
-      invalidateBucketsCache()
       if (!signal.aborted) select(bucket)
     } catch (e) {
       const code = kvErrorCode(e)

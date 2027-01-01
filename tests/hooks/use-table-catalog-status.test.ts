@@ -61,7 +61,7 @@ function catalog(api: ApiClient, endpoint: string, prefix?: string) {
   }
 }
 
-test("the catalog hook signs bootstrap and every operation for the data listener, leaving Admin on its own port", async (t) => {
+test("catalog bootstrap and all operations stay on the management listener regardless of Iceberg discovery", async (t) => {
   const saved = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/edge/"
   t.after(() => {
@@ -77,7 +77,8 @@ test("the catalog hook signs bootstrap and every operation for the data listener
   }
   const signer = new AwsClient(credentials)
   const api = new ApiClient(signer, {
-    baseUrl: "https://store.test:9001/edge/rustfs/admin/v3",
+    baseUrl: "https://store.test:9001/edge/rustfs/admin/v5",
+    management: true,
     headers: { "Content-Type": "application/json" },
   })
   const data = "https://store.test:9000/edge/tenant/"
@@ -124,8 +125,9 @@ test("the catalog hook signs bootstrap and every operation for the data listener
   await reader.dropNamespace(bucket, namespace)
   await reader.disableTableBucket(bucket)
   assert.equal(requests.length, 22)
-  assert.equal(requests[0].url, data + "iceberg/v1/config")
-  assert.ok(requests.slice(1).every(({ url }) => url.startsWith(data + "_iceberg/v1/")))
+  const root = "https://store.test:9001/edge/rustfs/admin/consoleTables/"
+  assert.equal(requests[0].url, root + "config")
+  assert.ok(requests.every(({ url }) => url.startsWith(root)))
   assert.deepEqual(new Set(requests.map(({ method }) => method)), new Set(["GET", "POST", "PUT", "DELETE"]))
   assert.ok(
     requests.every(
@@ -141,12 +143,12 @@ test("the catalog hook signs bootstrap and every operation for the data listener
       url: request.url.replace("/edge/", "/"),
       method: request.method,
       datetime: request.headers.get("X-Amz-Date")!,
-      headers: { "Content-Type": "application/json" },
+      headers: { Accept: "application/json", "X-RustFS-Admin-Contract": "distributed-v2" },
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
-  await api.get("/is-admin")
-  assert.equal(requests.at(-1)?.url, "https://store.test:9001/edge/rustfs/admin/v3/is-admin")
+  await assert.rejects(api.get("/is-admin"), /operation unavailable/)
+  assert.equal(requests.length, 22)
 })
 
 test("same-host deployments keep the catalog route and existing session error handling", async () => {
@@ -160,7 +162,8 @@ test("same-host deployments keep the catalog route and existing session error ha
       },
     },
     {
-      baseUrl: "https://same.test/rustfs/admin/v3",
+      baseUrl: "https://same.test/rustfs/admin/v5",
+      management: true,
       errorHandler: new ApiErrorHandler({
         onUnauthorized: async () => {
           handled.push(401)
@@ -175,10 +178,13 @@ test("same-host deployments keep the catalog route and existing session error ha
   await assert.rejects(old.getCatalogConfig(), { status: 403 })
   await assert.rejects(old.getTableBucket("warehouse"), { status: 401 })
   assert.deepEqual(handled, [401])
-  assert.deepEqual(seen, ["https://same.test/iceberg/v1/config", "https://same.test/iceberg/v1/buckets/warehouse"])
+  assert.deepEqual(seen, [
+    "https://same.test/rustfs/admin/consoleTables/config",
+    "https://same.test/rustfs/admin/consoleTables/buckets/warehouse",
+  ])
 })
 
-test("catalog requests use the same mounted, separate and runtime endpoints as the SDK", async (t) => {
+test("mounted, separate and runtime data endpoints cannot affect the management path", async (t) => {
   const env = process.env
   const serverHost = "https://console.test/tenant"
   process.env = { ...env, NEXT_PUBLIC_API_PREFIX: "/edge", NEXT_PUBLIC_SERVER_HOST: serverHost }
@@ -198,13 +204,17 @@ test("catalog requests use the same mounted, separate and runtime endpoints as t
     ["https://console.test:9000/tenant/edge", true, "https://console.test:9000/tenant/edge"],
   ] as const) {
     const route = resolveAwsEndpoint(serverHost, endpoint, runtime)
-    const api = new ApiClient(new AwsClient(credentials), { directDataEndpoint: !route.prefix })
+    const api = new ApiClient(new AwsClient(credentials), {
+      management: true,
+      baseUrl: serverHost + "/edge/rustfs/admin/v5",
+    })
     await catalog(api, route.endpoint).getCatalogConfig()
     const request = requests.at(-1)!
-    assert.equal(request.url, expected + "/iceberg/v1/config")
+    assert.equal(request.url, serverHost + "/edge/rustfs/admin/consoleTables/config", expected)
     const upstream = new AwsV4Signer({
       ...credentials,
-      url: route.endpoint + "/iceberg/v1/config",
+      url: "https://console.test/rustfs/admin/consoleTables/config",
+      headers: { Accept: "application/json", "X-RustFS-Admin-Contract": "distributed-v2" },
       method: request.method,
       datetime: request.headers.get("X-Amz-Date")!,
       apiPrefix: "",
@@ -213,7 +223,7 @@ test("catalog requests use the same mounted, separate and runtime endpoints as t
   }
 })
 
-test("runtime catalog mounts use their complete signed path even when it overlaps the management prefix", async (t) => {
+test("a runtime data mount overlapping the management prefix cannot change the signed catalog path", async (t) => {
   const saved = process.env.NEXT_PUBLIC_API_PREFIX
   process.env.NEXT_PUBLIC_API_PREFIX = "/management"
   t.after(() => {
@@ -222,8 +232,8 @@ test("runtime catalog mounts use their complete signed path even when it overlap
   })
   const credentials = { accessKeyId: "fixture", secretAccessKey: "example", region: "us-east-1", service: "s3" }
   const api = new ApiClient(new AwsClient(credentials), {
-    baseUrl: "https://console.test/management/rustfs/admin/v3",
-    directDataEndpoint: true,
+    baseUrl: "https://console.test/management/rustfs/admin/v5",
+    management: true,
   })
   const requests: Request[] = []
   t.mock.method(globalThis, "fetch", async (request: Request) => {
@@ -233,14 +243,10 @@ test("runtime catalog mounts use their complete signed path even when it overlap
   for (const mount of ["/objects", "/management/buckets"]) {
     await catalog(api, "https://storage.test" + mount).getCatalogConfig()
   }
-  await api.get("/is-admin")
+  await assert.rejects(api.get("/is-admin"), /operation unavailable/)
   assert.deepEqual(
     requests.map((request) => request.url),
-    [
-      "https://storage.test/objects/iceberg/v1/config",
-      "https://storage.test/management/buckets/iceberg/v1/config",
-      "https://console.test/management/rustfs/admin/v3/is-admin",
-    ],
+    [...Array(2).fill("https://console.test/management/rustfs/admin/consoleTables/config")],
   )
 
   delete process.env.NEXT_PUBLIC_API_PREFIX
@@ -250,6 +256,7 @@ test("runtime catalog mounts use their complete signed path even when it overlap
       url: request.url.replace("console.test/management/", "console.test/"),
       datetime: request.headers.get("X-Amz-Date")!,
       method: "GET",
+      headers: { Accept: "application/json", "X-RustFS-Admin-Contract": "distributed-v2" },
     })
     assert.equal(request.headers.get("Authorization"), await upstream.authHeader())
   }
@@ -271,7 +278,7 @@ test("catalog pages only admit children of the requested parent and never consum
         })
       },
     },
-    { baseUrl: "https://same.test/rustfs/admin/v3" },
+    { baseUrl: "https://same.test/rustfs/admin/v5", management: true },
   )
   const reader = catalog(api, "https://same.test")
   await assert.rejects(reader.listNamespaces("warehouse", ["team.sales"]), /Mismatched catalog namespace/)

@@ -14,17 +14,11 @@ import { getEventsColumns } from "@/components/events/columns"
 import { NotificationSummary } from "@/components/events/notification-summary"
 import { useAdmin } from "@/contexts/api-context"
 import { useResource } from "@/hooks/use-resource"
-import { useBucket } from "@/hooks/use-bucket"
-import { useModuleSwitches } from "@/hooks/use-module-switches"
-import { usePermissions } from "@/hooks/use-permissions"
-import { canManageNotifyBackedFeature } from "@/lib/notify-module-access"
-import { createLatestRequestGate } from "@/lib/bucket-configuration"
+
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import {
-  extractNotificationFilterValues,
   getDisplayEvents,
-  getNotificationConfigKey,
   getNotificationType,
   TYPE_BADGE_CLASSES,
   type NotificationFormValue,
@@ -43,44 +37,26 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, checkCapability, canAction } = usePermissions()
-  const { listBucketNotifications, putBucketNotifications } = useBucket()
-  const { getModuleSwitches } = useModuleSwitches()
   const { getBucketNotifications, saveBucketNotificationRule, removeBucketNotificationRule } = useAdmin()
   const read = React.useCallback(
-    async (signal: AbortSignal) => (await getBucketNotifications(bucketName, signal)) ?? ("legacy" as const),
+    (signal: AbortSignal) => getBucketNotifications(bucketName, signal),
     [bucketName, getBucketNotifications],
   )
   const snapshot = useResource(read)
   const replaceSnapshot = snapshot.replace
-  const legacy = snapshot.data === "legacy"
-  const canReadLegacyNotify = legacy && canAction("admin:ServerInfo")
-  const view = snapshot.data === "legacy" ? undefined : snapshot.data
-  const eventsContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const canEditEvents = legacy ? canCapability("bucket.events.edit", eventsContext) : view?.rules.canEdit === true
-
-  const [legacyRows, setData] = React.useState<NotificationItem[]>([])
-  const [legacyLoading, setLoading] = React.useState(true)
-  const loading = legacy ? legacyLoading : snapshot.loading
-  const data = legacy ? legacyRows : (view?.rules.data ?? emptyRows)
-  const [loadError, setLoadError] = React.useState("")
-  const [notifyError, setNotifyError] = React.useState("")
+  const view = snapshot.data
+  const canEditEvents = view?.rules.canEdit === true
+  const loading = snapshot.loading
+  const data = view?.rules.data ?? emptyRows
   const [mutatingId, setMutatingId] = React.useState<string | null>(null)
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<NotificationItem | null>(null)
   const [formEtag, setFormEtag] = React.useState<string>()
   const [loadingTargets, setLoadingTargets] = React.useState(false)
-  const [notifyEnabled, setNotifyEnabled] = React.useState<boolean | undefined>(undefined)
-  const [requestGate] = React.useState(createLatestRequestGate)
 
-  const canManageBucketEvents =
-    canEditEvents &&
-    !loading &&
-    !loadingTargets &&
-    !mutatingId &&
-    (!legacy || (canReadLegacyNotify && canManageNotifyBackedFeature(notifyEnabled) && !loadError && !notifyError))
-  const canSave = canManageBucketEvents && (legacy || view?.canSaveRule === true)
-  const canRemove = canManageBucketEvents && (legacy || view?.canRemoveRule === true)
+  const canManageBucketEvents = canEditEvents && !loading && !loadingTargets && !mutatingId
+  const canSave = canManageBucketEvents && view?.canSaveRule === true
+  const canRemove = canManageBucketEvents && view?.canRemoveRule === true
   const targets = view?.targets.data
 
   const moreTargets =
@@ -130,95 +106,6 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
     }
   }
 
-  const loadData = React.useCallback(async () => {
-    const requestVersion = requestGate.begin()
-    setLoading(true)
-    try {
-      const [response, switches] = await Promise.allSettled([
-        listBucketNotifications(bucketName),
-        canReadLegacyNotify ? getModuleSwitches() : undefined,
-      ])
-
-      if (!requestGate.isCurrent(requestVersion)) return
-
-      if (switches.status === "fulfilled" && switches.value) {
-        setNotifyEnabled(switches.value.notify_enabled)
-        setNotifyError("")
-      } else {
-        setNotifyEnabled(undefined)
-        setNotifyError(t("Unable to verify whether notify is enabled. Refresh before making changes."))
-      }
-
-      if (response.status === "rejected") {
-        throw response.reason
-      }
-
-      const responseValue = response.value
-      const notifications: NotificationItem[] = []
-
-      const addFromConfig = (
-        configs: Array<{
-          Id?: string
-          LambdaFunctionArn?: string
-          QueueArn?: string
-          TopicArn?: string
-          Events?: string[]
-          Filter?: { Key?: { FilterRules?: Array<{ Name: string; Value: string }> } }
-        }>,
-        type: NotificationItem["type"],
-        arnKey: "LambdaFunctionArn" | "QueueArn" | "TopicArn",
-      ) => {
-        ;(configs ?? []).forEach(
-          (config: {
-            Id?: string
-            Filter?: { Key?: { FilterRules?: Array<{ Name: string; Value: string }> } }
-            Events?: string[]
-          }) => {
-            const { prefix, suffix } = extractNotificationFilterValues(config.Filter?.Key?.FilterRules)
-            const arn = (config as Record<string, string>)[arnKey]
-            const sourceId = config.Id?.trim() || undefined
-            notifications.push({
-              id: sourceId ?? `missing-${type.toLowerCase()}-${notifications.length}`,
-              sourceId,
-              type,
-              arn: arn ?? "",
-              events: config.Events ?? [],
-              prefix,
-              suffix,
-              filterRules: config.Filter?.Key?.FilterRules ?? [],
-            })
-          },
-        )
-      }
-
-      const r = responseValue as {
-        LambdaFunctionConfigurations?: unknown[]
-        QueueConfigurations?: unknown[]
-        TopicConfigurations?: unknown[]
-      }
-
-      addFromConfig((r?.LambdaFunctionConfigurations ?? []) as never[], "Lambda", "LambdaFunctionArn")
-      addFromConfig((r?.QueueConfigurations ?? []) as never[], "SQS", "QueueArn")
-      addFromConfig((r?.TopicConfigurations ?? []) as never[], "SNS", "TopicArn")
-
-      setData(notifications)
-      setLoadError("")
-    } catch {
-      if (!requestGate.isCurrent(requestVersion)) return
-      setLoadError(t("Unable to load event subscriptions. Refresh before making changes."))
-    } finally {
-      if (requestGate.isCurrent(requestVersion)) setLoading(false)
-    }
-  }, [bucketName, canReadLegacyNotify, getModuleSwitches, listBucketNotifications, requestGate, t])
-
-  React.useEffect(() => {
-    if (!legacy) return
-    loadData()
-    return () => {
-      requestGate.invalidate()
-    }
-  }, [legacy, loadData, requestGate])
-
   const handleRowDelete = React.useCallback(
     (row: NotificationItem) => {
       if (!canRemove || row.readOnly) return
@@ -236,33 +123,14 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
           if (mutatingId) return
           setMutatingId(row.sourceId ?? row.id)
           try {
-            if (view) {
-              if (!view.rules.etag || !row.sourceId) throw new Error(t("Configuration changed. Refresh and try again."))
-              const updated = await removeBucketNotificationRule(bucketName, {
-                ruleId: row.sourceId,
-                etag: view.rules.etag,
-              })
-              replaceSnapshot({ ...view, ...updated })
-              message.success(t("Delete Success"))
-              return
-            }
-            if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
-              throw new Error(t("Permission required"))
-            const currentResponse = await listBucketNotifications(bucketName)
-            const currentNotifications = (currentResponse ?? {}) as unknown as Record<string, unknown[]>
-            const configKey = getNotificationConfigKey(row.type)
-            const configs = (currentNotifications as Record<string, Array<{ Id?: string }>>)[configKey] ?? []
-            const matches = configs.filter((config) => config.Id === row.sourceId)
-            if (matches.length !== 1) throw new Error(t("Configuration changed. Refresh and try again."))
-            const updated = configs.filter((config) => config.Id !== row.sourceId)
-            const newConfig = {
-              ...currentNotifications,
-              [configKey]: updated,
-            }
-
-            await putBucketNotifications(bucketName, newConfig)
+            if (!view) return
+            if (!view.rules.etag || !row.sourceId) throw new Error(t("Configuration changed. Refresh and try again."))
+            const updated = await removeBucketNotificationRule(bucketName, {
+              ruleId: row.sourceId,
+              etag: view.rules.etag,
+            })
+            replaceSnapshot({ ...view, ...updated })
             message.success(t("Delete Success"))
-            await loadData()
           } catch (error) {
             message.error(`${t("Delete Failed")}: ${(error as Error).message ?? error}`)
           } finally {
@@ -271,21 +139,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         },
       })
     },
-    [
-      bucketName,
-      canRemove,
-      checkCapability,
-      dialog,
-      listBucketNotifications,
-      loadData,
-      message,
-      mutatingId,
-      putBucketNotifications,
-      removeBucketNotificationRule,
-      replaceSnapshot,
-      t,
-      view,
-    ],
+    [bucketName, canRemove, dialog, message, mutatingId, removeBucketNotificationRule, replaceSnapshot, t, view],
   )
 
   const handleRowEdit = React.useCallback(
@@ -322,19 +176,19 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
 
   const actions = (
     <>
-      {canEditEvents && (legacy || view?.canSaveRule) ? (
+      {canEditEvents && view?.canSaveRule ? (
         <Button
           onClick={() => {
             setFormEtag(view?.rules.etag)
             setNewFormOpen(true)
           }}
-          disabled={!canSave || (!legacy && !targets?.rows.length && !moreTargets)}
+          disabled={!canSave || (!targets?.rows.length && !moreTargets)}
         >
           <RiAddLine className="size-4" aria-hidden />
           <span>{t("Add Event Subscription")}</span>
         </Button>
       ) : null}
-      <Button variant="outline" onClick={legacy ? loadData : snapshot.reload} disabled={loading || mutatingId !== null}>
+      <Button variant="outline" onClick={snapshot.reload} disabled={loading || mutatingId !== null}>
         <RiRefreshLine className="size-4" aria-hidden />
         <span>{t("Refresh")}</span>
       </Button>
@@ -355,7 +209,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
       {view && <NotificationSummary key={bucketName} snapshot={view} loadMore={moreTargets} loading={loadingTargets} />}
     </>
   )
-  if (!legacy && !view?.rules.data && view?.rules.state !== "NOT_CONFIGURED") {
+  if (!view?.rules.data && view?.rules.state !== "NOT_CONFIGURED") {
     return (
       <div className="flex flex-col gap-4">
         {header}
@@ -377,47 +231,16 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
   return (
     <div className="flex flex-col gap-4">
       {header}
-      {canEditEvents && notifyEnabled === false ? (
-        <Alert>
-          <AlertTitle>{t("Notify is disabled")}</AlertTitle>
-          <AlertDescription>
-            {t("Enable notify in Settings before managing bucket event subscriptions.")}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {legacy && notifyError ? (
-        <Alert variant="destructive">
-          <AlertTitle>{t("Notify status unavailable")}</AlertTitle>
-          <AlertDescription>{notifyError}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      {legacy && loadError ? (
-        <Alert variant="destructive">
-          <AlertTitle>{t("Event subscriptions unavailable")}</AlertTitle>
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
-      ) : null}
-
       <div className="hidden md:block">
-        <DataTable
-          table={table}
-          isLoading={loading}
-          emptyTitle={t("No event subscriptions")}
-          emptyDescription={legacy ? t("Add Event Subscription to get started") : ""}
-        />
+        <DataTable table={table} isLoading={loading} emptyTitle={t("No event subscriptions")} emptyDescription="" />
       </div>
 
       <div className="space-y-3 md:hidden" aria-live="polite">
         {loading && data.length === 0 ? (
           <div className="border p-4 text-sm text-muted-foreground">{t("Loading")}</div>
-        ) : data.length === 0 && (!legacy || !loadError) ? (
+        ) : data.length === 0 ? (
           <div className="border p-4">
             <p className="text-sm font-medium">{t("No event subscriptions")}</p>
-            {legacy && (
-              <p className="mt-1 text-sm text-muted-foreground">{t("Add Event Subscription to get started")}</p>
-            )}
           </div>
         ) : (
           data.map((item) => (
@@ -454,7 +277,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
               ) : null}
               {canEditEvents && !item.readOnly ? (
                 <div className="space-y-2">
-                  {(legacy || view?.canSaveRule) && (
+                  {view?.canSaveRule && (
                     <Button
                       variant="outline"
                       className="min-h-11 w-full whitespace-normal break-all"
@@ -465,7 +288,7 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
                       {`${t("Edit")}: ${item.sourceId ?? t("Unnamed subscription")}`}
                     </Button>
                   )}
-                  {(legacy || view?.canRemoveRule) && (
+                  {view?.canRemoveRule && (
                     <Button
                       variant="outline"
                       className="min-h-11 w-full whitespace-normal break-all"
@@ -482,19 +305,14 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
         )}
       </div>
 
-      {legacy || (view?.canSaveRule && view.rules.canEdit) ? (
+      {view?.canSaveRule && view.rules.canEdit ? (
         <>
           <EventsNewForm
             open={newFormOpen}
             onOpenChange={setNewFormOpen}
             bucketName={bucketName}
-            onSuccess={loadData}
             disabled={!canSave || view?.targets.state === "PERMISSION_DENIED"}
-            native={
-              view
-                ? { arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }
-                : undefined
-            }
+            native={{ arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }}
           />
 
           <EventsEditForm
@@ -504,13 +322,8 @@ export function BucketEventsTab({ bucketName, hideTitle = false, renderHeader }:
             }}
             bucketName={bucketName}
             subscription={editing}
-            onSuccess={loadData}
             disabled={!canSave}
-            native={
-              view
-                ? { arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }
-                : undefined
-            }
+            native={{ arns: targets?.rows.map(({ arn }) => arn) ?? [], loadMore: moreTargets, save: saveRule }}
           />
         </>
       ) : null}

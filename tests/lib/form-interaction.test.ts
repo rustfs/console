@@ -8,7 +8,7 @@ import ts from "typescript"
 import type { LoginFormProps } from "../../components/auth/login-form"
 import { normalizeS3Endpoint } from "../../lib/config-helpers"
 import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
-import { StsEndpointUnavailableError } from "../../lib/sts-error"
+import { SessionEndpointUnavailableError } from "../../lib/session-error"
 import { validateObjectTransfer } from "../../lib/object-transfer"
 import { getOptionalBucketNameError } from "../../lib/bucket-name"
 import {
@@ -41,7 +41,7 @@ async function load(file: string) {
         specifier === "@/lib/browser-session" ||
         specifier === "@/lib/bucket-quota-display" ||
         specifier === "@/lib/safe-date" ||
-        specifier === "@/lib/sts-error" ||
+        specifier === "@/lib/session-error" ||
         specifier === "@/lib/kv-cache/entries" ||
         specifier.startsWith("@/lib/vectors/")
       )
@@ -326,6 +326,7 @@ test("lifecycle tiers page on demand and a denied continuation evicts the first 
     tiers: [{ name: "WARM", provider: "s3" }],
     referencedTiers: [{ name: "REFERENCED", provider: "s3" }],
     standardRules: [],
+    canSaveRule: true,
     nextTierPageToken: "first",
     nextTiers,
   }))
@@ -395,11 +396,10 @@ const cacheKey = "nested/entry +%"
 const cacheBinding = '"verified"'
 
 async function mountVerification(t: TestContext, verifyKvEntryRead: Mock, grant = true) {
-  const engine = {}
   const checkAction = t.mock.fn(async () => grant)
   let state: ReturnType<typeof import("../../components/kv-cache/verification").useVerification>
   function Panel() {
-    state = useVerification(engine, "photos", cacheBinding)
+    state = useVerification("photos", cacheBinding)
     return React.createElement(
       React.Fragment,
       null,
@@ -416,7 +416,6 @@ async function mountVerification(t: TestContext, verifyKvEntryRead: Mock, grant 
     Button: (props: React.ComponentProps<"button">) => React.createElement("button", props),
   })
   return {
-    engine,
     container,
     checkAction,
     open: () => React.act(() => state.verify.request(cacheKey)),
@@ -445,8 +444,8 @@ test("KV confirmation rechecks the exact key on click and reports zero verified 
   )
   assert.equal(read.mock.callCount(), 1)
   const args: unknown[] = read.mock.calls[0].arguments
-  assert.deepEqual(args.slice(0, 4), [panel.engine, "photos", cacheKey, cacheBinding])
-  assert.ok(args[4] instanceof AbortSignal)
+  assert.deepEqual(args.slice(0, 3), ["photos", cacheKey, cacheBinding])
+  assert.ok(args[3] instanceof AbortSignal)
   assert.match(panel.container.textContent, /kvCache.entries.read.readable0 B/)
 })
 
@@ -472,7 +471,7 @@ test("an aborted KV read cannot publish a late miss, and an unclassified 404 sta
   assert.match(panel.container.textContent, /kvCache.entries.read.reading/)
   await panel.forget()
   const args: unknown[] = read.mock.calls[0].arguments
-  assert.equal((args[4] as AbortSignal).aborted, true)
+  assert.equal((args[3] as AbortSignal).aborted, true)
   await React.act(async () => pending.resolve({ state: "missing" }))
   assert.doesNotMatch(panel.container.textContent, /kvCache.entries.read.missing/)
   await panel.open()
@@ -1038,19 +1037,19 @@ test("a failed login restores the submit action and reports the failure", async 
   assert.deepEqual(ui.errors, ["Login Failed"])
 })
 
-test("a data endpoint outage offers a targeted retry from the login form", async (t) => {
+test("a management endpoint outage offers a targeted retry from the login form", async (t) => {
   const ui = await loginPage(t)
   await React.act(async () => {
     void ui.props.handleLogin(submitEvent)
   })
-  await React.act(async () => ui.deferred.reject(new StsEndpointUnavailableError(new TypeError("Failed to fetch"))))
-  assert.match(ui.props.exchangeError ?? "", /data endpoint/)
+  await React.act(async () => ui.deferred.reject(new SessionEndpointUnavailableError(new TypeError("Failed to fetch"))))
+  assert.match(ui.props.exchangeError ?? "", /management endpoint/)
   assert.equal(ui.props.submitting, false)
   assert.deepEqual(ui.errors, [])
 })
 
-test("a data endpoint outage keeps the second-factor form open for retry", async (t) => {
-  const secondFactorError = new StsEndpointUnavailableError(new TypeError("Failed to fetch"))
+test("a management endpoint outage keeps the second-factor form open for retry", async (t) => {
+  const secondFactorError = new SessionEndpointUnavailableError(new TypeError("Failed to fetch"))
   const ui = await loginPage(t, { secondFactorError })
   await React.act(async () => {
     void ui.props.handleLogin(submitEvent)
@@ -1058,7 +1057,7 @@ test("a data endpoint outage keeps the second-factor form open for retry", async
   await React.act(async () => ui.deferred.resolve({ status: "mfa-required", challenge: "challenge-1" }))
   await React.act(async () => ui.props.secondFactor!.setCode("123456"))
   await React.act(async () => ui.props.secondFactor!.onSubmit(submitEvent))
-  assert.match(ui.props.secondFactor?.error ?? "", /data endpoint/)
+  assert.match(ui.props.secondFactor?.error ?? "", /management endpoint/)
   assert.equal(ui.props.secondFactor?.submitting, false)
   assert.deepEqual(ui.routes, [])
 })
@@ -1128,17 +1127,16 @@ const { ObjectTransferDialog } = (await load(
 )) as typeof import("../../components/object/transfer-dialog")
 
 test("transfer bucket suggestions respect listing grants independently of the destination", async (t) => {
-  const list = "s3:ListAllMyBuckets"
   for (const [mode, kind, expected] of [
     ["copy", "v5", ["BASIC"]],
     ["move", "v5", ["BASIC"]],
     ["move", "v5-denied", ["BASIC"]],
-    ["copy", "legacy", ["BASIC", list, "list"]],
-    ["move", "legacy-denied", ["BASIC", list]],
-    ["move", "unsupported-denied", ["BASIC", list]],
+    ["copy", "legacy", ["BASIC"]],
+    ["move", "legacy-denied", ["BASIC"]],
+    ["move", "unsupported-denied", ["BASIC"]],
   ] as const)
     await t.test(mode + " " + kind, async (t) => {
-      const denied = kind.endsWith("-denied")
+      const denied = kind !== "v5"
       const calls: string[] = []
       const destinations = new Set<string>()
       const permissions = {
@@ -1159,6 +1157,7 @@ test("transfer bucket suggestions respect listing grants independently of the de
           calls.push(view)
           if (kind === "v5-denied") throw Object.assign(new Error("denied"), { status: 403 })
           if (kind === "v5") return { rows: [{ Name: "archive", CreationDate: "2026-01-01" }] }
+          throw Object.assign(new Error("Listing unavailable"), { status: kind.endsWith("-denied") ? 403 : 501 })
         },
         listBuckets: async () => {
           calls.push("list")
@@ -1179,11 +1178,10 @@ test("transfer bucket suggestions respect listing grants independently of the de
       })
       const { container } = await mount(t, dialog, {
         useS3: () => ({}),
-        useAdmin: () => ({}),
         useKvDirectory: () => ({ names: new Set() }),
         useMessage: () => ({}),
         usePermissions: () => permissions,
-        useBucket: () => api,
+        useAdmin: () => api,
         useBucketPage,
         validateObjectTransfer,
         useCapabilityChecks: (checks: { capability: string; context: { objectKey: string } }[]) => {
@@ -1206,7 +1204,7 @@ test("transfer bucket suggestions respect listing grants independently of the de
       })
       assert.deepEqual(calls, expected)
       assert.equal(container.querySelectorAll("datalist option").length, denied ? 1 : 2)
-      assert.equal(page.error, denied ? "denied" : undefined)
+      assert.equal(page.error, kind === "legacy" ? "request" : denied ? "denied" : undefined)
       assert.equal(destinations.size, 0)
       const change = (input: Props, value: string) =>
         React.act(async () => (input.onChange as (e: { target: { value: string } }) => void)({ target: { value } }))
@@ -1266,7 +1264,7 @@ test("versioned setup uses the resolved bucket grants and updates only the curre
     })
   }
   await mount(t, React.createElement(Probe), {
-    useBucket: () => api,
+    useAdmin: () => api,
     usePermissions: () => permissions,
     useMessage: () => ({ success: () => calls.push("success"), error: () => calls.push("error") }),
     getOptionalBucketNameError,
@@ -1323,7 +1321,7 @@ test("a provisioned bucket never crosses a permission change or reuses a previou
     page = useBucketPage({ view: "FULL", pageSize: 1 })
     return null
   }
-  await mount(t, React.createElement(Probe), { useBucket: () => api, usePermissions: () => permissions })
+  await mount(t, React.createElement(Probe), { useAdmin: () => api, usePermissions: () => permissions })
   await React.act(async () => page.next!())
   const record = page.recordProvisioned
   await React.act(async () => record("gamma"))
@@ -1352,7 +1350,7 @@ test("a provisioned bucket never crosses a permission change or reuses a previou
   assert.equal(tokens.length, 3)
 })
 
-test("legacy bucket creation sets object lock and versioning in one request and blocks dismissal", async (t) => {
+test("bucket provisioning sets object lock and versioning in one request and blocks dismissal", async (t) => {
   const switches = new Map<string, { checked: boolean; disabled: boolean; onCheckedChange: (value: boolean) => void }>()
   let nameInput: { onChange: (event: { target: { value: string } }) => void }
   let createButton: { onClick: () => void; disabled: boolean }
@@ -1364,10 +1362,10 @@ test("legacy bucket creation sets object lock and versioning in one request and 
   const versions: unknown[] = []
   const permissionChecks: unknown[] = []
   const api = {
-    getBucketProvisioner: legacyProvisioner,
-    createBucket: async (payload: unknown) => {
+    getBucketProvisioner: async () => async (payload: unknown) => {
       creates.push(payload)
       await request.promise
+      return { state: "SUCCEEDED" }
     },
     putBucketVersioning: async (...args: unknown[]) => {
       versions.push(args)
@@ -1377,7 +1375,7 @@ test("legacy bucket creation sets object lock and versioning in one request and 
     t,
     React.createElement(BucketNewForm, { show: true, onShowChange: (open: boolean) => closed.push(open) }),
     {
-      useBucket: () => api,
+      useAdmin: () => api,
       usePermissions: () => ({
         canCapability: () => true,
         mayCapability: () => true,
@@ -1412,9 +1410,9 @@ test("legacy bucket creation sets object lock and versioning in one request and 
   assert.equal(switches.get("bucket-new-object-lock")!.checked, true)
   assert.equal(switches.get("bucket-new-version")!.checked, true)
   assert.equal(switches.get("bucket-new-version")!.disabled, true)
-  assert.equal(switches.get("bucket-new-quota")!.disabled, true)
-  assert.equal(switches.get("bucket-new-retention")?.disabled ?? true, true)
-  assert.match(container.textContent ?? "", /bucket settings after creation/i)
+  assert.equal(switches.get("bucket-new-quota")!.disabled, false)
+  assert.equal(switches.get("bucket-new-retention")?.disabled, false)
+  assert.doesNotMatch(container.textContent ?? "", /bucket settings after creation/i)
   await React.act(async () => nameInput!.onChange({ target: { value: "research-archive" } }))
   await React.act(async () => {
     void createButton!.onClick()
@@ -1423,63 +1421,66 @@ test("legacy bucket creation sets object lock and versioning in one request and 
   assert.equal(cancelButton!.disabled, true)
   assert.deepEqual(closed, [])
   await React.act(async () => request.resolve())
-  assert.deepEqual(creates, [{ Bucket: "research-archive", ObjectLockEnabledForBucket: true }])
+  assert.deepEqual(creates, [{ bucket: "research-archive", objectLock: true, versioning: true }])
   assert.deepEqual(versions, [])
-  assert.deepEqual(permissionChecks, [
-    ["bucket.create", { bucket: "research-archive" }],
-    ["bucket.versioning.edit", { bucket: "research-archive" }],
-    ["bucket.objectLock.edit", { bucket: "research-archive" }],
-  ])
+  assert.deepEqual(permissionChecks, [])
   assert.deepEqual(closed, [false])
 })
 
 for (const status of [undefined, 503, 409] as const) {
-  test(`legacy creation reports ${status ?? "lost receipt"} without claiming success or sending settings`, async (t) => {
+  test(`provisioning reports ${status ?? "lost receipt"} without claiming success or sending settings`, async (t) => {
     let nameInput: Props
     let submit: () => Promise<void>
     const calls: string[] = []
-    const denied = Object.assign(new Error("Already exists"), { $metadata: { httpStatusCode: status } })
-    await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => calls.push("closed") }), {
-      useBucket: () => ({
-        getBucketProvisioner: legacyProvisioner,
-        createBucket: async () => {
-          calls.push("create")
-          throw denied
+    const denied = Object.assign(new Error("Already exists"), { status })
+    const getBucketProvisioner = async () => async () => {
+      calls.push("create")
+      throw denied
+    }
+    const { container } = await mount(
+      t,
+      React.createElement(BucketNewForm, { show: true, onShowChange: () => calls.push("closed") }),
+      {
+        useAdmin: () => ({
+          getBucketProvisioner,
+          putBucketQuota: async () => calls.push("quota"),
+          putBucketVersioning: async () => calls.push("version"),
+          putObjectLockConfiguration: async () => calls.push("retention"),
+        }),
+        usePermissions: () => ({
+          canCapability: () => true,
+          mayCapability: () => true,
+          checkCapability: async () => true,
+        }),
+        useMessage: () => ({
+          error: (text: string) => calls.push(text),
+          success: () => calls.push("success"),
+          warning: (text: string) => calls.push(text),
+        }),
+        getOptionalBucketNameError: () => null,
+        cn: () => "input",
+        Input: (props: Props) => {
+          if (props.id === "bucket-name") nameInput = props
+          return null
         },
-        putBucketQuota: async () => calls.push("quota"),
-        putBucketVersioning: async () => calls.push("version"),
-        putObjectLockConfiguration: async () => calls.push("retention"),
-      }),
-      usePermissions: () => ({
-        canCapability: () => true,
-        mayCapability: () => true,
-        checkCapability: async () => true,
-      }),
-      useMessage: () => ({
-        error: (text: string) => calls.push(text),
-        success: () => calls.push("success"),
-        warning: (text: string) => calls.push(text),
-      }),
-      getOptionalBucketNameError: () => null,
-      cn: () => "input",
-      Input: (props: Props) => {
-        if (props.id === "bucket-name") nameInput = props
-        return null
+        Button: (props: Props) => {
+          if (props.variant === "default") submit = props.onClick as typeof submit
+          return pass(props)
+        },
       },
-      Button: (props: Props) => {
-        if (props.variant === "default") submit = props.onClick as typeof submit
-        return pass(props)
-      },
-    })
+    )
     await React.act(async () =>
       (nameInput.onChange as (e: { target: { value: string } }) => void)({ target: { value: "research-archive" } }),
     )
     await React.act(async () => submit())
-    assert.deepEqual(
-      calls,
+    assert.deepEqual(calls, ["create"])
+    assert.match(
+      container.textContent ?? "",
       status === 409
-        ? ["create", "Already exists"]
-        : ["create", "Bucket creation could not be confirmed. Check the bucket list before trying again.", "closed"],
+        ? /Bucket setup conflicts/
+        : status === 503
+          ? /Create Failed/
+          : /Bucket creation could not be confirmed/,
     )
   })
 }
@@ -1493,10 +1494,13 @@ test("the bucket form blocks zero-width spaces until the name is corrected", asy
     if (bucket) permissionTargets.add(bucket)
     return true
   }
+  const getBucketProvisioner = async () => async (payload: unknown) => {
+    submitted.push(payload)
+    return { state: "SUCCEEDED" }
+  }
   const { container } = await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => {} }), {
-    useBucket: () => ({
-      getBucketProvisioner: legacyProvisioner,
-      createBucket: async (payload: unknown) => submitted.push(payload),
+    useAdmin: () => ({
+      getBucketProvisioner,
     }),
     usePermissions: () => ({
       canCapability: recordPermissionTarget,
@@ -1535,51 +1539,62 @@ test("the bucket form blocks zero-width spaces until the name is corrected", asy
   assert.equal(container.querySelector('[role="alert"]'), null)
   assert.equal(createButton!.disabled, false)
   await React.act(async () => createButton!.onClick())
-  assert.deepEqual(submitted, [{ Bucket: "support-service-files", ObjectLockEnabledForBucket: false }])
+  assert.deepEqual(submitted, [{ bucket: "support-service-files", objectLock: false, versioning: false }])
   assert.deepEqual([...permissionTargets], ["support-service-files"])
 })
 
-test("legacy bucket creation cannot silently omit an object lock when access changes", async (t) => {
+test("bucket provisioning cannot silently omit an object lock when access changes", async (t) => {
   const actions: string[] = []
   let name: Props
   let lock: Props
   let submit: () => Promise<void>
-  await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => actions.push("closed") }), {
-    useBucket: () => ({ getBucketProvisioner: legacyProvisioner, createBucket: async () => actions.push("created") }),
-    usePermissions: () => ({
-      canCapability: () => true,
-      mayCapability: () => true,
-      checkCapability: async (action: string) => action !== "bucket.objectLock.edit",
-    }),
-    useMessage: () => ({ error: (text: string) => actions.push(text), success: () => actions.push("success") }),
-    getOptionalBucketNameError: () => null,
-    cn: () => "",
-    Input: (props: Props) => {
-      if (props.id === "bucket-name") name = props
-      return null
+  const attempted: unknown[] = []
+  const getBucketProvisioner = async () => async (request: unknown) => {
+    attempted.push(request)
+    return { state: "FAILED", status: 403 }
+  }
+  const { container } = await mount(
+    t,
+    React.createElement(BucketNewForm, { show: true, onShowChange: () => actions.push("closed") }),
+    {
+      useAdmin: () => ({ getBucketProvisioner, createBucket: async () => actions.push("legacy") }),
+      usePermissions: () => ({
+        canCapability: () => true,
+        mayCapability: () => true,
+        checkCapability: async (action: string) => action !== "bucket.objectLock.edit",
+      }),
+      useMessage: () => ({ error: (text: string) => actions.push(text), success: () => actions.push("success") }),
+      getOptionalBucketNameError: () => null,
+      cn: () => "",
+      Input: (props: Props) => {
+        if (props.id === "bucket-name") name = props
+        return null
+      },
+      Switch: (props: Props) => {
+        if (props.id === "bucket-new-object-lock") lock = props
+        return null
+      },
+      Button: (props: Props) => {
+        if (props.variant === "default") submit = props.onClick as typeof submit
+        return pass(props)
+      },
     },
-    Switch: (props: Props) => {
-      if (props.id === "bucket-new-object-lock") lock = props
-      return null
-    },
-    Button: (props: Props) => {
-      if (props.variant === "default") submit = props.onClick as typeof submit
-      return pass(props)
-    },
-  })
+  )
   await React.act(async () =>
     (name.onChange as (e: { target: { value: string } }) => void)({ target: { value: "research-archive" } }),
   )
   await React.act(async () => (lock.onCheckedChange as (v: boolean) => void)(true))
   await React.act(async () => submit())
-  assert.deepEqual(actions, ["Access Denied"])
+  assert.deepEqual(attempted, [{ bucket: "research-archive", objectLock: true, versioning: true }])
+  assert.match(container.textContent ?? "", /Access Denied/)
+  assert.deepEqual(actions, [])
 })
 
 test("enabling bucket retention explains lifecycle expiration limits", async (t) => {
   const provisioner = async () => async () => ({ state: "SUCCEEDED" })
   const switches = new Map<string, { onCheckedChange: (value: boolean) => void }>()
   const { container } = await mount(t, React.createElement(BucketNewForm, { show: true, onShowChange: () => {} }), {
-    useBucket: () => ({ getBucketProvisioner: provisioner }),
+    useAdmin: () => ({ getBucketProvisioner: provisioner }),
     usePermissions: () => ({ canCapability: () => true, mayCapability: () => true }),
     useMessage: () => ({ error: () => {}, success: () => {} }),
     getOptionalBucketNameError: () => null,
@@ -1623,7 +1638,7 @@ test("a partially provisioned bucket identifies metadata reload separately from 
     }),
     {
       default: ({ href, children }: Props) => React.createElement("a", { href: String(href) }, children),
-      useBucket: () => api,
+      useAdmin: () => api,
       usePermissions: () => ({
         canCapability: () => true,
         mayCapability: () => true,
@@ -1693,7 +1708,7 @@ test("bucket setup keeps the draft for an explicit confirmation, status refresh 
     t,
     React.createElement(BucketNewForm, { show: true, onShowChange: () => calls.push("closed") }),
     {
-      useBucket: () => api,
+      useAdmin: () => api,
       usePermissions: () => ({
         canCapability: () => true,
         mayCapability: () => true,
@@ -1995,7 +2010,7 @@ test("management-only bucket creation is unavailable without ProvisionBucket eve
     t,
     React.createElement(BucketNewForm, { show: true, managementOnly: true, onShowChange: () => {} }),
     {
-      useBucket: () => ({ getBucketProvisioner: legacyProvisioner, createBucket: create }),
+      useAdmin: () => ({ getBucketProvisioner: legacyProvisioner, createBucket: create }),
       usePermissions: () => ({
         canCapability: () => true,
         mayCapability: () => true,

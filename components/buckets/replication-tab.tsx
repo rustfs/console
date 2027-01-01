@@ -8,22 +8,16 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useBucket } from "@/hooks/use-bucket"
 import { useAdmin } from "@/contexts/api-context"
 import type { ReplicationReadRule } from "@/lib/admin-replication"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
-import { useRuntimeCapabilities } from "@/hooks/use-runtime-capabilities"
+
 import { ReplicationNewForm } from "@/components/replication/new-form"
 import { ReplicationEditForm, type RemoteReplicationTarget } from "@/components/replication/edit-form"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import {
-  getReplicationDestinationBucket,
-  isMissingBucketConfiguration,
-  normalizeReplicationRulesForRolelessConfig,
-  removeMatchingBucketRule,
-} from "@/lib/bucket-configuration"
-import { isSiteReplicationRule, replicationTargetChoices, unchangedRuleIndex } from "@/lib/bucket-replication-rules"
+import { getReplicationDestinationBucket, normalizeReplicationRulesForRolelessConfig } from "@/lib/bucket-configuration"
+import { isSiteReplicationRule, replicationTargetChoices } from "@/lib/bucket-replication-rules"
 import type { ColumnDef } from "@tanstack/react-table"
 
 type ReplicationRule = ReplicationReadRule
@@ -39,85 +33,42 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
   const message = useMessage()
   const dialog = useDialog()
   const { getBucketReplicationSnapshot } = useAdmin()
-  const [protocol, setProtocol] = React.useState<"v5" | "legacy">()
   const [snapshot, setSnapshot] = React.useState<Awaited<ReturnType<typeof getBucketReplicationSnapshot>>>()
   const [nextPageToken, setNextPageToken] = React.useState<string>()
   const [loadingTargets, setLoadingTargets] = React.useState(false)
   const [targetPageError, setTargetPageError] = React.useState(false)
-  const {
-    canCapability,
-    canAction,
-    checkCapability,
-    checkAction,
-    hasFetchedPolicy,
-    hasPendingChecks,
-    retryPermissions,
-  } = usePermissions()
+  const { canAction, hasFetchedPolicy, hasPendingChecks, retryPermissions } = usePermissions()
   useActionChecks([
     { action: "s3:GetReplicationConfiguration", context: { bucket: bucketName } },
     { action: "s3:PutReplicationConfiguration", context: { bucket: bucketName } },
     { action: "admin:GetBucketTarget", context: { bucket: bucketName } },
     { action: "admin:SetBucketTarget", context: { bucket: bucketName } },
   ])
-  const {
-    capabilities,
-    discoveryDenied,
-    error: capabilitiesError,
-    reload: reloadCapabilities,
-  } = useRuntimeCapabilities(protocol === "legacy")
-  const {
-    getBucketReplication,
-    putBucketReplication,
-    deleteBucketReplication,
-    deleteRemoteReplicationTarget,
-    listRemoteReplicationTargets,
-  } = useBucket()
   const replicationContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const replicationSupported =
-    discoveryDenied || capabilities?.replication.bucketReplication.status.state === "supported"
-  const remoteTargetsSupported = discoveryDenied || capabilities?.replication.remoteTargets.status.state === "supported"
-  const replicationSupportMessage =
-    capabilities?.replication.bucketReplication.status.reason ??
-    capabilities?.replication.remoteTargets.status.reason ??
-    capabilitiesError ??
-    t("Unable to load replication rules. Refresh before making changes.")
   const canReadRules = hasFetchedPolicy && canAction("s3:GetReplicationConfiguration", replicationContext)
   const targetAccess = canReadRules && canAction("admin:GetBucketTarget", replicationContext)
-  const legacyTargets = protocol === "legacy" && remoteTargetsSupported && targetAccess
-  const canReadTargets = legacyTargets || (protocol === "v5" && targetAccess && snapshot?.targetState === "AVAILABLE")
+  const canReadTargets = targetAccess && snapshot?.targetState === "AVAILABLE"
   const canSetTarget = canAction("admin:SetBucketTarget", replicationContext)
   const deleteTarget = snapshot?.deleteTarget
-  const canWriteTargets = legacyTargets && canSetTarget
-  const saveRule = protocol === "v5" ? snapshot?.saveRule : undefined
-  const canEditLegacyReplication =
-    protocol === "legacy" &&
-    canReadRules &&
-    canCapability("bucket.replication.edit", replicationContext) &&
-    replicationSupported
+  const saveRule = snapshot?.saveRule
   const canSaveReplication =
     Boolean(saveRule) && canReadRules && canAction("s3:PutReplicationConfiguration", replicationContext)
   const [targetError, setTargetError] = React.useState(false)
   const [role, setRole] = React.useState("")
   const targetsDenied = snapshot?.targetState === "PERMISSION_DENIED"
-  const canCreateTarget =
-    canWriteTargets || (canSaveReplication && targetAccess && !targetsDenied && canSetTarget && !role)
+  const canCreateTarget = canSaveReplication && targetAccess && !targetsDenied && canSetTarget && !role
   const [data, setData] = React.useState<ReplicationRule[]>([])
   const [targets, setTargets] = React.useState<RemoteReplicationTarget[]>([])
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState("")
   const [mutatingRuleId, setMutatingRuleId] = React.useState<string | null>(null)
   const canRemoveRule = React.useCallback(
-    (rule: ReplicationRule) =>
-      protocol === "v5"
-        ? Boolean(snapshot?.removeRule && rule.ruleId && rule.readOnly === false)
-        : canEditLegacyReplication,
-    [canEditLegacyReplication, protocol, snapshot],
+    (rule: ReplicationRule) => Boolean(snapshot?.removeRule && rule.ruleId && rule.readOnly === false),
+    [snapshot],
   )
   const canEditRule = React.useCallback(
-    (rule: ReplicationRule) =>
-      canEditLegacyReplication ||
-      (canSaveReplication && Boolean(rule.ruleId && rule.targetArn && rule.readOnly === false)),
-    [canEditLegacyReplication, canSaveReplication],
+    (rule: ReplicationRule) => canSaveReplication && Boolean(rule.ruleId && rule.targetArn && rule.readOnly === false),
+    [canSaveReplication],
   )
   const [newFormOpen, setNewFormOpen] = React.useState(false)
   const [reuseTarget, setReuseTarget] = React.useState(false)
@@ -161,61 +112,31 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     }
     setLoading(true)
     setLoadError("")
-    let legacy = false
     try {
       const read = await getBucketReplicationSnapshot(bucketName, request.signal)
       if (!isCurrent()) return
-      if (read) {
-        setProtocol("v5")
-        setSnapshot(read)
-        setNextPageToken(read.nextPageToken)
-        setData(read.rules)
-        setRole(read.role)
-        setTargets(read.targets)
-        setTargetError(!["AVAILABLE", "PERMISSION_DENIED"].includes(read.targetState))
-        if (read.ruleState === "AVAILABLE" || read.ruleState === "NOT_CONFIGURED") return
-        if (read.ruleState === "PERMISSION_DENIED") {
-          setLoadError(t("Permission required"))
-          return
-        }
-        throw new Error("Replication rules are unavailable")
+      if (!read) throw new Error("Replication rules unavailable")
+      setSnapshot(read)
+      setNextPageToken(read.nextPageToken)
+      setData(read.rules)
+      setRole(read.role)
+      setTargets(read.targets)
+      setTargetError(!["AVAILABLE", "PERMISSION_DENIED"].includes(read.targetState))
+      if (read.ruleState === "AVAILABLE" || read.ruleState === "NOT_CONFIGURED") return
+      if (read.ruleState === "PERMISSION_DENIED") {
+        setLoadError(t("Permission required"))
+        return
       }
-      legacy = true
-      setProtocol("legacy")
-      const res = await getBucketReplication(bucketName)
-      if (!isCurrent()) return
-      setData(res?.ReplicationConfiguration?.Rules ?? [])
-      setRole(res?.ReplicationConfiguration?.Role?.trim() ?? "")
-    } catch (error) {
+      throw new Error("Replication rules are unavailable")
+    } catch {
       if (!isCurrent()) return
       setData([])
       setRole("")
-      if (!legacy || !isMissingBucketConfiguration(error, "replication")) {
-        setLoadError(t("Unable to load replication rules. Refresh before making changes."))
-      }
+      setLoadError(t("Unable to load replication rules. Refresh before making changes."))
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [bucketName, canReadRules, getBucketReplication, getBucketReplicationSnapshot, t])
-
-  React.useEffect(() => {
-    if (!legacyTargets || loading || loadError) return
-    const requestVersion = requestVersionRef.current
-    let cancelled = false
-    const isCurrent = () => !cancelled && requestVersion === requestVersionRef.current
-    listRemoteReplicationTargets(bucketName)
-      .then((targetList) => {
-        if (!isCurrent()) return
-        if (!Array.isArray(targetList)) throw new Error("Invalid target list")
-        setTargets(targetList)
-      })
-      .catch(() => {
-        if (isCurrent()) setTargetError(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [bucketName, legacyTargets, listRemoteReplicationTargets, loading, loadError])
+  }, [bucketName, canReadRules, getBucketReplicationSnapshot, t])
 
   const loadMoreTargets = async () => {
     if (!canReadTargets || !snapshot?.nextTargets || !nextPageToken || pagingRequest.current) return
@@ -274,38 +195,10 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       setMutatingRuleId(mutationKey)
 
       try {
-        if (protocol === "v5") {
-          if (!snapshot?.removeRule || !rule.ruleId) return
-          const result = await snapshot.removeRule(rule.ruleId)
-          if (result.state === "PARTIAL") {
-            message.warning(t("Rule deleted locally. Some sites still need the update."))
-          } else {
-            message.success(t("Delete Success"))
-          }
-          await loadData()
-          return
-        }
-        if (!(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        const currentConfig = await getBucketReplication(bucketName)
-        const currentRules = (currentConfig?.ReplicationConfiguration?.Rules ?? []) as ReplicationRule[]
-        const remaining = removeMatchingBucketRule(currentRules, rule)
-        const currentRole = currentConfig?.ReplicationConfiguration?.Role?.trim() ?? ""
-        if (!remaining || unchangedRuleIndex(currentRules, rule) < 0 || role !== currentRole)
-          throw new Error(t("Configuration changed. Refresh and try again."))
-        const targetArn = rule.Destination?.Bucket
-        if (!(await checkCapability("bucket.replication.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        if (remaining.length === 0) {
-          await deleteBucketReplication(bucketName)
-        } else {
-          await putBucketReplication(bucketName, {
-            Role: role,
-            Rules: remaining,
-          })
-        }
-        if (!role && targetArn && !remaining.some((item) => item.Destination?.Bucket === targetArn)) {
-          message.success(t("Rule deleted. Review the unused target before removing it."))
+        if (!snapshot?.removeRule || !rule.ruleId) return
+        const result = await snapshot.removeRule(rule.ruleId)
+        if (result.state === "PARTIAL") {
+          message.warning(t("Rule deleted locally. Some sites still need the update."))
         } else {
           message.success(t("Delete Success"))
         }
@@ -320,24 +213,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         setMutatingRuleId(null)
       }
     },
-    [
-      canRemoveRule,
-      protocol,
-      snapshot,
-      checkCapability,
-      checkAction,
-      deleteBucketReplication,
-      role,
-      bucketName,
-      getBucketReplication,
-      loadError,
-      loading,
-      mutatingRuleId,
-      putBucketReplication,
-      message,
-      t,
-      loadData,
-    ],
+    [canRemoveRule, snapshot, loadError, loading, mutatingRuleId, message, t, loadData],
   )
 
   const confirmCleanup = (arn: string, label: string, etag?: string) => {
@@ -347,43 +223,11 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       positiveText: t("Remove"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
-        if (mutatingRuleId || !(canWriteTargets || (canSetTarget && deleteTarget && etag))) return
+        if (mutatingRuleId || !(canSetTarget && deleteTarget && etag)) return
         setMutatingRuleId(arn)
         try {
-          if (protocol === "v5") {
-            if (!etag || !deleteTarget) return
-            await deleteTarget(arn, etag)
-            message.success(t("Delete Success"))
-            await loadData()
-            return
-          }
-
-          if (
-            !(await checkAction("s3:GetReplicationConfiguration", replicationContext)) ||
-            !(await checkAction("admin:GetBucketTarget", replicationContext))
-          )
-            throw new Error(t("Permission required"))
-          const current = await getBucketReplication(bucketName).catch((error: unknown) => {
-            if (isMissingBucketConfiguration(error, "replication")) return null
-            throw error
-          })
-          const config = current?.ReplicationConfiguration
-          const previous = targets.find((target) => target.arn === arn)
-          const latest = (await listRemoteReplicationTargets(bucketName)) as RemoteReplicationTarget[]
-          const match = latest.find((target) => target.arn === arn)
-          if (
-            !match ||
-            !previous ||
-            match.endpoint !== previous.endpoint ||
-            match.targetbucket !== previous.targetbucket ||
-            config?.Role?.trim() ||
-            config?.Rules?.some((rule) => rule.Destination?.Bucket === arn)
-          ) {
-            throw new Error(t("Configuration changed. Refresh and try again."))
-          }
-          if (!(await checkAction("admin:SetBucketTarget", replicationContext)))
-            throw new Error(t("Permission required"))
-          await deleteRemoteReplicationTarget(bucketName, arn)
+          if (!etag || !deleteTarget) return
+          await deleteTarget(arn, etag)
           message.success(t("Delete Success"))
           await loadData()
         } catch (error) {
@@ -566,7 +410,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
     ) : null
   const actions = (
     <>
-      {(canEditLegacyReplication || canSaveReplication) && (targetChoices.length > 0 || targetPagination) ? (
+      {canSaveReplication && (targetChoices.length > 0 || targetPagination) ? (
         <Button
           variant={canCreateTarget ? "outline" : "default"}
           onClick={() => {
@@ -578,7 +422,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           {t("Reuse a target")}
         </Button>
       ) : null}
-      {(canEditLegacyReplication || canSaveReplication) && canCreateTarget ? (
+      {canSaveReplication && canCreateTarget ? (
         <Button
           onClick={() => {
             setReuseTarget(false)
@@ -593,7 +437,6 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
       <Button
         variant="outline"
         onClick={() => {
-          if (protocol === "legacy") reloadCapabilities()
           void loadData()
         }}
         disabled={loading || mutatingRuleId !== null}
@@ -622,18 +465,9 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         </Alert>
       ) : null}
 
-      {protocol === "legacy" && ((capabilitiesError && !capabilities) || (capabilities && !replicationSupported)) ? (
-        <Alert variant="destructive">
-          <AlertTitle>{t("Replication rules unavailable")}</AlertTitle>
-          <AlertDescription>{replicationSupportMessage}</AlertDescription>
-        </Alert>
-      ) : null}
-
       {targetError && targetAccess ? (
         <p className="text-sm text-muted-foreground" role="status">
-          {protocol === "v5"
-            ? t("Target details unavailable")
-            : t("Target details unavailable. You can still manage rules with their existing destinations.")}
+          {t("Target details unavailable")}
         </p>
       ) : null}
       {!loadError ? (
@@ -744,7 +578,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
             return (
               <div className="flex flex-wrap items-center justify-between gap-3 p-4" key={arn}>
                 <span className="min-w-0 break-all text-sm">{label}</span>
-                {canWriteTargets || (canSetTarget && deleteTarget && etag) ? (
+                {canSetTarget && deleteTarget && etag ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -761,7 +595,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           {targetPagination && <div className="p-4">{targetPagination}</div>}
         </section>
       ) : null}
-      {newFormOpen && (canEditLegacyReplication || canSaveReplication) ? (
+      {newFormOpen && saveRule && canSaveReplication ? (
         <ReplicationNewForm
           choices={targetChoices}
           targetPagination={targetPagination}
@@ -776,7 +610,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
         />
       ) : null}
 
-      {editing && canEditRule(editing.rule) ? (
+      {editing && saveRule && canEditRule(editing.rule) ? (
         <ReplicationEditForm
           open={editing !== null}
           onOpenChange={(nextOpen) => {
@@ -789,7 +623,7 @@ export function BucketReplicationTab({ bucketName, hideTitle = false, renderHead
           canUpdateTarget={snapshot?.canUpdateTarget}
           saveRule={saveRule}
           role={role}
-          target={canWriteTargets || (canSaveReplication && canReadTargets && canSetTarget) ? editing.target : null}
+          target={canSaveReplication && canReadTargets && canSetTarget ? editing.target : null}
           sharedTarget={
             (editing.target?.referenceCount ?? 0) > 1 ||
             normalizedRules.filter((item) => (item.targetArn ?? item.Destination?.Bucket) === editing.target?.arn)

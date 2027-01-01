@@ -8,19 +8,14 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
-import { useBucket } from "@/hooks/use-bucket"
 import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { LifecycleNewForm } from "@/components/lifecycle/new-form"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { isMissingBucketConfiguration, removeMatchingBucketRule } from "@/lib/bucket-configuration"
+
 import { getLifecycleActions, lifecycleRowKey, type LifecycleRule, type LifecycleAction } from "@/lib/lifecycle-display"
-import {
-  getHourlyLifecycleError,
-  toHourlyLifecycleRow,
-  type HourlyLifecycleConfiguration,
-} from "@/lib/hourly-lifecycle"
+import { toHourlyLifecycleRow, type HourlyLifecycleConfiguration } from "@/lib/hourly-lifecycle"
 import type { ColumnDef } from "@tanstack/react-table"
 import type { BucketLifecycleRead } from "@/lib/admin-client"
 import type { SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
@@ -35,15 +30,8 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability, checkCapability } = usePermissions()
+  const { canCapability } = usePermissions()
   const { getBucketLifecycle, removeBucketLifecycleRule, saveBucketLifecycleRule } = useAdmin()
-  const {
-    getBucketLifecycleConfiguration,
-    deleteBucketLifecycle,
-    putBucketLifecycleConfiguration,
-    getBucketHourlyLifecycle,
-    putBucketHourlyLifecycle,
-  } = useBucket()
   const lifecycleContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
   const canEditLifecycle = canCapability("bucket.lifecycle.edit", lifecycleContext)
 
@@ -78,77 +66,33 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     [t],
   )
 
-  const loadData = React.useCallback(
-    async (requireV5 = false) => {
-      const requestVersion = ++requestVersionRef.current
-      readRequest.current?.abort()
-      const request = new AbortController()
-      readRequest.current = request
-      setLoading(true)
-      setHourlyLoading(true)
-      setAdminLifecycle(undefined)
-      const isCurrent = () => requestVersion === requestVersionRef.current
+  const loadData = React.useCallback(async () => {
+    const requestVersion = ++requestVersionRef.current
+    readRequest.current?.abort()
+    const request = new AbortController()
+    readRequest.current = request
+    setLoading(true)
+    setHourlyLoading(true)
+    setAdminLifecycle(undefined)
+    const isCurrent = () => requestVersion === requestVersionRef.current
 
-      try {
-        const response = await getBucketLifecycle(bucketName, request.signal)
-        if (!isCurrent()) return
-        if (response) {
-          applyAdminLifecycle(response)
-          return
-        }
-        if (requireV5) throw new Error("Lifecycle capability changed")
-      } catch {
-        if (!isCurrent()) return
-        const error = t("Unable to load lifecycle rules. Refresh before making changes.")
-        setStandardRules([])
-        setHourlyConfig(null)
-        setLoadError(error)
-        setHourlyLoadError(error)
-        setLoading(false)
-        setHourlyLoading(false)
-        return
-      }
-
-      await Promise.all([
-        getBucketLifecycleConfiguration(bucketName)
-          .then((response) => {
-            if (!isCurrent()) return
-            setStandardRules(response?.Rules ?? [])
-            setLoadError("")
-          })
-          .catch((error) => {
-            if (!isCurrent()) return
-            if (isMissingBucketConfiguration(error, "lifecycle")) {
-              setStandardRules([])
-              setLoadError("")
-            } else {
-              setLoadError(t("Unable to load lifecycle rules. Refresh before making changes."))
-            }
-          })
-          .finally(() => {
-            if (isCurrent()) setLoading(false)
-          }),
-        getBucketHourlyLifecycle(bucketName)
-          .then((config) => {
-            if (!isCurrent()) return
-            setHourlyConfig(config)
-            setHourlyLoadError("")
-          })
-          .catch((error) => {
-            if (!isCurrent()) return
-            setHourlyLoadError(
-              getHourlyLifecycleError(error) === "forbidden"
-                ? t("Permission required")
-                : t("Unable to load lifecycle rules. Refresh before making changes."),
-            )
-          })
-          .finally(() => {
-            if (isCurrent()) setHourlyLoading(false)
-          }),
-      ])
-    },
-    [applyAdminLifecycle, bucketName, getBucketLifecycle, getBucketLifecycleConfiguration, getBucketHourlyLifecycle, t],
-  )
+    try {
+      const response = await getBucketLifecycle(bucketName, request.signal)
+      if (!isCurrent()) return
+      if (!response) throw new Error("Lifecycle capability changed")
+      applyAdminLifecycle(response)
+    } catch {
+      if (!isCurrent()) return
+      const error = t("Unable to load lifecycle rules. Refresh before making changes.")
+      setStandardRules([])
+      setHourlyConfig(null)
+      setLoadError(error)
+      setHourlyLoadError(error)
+      setLoading(false)
+      setHourlyLoading(false)
+      return
+    }
+  }, [applyAdminLifecycle, bucketName, getBucketLifecycle, t])
 
   React.useEffect(() => {
     loadData()
@@ -171,13 +115,13 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
   const canDeleteRule = React.useCallback(
     (row: LifecycleRule) =>
       canEditLifecycle &&
+      !!adminLifecycle?.canRemoveRule &&
       mutatingRuleId === null &&
       !newFormOpen &&
       (row.hourlyHours === undefined
         ? standardAvailable &&
-          (!adminLifecycle ||
-            (Boolean(row.ID || (adminLifecycle.canRemoveRule && row.ruleHandle)) &&
-              (row.Status === "Enabled" || row.Status === "Disabled")))
+          Boolean(row.ID || row.ruleHandle) &&
+          (row.Status === "Enabled" || row.Status === "Disabled")
         : hourlyAvailable),
     [adminLifecycle, canEditLifecycle, standardAvailable, hourlyAvailable, mutatingRuleId, newFormOpen],
   )
@@ -219,96 +163,42 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
 
   const handleRowDelete = React.useCallback(
     async (row: LifecycleRule) => {
-      if (!canDeleteRule(row)) return
+      if (!canDeleteRule(row) || !adminLifecycle?.canRemoveRule) return
       setMutatingRuleId(lifecycleRowKey(row))
 
       const version = requestVersionRef.current
-      const native = adminLifecycle?.canRemoveRule
       try {
-        if (native) {
-          const section = row.hourlyHours === undefined ? "standard" : "hourly"
-          const etag = adminLifecycle.sections[section].etag
-          const ruleId = row.ID || row.ruleHandle
-          if (!etag || !ruleId) throw new Error(t("Configuration changed. Refresh and try again."))
-          const result = await removeBucketLifecycleRule(bucketName, {
-            kind: section === "standard" ? "STANDARD" : "HOURLY",
-            ruleId,
-            etag,
-          })
-          if (version !== requestVersionRef.current) return
-          applyAdminLifecycle({ ...adminLifecycle, ...result })
-          message.success(t("Delete Success"))
-          return
-        }
-        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        if (row.hourlyHours !== undefined) {
-          if (!hourlyConfig) throw new Error(t("Hourly lifecycle rules unavailable"))
-          const remaining = hourlyConfig.rules.filter(({ id }) => id !== row.ID)
-          await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, remaining)
-        } else {
-          const current = await getBucketLifecycleConfiguration(bucketName)
-          const remaining = removeMatchingBucketRule<LifecycleRule>(current?.Rules ?? [], row)
-          if (!remaining) throw new Error(t("Configuration changed. Refresh and try again."))
-
-          if (remaining.length === 0) {
-            await deleteBucketLifecycle(bucketName)
-          } else {
-            await putBucketLifecycleConfiguration(bucketName, { Rules: remaining })
-          }
-        }
+        const section = row.hourlyHours === undefined ? "standard" : "hourly"
+        const etag = adminLifecycle.sections[section].etag
+        const ruleId = row.ID || row.ruleHandle
+        if (!etag || !ruleId) throw new Error(t("Configuration changed. Refresh and try again."))
+        const result = await removeBucketLifecycleRule(bucketName, {
+          kind: section === "standard" ? "STANDARD" : "HOURLY",
+          ruleId,
+          etag,
+        })
+        if (version !== requestVersionRef.current) return
+        applyAdminLifecycle({ ...adminLifecycle, ...result })
         message.success(t("Delete Success"))
-        await loadData()
       } catch (error) {
         if (version !== requestVersionRef.current) return
         const rejected = error as Error & { status?: number; reason?: string }
-        if (native) {
-          const conflict = rejected.status === 409 && rejected.reason === "ETAG_MISMATCH"
-          message.error(
-            t(
-              conflict
-                ? "Configuration changed. Refresh and try again."
-                : rejected.status === 403
-                  ? "Permission required"
-                  : "Delete Failed",
-            ),
-          )
-          if (conflict || !rejected.status || rejected.status >= 500) await loadData(true)
-          return
-        }
-        const hourlyError = row.hourlyHours !== undefined ? getHourlyLifecycleError(error) : "failed"
-        if (hourlyError === "conflict") {
-          message.error(t("Configuration changed. Refresh and try again."))
-          await loadData()
-        } else if (hourlyError === "unconfirmed") {
-          message.error(t("This operation may have taken effect. Refresh its status without submitting it again."))
-        } else if (hourlyError === "forbidden") {
-          message.error(t("Permission required"))
-        } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {
-          message.error(t("Hourly lifecycle rules unavailable"))
-        } else {
-          message.error((error as Error).message || t("Delete Failed"))
-        }
+        const conflict = rejected.status === 409 && rejected.reason === "ETAG_MISMATCH"
+        message.error(
+          t(
+            conflict
+              ? "Configuration changed. Refresh and try again."
+              : rejected.status === 403
+                ? "Permission required"
+                : "Delete Failed",
+          ),
+        )
+        if (conflict || !rejected.status || rejected.status >= 500) await loadData()
       } finally {
         setMutatingRuleId(null)
       }
     },
-    [
-      adminLifecycle,
-      applyAdminLifecycle,
-      bucketName,
-      canDeleteRule,
-      checkCapability,
-      deleteBucketLifecycle,
-      getBucketLifecycleConfiguration,
-      loadData,
-      hourlyConfig,
-      message,
-      putBucketHourlyLifecycle,
-      putBucketLifecycleConfiguration,
-      removeBucketLifecycleRule,
-      t,
-    ],
+    [adminLifecycle, applyAdminLifecycle, bucketName, canDeleteRule, loadData, message, removeBucketLifecycleRule, t],
   )
 
   const confirmDelete = React.useCallback(
@@ -439,7 +329,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
       {canEditLifecycle ? (
         <Button
           onClick={() => setNewFormOpen(true)}
-          disabled={(!standardAvailable && !hourlyAvailable) || mutatingRuleId !== null}
+          disabled={!adminLifecycle?.canSaveRule || (!standardAvailable && !hourlyAvailable) || mutatingRuleId !== null}
         >
           <RiAddLine className="size-4" aria-hidden />
           <span>{t("Add Lifecycle Rule")}</span>
@@ -568,7 +458,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         adminLifecycle={adminLifecycle}
         loadMoreTiers={adminLifecycle?.nextTiers && adminLifecycle.nextTierPageToken ? loadMoreTiers : undefined}
         saveRule={adminLifecycle?.canSaveRule ? saveRule : undefined}
-        onSuccess={() => loadData(adminLifecycle?.canSaveRule)}
+        onSuccess={() => loadData()}
       />
     </div>
   )

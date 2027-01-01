@@ -132,7 +132,7 @@ test("the challenge probe cannot become an enumeration oracle", () => {
 })
 
 test("the second factor rides AssumeRole's own fields", () => {
-  const source = read("lib/sts.ts")
+  const source = read("tests/fixtures/legacy/sts.ts")
 
   // SerialNumber/TokenCode are part of the STS API, so the SDK sends them
   // unchanged and a script can authenticate the same way.

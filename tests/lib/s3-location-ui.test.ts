@@ -182,9 +182,9 @@ async function mount(
 test("S3 context exposes the configured host and endpoint for identifier views", () => {
   const source = readFileSync("contexts/s3-context.tsx", "utf8")
   assert.match(source, /serverHost: siteConfig\.serverHost/)
-  assert.match(source, /serverHost: currentClient\?\.serverHost \?\? null/)
+  assert.match(source, /serverHost: currentLocation\?\.serverHost \?\? null/)
   assert.match(source, /endpoint: siteConfig\.s3\.endpoint/)
-  assert.match(source, /endpoint: currentClient\?\.endpoint \?\? null/)
+  assert.match(source, /endpoint: currentLocation\?\.endpoint \?\? null/)
 })
 
 test("object identifiers copy only S3 URI and ARN without building a data URL", async (t) => {

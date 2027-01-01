@@ -710,7 +710,7 @@
   "Local filesystem": "Lokalt filsystem",
   "Login": "Logga in",
   "Login Failed": "Inloggningen misslyckades",
-  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Det gick inte att nå dataslutpunkten för att byta autentiseringsuppgifter via STS. Kontrollera slutpunktens adress och åtkomsten från webbläsaren.",
+  "Could not reach the management endpoint. Check the address and your connection.": "Det gick inte att nå hanteringsadressen. Kontrollera adressen och anslutningen.",
   "Login Problems?": "Problem med inloggningen?",
   "Login Success": "Inloggningen lyckades",
   "Login with {name}": "Logga in med {name}",

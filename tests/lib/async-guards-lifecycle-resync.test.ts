@@ -654,7 +654,7 @@ test("site details page only after expanding and discard an old next page when t
 
 test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only expiration rules", async (t) => {
   const { browser, container, root } = setupDom(t)
-  const savedPayloads: Array<{ Rules: Array<Record<string, unknown>> }> = []
+  const savedPayloads: Array<{ rule: Record<string, unknown>; etag: string; kind: string; intent: string }> = []
   const inputs = new Map<string, (event: { target: { value: string } }) => void>()
   const selects = new Map<string, (value: string) => void>()
   const checkboxes = new Map<string, (checked: boolean) => void>()
@@ -664,23 +664,21 @@ test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only exp
   const translation = { t: (key: string) => key }
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const permissions = { checkCapability: async () => true }
-  const tiersApi = { listTiers: async () => [{ type: "s3", s3: { name: "WARM" } }] }
-  const bucketApi = {
-    getBucketVersioning: async () => ({ Status: "Enabled" }),
-    getBucketLifecycleConfiguration: async () => ({ Rules: [] }),
-    putBucketLifecycleConfiguration: async (_bucket: string, payload: { Rules: Array<Record<string, unknown>> }) => {
-      savedPayloads.push(payload)
+  const adminLifecycle = {
+    versioning: "ENABLED",
+    tiers: [{ name: "WARM", provider: "s3" }],
+    referencedTiers: [],
+    sections: {
+      standard: { state: "AVAILABLE", etag: "rev1" },
+      versioning: { state: "AVAILABLE" },
+      tiers: { state: "AVAILABLE" },
     },
-    putBucketHourlyLifecycle: async () => {},
   }
-
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "useTranslation") return translation
       if (name === "useMessage") return feedback
       if (name === "usePermissions") return permissions
-      if (name === "useTiers") return tiersApi
-      if (name === "useBucket") return bucketApi
       const props = (args[0] ?? {}) as Props
       if (name === "Dialog") return props.open ? passthrough(props) : null
       if (name === "Tabs") {
@@ -738,6 +736,10 @@ test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only exp
         open: true,
         onOpenChange: () => {},
         bucketName: "versioned-bucket",
+        adminLifecycle,
+        saveRule: async (body: (typeof savedPayloads)[number]) => {
+          savedPayloads.push(body)
+        },
         standardAvailable: true,
         hourlyConfig: null,
       }),
@@ -759,7 +761,7 @@ test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only exp
   })
 
   assert.equal(savedPayloads.length, 1, "expected 0-day transition rule to pass validation and save")
-  assert.deepEqual(savedPayloads[0].Rules[0].Transitions, [{ Days: 0, StorageClass: "WARM" }])
+  assert.deepEqual(savedPayloads[0].rule.transitions, [{ days: 0, storageClass: "WARM" }])
 
   // Case 2: delete-marker-only rule on Expire tab (days cleared to "")
   await React.act(async () => {
@@ -774,8 +776,12 @@ test("P2-6a: LifecycleNewForm allows 0-day transition and delete-marker-only exp
   })
 
   assert.equal(savedPayloads.length, 2, "expected delete-marker-only rule to pass validation and save")
-  assert.equal(savedPayloads[1].Rules.length, 1)
-  assert.deepEqual(savedPayloads[1].Rules[0].Expiration, { ExpiredObjectDeleteMarker: true })
+  for (const body of savedPayloads) {
+    assert.equal(body.etag, "rev1")
+    assert.equal(body.kind, "STANDARD")
+    assert.equal(body.intent, "CREATE")
+  }
+  assert.deepEqual(savedPayloads[1].rule.expiration, { days: undefined, expiredObjectDeleteMarker: true })
 })
 
 test("P2-6b: lifecycle-display renders AbortIncompleteMultipartUpload and DelMarkerExpiration actions", () => {

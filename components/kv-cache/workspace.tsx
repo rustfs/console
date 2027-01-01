@@ -65,7 +65,7 @@ export function Workspace({
   const [focusIndex, setFocusIndex] = useState<number | null>(null)
   const [key, setKey] = useState<string | null>(null)
   const [draft, setDraft] = useState(() => diagnosisText(result?.keys ?? []))
-  const { verify, confirmation, forget } = useVerification(client, bucket, bindingEtag)
+  const { verify, confirmation, forget } = useVerification(bucket, bindingEtag)
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const current = list.current?.querySelector<HTMLElement>('[aria-selected="true"]')

@@ -711,7 +711,7 @@
   "Local filesystem": "Sistem file lokal",
   "Login": "Masuk",
   "Login Failed": "Gagal Masuk",
-  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Endpoint data tidak dapat dijangkau untuk menukar kredensial melalui STS. Periksa alamat endpoint data dan akses dari browser.",
+  "Could not reach the management endpoint. Check the address and your connection.": "Endpoint pengelolaan tidak dapat dijangkau. Periksa alamat dan koneksi Anda.",
   "Login Problems?": "Masalah Saat Masuk?",
   "Login Success": "Berhasil Masuk",
   "Login with {name}": "Masuk dengan {name}",

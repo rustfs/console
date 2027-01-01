@@ -5,7 +5,6 @@ import { usePathname, useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import type { InvalidConsoleEndpointError } from "@/lib/console-endpoints"
 import { ApiClient } from "@/lib/api-client"
-import { resolveAwsEndpoint } from "@/lib/api-prefix"
 import { createAdminClient, type AdminClient } from "@/lib/admin-client"
 import { AwsClient } from "@/lib/aws4fetch"
 import { createVectorClient, type VectorClient } from "@/lib/vectors/client"
@@ -17,7 +16,6 @@ import { isSameSession, type SessionCredentials } from "@/lib/auth-session"
 
 interface ApiContextValue {
   api: ApiClient | null
-  dataEndpoint: string | null
   admin: AdminClient | null
   vectors: VectorClient | null
   isReady: boolean
@@ -25,7 +23,6 @@ interface ApiContextValue {
 
 const ApiContext = createContext<ApiContextValue>({
   api: null,
-  dataEndpoint: null,
   admin: null,
   vectors: null,
   isReady: false,
@@ -35,7 +32,6 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
   const { credentials, isAuthenticated, expireSession, isCurrentSession, getIsLoggingOut } = useAuth()
   const [apiClient, setApiClient] = useState<{
     client: ApiClient
-    dataEndpoint: string
     admin: AdminClient
     vectors: VectorClient
     credentials: SessionCredentials
@@ -95,12 +91,9 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         },
       })
 
-      // The table catalog and KV share the S3 client’s transport and signing rules.
-      const dataRoute = resolveAwsEndpoint(siteConfig.serverHost, siteConfig.s3.endpoint, siteConfig.s3.runtimeEndpoint)
       const client = new ApiClient(adminApiClient, {
         baseUrl: siteConfig.api.baseURL,
         management: true,
-        directDataEndpoint: !dataRoute.prefix,
         headers: { "Content-Type": "application/json" },
         errorHandler,
       })
@@ -110,14 +103,8 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
         signal: session.signal,
         errorHandler,
       })
-      const vectors = createVectorClient(
-        siteConfig.s3.endpoint,
-        { accessKeyId, secretAccessKey, sessionToken, region },
-        errorHandler,
-        siteConfig.serverHost,
-        siteConfig.s3.runtimeEndpoint,
-      )
-      setApiClient({ client, dataEndpoint: dataRoute.endpoint, admin, vectors, credentials })
+      const vectors = createVectorClient(client, region)
+      setApiClient({ client, admin, vectors, credentials })
       setIsReady(true)
     })
 
@@ -140,7 +127,6 @@ export function ApiProvider({ children }: { children: React.ReactNode }) {
     <ApiContext.Provider
       value={{
         api: currentClient,
-        dataEndpoint: currentClient && apiClient ? apiClient.dataEndpoint : null,
         admin: currentClient && apiClient ? apiClient.admin : null,
         vectors: currentClient && apiClient ? apiClient.vectors : null,
         isReady: isReady && (!isAuthenticated || !!currentClient),
@@ -179,6 +165,6 @@ export function useVectorApi() {
 }
 
 export function useApiReady() {
-  const { api, isReady, dataEndpoint } = useContext(ApiContext)
-  return { api, isReady, dataEndpoint }
+  const { api, isReady } = useContext(ApiContext)
+  return { api, isReady }
 }

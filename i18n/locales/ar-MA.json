@@ -711,7 +711,7 @@
   "Local filesystem": "نظام الملفات المحلي",
   "Login": "تسجيل الدخول",
   "Login Failed": "فشل تسجيل الدخول",
-  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "تعذّر الوصول إلى نقطة نهاية البيانات لتبديل بيانات الاعتماد عبر STS. تحقّق من عنوان نقطة نهاية البيانات وإعدادات وصول المتصفح.",
+  "Could not reach the management endpoint. Check the address and your connection.": "تعذر الوصول إلى نقطة نهاية الإدارة. تحقق من العنوان والاتصال.",
   "Login Problems?": "مشاكل في تسجيل الدخول؟",
   "Login Success": "تم تسجيل الدخول بنجاح",
   "Login with {name}": "تسجيل الدخول باستخدام {name}",

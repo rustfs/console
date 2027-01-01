@@ -56,7 +56,6 @@ export function ObjectTransferDialog({
   const suggestions = useBucketPage({
     view: "BASIC",
     manualEntry: true,
-    managementOnly: true,
     search: targetBucket === bucket ? "" : targetBucket,
   })
   const buckets = [...new Set([bucket, ...suggestions.rows.map((row) => row.Name)])].filter(

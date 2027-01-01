@@ -72,7 +72,7 @@ const AuthContext = createContext<AuthContextValue | null>(null)
  *
  * A `AwsCredentialIdentityProvider` is a function; resolving it here to read the
  * secret would duplicate what the SDK does during signing, so those callers skip
- * the probe and rely on AssumeRole's error instead.
+ * the probe and rely on management login's error instead.
  */
 function isStaticCredentials(
   credentials: AwsCredentialIdentity | AwsCredentialIdentityProvider,
@@ -215,14 +215,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ): Promise<LoginOutcome> => {
       const check = startLogin()
       const config = await resolveConfig(customConfig)
-      const { getStsToken } = await import("@/lib/sts")
+      const { createConsoleSession } = await import("@/lib/console-session")
       check(config)
 
       // Ask before attempting, when the credentials are a static pair we can
       // sign with. A credential *provider* cannot be probed this way, so those
-      // fall through to the AssumeRole error below.
+      // fall through to the management login error below.
       const staticCredentials = isStaticCredentials(credentials) ? credentials : undefined
-      if (staticCredentials) {
+      if (staticCredentials && !staticCredentials.sessionToken) {
         const challenge = await fetchMfaChallenge(
           {
             accessKeyId: staticCredentials.accessKeyId,
@@ -237,14 +237,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const issued = await getStsToken(credentials, "arn:aws:iam::*:role/Admin", config)
+        const issued = await createConsoleSession(credentials, config)
         check(config)
         storeStsCredentials(issued)
         return { status: "authenticated" }
       } catch (error) {
         // Backstop for the cases the probe could not cover: a credential
         // provider, or a server that has no challenge endpoint but does enforce
-        // the factor. AssumeRole fails closed and says so.
+        // the factor. management login fails closed and says so.
         if (isMfaRequiredError(error)) {
           return { status: "mfa-required" }
         }
@@ -262,9 +262,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ) => {
       const check = startLogin()
       const config = await resolveConfig(customConfig)
-      const { getStsToken } = await import("@/lib/sts")
+      const { createConsoleSession } = await import("@/lib/console-session")
       check(config)
-      const issued = await getStsToken(credentials, "arn:aws:iam::*:role/Admin", config, secondFactor)
+      const issued = await createConsoleSession(credentials, config, secondFactor)
       check(config)
       storeStsCredentials(issued)
     },

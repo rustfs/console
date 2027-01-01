@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { getOptionalBucketNameError } from "@/lib/bucket-name"
 import { parseQuotaForm, type QuotaUnit } from "@/lib/bucket-quota-display"
@@ -30,8 +30,6 @@ interface BucketNewFormProps {
   show: boolean
   onShowChange: (show: boolean) => void
   onProvisioned?: (bucket: string) => void
-  onLegacyChange?: () => void
-  managementOnly?: boolean
 }
 
 const retentionModeOptions = [
@@ -44,17 +42,11 @@ const retentionUnitOptions = [
   { labelKey: "Year", value: "year" as const },
 ]
 
-export function BucketNewForm({
-  show,
-  onShowChange,
-  onProvisioned,
-  onLegacyChange,
-  managementOnly = false,
-}: BucketNewFormProps) {
+export function BucketNewForm({ show, onShowChange, onProvisioned }: BucketNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { createBucket, getBucketProvisioner } = useBucket()
-  const { canCapability, mayCapability, checkCapability } = usePermissions()
+  const { getBucketProvisioner } = useAdmin()
+  const { canCapability } = usePermissions()
 
   const [objectKey, setObjectKey] = React.useState("")
   const [version, setVersion] = React.useState(false)
@@ -113,27 +105,20 @@ export function BucketNewForm({
   const locked = creating || !!progress
   const resume = progress && "next" in progress ? progress.next : undefined
   const bucketContext = hasValidBucketName ? { bucket: trimmedBucketName } : {}
-  // Bucket names are user input. On legacy servers the browser cannot
-  // evaluate resource variables such as ${aws:userid}, so discoverability
-  // uses the action-potential check and the actual CreateBucket request remains
-  // the authorization boundary.
-  const canCreateBucket =
-    hasValidBucketName &&
-    (provision ? canCapability("bucket.create", bucketContext) : mayCapability("bucket.create", bucketContext))
+  const canCreateBucket = hasValidBucketName && canCapability("bucket.create", bucketContext)
   const canEditVersioning = show && canCapability("bucket.versioning.edit", bucketContext)
   const canEditObjectLock = show && canCapability("bucket.objectLock.edit", bucketContext)
   const canEditQuota = show && canCapability("bucket.quota.edit", bucketContext)
   const canCreateLocked = canEditObjectLock && canEditVersioning
-  const unsupported = !provision && (version !== objectLock || quotaEnabled || retention)
   const deniedOption =
     (version && !canEditVersioning) || (objectLock && !canEditObjectLock) || (quotaEnabled && !canEditQuota)
-  const ready = current && !current.failed && (!managementOnly || !!provision)
+  const ready = current && !current.failed && !!provision
   const disabled =
     creating ||
     !ready ||
     (progress
       ? !resume || !provision || progress.source !== getBucketProvisioner
-      : !canCreateBucket || deniedOption || !validRetention || (quotaEnabled && !quotaBytes) || unsupported)
+      : !canCreateBucket || deniedOption || !validRetention || (quotaEnabled && !quotaBytes))
 
   useCapabilityChecks(
     show && hasValidBucketName
@@ -172,71 +157,43 @@ export function BucketNewForm({
     setCreating(true)
     const bucket = trimmedBucketName
     try {
-      // ProvisionBucket reauthorizes the bucket and each selected option at the write boundary.
-      if (!provision) {
-        if (
-          !(await checkCapability("bucket.create", { bucket })) ||
-          (version && (!canEditVersioning || !(await checkCapability("bucket.versioning.edit", { bucket })))) ||
-          (objectLock && (!canEditObjectLock || !(await checkCapability("bucket.objectLock.edit", { bucket })))) ||
-          (quotaEnabled && (!canEditQuota || !(await checkCapability("bucket.quota.edit", { bucket }))))
-        ) {
-          message.error(t("Access Denied"))
-          return
-        }
-      }
-
-      if (provision) {
-        let result: BucketSetupResult
-        let reading = progress?.state === "PENDING"
-        try {
-          result = resume
-            ? await resume()
-            : await provision({
-                bucket,
-                versioning: version,
-                objectLock,
-                ...(retention && {
-                  retention: {
-                    mode: retentionMode,
-                    ...(retentionUnit === "day"
-                      ? { days: Number(retentionPeriod) }
-                      : { years: Number(retentionPeriod) }),
-                  },
-                }),
-                ...(quotaBytes && { quota: { limitBytes: quotaBytes } }),
-              })
-          if (result.state === "PENDING" && !reading) {
-            setProgress({ ...result, source: getBucketProvisioner })
-            reading = true
-            result = await result.next()
-          }
-        } catch (error) {
-          const status = (error as { status?: number })?.status
-          if (reading) {
-            message.error(status === 403 ? t("Access Denied") : t("Failed to refresh status"))
-            return
-          }
-          result = { state: "FAILED", status }
-        }
-        if (result.state !== "SUCCEEDED") {
+      if (!provision) return
+      // ProvisionBucket reauthorizes the bucket and every requested option atomically.
+      let result: BucketSetupResult
+      let reading = progress?.state === "PENDING"
+      try {
+        result = resume
+          ? await resume()
+          : await provision({
+              bucket,
+              versioning: version,
+              objectLock,
+              ...(retention && {
+                retention: {
+                  mode: retentionMode,
+                  ...(retentionUnit === "day" ? { days: Number(retentionPeriod) } : { years: Number(retentionPeriod) }),
+                },
+              }),
+              ...(quotaBytes && { quota: { limitBytes: quotaBytes } }),
+            })
+        if (result.state === "PENDING" && !reading) {
           setProgress({ ...result, source: getBucketProvisioner })
+          reading = true
+          result = await result.next()
+        }
+      } catch (error) {
+        const status = (error as { status?: number })?.status
+        if (reading) {
+          message.error(status === 403 ? t("Access Denied") : t("Failed to refresh status"))
           return
         }
-        onProvisioned?.(bucket)
-      } else {
-        // Legacy setup writes only carry a name and could affect a different bucket after recreation.
-        try {
-          await createBucket({ Bucket: bucket, ObjectLockEnabledForBucket: objectLock })
-        } catch (error) {
-          const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-          if (status && status >= 400 && status < 500 && status !== 408) throw error
-          message.warning(t("Bucket creation could not be confirmed. Check the bucket list before trying again."))
-          onLegacyChange?.()
-          closeModal()
-          return
-        }
-        onLegacyChange?.()
+        result = { state: "FAILED", status }
       }
+      if (result.state !== "SUCCEEDED") {
+        setProgress({ ...result, source: getBucketProvisioner })
+        return
+      }
+      onProvisioned?.(bucket)
 
       message.success(t("Create Success"))
       closeModal()
@@ -258,7 +215,7 @@ export function BucketNewForm({
           : t("Create")
   const setupNotice = () => {
     if (current?.failed) return t("API request failed")
-    if (current && managementOnly && !provision) return t("Create Bucket") + " · " + t("Unavailable")
+    if (current && !provision) return t("Create Bucket") + " · " + t("Unavailable")
     switch (progress?.state) {
       case "FAILED":
         if (progress.status === 403) return t("Access Denied")
@@ -344,7 +301,7 @@ export function BucketNewForm({
                     setVersion(checked)
                     if (!checked) setObjectLock(false)
                   }}
-                  disabled={locked || !provision || !canEditVersioning}
+                  disabled={locked || objectLock || !provision || !canEditVersioning}
                 />
               </FieldContent>
             </Field>
@@ -362,7 +319,7 @@ export function BucketNewForm({
                   checked={objectLock}
                   onCheckedChange={(checked) => {
                     setObjectLock(checked)
-                    if (checked || !provision) setVersion(checked)
+                    if (checked) setVersion(checked)
                   }}
                   disabled={locked || !ready || !canCreateLocked}
                 />
@@ -485,11 +442,6 @@ export function BucketNewForm({
                 />
               </FieldContent>
             </Field>
-            {ready && !provision && (
-              <FieldDescription>
-                {t("On this server, configure versioning, retention and quota in bucket settings after creation.")}
-              </FieldDescription>
-            )}
             {quotaEnabled && (
               <fieldset className="space-y-4">
                 <legend className="sr-only">{t("Bucket Quota")}</legend>

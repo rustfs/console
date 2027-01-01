@@ -20,18 +20,13 @@ import {
 } from "@/components/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Field, FieldContent, FieldError, FieldLabel } from "@/components/ui/field"
-import { useBucket } from "@/hooks/use-bucket"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
 import { useRuntimeCapabilities } from "@/hooks/use-runtime-capabilities"
 import { useMessage } from "@/lib/feedback/message"
 import { getBytes, randomUUID } from "@/lib/functions"
-import {
-  getReplicationDestinationBucket,
-  isMissingBucketConfiguration,
-  normalizeReplicationRulesForRolelessConfig,
-} from "@/lib/bucket-configuration"
+import { getReplicationDestinationBucket } from "@/lib/bucket-configuration"
 import { buildBucketReplicationTlsPayload, type BucketReplicationTlsMode } from "@/lib/bucket-replication-tls"
-import { replicationFilter, replicationTargetChoices, type TargetChoice } from "@/lib/bucket-replication-rules"
+import { replicationFilter, type TargetChoice } from "@/lib/bucket-replication-rules"
 import { getRuntimeCapabilityFieldState } from "@/lib/runtime-capabilities"
 import {
   replicationAdminOrigin,
@@ -51,7 +46,7 @@ interface ReplicationNewFormProps {
   loadingTargets?: boolean
   targetsDenied?: boolean
   allowNewTarget: boolean
-  saveRule?: SaveReplicationRule
+  saveRule: SaveReplicationRule
   onSuccess?: () => void
 }
 
@@ -84,10 +79,9 @@ export function ReplicationNewForm({
     { action: "s3:PutReplicationConfiguration", context: { bucket: bucketName ?? undefined } },
   ])
   const [selectedArn, setSelectedArn] = useState("")
-  const [savedArn, setSavedArn] = useState("")
   const [ruleId] = useState(() => randomUUID())
   const attempt = useRef<ReturnType<typeof replicationSaveAttempt>>(undefined)
-  const editingTarget = allowNewTarget && !savedArn && !selectedArn
+  const editingTarget = allowNewTarget && !selectedArn
   const canCreateTarget =
     allowNewTarget &&
     canAction("admin:GetBucketTarget", { bucket: bucketName ?? undefined }) &&
@@ -99,11 +93,9 @@ export function ReplicationNewForm({
   const selectedChoice = choices.find((option) => option.arn === selectedArn)
   if (targetsDenied && selectedArn && !selectedChoice) setSelectedArn("")
   const canManageReplication =
-    (Boolean(savedArn || selectedChoice) || (canCreateTarget && !selectedArn)) &&
+    (Boolean(selectedChoice) || (canCreateTarget && !selectedArn)) &&
     canAction("s3:GetReplicationConfiguration", { bucket: bucketName ?? undefined }) &&
     canAction("s3:PutReplicationConfiguration", { bucket: bucketName ?? undefined })
-  const { setRemoteReplicationTarget, listRemoteReplicationTargets, putBucketReplication, getBucketReplication } =
-    useBucket()
   const {
     capabilities,
     discoveryDenied,
@@ -240,7 +232,7 @@ export function ReplicationNewForm({
     setTags((prev) => prev.map((tag, i) => (i === index ? { ...tag, [field]: value } : tag)))
   }
 
-  const adminOrigin = saveRule ? replicationAdminOrigin(adminEndpoint) : ""
+  const adminOrigin = replicationAdminOrigin(adminEndpoint)
   const validate = () => {
     const errors: typeof fieldErrors = {}
     if (!endpoint) {
@@ -293,7 +285,6 @@ export function ReplicationNewForm({
     }
     setSubmitting(true)
     setSaveError("")
-    let remoteTargetSaved = Boolean(savedArn)
     try {
       if (
         !(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })) ||
@@ -316,148 +307,43 @@ export function ReplicationNewForm({
           : {}),
         ...(filter ? { Filter: filter } : {}),
       }
-      if (saveRule) {
-        if (!selectedArn && !canCreateTarget) throw new Error(t("Permission required"))
-        const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
-        const draft = {
-          intent: "CREATE" as const,
-          rule: replicationRuleInput({ ...newRule, Destination: { StorageClass: "STANDARD" } }),
-          destination: selectedArn
-            ? { target: `buckets/${bucketName}/replicationTargets/${selectedArn}` }
-            : {
-                newTarget: {
-                  source: {
-                    provider: "S3" as const,
-                    endpoint: `${tls ? "https" : "http"}://${endpoint}`,
-                    bucket,
-                    region,
-                  },
-                  credentials: { accessKey, secretKey },
-                  options: {
-                    ...tlsConfig,
-                    ...(adminOrigin ? { adminEndpoint: adminOrigin } : {}),
-                    path: "auto",
-                    replicationSync: modeType === "sync",
-                    bandwidthLimit: modeType === "async" ? Number(getBytes(String(bandwidth), unit, true)) || 0 : 0,
-                  },
+      if (!selectedArn && !canCreateTarget) throw new Error(t("Permission required"))
+      const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
+      const draft = {
+        intent: "CREATE" as const,
+        rule: replicationRuleInput({ ...newRule, Destination: { StorageClass: "STANDARD" } }),
+        destination: selectedArn
+          ? { target: `buckets/${bucketName}/replicationTargets/${selectedArn}` }
+          : {
+              newTarget: {
+                source: {
+                  provider: "S3" as const,
+                  endpoint: `${tls ? "https" : "http"}://${endpoint}`,
+                  bucket,
+                  region,
+                },
+                credentials: { accessKey, secretKey },
+                options: {
+                  ...tlsConfig,
+                  ...(adminOrigin ? { adminEndpoint: adminOrigin } : {}),
+                  path: "auto",
+                  replicationSync: modeType === "sync",
+                  bandwidthLimit: modeType === "async" ? Number(getBytes(String(bandwidth), unit, true)) || 0 : 0,
                 },
               },
-        }
-        attempt.current = replicationSaveAttempt(draft, attempt.current)
-        const state = await saveRule(draft, attempt.current.id)
-        if (state === "PARTIAL") message.warning(t("Rule saved locally. Some sites still need the update."))
-        else message.success(t("Create Success"))
-        onSuccess?.()
-        onOpenChange(false)
-        return
+            },
       }
-      let targetResponse = savedArn || selectedArn
-      if (!targetResponse) {
-        if (!canCreateTarget) throw new Error(t("Permission required"))
-        const tlsConfig = buildBucketReplicationTlsPayload(tls, tlsMode, caCertPem)
-        if (!(await checkAction("admin:GetBucketTarget", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        const currentTargets = (await listRemoteReplicationTargets(bucketName)) as Record<string, unknown>[]
-        const currentTarget = currentTargets.find(
-          (target) => target.targetbucket === bucket && target.endpoint === endpoint && Boolean(target.secure) === tls,
-        )
-        if (currentTarget && currentTarget.arn)
-          throw new Error(t("This destination already exists. Reuse its target to add a rule."))
-        const config: Record<string, unknown> = {
-          sourcebucket: bucketName,
-          endpoint,
-          credentials: {
-            accessKey,
-            secretKey,
-          },
-          targetbucket: bucket,
-          secure: tls,
-          skipTlsVerify: tlsConfig.skipTlsVerify,
-          caCertPem: tlsConfig.caCertPem,
-          region,
-          path: "auto",
-          api: "s3v4",
-          type: "replication",
-          replicationSync: modeType === "sync",
-        }
-
-        if (modeType === "async") {
-          config.bandwidth = Number(getBytes(String(bandwidth), unit, true)) || 0
-        }
-        try {
-          await getBucketReplication(bucketName)
-        } catch (error) {
-          if (!isMissingBucketConfiguration(error, "replication")) {
-            throw error
-          }
-        }
-
-        if (!(await checkAction("admin:SetBucketTarget", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        targetResponse = (await setRemoteReplicationTarget(bucketName, config)) as string
-        if (typeof targetResponse !== "string" || !targetResponse) {
-          throw new Error(t("Save failed"))
-        }
-        setSavedArn(targetResponse)
-        setSecretKey("")
-        remoteTargetSaved = true
-      }
-
-      if (canEditBucketField("Rule.Destination.Bucket"))
-        newRule.Destination = { Bucket: targetResponse, StorageClass: "STANDARD" }
-      if (!(await checkAction("s3:GetReplicationConfiguration", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      let latestConfig: {
-        ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
-      } | null = null
-      try {
-        latestConfig = (await getBucketReplication(bucketName)) as {
-          ReplicationConfiguration?: { Role?: string; Rules?: ReplicationRulePayload[] }
-        }
-      } catch (error) {
-        if (isMissingBucketConfiguration(error, "replication")) {
-          latestConfig = null
-        } else {
-          throw error
-        }
-      }
-
-      const existingRules = normalizeReplicationRulesForRolelessConfig(
-        latestConfig?.ReplicationConfiguration?.Rules ?? [],
-        latestConfig?.ReplicationConfiguration?.Role,
-      )
-      if (existingRules.some((rule) => rule.ID === ruleId)) {
-        throw new Error(t("Configuration changed. Refresh and try again."))
-      }
-      if (selectedArn && !replicationTargetChoices(existingRules, []).some((option) => option.arn === selectedArn)) {
-        if (!(await checkAction("admin:GetBucketTarget", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        const targets = (await listRemoteReplicationTargets(bucketName)) as TargetChoice[]
-        if (!replicationTargetChoices(existingRules, targets).some((option) => option.arn === selectedArn)) {
-          throw new Error(t("Configuration changed. Refresh and try again."))
-        }
-      }
-      const nextRules = [...existingRules, newRule]
-      const payload = {
-        Role: "",
-        Rules: nextRules,
-      }
-
-      if (!(await checkCapability("bucket.replication.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      await putBucketReplication(bucketName, payload)
-      remoteTargetSaved = false
-      message.success(t("Create Success"))
+      attempt.current = replicationSaveAttempt(draft, attempt.current)
+      const state = await saveRule(draft, attempt.current.id)
+      if (state === "PARTIAL") message.warning(t("Rule saved locally. Some sites still need the update."))
+      else message.success(t("Create Success"))
       onSuccess?.()
       onOpenChange(false)
     } catch (error) {
-      let errorMessage =
-        saveRule && (error as { status?: number }).status === 409
+      const errorMessage =
+        (error as { status?: number }).status === 409
           ? t("Configuration changed. Refresh and try again.")
           : (error as Error).message || t("Save failed")
-      if (remoteTargetSaved) {
-        errorMessage = `${errorMessage}. ${t("The target was saved. Retry the rule without creating another target.")}`
-      }
       setSaveError(errorMessage)
       message.error(errorMessage)
     } finally {
@@ -467,7 +353,6 @@ export function ReplicationNewForm({
 
   const handleCancel = () => {
     if (submitting) return
-    if (savedArn) onSuccess?.()
     onOpenChange(false)
   }
 
@@ -514,11 +399,7 @@ export function ReplicationNewForm({
                 {capabilitiesError}
               </p>
             ) : null}
-            {savedArn ? (
-              <p className="break-all text-sm">
-                {t("Destination Bucket")} · {getReplicationDestinationBucket(savedArn, bucket)}
-              </p>
-            ) : choices.length || targetPagination ? (
+            {choices.length || targetPagination ? (
               <Field>
                 <FieldLabel htmlFor="replication-choose-target">{t("Replication target")}</FieldLabel>
                 <Select
@@ -542,7 +423,7 @@ export function ReplicationNewForm({
                 </Select>
               </Field>
             ) : null}
-            {!savedArn && targetPagination && <fieldset disabled={submitting}>{targetPagination}</fieldset>}
+            {targetPagination && <fieldset disabled={submitting}>{targetPagination}</fieldset>}
             {targetsDenied && !choices.length && (
               <p role="alert" className="text-sm text-destructive">
                 {t("Access Denied")}
@@ -553,7 +434,7 @@ export function ReplicationNewForm({
                 <DialogSection title={t("Destination Bucket")}>
                   <div className="grid gap-5 md:grid-cols-2">
                     <Field>
-                      <FieldLabel htmlFor="replication-endpoint">{t(saveRule ? "S3 Endpoint" : "Endpoint")}</FieldLabel>
+                      <FieldLabel htmlFor="replication-endpoint">{t("S3 Endpoint")}</FieldLabel>
                       <FieldContent>
                         <div className="flex items-center gap-2">
                           <div className="flex h-10 items-center whitespace-nowrap border border-input bg-muted px-3 text-sm text-muted-foreground">
@@ -600,18 +481,16 @@ export function ReplicationNewForm({
                       </FieldContent>
                       <FieldError id="replication-bucket-error">{fieldErrors.bucket}</FieldError>
                     </Field>
-                    {saveRule ? (
-                      <RepairEndpointField
-                        id="replication-admin-endpoint"
-                        value={adminEndpoint}
-                        onChange={(value) => {
-                          setAdminEndpoint(value)
-                          setFieldErrors((current) => ({ ...current, adminEndpoint: undefined }))
-                        }}
-                        disabled={controlsLocked}
-                        error={fieldErrors.adminEndpoint}
-                      />
-                    ) : null}
+                    <RepairEndpointField
+                      id="replication-admin-endpoint"
+                      value={adminEndpoint}
+                      onChange={(value) => {
+                        setAdminEndpoint(value)
+                        setFieldErrors((current) => ({ ...current, adminEndpoint: undefined }))
+                      }}
+                      disabled={controlsLocked}
+                      error={fieldErrors.adminEndpoint}
+                    />
                     <Field>
                       <FieldLabel htmlFor="replication-region">{t("Region")}</FieldLabel>
                       <FieldContent>
@@ -1020,7 +899,7 @@ export function ReplicationNewForm({
               {t("Cancel")}
             </Button>
             <Button type="submit" className="w-full sm:w-auto" disabled={controlsLocked || !canManageReplication}>
-              {submitting ? t("Saving…") : capabilitiesLoading ? t("Loading") : savedArn ? t("Retry rule") : t("Save")}
+              {submitting ? t("Saving…") : capabilitiesLoading ? t("Loading") : t("Save")}
             </Button>
           </DialogFooter>
         </form>

@@ -45,7 +45,7 @@ const runtimeCapabilitiesHookSource = await readFile(
 )
 const lifecycleFormSource = await readFile(new URL("../../components/lifecycle/new-form.tsx", import.meta.url), "utf8")
 const eventsFormSource = await readFile(new URL("../../components/events/new-form.tsx", import.meta.url), "utf8")
-const bucketHookSource = await readFile(new URL("../../hooks/use-bucket.ts", import.meta.url), "utf8")
+const bucketHookSource = await readFile(new URL("../../lib/admin-client.ts", import.meta.url), "utf8")
 
 test("replication destinations prefer target bucket names without changing their ARN identity", () => {
   const destination = "arn:minio:replication::deployment-id:hello"
@@ -238,8 +238,8 @@ test("lifecycle helpers preserve suspended versioning and reject partial tag pai
     lifecycleFormSource,
     /buildNoncurrentVersionExpirationRule\(baseId, daysValue, filter, expiredDeleteMark\)/,
   )
-  assert.match(lifecycleFormSource, /Rules: \[\.\.\.existingRules, \.\.\.newRules\]/)
-  assert.match(lifecycleFormSource, /existingRules\.length \+ newRules\.length > MAX_LIFECYCLE_RULES/)
+  assert.match(lifecycleFormSource, /saveRule\(\{ kind: "STANDARD", intent: "CREATE", etag, rule:/)
+  assert.match(lifecycleFormSource, /hourlyConfig\.rules\.length >= MAX_LIFECYCLE_RULES/)
   assert.match(lifecycleFormSource, /const hasVersionHistory = versioningMode !== "unversioned"/)
   assert.match(lifecycleFormSource, /activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags\(tags\)/)
   assert.match(lifecycleFormSource, /setExpiredDeleteMark\(checked === true\)/)
@@ -250,7 +250,7 @@ test("lifecycle helpers preserve suspended versioning and reject partial tag pai
 })
 
 test("bucket reads fail closed and stale responses cannot update the active bucket", () => {
-  assert.match(bucketInfoSource, /Promise\.allSettled/)
+  assert.match(bucketInfoSource, /getBucketSettings\(bucketName, "all", controller.signal\)/)
   assert.match(bucketInfoSource, /requestVersionRef/)
   assert.match(bucketInfoSource, /readErrors/)
   assert.match(bucketInfoSource, /Unable to load this setting\. Refresh before making changes\./)
@@ -259,66 +259,59 @@ test("bucket reads fail closed and stale responses cannot update the active buck
 
 test("ordinary versioning updates do not silently enable MFA Delete", () => {
   const versioningBlock = bucketHookSource.slice(
-    bucketHookSource.indexOf("const putBucketVersioning"),
-    bucketHookSource.indexOf("const getBucketVersioning"),
+    bucketHookSource.indexOf("async function saveBucketVersioning("),
+    bucketHookSource.indexOf("return saved", bucketHookSource.indexOf("async function saveBucketVersioning(")),
   )
-  assert.match(versioningBlock, /Status:/)
-  assert.doesNotMatch(versioningBlock, /MFADelete/)
+  assert.match(versioningBlock, /updateMask: "versioning"/)
+  assert.match(versioningBlock, /etag, versioning \} satisfies UpdateBucketSettingsRequest/)
+  assert.doesNotMatch(versioningBlock, /MFADelete/i)
 })
 
-test("rule pages reread authoritative configuration and provide mobile-first summaries", () => {
-  assert.match(lifecycleTabSource, /removeMatchingBucketRule/)
-  assert.match(replicationTabSource, /removeMatchingBucketRule/)
-  assert.match(eventsTabSource, /Configuration changed\. Refresh and try again\./)
-  assert.match(lifecycleTabSource, /md:hidden/)
-  assert.match(replicationTabSource, /md:hidden/)
-  assert.match(eventsTabSource, /md:hidden/)
-  assert.match(lifecycleTabSource, /loadError/)
-  assert.match(replicationTabSource, /loadError/)
-  assert.match(eventsTabSource, /loadError/)
+test("rule pages reject concurrent changes and provide mobile-first summaries", () => {
+  assert.match(lifecycleTabSource, /ETAG_MISMATCH/)
+  assert.match(replicationTabSource, /snapshot\.removeRule\(rule.ruleId\)/)
+  assert.match(eventsTabSource, /etag: view\.rules\.etag/)
+  for (const source of [lifecycleTabSource, replicationTabSource, eventsTabSource]) {
+    assert.match(source, /Configuration changed\. Refresh and try again\./)
+    assert.match(source, /md:hidden/)
+    assert.match(source, source === eventsTabSource ? /snapshot\.error/ : /loadError/)
+    assert.doesNotMatch(source, /useBucket\(|removeMatchingBucketRule|protocol === "legacy"/)
+  }
 })
 
-test("replication creation rereads rules and never removes an uncertain remote target", () => {
-  const targetIndex = replicationFormSource.indexOf("await setRemoteReplicationTarget")
-  const secondReadIndex = replicationFormSource.indexOf("await getBucketReplication", targetIndex)
-  const putIndex = replicationFormSource.indexOf("await putBucketReplication")
-  assert.ok(targetIndex >= 0)
-  assert.ok(secondReadIndex > targetIndex)
-  assert.ok(putIndex > secondReadIndex)
-  assert.doesNotMatch(replicationFormSource, /deleteRemoteReplicationTarget/)
-  assert.doesNotMatch(replicationFormSource, /Destination\?\.Bucket !== targetResponse/)
-  assert.match(replicationFormSource, /normalizeReplicationRulesForRolelessConfig/)
-  assert.match(replicationFormSource, /Role: ""/)
-  assert.match(replicationTabSource, /Role: role/)
-  assert.match(replicationTabSource, /if \(\s*!role &&[\s\S]{0,120}!remaining\.some/)
-  assert.doesNotMatch(replicationTabSource, /remaining\.length > 0 &&[\s\S]{0,80}!role &&/)
-  assert.doesNotMatch(replicationTabSource, /Replication configuration Role is missing/)
+test("replication submits rule and destination together and never removes an uncertain target", () => {
+  for (const source of [replicationFormSource, replicationEditSource]) {
+    assert.match(source, /replicationSaveAttempt\(draft, attempt\.current\)/)
+    assert.match(source, /await saveRule\(draft, attempt\.current\.id\)/)
+    assert.doesNotMatch(
+      source,
+      /deleteRemoteReplicationTarget|setRemoteReplicationTarget|getBucketReplication|putBucketReplication/,
+    )
+    assert.doesNotMatch(source, /health-check-interval|storage-class/)
+  }
+  assert.match(replicationFormSource, /newTarget: \{/)
+  assert.match(replicationFormSource, /replicationTargets\/\$\{selectedArn\}/)
+  assert.match(replicationEditSource, /replicationTargets\/\$\{targetArn\}/)
+  assert.match(replicationEditSource, /target\.arn === targetArn/)
+  assert.match(replicationTabSource, /deleteTarget\(arn, etag\)/)
 })
 
 test("replication controls fail closed on missing capabilities and preserve target identity", () => {
   assert.match(runtimeCapabilitiesHookSource, /useResource\(enabled \? getRuntimeCapabilities : null\)/)
   assert.match(replicationFormSource, /useRuntimeCapabilities/)
-  assert.match(replicationFormSource, /credentials: \{[\s\S]{0,100}accessKey,[\s\S]{0,100}secretKey,[\s\S]{0,100}\}/)
-  assert.match(replicationFormSource, /listRemoteReplicationTargets/)
+  assert.match(replicationFormSource, /credentials: \{\s*accessKey,\s*secretKey,?\s*\}/)
   assert.match(replicationFormSource, /controlsLocked/)
   assert.match(replicationFormSource, /requiredBucketFieldsSupported/)
   assert.match(replicationFormSource, /requiredTargetFieldsSupported/)
-  assert.match(replicationEditSource, /canEditTargetField\("healthCheckDuration"\)/)
-  assert.match(replicationEditSource, /target\.healthCheckDuration !== undefined/)
-  assert.match(replicationEditSource, /healthCheckDuration: target\.healthCheckDuration/)
   assert.doesNotMatch(replicationEditSource, /["']healthcheck["']/i)
   assert.doesNotMatch(replicationFormSource, /healthCheckDuration:/)
-  for (const source of [replicationFormSource, replicationEditSource]) {
-    assert.doesNotMatch(source, /health-check-interval|storage-class/)
-    assert.match(source, /StorageClass: .*"STANDARD"/)
-  }
+  assert.match(replicationFormSource, /StorageClass: "STANDARD"/)
+  assert.match(replicationTabSource, /Boolean\(saveRule\) && canReadRules/)
   assert.match(replicationFormSource, /canEditBucketField\("Rule\.DeleteReplication\.Status"\)/)
   assert.match(replicationFormSource, /canEditBucketField\("Rule\.Filter\.Prefix"\)/)
   assert.match(replicationFormSource, /Advanced Settings/)
-  assert.match(replicationFormSource, /currentTarget\.arn/)
   assert.doesNotMatch(replicationFormSource, /expiration: "0001-01-01T00:00:00Z"/)
   assert.doesNotMatch(replicationFormSource, /SseKmsEncryptedObjects/)
-  assert.match(replicationTabSource, /useRuntimeCapabilities\(protocol === "legacy"\)/)
   assert.match(replicationTabSource, /!canEditRule\(row\.original\) && !canRemoveRule\(row\.original\)/)
   assert.match(replicationTabSource, /rule\.targetArn && rule\.readOnly === false/)
   assert.match(replicationTabSource, /Replication rules unavailable/)
@@ -346,11 +339,15 @@ test("bucket setting controls expose names, field errors, and unresolved depende
   assert.match(lifecycleFormSource, /aria-invalid=\{Boolean\(fieldErrors\.days\)\}/)
 
   assert.match(eventsFormSource, /Unable to load event targets\./)
-  assert.match(eventsFormSource, /setArnReloadVersion/)
+  assert.match(eventsFormSource, /await native\.loadMore\(\)/)
 
   assert.match(replicationFormSource, /aria-invalid=\{Boolean\(fieldErrors\.endpoint\)\}/)
   for (const source of [replicationFormSource, replicationEditSource]) {
-    assert.match(source, /aria-invalid=\{Boolean\(fieldErrors\.caCertPem\)\}/)
+    if (source === replicationFormSource) assert.match(source, /aria-invalid=\{Boolean\(fieldErrors\.caCertPem\)\}/)
+    else {
+      assert.doesNotMatch(source, /fieldErrors\.caCertPem/)
+      assert.match(source, /aria-invalid=\{Boolean\(fieldErrors\.secretKey\)\}/)
+    }
     assert.doesNotMatch(source, /timecheck|health-check-interval/)
   }
 

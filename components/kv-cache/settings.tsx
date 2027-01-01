@@ -16,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/dialog"
-import { invalidateBucketsCache, useBucket } from "@/hooks/use-bucket"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import { useAdmin } from "@/contexts/api-context"
@@ -25,7 +24,7 @@ import { useMessage } from "@/lib/feedback/message"
 import { toBucketArn } from "@/lib/permission-resources"
 import type { KvClient, KvPlacement } from "@/lib/kv-cache/client"
 import { kvErrorCode, removeCacheBucket } from "@/lib/kv-cache/workspace"
-import { type CacheTag, readSetting, updateSetting, validPolicy, validTags } from "@/lib/kv-cache/settings"
+import { type CacheTag, validPolicy, validTags } from "@/lib/kv-cache/settings"
 import { useOperationSignal } from "./use-operation"
 
 type Props = { bucket: string; client: KvClient; placement: KvPlacement; onRemoved: () => void }
@@ -86,54 +85,20 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
   const message = useMessage()
   const getSignal = useOperationSignal()
   const { getBucketTagSettings, saveBucketTags, getBucketPolicySettings, saveBucketPolicy } = useAdmin()
-  const {
-    getBucketSettings,
-    getBucketPolicy,
-    putBucketPolicy,
-    deleteBucketPolicy,
-    getBucketTagging,
-    putBucketTagging,
-    deleteBucketTagging,
-  } = useBucket()
+  const { getBucketSettings } = useAdmin()
   const { canAction, checkAction, fetchUserPolicy } = usePermissions()
   const can = (action: string) => canAction(action, { bucket })
   const allow = (action: string) => checkAction(action, { bucket })
-  const readTags = useCallback(
-    () =>
-      readSetting(
-        "tagging",
-        async () => {
-          const { TagSet } = await getBucketTagging(bucket)
-          if (!Array.isArray(TagSet)) throw new Error("Missing tag set")
-          return TagSet.map(({ Key, Value }) => {
-            if (Key === undefined || Value === undefined) throw new Error("Incomplete tag")
-            return { Key, Value }
-          })
-        },
-        [] as CacheTag[],
-      ),
-    [bucket, getBucketTagging],
-  )
-  const readPolicy = useCallback(
-    () =>
-      readSetting(
-        "policy",
-        async () => {
-          const { Policy } = await getBucketPolicy(bucket)
-          if (!Policy) throw new Error("Missing policy")
-          return Policy
-        },
-        "",
-      ),
-    [getBucketPolicy, bucket],
-  )
   const loadSettings = useCallback(
-    async (signal: AbortSignal) => (await getBucketSettings(bucket, "kv", signal)) ?? null,
+    async (signal: AbortSignal) => {
+      const value = await getBucketSettings(bucket, "kv", signal)
+      if (!value) throw new Error("KV settings unavailable")
+      return value
+    },
     [bucket, getBucketSettings],
   )
   const settings = useResource(loadSettings)
   const projected = settings.data
-  const legacy = projected === null
   const [tagResult, setTagResult] = useState<{
     source: typeof projected
     current: Awaited<ReturnType<typeof getBucketTagSettings>>
@@ -154,48 +119,42 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
       ? currentPolicy.revision
       : undefined
     : projected?.policyRevision
-  const nativeTags = useResource(legacy && can("s3:GetBucketTagging") ? readTags : null)
-  const nativePolicy = useResource(legacy && can("s3:GetBucketPolicy") ? readPolicy : null)
   const fieldError = (result?: PromiseSettledResult<unknown>) => {
     const error = settings.error ?? (result?.status === "rejected" ? result.reason : undefined)
     return error?.status === 403 ? undefined : error
   }
-  const tags = legacy
-    ? nativeTags
-    : {
-        ...settings,
-        error: currentTags
-          ? currentTags.state === "UNAVAILABLE"
-            ? new Error("Tags unavailable")
-            : undefined
-          : fieldError(projected?.tags),
-        data: currentTags
-          ? "revision" in currentTags
-            ? currentTags.tags
-            : undefined
-          : projected?.tags.status === "fulfilled"
-            ? (projected.tags.value?.TagSet ?? [])
-            : undefined,
-      }
-  const policy = legacy
-    ? nativePolicy
-    : {
-        ...settings,
-        error: currentPolicy
-          ? currentPolicy.state === "UNAVAILABLE"
-            ? new Error("Policy unavailable")
-            : undefined
-          : fieldError(projected?.policy),
-        data: currentPolicy
-          ? "revision" in currentPolicy
-            ? currentPolicy.policy
-            : undefined
-          : projected?.policy.status === "fulfilled"
-            ? (projected.policy.value?.Policy ?? "")
-            : undefined,
-      }
-  const canWriteTags = (legacy || Boolean(tagRevision?.bindingEtag)) && can("s3:PutBucketTagging")
-  const policyWritable = legacy || Boolean(policyRevision?.bindingEtag)
+  const tags = {
+    ...settings,
+    error: currentTags
+      ? currentTags.state === "UNAVAILABLE"
+        ? new Error("Tags unavailable")
+        : undefined
+      : fieldError(projected?.tags),
+    data: currentTags
+      ? "revision" in currentTags
+        ? currentTags.tags
+        : undefined
+      : projected?.tags.status === "fulfilled"
+        ? (projected.tags.value?.TagSet ?? [])
+        : undefined,
+  }
+  const policy = {
+    ...settings,
+    error: currentPolicy
+      ? currentPolicy.state === "UNAVAILABLE"
+        ? new Error("Policy unavailable")
+        : undefined
+      : fieldError(projected?.policy),
+    data: currentPolicy
+      ? "revision" in currentPolicy
+        ? currentPolicy.policy
+        : undefined
+      : projected?.policy.status === "fulfilled"
+        ? (projected.policy.value?.Policy ?? "")
+        : undefined,
+  }
+  const canWriteTags = Boolean(tagRevision?.bindingEtag) && can("s3:PutBucketTagging")
+  const policyWritable = Boolean(policyRevision?.bindingEtag)
   const canWritePolicy = policyWritable && can("s3:PutBucketPolicy")
   const canRemovePolicy = policyWritable && can("s3:DeleteBucketPolicy")
   const canRemove = can("s3:DeleteBucket")
@@ -267,13 +226,12 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           setError(t("kvCache.forbidden"))
           return
         }
-        invalidateBucketsCache()
         if (!signal.aborted) onRemoved()
         return
       }
       let result
       if (editor.kind === "tags") {
-        if (!canWriteTags || tagLocked || legacy === Boolean(editor.revision)) return
+        if (!canWriteTags || tagLocked || !editor.revision) return
         const next = editor.tags
         if (!validTags(next)) {
           setError(t("kvCache.invalidTags"))
@@ -283,21 +241,10 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           setError(t("kvCache.readError"))
           return
         }
-        result = editor.revision
-          ? await replaceTags(editor.revision, next, signal)
-          : await updateSetting(
-              client,
-              bucket,
-              () => allow("s3:PutBucketTagging"),
-              tags.data,
-              readTags,
-              () => (next.length ? putBucketTagging(bucket, { TagSet: next }) : deleteBucketTagging(bucket)),
-              signal,
-            )
+        result = await replaceTags(editor.revision, next, signal)
         if (signal.aborted) return
-        if (result === "saved" && !editor.revision) tags.reload()
       } else {
-        if (policyLocked || legacy === Boolean(editor.revision)) return
+        if (policyLocked || !editor.revision) return
         if (editor.kind === "policy" ? !canWritePolicy : !canRemovePolicy) return
         if (editor.kind === "policy" && !validPolicy(editor.text)) {
           setError(t("kvCache.invalidPolicy"))
@@ -307,20 +254,9 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
           setError(t("kvCache.readError"))
           return
         }
-        result = editor.revision
-          ? await replacePolicy(editor.revision, editor.kind === "policy" ? editor.text : null, signal)
-          : await updateSetting(
-              client,
-              bucket,
-              () => allow(editor.kind === "policy" ? "s3:PutBucketPolicy" : "s3:DeleteBucketPolicy"),
-              policy.data,
-              readPolicy,
-              () => (editor.kind === "policy" ? putBucketPolicy(bucket, editor.text) : deleteBucketPolicy(bucket)),
-              signal,
-            )
+        result = await replacePolicy(editor.revision, editor.kind === "policy" ? editor.text : null, signal)
         if (signal.aborted) return
         if (result === "saved") {
-          if (!editor.revision) policy.reload()
           void fetchUserPolicy()
         }
       }
@@ -333,7 +269,7 @@ export function Settings({ bucket, client, placement, onRemoved }: Props) {
     } catch (e) {
       const code = kvErrorCode(e)
       setError(
-        code === "BucketNotEmpty"
+        (e as { reason?: string } | undefined)?.reason === "BUCKET_NOT_EMPTY" || code === "BucketNotEmpty"
           ? t("kvCache.notEmpty")
           : t(destroy ? "kvCache.removeError" : "kvCache.saveFailed", { code }),
       )

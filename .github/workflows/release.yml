@@ -129,6 +129,9 @@ jobs:
       - name: 📥 Install dependencies
         run: pnpm ci
 
+      - name: 🕒 Record build start
+        run: echo "BUILD_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
       - name: 🏗️ Build for production
         env:
           RELEASE_VERSION: ${{ needs.pre-release-validation.outputs.version }}
@@ -162,6 +165,30 @@ jobs:
             zip -r "../artifacts/$RELEASE_VERSION/rustfs-console-$RELEASE_VERSION.zip" .
           )
 
+      - name: 🧾 Write build metadata
+        env:
+          RELEASE_VERSION: ${{ needs.pre-release-validation.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="artifacts/${RELEASE_VERSION}/rustfs-console-${RELEASE_VERSION}.zip"
+          sha=$(sha256sum "$archive" | awk '{print $1}')
+          cat > artifacts/build-metadata.json <<EOF
+          {
+            "schema": 1,
+            "version": "${RELEASE_VERSION}",
+            "repository": "${GITHUB_REPOSITORY}",
+            "workflow": "release.yml",
+            "ref": "${GITHUB_REF}",
+            "commit": "${GITHUB_SHA}",
+            "run_id": "${GITHUB_RUN_ID}",
+            "run_attempt": "${GITHUB_RUN_ATTEMPT}",
+            "started_at": "${BUILD_STARTED_AT}",
+            "finished_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "artifact": "$(basename "$archive")",
+            "zip_sha256": "${sha}"
+          }
+          EOF
+
       - name: 📤 Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -169,6 +196,7 @@ jobs:
           path: |
             artifacts/*.zip
             artifacts/**/*.zip
+            artifacts/build-metadata.json
           retention-days: 90
 
       - name: 📊 Build size analysis
@@ -196,6 +224,7 @@ jobs:
     if: needs.pre-release-validation.outputs.should-deploy == 'true' && github.event_name == 'push'
     permissions:
       contents: write
+      id-token: write
 
     steps:
       - name: 📥 Checkout code
@@ -209,6 +238,71 @@ jobs:
         with:
           name: release-build-${{ needs.pre-release-validation.outputs.version }}
           path: release-assets
+
+      - name: 🧾 Generate SBOM and provenance
+        env:
+          RELEASE_VERSION: ${{ needs.pre-release-validation.outputs.version }}
+          BUILD_TYPE: ${{ contains(needs.pre-release-validation.outputs.version, '-') && 'prerelease' || 'release' }}
+        run: |
+          set -euo pipefail
+          PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --quiet --disable-pip-version-check \
+            --target "${RUNNER_TEMP}/supply-chain-python" pyyaml==6.0.3
+          export PYTHONPATH="${RUNNER_TEMP}/supply-chain-python${PYTHONPATH:+:${PYTHONPATH}}"
+          mkdir -p supply-chain
+          zip_path="$(find release-assets -type f -name "rustfs-console-${RELEASE_VERSION}.zip" -print -quit)"
+          metadata_path="$(find release-assets -type f -name "build-metadata.json" -print -quit)"
+          if [[ -z "${zip_path}" || -z "${metadata_path}" ]]; then
+            echo "Release zip or build metadata for ${RELEASE_VERSION} is missing" >&2
+            exit 1
+          fi
+          cp "${zip_path}" supply-chain/
+          python3 scripts/security/generate_release_supply_chain_assets.py \
+            --asset-dir supply-chain \
+            --version "${RELEASE_VERSION}" \
+            --tag "${RELEASE_VERSION}" \
+            --build-type "${BUILD_TYPE}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${GITHUB_REF}" \
+            --sha "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --pnpm-lock pnpm-lock.yaml \
+            --build-metadata "${metadata_path}" \
+            --update-checksums \
+            --workflow release.yml
+          python3 scripts/security/verify_release_supply_chain_assets.py \
+            --asset-dir supply-chain \
+            --version "${RELEASE_VERSION}"
+          rm -f "supply-chain/rustfs-console-${RELEASE_VERSION}.zip"
+
+      - name: 🔐 Install pinned Cosign
+        run: |
+          set -euo pipefail
+          version="v3.1.7"
+          sha256="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+          tmp="$(mktemp)"
+          trap 'rm -f "${tmp}"' EXIT
+          curl --fail --location --retry 3 --output "${tmp}" \
+            "https://github.com/sigstore/cosign/releases/download/${version}/cosign-linux-amd64"
+          printf '%s  %s\n' "${sha256}" "${tmp}" | sha256sum --check -
+          install -m 755 "${tmp}" "${RUNNER_TEMP}/cosign"
+
+      - name: 🔏 Sign and verify release records
+        env:
+          RELEASE_VERSION: ${{ needs.pre-release-validation.outputs.version }}
+        run: |
+          set -euo pipefail
+          for name in SHA256SUMS "rustfs-console-${RELEASE_VERSION}.sbom.cdx.json" "rustfs-console-${RELEASE_VERSION}.provenance.json"; do
+            test -f "supply-chain/${name}" || { echo "${name} is missing from supply-chain" >&2; exit 1; }
+            "${RUNNER_TEMP}/cosign" sign-blob --yes \
+              --bundle "supply-chain/${name}.sigstore.json" \
+              "supply-chain/${name}"
+            "${RUNNER_TEMP}/cosign" verify-blob \
+              --bundle "supply-chain/${name}.sigstore.json" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "supply-chain/${name}"
+          done
 
       - name: 📝 Generate changelog
         id: changelog
@@ -235,7 +329,9 @@ jobs:
           body_path: CHANGELOG.md
           draft: false
           prerelease: ${{ contains(needs.pre-release-validation.outputs.version, '-') }}
-          files: release-assets/**/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.zip
+          files: |
+            release-assets/**/rustfs-console-${{ needs.pre-release-validation.outputs.version }}.zip
+            supply-chain/*
           fail_on_unmatched_files: true
 
   # ============================================================================

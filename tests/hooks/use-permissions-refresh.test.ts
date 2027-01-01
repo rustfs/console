@@ -1472,25 +1472,29 @@ test("bucket summary permission denial cannot turn into a native read, extra sna
   assert.equal(mount.container.querySelector("[data-bucket]"), null)
 })
 
-test("only owners default to General purpose when bucket classification is available", async (t) => {
+test("the browser only offers General purpose when the server can classify the listing", async (t) => {
   for (const [owner, feature, grant, kind] of [
-    [true, true, true, "GENERAL"],
-    [true, false, true, undefined],
-    [false, true, false, undefined],
+    [true, true, "allowed", "GENERAL"],
+    [true, true, "unknown", undefined],
+    [true, false, "allowed", undefined],
+    [false, true, "denied", undefined],
   ] as const) {
     await t.test(JSON.stringify({ owner, feature, grant }), async (t) => {
+      const requested: Array<string | undefined> = []
       const mounted = await mountBrowser(t, {
         isAdmin: owner,
         kindFilter: feature,
-        effective: ({ action }) => ({ decision: action === "admin:GetTableBucket" && !grant ? "denied" : "allowed" }),
+        effective: ({ action }) => ({ decision: action === "admin:GetTableBucket" ? grant : "allowed" }),
+        readPage: async (query, _signal, canReadKind) => {
+          const kind = query.kind && (await canReadKind?.()) ? query.kind : undefined
+          requested.push(kind)
+          return { kind, rows: [{ Name: "photos", CreationDate: "" }], nextPageToken: undefined }
+        },
       })
       await mounted.resolve(0)
-      assert.deepEqual(
-        mounted.listBucketSummaries.mock.calls.map((call) => call.arguments[0].kind),
-        [kind],
-      )
+      assert.deepEqual(requested, [kind])
       assert.match(mounted.container.textContent, /All S3 buckets/)
-      assert.equal(mounted.container.textContent.includes("General purpose"), feature && grant)
+      assert.equal(mounted.container.textContent.includes("General purpose"), kind === "GENERAL")
     })
   }
 })

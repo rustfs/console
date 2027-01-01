@@ -1,3 +1,4 @@
+import type { ObjectMedia } from "./admin-object-client"
 import type { CreateObjectZipDownloadRequest, CreateObjectZipDownloadResponse as ZipTicket } from "./admin-v5-contract"
 import { validBucket } from "./admin-listings"
 
@@ -13,20 +14,7 @@ export interface BuildObjectZipDownloadPayloadInput {
   rows: ObjectZipDownloadRow[]
 }
 
-export type ObjectZipCreator = (selection: BuildObjectZipDownloadPayloadInput) => Promise<string>
-
-export interface ObjectZipDownloadPayload {
-  bucket: string
-  prefix: string
-  objects: string[]
-  prefixes: string[]
-  filename: string
-}
-
-export interface CreateObjectZipDownloadResponse {
-  download_url: string
-  expires_at?: string
-}
+export type ObjectZipCreator = (selection: BuildObjectZipDownloadPayloadInput) => Promise<ObjectMedia>
 
 function sanitizeZipFilename(value: string) {
   const cleaned = value
@@ -43,21 +31,6 @@ export function getObjectZipDownloadFilename(bucket: string, basePrefix: string)
   const name = normalizedPrefix ? normalizedPrefix.split("/").pop() : bucket
 
   return `${sanitizeZipFilename(name || bucket || "download")}.zip`
-}
-
-export function buildObjectZipDownloadPayload({
-  bucket,
-  basePrefix,
-  rows,
-}: BuildObjectZipDownloadPayloadInput): ObjectZipDownloadPayload {
-  if (rows.some((row) => row.VersionId !== undefined)) throw new Error("Legacy ZIP cannot select object versions")
-  return {
-    bucket,
-    prefix: basePrefix,
-    objects: rows.filter((row) => row.type === "object").map((row) => row.Key),
-    prefixes: rows.filter((row) => row.type === "prefix").map((row) => row.Key),
-    filename: getObjectZipDownloadFilename(bucket, basePrefix),
-  }
 }
 
 const utf8 = new TextEncoder()
@@ -113,8 +86,7 @@ export function objectZipSelection({
 }
 
 export function objectZipArtifact(requestId: string, value: ZipTicket) {
-  // This is a bearer URL, always relative to the trusted management deployment.
-  const prefix = "/rustfs/admin/media/v5/objectZipDownloads/" + requestId + ".zip?token="
+  const prefix = "/rustfs/admin/media/objectDownloads/zip-"
   if (
     value?.name !== "objectZipDownloads/" + requestId ||
     typeof value.expireTime !== "string" ||
@@ -124,13 +96,5 @@ export function objectZipArtifact(requestId: string, value: ZipTicket) {
     !/^[A-Za-z0-9._-]+$/.test(value.artifact.slice(prefix.length))
   )
     throw new Error("Invalid or expired ZIP download")
-  return value.artifact
-}
-
-export function normalizeObjectZipDownloadUrl(downloadUrl: string, origin: string) {
-  const url = new URL(downloadUrl, origin)
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Unsupported download URL protocol")
-  }
-  return url.toString()
+  return { uri: value.artifact, expireTime: value.expireTime, contentType: "application/zip" }
 }

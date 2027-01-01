@@ -186,6 +186,7 @@ export const adminV5 = {
   ListAccessKeys: { method: "GET", path: "/rustfs/admin/v5/accessKeys" },
   GetAccessKey: { method: "GET", path: "/rustfs/admin/v5/accessKeys/{key}" },
   SearchAccessKeys: { method: "POST", path: "/rustfs/admin/v5/accessKeys:search" },
+  RevokeAccessKeySessions: { method: "POST", path: "/rustfs/admin/v5/accessKeys:revokeSessions" },
   GetTemporaryAccount: { method: "GET", path: "/rustfs/admin/v5/temporaryAccounts/{temporaryAccount}" },
   GetOidcRuntime: { method: "GET", path: "/rustfs/admin/v5/oidcRuntime" },
   ListIdentityProviders: { method: "GET", path: "/rustfs/admin/v5/identityProviders" },
@@ -549,6 +550,12 @@ export type GetOperationResponse = {
       }
     | { samples: Array<{ site: string; latency: string }> }
     | {
+        detail?: {
+          usageBasis: "AT_START"
+          id: string
+          pools: Array<Record<string, unknown>>
+          stopPropagation: Record<string, unknown>
+        }
         name: "rebalance"
         operation?: string
         state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -629,6 +636,9 @@ export type GetOperationResponse = {
     | {
         name: string
         progress: {
+          kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+          progressSeq?: string
+          idleMillis?: string
           state:
             | "SCANNING"
             | "CANCELLING"
@@ -654,6 +664,7 @@ export type GetOperationResponse = {
         planId?: string
       }
     | {
+        inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
         name: "siteReplication/status"
         state: string
         unreachable?: Array<string>
@@ -675,6 +686,12 @@ export type GetOperationResponse = {
         planId?: string
       }
     | {
+        operationSummary?: {
+          pendingRetries: string
+          failedRetries: string
+          serviceAccountFingerprint?: string
+          pendingOperation?: { kind: string; id?: string }
+        }
         name: "siteReplication"
         sites: Array<{
           name: string
@@ -707,6 +724,7 @@ export type GetOperationResponse = {
           canEdit?: boolean
         }
         health?: {
+          inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
           name: "siteReplication/status"
           state: string
           unreachable?: Array<string>
@@ -785,7 +803,18 @@ export type GetOperationResponse = {
         updateTime?: string
       }
     | { name: string; state: "VALIDATED" }
-    | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+    | {
+        name: "objectDataCache"
+        node: string
+        mode?: string
+        disabled?: boolean
+        lookups?: string
+        peakEntries?: string
+        maxEntries?: string
+        hits?: string
+        entries?: string
+        bytes?: string
+      }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
     | {
         name: string
@@ -968,6 +997,12 @@ export type ListOperationsResponse = {
         }
       | { samples: Array<{ site: string; latency: string }> }
       | {
+          detail?: {
+            usageBasis: "AT_START"
+            id: string
+            pools: Array<Record<string, unknown>>
+            stopPropagation: Record<string, unknown>
+          }
           name: "rebalance"
           operation?: string
           state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -1048,6 +1083,9 @@ export type ListOperationsResponse = {
       | {
           name: string
           progress: {
+            kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+            progressSeq?: string
+            idleMillis?: string
             state:
               | "SCANNING"
               | "CANCELLING"
@@ -1073,6 +1111,7 @@ export type ListOperationsResponse = {
           planId?: string
         }
       | {
+          inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
           name: "siteReplication/status"
           state: string
           unreachable?: Array<string>
@@ -1094,6 +1133,12 @@ export type ListOperationsResponse = {
           planId?: string
         }
       | {
+          operationSummary?: {
+            pendingRetries: string
+            failedRetries: string
+            serviceAccountFingerprint?: string
+            pendingOperation?: { kind: string; id?: string }
+          }
           name: "siteReplication"
           sites: Array<{
             name: string
@@ -1126,6 +1171,13 @@ export type ListOperationsResponse = {
             canEdit?: boolean
           }
           health?: {
+            inventoryMaxima?: {
+              buckets: string
+              users: string
+              groups: string
+              policies: string
+              ilmExpiryRules: string
+            }
             name: "siteReplication/status"
             state: string
             unreachable?: Array<string>
@@ -1204,7 +1256,18 @@ export type ListOperationsResponse = {
           updateTime?: string
         }
       | { name: string; state: "VALIDATED" }
-      | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+      | {
+          name: "objectDataCache"
+          node: string
+          mode?: string
+          disabled?: boolean
+          lookups?: string
+          peakEntries?: string
+          maxEntries?: string
+          hits?: string
+          entries?: string
+          bytes?: string
+        }
       | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
       | {
           name: string
@@ -1456,6 +1519,12 @@ export type CreateIamExportResponse = {
       }
     | { samples: Array<{ site: string; latency: string }> }
     | {
+        detail?: {
+          usageBasis: "AT_START"
+          id: string
+          pools: Array<Record<string, unknown>>
+          stopPropagation: Record<string, unknown>
+        }
         name: "rebalance"
         operation?: string
         state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -1536,6 +1605,9 @@ export type CreateIamExportResponse = {
     | {
         name: string
         progress: {
+          kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+          progressSeq?: string
+          idleMillis?: string
           state:
             | "SCANNING"
             | "CANCELLING"
@@ -1561,6 +1633,7 @@ export type CreateIamExportResponse = {
         planId?: string
       }
     | {
+        inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
         name: "siteReplication/status"
         state: string
         unreachable?: Array<string>
@@ -1582,6 +1655,12 @@ export type CreateIamExportResponse = {
         planId?: string
       }
     | {
+        operationSummary?: {
+          pendingRetries: string
+          failedRetries: string
+          serviceAccountFingerprint?: string
+          pendingOperation?: { kind: string; id?: string }
+        }
         name: "siteReplication"
         sites: Array<{
           name: string
@@ -1614,6 +1693,7 @@ export type CreateIamExportResponse = {
           canEdit?: boolean
         }
         health?: {
+          inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
           name: "siteReplication/status"
           state: string
           unreachable?: Array<string>
@@ -1692,7 +1772,18 @@ export type CreateIamExportResponse = {
         updateTime?: string
       }
     | { name: string; state: "VALIDATED" }
-    | { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+    | {
+        name: "objectDataCache"
+        node: string
+        mode?: string
+        disabled?: boolean
+        lookups?: string
+        peakEntries?: string
+        maxEntries?: string
+        hits?: string
+        entries?: string
+        bytes?: string
+      }
     | { name: string; kind: "DRIVE" | "NET"; duration?: string; bytesPerSecond?: string }
     | {
         name: string
@@ -1984,6 +2075,17 @@ export type CheckAccountPermissionsResponse = {
   results: Array<{ id: string; decision: "ALLOWED" | "DENIED" | "UNKNOWN"; potential?: boolean }>
 }
 
+export type ListPoolsDetailResponse = {
+  snapshotEtag: string
+  pools: Array<{
+    id: number
+    name: string
+    cmdline: string
+    status: string
+    decommissionInfo?: Record<string, unknown> | null
+  }>
+}
+
 export type ListPoolsResponse = {
   pools: Array<{
     poolIndex?: number
@@ -2034,6 +2136,36 @@ export type ListPoolsResponse = {
     canEdit?: boolean
   }
   maintenance?: {
+    deploymentId?: string
+    activePoolCount?: number
+    activePools?: Array<{
+      poolIndex?: number
+      cmdLine?: string
+      setCount?: number
+      drivesPerSet?: number
+      parityDrives?: number
+      dataDrives?: number
+      endpointCount?: number
+      localEndpointCount?: number
+      hosts?: Array<string>
+      decommissioned?: boolean
+      decommissionComplete?: boolean
+      unresolvedEntries?: number
+      hostFailureRisk?: boolean
+    }>
+    configFileExists?: boolean
+    configFileLocked?: boolean
+    configFileChanged?: boolean
+    peers?: Array<{
+      endpoint?: string
+      isLocal?: boolean
+      reachable?: boolean
+      maintenanceActive?: boolean
+      topologyGeneration?: string
+    }>
+    configLocked?: boolean
+    processPid?: number
+    topologyGeneration?: string
     activeVolumes?: Array<string>
     operation?: string
     planId?: string
@@ -2110,6 +2242,36 @@ export type GetPoolResponse = {
 }
 
 export type GetPoolMaintenanceResponse = {
+  deploymentId?: string
+  activePoolCount?: number
+  activePools?: Array<{
+    poolIndex?: number
+    cmdLine?: string
+    setCount?: number
+    drivesPerSet?: number
+    parityDrives?: number
+    dataDrives?: number
+    endpointCount?: number
+    localEndpointCount?: number
+    hosts?: Array<string>
+    decommissioned?: boolean
+    decommissionComplete?: boolean
+    unresolvedEntries?: number
+    hostFailureRisk?: boolean
+  }>
+  configFileExists?: boolean
+  configFileLocked?: boolean
+  configFileChanged?: boolean
+  peers?: Array<{
+    endpoint?: string
+    isLocal?: boolean
+    reachable?: boolean
+    maintenanceActive?: boolean
+    topologyGeneration?: string
+  }>
+  configLocked?: boolean
+  processPid?: number
+  topologyGeneration?: string
   activeVolumes?: Array<string>
   operation?: string
   planId?: string
@@ -2138,6 +2300,7 @@ export type CheckPoolConfigResponse = {
   changes?: Array<{ field: string; reason: string; message?: string }>
   warnings?: Array<{ field: string; reason: string; message?: string }>
   etag?: string
+  maintenanceActive?: boolean
   candidateVolumes?: Array<string>
   planId?: string
   expireTime?: string
@@ -2152,6 +2315,36 @@ export type EnterPoolMaintenanceRequest = {
 }
 
 export type EnterPoolMaintenanceResponse = {
+  deploymentId?: string
+  activePoolCount?: number
+  activePools?: Array<{
+    poolIndex?: number
+    cmdLine?: string
+    setCount?: number
+    drivesPerSet?: number
+    parityDrives?: number
+    dataDrives?: number
+    endpointCount?: number
+    localEndpointCount?: number
+    hosts?: Array<string>
+    decommissioned?: boolean
+    decommissionComplete?: boolean
+    unresolvedEntries?: number
+    hostFailureRisk?: boolean
+  }>
+  configFileExists?: boolean
+  configFileLocked?: boolean
+  configFileChanged?: boolean
+  peers?: Array<{
+    endpoint?: string
+    isLocal?: boolean
+    reachable?: boolean
+    maintenanceActive?: boolean
+    topologyGeneration?: string
+  }>
+  configLocked?: boolean
+  processPid?: number
+  topologyGeneration?: string
   activeVolumes?: Array<string>
   operation?: string
   planId?: string
@@ -2170,6 +2363,36 @@ export type EnterPoolMaintenanceResponse = {
 export type ExitPoolMaintenanceRequest = { maintenanceId: string; etag: string; requestId?: string }
 
 export type ExitPoolMaintenanceResponse = {
+  deploymentId?: string
+  activePoolCount?: number
+  activePools?: Array<{
+    poolIndex?: number
+    cmdLine?: string
+    setCount?: number
+    drivesPerSet?: number
+    parityDrives?: number
+    dataDrives?: number
+    endpointCount?: number
+    localEndpointCount?: number
+    hosts?: Array<string>
+    decommissioned?: boolean
+    decommissionComplete?: boolean
+    unresolvedEntries?: number
+    hostFailureRisk?: boolean
+  }>
+  configFileExists?: boolean
+  configFileLocked?: boolean
+  configFileChanged?: boolean
+  peers?: Array<{
+    endpoint?: string
+    isLocal?: boolean
+    reachable?: boolean
+    maintenanceActive?: boolean
+    topologyGeneration?: string
+  }>
+  configLocked?: boolean
+  processPid?: number
+  topologyGeneration?: string
   activeVolumes?: Array<string>
   operation?: string
   planId?: string
@@ -2200,6 +2423,7 @@ export type PreflightPoolReloadResponse = {
   changes?: Array<{ field: string; reason: string; message?: string }>
   warnings?: Array<{ field: string; reason: string; message?: string }>
   etag?: string
+  maintenanceActive?: boolean
   candidateVolumes?: Array<string>
   planId?: string
   expireTime?: string
@@ -2367,15 +2591,91 @@ export type CreateHealJobRequest = {
     nolock?: false
     readRepair?: false
   }
+  requireNew?: boolean
   forceStart?: boolean
 }
 
 export type CreateHealJobResponse = {
   name: string
+  versionReceipt?: {
+    kind: "object" | "metadata" | "decode" | "delete_marker_purge"
+    versionId: string | null
+    bucketIncarnationId: string | null
+    poolIndex: number | null
+    setIndex: number | null
+    disposition: "REPAIRED" | "METADATA_HEALTHY" | "VERIFIED_HEALTHY" | "AUTHORITATIVELY_ABSENT"
+    counters: {
+      processed: number
+      healed: number
+      unchanged: number
+      skipped: number
+      failed: number
+      unknown: number
+      attemptFailures: number
+      overflowed: boolean
+    }
+  }
+  measurements?: Array<{
+    targetDigest: string
+    objectSize: string
+    before: Array<"OK" | "ISSUE" | "UNKNOWN">
+    after: Array<"OK" | "ISSUE" | "UNKNOWN">
+  }>
+  measurementsTruncated?: boolean
+  resultsTruncated?: boolean
+  resultWindow?:
+    | {
+        items: Array<
+          | { bucket: string; object?: never; objectSize?: never; versionId?: never }
+          | { bucket: string; object: string; objectSize: string; versionId: string }
+        >
+        minSeq: string
+        nextSeq: string
+        returnedCount?: never
+        truncated: boolean
+      }
+    | { items?: never; minSeq: string; nextSeq: string; returnedCount: number; truncated: boolean }
+  settings?: Record<string, unknown>
+  outcome?: {
+    execution: { state: string; reason?: string }
+    coverage: "unknown" | "partial" | "complete"
+    counters: {
+      processed?: number
+      healed?: number
+      unchanged?: number
+      skipped?: number
+      failed?: number
+      unknown?: number
+      attemptFailures?: number
+      overflowed?: boolean
+    }
+    objectsTruncated: boolean
+    objects: Array<{ identity: Record<string, unknown>; disposition: Record<string, unknown> }>
+  }
+  repairEvidence?: {
+    targetDigest: string
+    before: Array<{
+      state: "OK" | "ISSUE" | "UNKNOWN"
+      driveDigest?: string
+      serverDigest?: string
+      endpointDigest?: string
+    }>
+    after: Array<{
+      state: "OK" | "ISSUE" | "UNKNOWN"
+      driveDigest?: string
+      serverDigest?: string
+      endpointDigest?: string
+    }>
+  }
+  taskIdDigest?: string
   bucket?: string
   prefix?: string
   progress: {
     state: "ACCEPTED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL" | "CANCELLED"
+    objectsHealed?: string
+    objectsFailed?: string
+    executionComplete?: boolean
+    coverageComplete?: boolean
     completed?: string
     total?: string
     lastError?: { field: string; reason: string; message?: string }
@@ -2545,10 +2845,85 @@ export type ListLocksResponse = {
 
 export type GetHealJobResponse = {
   name: string
+  versionReceipt?: {
+    kind: "object" | "metadata" | "decode" | "delete_marker_purge"
+    versionId: string | null
+    bucketIncarnationId: string | null
+    poolIndex: number | null
+    setIndex: number | null
+    disposition: "REPAIRED" | "METADATA_HEALTHY" | "VERIFIED_HEALTHY" | "AUTHORITATIVELY_ABSENT"
+    counters: {
+      processed: number
+      healed: number
+      unchanged: number
+      skipped: number
+      failed: number
+      unknown: number
+      attemptFailures: number
+      overflowed: boolean
+    }
+  }
+  measurements?: Array<{
+    targetDigest: string
+    objectSize: string
+    before: Array<"OK" | "ISSUE" | "UNKNOWN">
+    after: Array<"OK" | "ISSUE" | "UNKNOWN">
+  }>
+  measurementsTruncated?: boolean
+  resultsTruncated?: boolean
+  resultWindow?:
+    | {
+        items: Array<
+          | { bucket: string; object?: never; objectSize?: never; versionId?: never }
+          | { bucket: string; object: string; objectSize: string; versionId: string }
+        >
+        minSeq: string
+        nextSeq: string
+        returnedCount?: never
+        truncated: boolean
+      }
+    | { items?: never; minSeq: string; nextSeq: string; returnedCount: number; truncated: boolean }
+  settings?: Record<string, unknown>
+  outcome?: {
+    execution: { state: string; reason?: string }
+    coverage: "unknown" | "partial" | "complete"
+    counters: {
+      processed?: number
+      healed?: number
+      unchanged?: number
+      skipped?: number
+      failed?: number
+      unknown?: number
+      attemptFailures?: number
+      overflowed?: boolean
+    }
+    objectsTruncated: boolean
+    objects: Array<{ identity: Record<string, unknown>; disposition: Record<string, unknown> }>
+  }
+  repairEvidence?: {
+    targetDigest: string
+    before: Array<{
+      state: "OK" | "ISSUE" | "UNKNOWN"
+      driveDigest?: string
+      serverDigest?: string
+      endpointDigest?: string
+    }>
+    after: Array<{
+      state: "OK" | "ISSUE" | "UNKNOWN"
+      driveDigest?: string
+      serverDigest?: string
+      endpointDigest?: string
+    }>
+  }
+  taskIdDigest?: string
   bucket?: string
   prefix?: string
   progress: {
     state: "ACCEPTED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL" | "CANCELLED"
+    objectsHealed?: string
+    objectsFailed?: string
+    executionComplete?: boolean
+    coverageComplete?: boolean
     completed?: string
     total?: string
     lastError?: { field: string; reason: string; message?: string }
@@ -2634,6 +3009,10 @@ export type ListTraceEntriesResponse = {
   gap?: { startTime: string; endTime: string }
 }
 
+export type ListMetricSamplesDetailResponse = {
+  http: { collected: string; requests: Array<{ method: string; operation: string; outcome: string; total: number }> }
+}
+
 export type ListMetricSamplesResponse = {
   metricSamples: Array<{
     name: string
@@ -2649,6 +3028,17 @@ export type ListMetricSamplesResponse = {
   }>
   nextPageToken?: string
   gap?: { startTime: string; endTime: string }
+}
+
+export type ListDecommissionsDetailResponse = {
+  snapshotEtag: string
+  pools: Array<{
+    id: number
+    name: string
+    cmdline: string
+    status: string
+    decommissionInfo?: Record<string, unknown> | null
+  }>
 }
 
 export type ListDecommissionsResponse = {
@@ -2673,6 +3063,12 @@ export type ListDecommissionsResponse = {
 }
 
 export type GetRebalanceResponse = {
+  detail?: {
+    usageBasis: "AT_START"
+    id: string
+    pools: Array<Record<string, unknown>>
+    stopPropagation: Record<string, unknown>
+  }
   name: "rebalance"
   operation?: string
   state: "NOT_STARTED" | "RUNNING" | "STOPPING" | "STOPPED" | "COMPLETED" | "FAILED" | "UNKNOWN"
@@ -2710,6 +3106,7 @@ export type GetBackgroundHealResponse = {
     >
   }
   queueLength?: string
+  activeAdminTasks?: string
   activeTasks?: string
   retryingTasks?: string
   readRepairCount?: string
@@ -2757,9 +3154,35 @@ export type GetReplacementRecoveryResponse = {
     updateTime?: string
   }
   generation?: string
+  records?: Array<{
+    generation: string
+    setDiskId: string
+    targetSlotDigests: Array<string>
+    state:
+      | "WAITING_FOR_REPLACEMENT"
+      | "RUNNING"
+      | "INCOMPLETE"
+      | "UNRECOVERABLE"
+      | "TRANSFERRED"
+      | "CLEANUP_PENDING"
+      | "COMPLETED"
+    hasReason: boolean
+    verifiedAt?: string
+  }>
 }
 
-export type GetObjectDataCacheResponse = { name: "objectDataCache"; node: string; entries?: string; bytes?: string }
+export type GetObjectDataCacheResponse = {
+  name: "objectDataCache"
+  node: string
+  mode?: string
+  disabled?: boolean
+  lookups?: string
+  peakEntries?: string
+  maxEntries?: string
+  hits?: string
+  entries?: string
+  bytes?: string
+}
 
 export type GetProfilingStatusResponse = {
   name: "profilingStatus"
@@ -2877,7 +3300,23 @@ export type UpdateScannerConfigResponse = {
   config_coverage_complete: boolean
 }
 
-export type GetExpiryStatusResponse = { name: "expiryStatus"; pending?: string; sampleTime?: string }
+export type GetExpiryStatusResponse = {
+  name: "expiryStatus"
+  lifecycleExpiry?: {
+    current_queue_capacity: number
+    current_queued: number
+    current_active: number
+    current_workers: number
+    queue_missed: number
+    scanner_queued: number
+    scanner_missed: number
+    scanner_blocked: number
+    scanner_not_enqueued: number
+    delete_failed: number
+  }
+  pending?: string
+  sampleTime?: string
+}
 
 export type GetUsageRecoveryIntentResponse = {
   name: string
@@ -2927,6 +3366,12 @@ export type GetSiteResyncResponse = {
 }
 
 export type GetSiteReplicationResponse = {
+  operationSummary?: {
+    pendingRetries: string
+    failedRetries: string
+    serviceAccountFingerprint?: string
+    pendingOperation?: { kind: string; id?: string }
+  }
   name: "siteReplication"
   sites: Array<{
     name: string
@@ -2959,6 +3404,7 @@ export type GetSiteReplicationResponse = {
     canEdit?: boolean
   }
   health?: {
+    inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
     name: "siteReplication/status"
     state: string
     unreachable?: Array<string>
@@ -3001,6 +3447,7 @@ export type GetSiteReplicationResponse = {
 }
 
 export type GetSiteReplicationStatusResponse = {
+  inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
   name: "siteReplication/status"
   state: string
   unreachable?: Array<string>
@@ -4571,6 +5018,10 @@ export type SearchAccessKeysResponse = {
   nextPageToken?: string
 }
 
+export type RevokeAccessKeySessionsRequest = { provider: "builtin" | "ldap" | "openid"; parent: string }
+
+export type RevokeAccessKeySessionsResponse = { revokedCount: string }
+
 export type GetTemporaryAccountResponse = { name: string; parent: string; expireTime: string }
 
 export type GetOidcRuntimeResponse = {
@@ -4899,6 +5350,7 @@ export type ValidateIdentityProviderResponse = {
   changes?: Array<{ field: string; reason: string; message?: string }>
   warnings?: Array<{ field: string; reason: string; message?: string }>
   etag?: string
+  maintenanceActive?: boolean
   candidateVolumes?: Array<string>
   planId?: string
   expireTime?: string
@@ -4940,6 +5392,7 @@ export type ValidateKmsRestoreResponse = {
   changes?: Array<{ field: string; reason: string; message?: string }>
   warnings?: Array<{ field: string; reason: string; message?: string }>
   etag?: string
+  maintenanceActive?: boolean
   candidateVolumes?: Array<string>
   planId?: string
   expireTime?: string
@@ -5646,12 +6099,15 @@ export type GetBucketReplicationResponse = {
     name: string
     arn: string
     source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    lastOnline?: string
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
     options?: {
       skipTlsVerify?: boolean
       hasCaCert?: boolean
+      deploymentId?: string
+      accessKeyFingerprint?: string
       hasCredentials?: boolean
       replicationSync: boolean
       healthCheckDuration?: string
@@ -5666,12 +6122,15 @@ export type GetBucketReplicationResponse = {
     name: string
     arn: string
     source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    lastOnline?: string
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
     options?: {
       skipTlsVerify?: boolean
       hasCaCert?: boolean
+      deploymentId?: string
+      accessKeyFingerprint?: string
       hasCredentials?: boolean
       replicationSync: boolean
       healthCheckDuration?: string
@@ -5760,12 +6219,15 @@ export type ListReplicationTargetsResponse = {
     name: string
     arn: string
     source: { provider: string; bucket: string; endpoint?: string; region?: string }
+    lastOnline?: string
     state: "UNKNOWN"
     etag: string
     referenceCount?: number
     options?: {
       skipTlsVerify?: boolean
       hasCaCert?: boolean
+      deploymentId?: string
+      accessKeyFingerprint?: string
       hasCredentials?: boolean
       replicationSync: boolean
       healthCheckDuration?: string
@@ -5801,12 +6263,15 @@ export type CreateReplicationTargetResponse = {
   name: string
   arn: string
   source: { provider: string; bucket: string; endpoint?: string; region?: string }
+  lastOnline?: string
   state: "UNKNOWN"
   etag: string
   referenceCount?: number
   options?: {
     skipTlsVerify?: boolean
     hasCaCert?: boolean
+    deploymentId?: string
+    accessKeyFingerprint?: string
     hasCredentials?: boolean
     replicationSync: boolean
     healthCheckDuration?: string
@@ -5819,6 +6284,7 @@ export type CreateReplicationTargetResponse = {
 }
 
 export type UpdateReplicationTargetRequest = {
+  bindSite?: string
   source?: { provider: "S3"; endpoint: string; bucket: string; region?: string }
   credentials?: { accessKey: string; secretKey: string; sessionToken?: string; expiration?: string }
   options?: {
@@ -5840,12 +6306,15 @@ export type UpdateReplicationTargetResponse = {
   name: string
   arn: string
   source: { provider: string; bucket: string; endpoint?: string; region?: string }
+  lastOnline?: string
   state: "UNKNOWN"
   etag: string
   referenceCount?: number
   options?: {
     skipTlsVerify?: boolean
     hasCaCert?: boolean
+    deploymentId?: string
+    accessKeyFingerprint?: string
     hasCredentials?: boolean
     replicationSync: boolean
     healthCheckDuration?: string
@@ -5960,6 +6429,12 @@ export type RepairSiteReplicationResponse = GetOperationResponse
 export type UpdateSiteReplicationRequest = { name: "siteReplication"; etag: string; replicateIlmExpiry: boolean }
 
 export type UpdateSiteReplicationResponse = {
+  operationSummary?: {
+    pendingRetries: string
+    failedRetries: string
+    serviceAccountFingerprint?: string
+    pendingOperation?: { kind: string; id?: string }
+  }
   name: "siteReplication"
   sites: Array<{
     name: string
@@ -5992,6 +6467,7 @@ export type UpdateSiteReplicationResponse = {
     canEdit?: boolean
   }
   health?: {
+    inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
     name: "siteReplication/status"
     state: string
     unreachable?: Array<string>
@@ -6041,6 +6517,12 @@ export type EditSiteReplicationStateRequest = {
 }
 
 export type EditSiteReplicationStateResponse = {
+  operationSummary?: {
+    pendingRetries: string
+    failedRetries: string
+    serviceAccountFingerprint?: string
+    pendingOperation?: { kind: string; id?: string }
+  }
   name: "siteReplication"
   sites: Array<{
     name: string
@@ -6073,6 +6555,7 @@ export type EditSiteReplicationStateResponse = {
     canEdit?: boolean
   }
   health?: {
+    inventoryMaxima?: { buckets: string; users: string; groups: string; policies: string; ilmExpiryRules: string }
     name: "siteReplication/status"
     state: string
     unreachable?: Array<string>
@@ -7096,6 +7579,9 @@ export type CancelTierMutationRequest = { etag: string; requestId?: string }
 export type CancelTierMutationResponse = {
   name: string
   progress: {
+    kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+    progressSeq?: string
+    idleMillis?: string
     state:
       | "SCANNING"
       | "CANCELLING"
@@ -7118,6 +7604,9 @@ export type GetTierDeletionCheckResponse = {
   cleanupMutation?: {
     name: string
     progress: {
+      kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+      progressSeq?: string
+      idleMillis?: string
       state:
         | "SCANNING"
         | "CANCELLING"
@@ -7156,6 +7645,9 @@ export type VerifyTierResponse = { valid: boolean; issues: Array<{ field: string
 export type GetLatestTierMutationResponse = {
   name: string
   progress: {
+    kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+    progressSeq?: string
+    idleMillis?: string
     state:
       | "SCANNING"
       | "CANCELLING"
@@ -7175,6 +7667,9 @@ export type GetLatestTierMutationResponse = {
 export type GetTierMutationResponse = {
   name: string
   progress: {
+    kind?: "ADD" | "EDIT" | "REMOVE" | "CLEAR"
+    progressSeq?: string
+    idleMillis?: string
     state:
       | "SCANNING"
       | "CANCELLING"

@@ -4,9 +4,9 @@ import { useTranslation } from "react-i18next"
 import { S3IdentifierList } from "@/components/s3-identifier-list"
 import { useS3Location } from "@/hooks/use-s3-location"
 
-export function useBucketIdentifiers(bucketName: string) {
+export function useBucketIdentifiers(bucketName: string, managementOnly = false) {
   const { t } = useTranslation()
-  const location = useS3Location(bucketName)
+  const location = useS3Location(bucketName, undefined, managementOnly)
   if (!location) return null
 
   return {
@@ -19,7 +19,7 @@ export function useBucketIdentifiers(bucketName: string) {
   }
 }
 
-export function BucketIdentifiers({ bucketName }: { bucketName: string }) {
-  const identifiers = useBucketIdentifiers(bucketName)
+export function BucketIdentifiers({ bucketName, managementOnly }: { bucketName: string; managementOnly?: boolean }) {
+  const identifiers = useBucketIdentifiers(bucketName, managementOnly)
   return identifiers && <S3IdentifierList {...identifiers} />
 }

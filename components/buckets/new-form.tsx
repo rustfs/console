@@ -31,6 +31,7 @@ interface BucketNewFormProps {
   onShowChange: (show: boolean) => void
   onProvisioned?: (bucket: string) => void
   onLegacyChange?: () => void
+  managementOnly?: boolean
 }
 
 const retentionModeOptions = [
@@ -43,7 +44,13 @@ const retentionUnitOptions = [
   { labelKey: "Year", value: "year" as const },
 ]
 
-export function BucketNewForm({ show, onShowChange, onProvisioned, onLegacyChange }: BucketNewFormProps) {
+export function BucketNewForm({
+  show,
+  onShowChange,
+  onProvisioned,
+  onLegacyChange,
+  managementOnly = false,
+}: BucketNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { createBucket, getBucketProvisioner } = useBucket()
@@ -120,7 +127,7 @@ export function BucketNewForm({ show, onShowChange, onProvisioned, onLegacyChang
   const unsupported = !provision && (version !== objectLock || quotaEnabled || retention)
   const deniedOption =
     (version && !canEditVersioning) || (objectLock && !canEditObjectLock) || (quotaEnabled && !canEditQuota)
-  const ready = current && !current.failed
+  const ready = current && !current.failed && (!managementOnly || !!provision)
   const disabled =
     creating ||
     !ready ||
@@ -251,6 +258,7 @@ export function BucketNewForm({ show, onShowChange, onProvisioned, onLegacyChang
           : t("Create")
   const setupNotice = () => {
     if (current?.failed) return t("API request failed")
+    if (current && managementOnly && !provision) return t("Create Bucket") + " · " + t("Unavailable")
     switch (progress?.state) {
       case "FAILED":
         if (progress.status === 403) return t("Access Denied")

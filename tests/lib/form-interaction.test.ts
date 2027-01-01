@@ -1174,7 +1174,6 @@ test("transfer bucket suggestions respect listing grants independently of the de
         bucket: "reports",
         objectKey: "original",
         onClose: () => {},
-        onRefresh: () => {},
         onJob: () => {},
         returnFocus: () => null,
       })
@@ -1986,4 +1985,40 @@ test("server configuration shows deployment endpoints as read-only", async (t) =
     assert.equal(input.value, value)
     assert.equal(input.readOnly, true)
   }
+})
+
+test("management-only bucket creation is unavailable without ProvisionBucket even if legacy creation would be allowed", async (t) => {
+  const create = t.mock.fn(async () => {})
+  let name!: Props
+  let submit!: Props
+  const { container } = await mount(
+    t,
+    React.createElement(BucketNewForm, { show: true, managementOnly: true, onShowChange: () => {} }),
+    {
+      useBucket: () => ({ getBucketProvisioner: legacyProvisioner, createBucket: create }),
+      usePermissions: () => ({
+        canCapability: () => true,
+        mayCapability: () => true,
+        checkCapability: async () => true,
+      }),
+      useMessage: () => ({ error: () => {}, success: () => {} }),
+      getOptionalBucketNameError: () => null,
+      cn: () => "",
+      Input: (props: Props) => {
+        if (props.id === "bucket-name") name = props
+        return null
+      },
+      Button: (props: Props) => {
+        if (props.variant === "default") submit = props
+        return pass(props)
+      },
+    },
+  )
+  await React.act(async () =>
+    (name.onChange as (e: { target: { value: string } }) => void)({ target: { value: "new-archive" } }),
+  )
+  await React.act(async () => (submit.onClick as () => Promise<void>)())
+  assert.equal(create.mock.callCount(), 0)
+  assert.equal(submit.disabled, true)
+  assert.match(container.textContent ?? "", /Unavailable/)
 })

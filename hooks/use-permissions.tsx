@@ -77,6 +77,8 @@ function kvBucketContext(path: string) {
   if (bucket && validCacheBucket(bucket)) return { bucket }
 }
 
+const objectReads = ["s3:GetObject", "s3:GetObjectTagging", "s3:GetObjectRetention", "s3:GetObjectLegalHold"] as const
+
 function bucketRouteCheck(path: string): ActionPermissionCheck | null {
   const pathname = path.split(/[?#]/, 1)[0]
   const route = pathname.split("/")[1]
@@ -92,7 +94,7 @@ function bucketRouteCheck(path: string): ActionPermissionCheck | null {
   if (!bucket) return null
   const previewKey = params.get("preview") === "true" ? params.get("previewKey") : null
   const objectPath = previewKey || params.get("key") || ""
-  if (route === "browser" && objectPath && !objectPath.endsWith("/"))
+  if (route === "browser" && objectPath && (previewKey || params.get("exact") === "true" || !objectPath.endsWith("/")))
     return { action: "s3:GetObject", context: { bucket, objectKey: objectPath } }
   const action =
     route === "replication"
@@ -122,7 +124,14 @@ const quotaWriteAction = "admin:SetBucketQuota"
 
 // Unscoped navigation only. Named targets and submissions still need exact checks.
 const sessionEntryActions: Record<string, readonly string[]> = {
-  "/browser": ["s3:ListAllMyBuckets"],
+  "/browser": [
+    "s3:ListAllMyBuckets",
+    "s3:AbortMultipartUpload",
+    "s3:PutObject",
+    ...objectReads,
+    "s3:PutObjectLegalHold",
+    "s3:PutObjectRetention",
+  ],
   "/buckets": ["s3:ListAllMyBuckets", ...bucketSettingReads],
   "/events": ["s3:GetBucketNotification"],
   "/replication": ["s3:GetReplicationConfiguration"],
@@ -397,12 +406,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       if (kv && permissionClient.hasPending({ action: "s3:GetObject", context: kv })) return true
       const check = bucketRouteCheck(path)
       if (check?.action === "s3:GetObject")
-        return (
-          permissionClient.hasPending(check) ||
-          permissionClient.hasPending({
-            action: check.action,
-            context: { ...check.context, authType: "REST-QUERY-STRING" },
-          })
+        return [...objectReads, "s3:PutObjectLegalHold", "s3:PutObjectRetention"].some((action) =>
+          permissionClient.hasPending({ action, context: check.context }),
         )
       if (check?.action === "s3:GetBucketLocation")
         return (
@@ -675,6 +680,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
         return entries.includes(true) || !!hinted
       }
       if (!check && hint && mayCapability(hint)) return true
+      if (!check && route === "/browser" && hasConsoleActionPotential(userPolicy, "s3:AbortMultipartUpload"))
+        return true
       if (
         !check &&
         route === "/buckets" &&
@@ -684,9 +691,11 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       if (!check && route === "/replication")
         return hasConsoleActionPotential(userPolicy, "s3:GetReplicationConfiguration")
       if (check?.action === "s3:GetObject" && permissionClient.status !== "unsupported") {
-        const header = canAction(check.action, check.context)
-        const signed = canAction(check.action, { ...check.context, authType: "REST-QUERY-STRING" })
-        return header || signed
+        return (
+          objectReads.some((action) => canAction(action, check.context)) ||
+          mayCapability("objects.legalHold.edit", check.context) ||
+          mayCapability("objects.retention.edit", check.context)
+        )
       }
 
       if (!check || permissionClient.status === "unsupported") return hasPermission(requiredScopes)

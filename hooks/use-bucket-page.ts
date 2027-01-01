@@ -17,6 +17,7 @@ interface Options {
   search?: string
   enabled?: boolean
   manualEntry?: boolean
+  managementOnly?: boolean
   forceOnMount?: boolean
   pageSize?: number
 }
@@ -40,6 +41,7 @@ export function useBucketPage({
   search = "",
   enabled = true,
   manualEntry = false,
+  managementOnly = false,
   forceOnMount = false,
   pageSize = 50,
 }: Options) {
@@ -114,6 +116,7 @@ export function useBucketPage({
           orderBy: request.sort,
         },
         signal,
+        managementOnly,
         // Reuse the navigation permission hint. The server authorizes every page.
         () => scope.checkAction("admin:GetTableBucket", { bucket: "" }, false),
       )
@@ -180,7 +183,7 @@ export function useBucketPage({
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request, pageKind, forceOnMount, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
+  }, [scope, request, pageKind, forceOnMount, managementOnly, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
 
   const rows = active?.rows
   const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy && !sessionIdentity

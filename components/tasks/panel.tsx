@@ -17,8 +17,8 @@ export function TaskPanel({ tasks, onClearFinishedTasks }: TaskPanelProps) {
   const { t } = useTranslation()
   const [tab, setTab] = React.useState("pending")
 
-  const pending = tasks.filter((task) => task.status === "pending")
-  const processing = tasks.filter((task) => task.status === "running")
+  const pending = tasks.filter((task) => task.status === "pending" || task.status === "paused")
+  const processing = tasks.filter((task) => task.status === "running" || task.status === "canceling")
   const completed = tasks.filter((task) => task.status === "completed")
   const failed = tasks.filter((task) => task.status === "failed")
   const canceled = tasks.filter((task) => task.status === "canceled")

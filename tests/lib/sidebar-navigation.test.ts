@@ -292,6 +292,10 @@ test("known object paths survive a single URL decode without normalizing literal
     const url = new URL(buildLocationPath("demo", key), "https://console.test")
     assert.equal(url.searchParams.get("bucket"), "demo")
     assert.equal(url.searchParams.get("key") ?? "", key)
+    assert.equal(url.searchParams.has("exact"), false)
+    const exact = new URL(buildLocationPath("demo", key, true), "https://console.test")
+    assert.equal(exact.searchParams.get("key") ?? "", key)
+    assert.equal(exact.searchParams.get("exact"), key.endsWith("/") ? "true" : null)
   }
 })
 

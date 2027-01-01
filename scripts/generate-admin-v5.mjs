@@ -8,8 +8,38 @@ const output = new URL("../lib/admin-v5-contract.ts", import.meta.url)
 assert.equal(spec.openapi, "3.1.0")
 assert.equal(spec.servers[0].url, "/rustfs/admin/v5")
 
+// A heal result is either a count or rows. A row identifies a bucket alone or a complete object.
+const healWindow = spec.components.schemas.HealJob.properties.resultWindow
+const healRow = healWindow.properties.items.items
+assert.deepEqual(healWindow.required, ["minSeq", "nextSeq", "truncated"])
+assert.deepEqual(healWindow.oneOf, [{ required: ["items"] }, { required: ["returnedCount"] }])
+assert.deepEqual(healRow.oneOf, [
+  { required: ["bucket"], maxProperties: 1 },
+  { required: ["bucket", "object", "versionId", "objectSize"] },
+])
+
+function healResultType(schema) {
+  assert.equal(schema.additionalProperties, false)
+  const common = schema.required ?? []
+  const fields = Object.keys(schema.properties)
+  assert.deepEqual(
+    fields.sort(),
+    [...new Set([...common, ...schema.oneOf.flatMap((choice) => choice.required)])].sort(),
+  )
+  return schema.oneOf
+    .map(({ required }) => {
+      const keys = [...common, ...required]
+      const members = fields.map((key) =>
+        keys.includes(key) ? `${key}: ${typeOf(schema.properties[key])}` : `${key}?: never`,
+      )
+      return `{ ${members.join("; ")} }`
+    })
+    .join(" | ")
+}
+
 // Cross-field validation stays in the adapter.
 function typeOf(schema) {
+  if (schema === healWindow || schema === healRow) return healResultType(schema)
   if (schema.$ref) return typeOf(spec.components.schemas[schema.$ref.split("/").at(-1)])
   if (!schema.type && schema.allOf) return schema.allOf.map((part) => `(${typeOf(part)})`).join(" & ")
   const options = schema.anyOf ?? schema.oneOf
@@ -330,6 +360,7 @@ const operationNames = [
   "ListAccessKeys",
   "GetAccessKey",
   "SearchAccessKeys",
+  "RevokeAccessKeySessions",
   "GetTemporaryAccount",
   "GetOidcRuntime",
   "ListIdentityProviders",
@@ -484,6 +515,9 @@ assert.deepEqual(
 // not a union that permits unpaged fields in a paginated response.
 const detailViews = {
   ListExtensions: ["ListExtensionsResponse", "ExtensionsDetail"],
+  ListMetricSamples: ["ListMetricSamplesResponse", "HttpMetricsDetail"],
+  ListPools: ["ListPoolsResponse", "PoolDetailSnapshot"],
+  ListDecommissions: ["ListDecommissionsResponse", "PoolDetailSnapshot"],
   ListHealResponsibilities: ["ListHealResponsibilitiesResponse", "HealObservation", "limit", "cursor", "active"],
   GetNodeHealResponsibility: ["HealResponsibility", "HealObservation", "requestId"],
   ListDeleteResidues: ["ListDeleteResiduesResponse", "DeleteResidueInventoryPage", "bucket", "cursor", "limit"],
@@ -559,7 +593,7 @@ for (const name of operationNames) {
   const startBackfill = name === "StartBucketBackfill"
   const vectorPost = name === "CheckVectorKeys" || name === "QueryVectorsByKey"
   const kvPost = name === "VerifyKvEntryRead"
-  const accessKeySearch = name === "SearchAccessKeys"
+  const accessKeyAction = name === "SearchAccessKeys" || name === "RevokeAccessKeySessions"
   const mfaChallenge = name === "BeginMfaChallenge"
   const selfServiceWrite = selfServiceWrites[name]
   const kmsKeyWrite = name in kmsKeyWrites
@@ -642,7 +676,7 @@ for (const name of operationNames) {
     objectPost ||
     vectorPost ||
     kvPost ||
-    accessKeySearch ||
+    accessKeyAction ||
     name === "SearchPolicyBindings" ||
     bindingWrite ||
     name === "CreatePluginInstance" ||
@@ -1078,12 +1112,19 @@ for (const name of operationNames) {
   if (diagnosticReads.includes(name)) {
     assert.equal(operation.requestBody, undefined)
     const parameters = operation.parameters ?? []
+    if (name === "GetReplacementRecovery" || name === "GetObjectDataCache") {
+      assert.equal(parameters.length, name === "GetReplacementRecovery" ? 3 : 1)
+      const view = parameters[0]
+      assert.equal(view.name, "view")
+      assert.equal(view.in, "query")
+      assert.ok(!view.required)
+      assert.deepEqual(view.schema, { type: "string", enum: ["BASIC", "DETAIL"], default: "BASIC" })
+    } else assert.deepEqual(parameters, [])
     if (name === "GetReplacementRecovery") {
-      assert.equal(parameters.length, 2)
       const filters = new Map(parameters.filter((p) => p.in === "query" && !p.required).map((p) => [p.name, p.schema]))
       assert.deepEqual(filters.get("pool"), { type: "string", pattern: "^pools/[0-9a-f]{64}$" })
       assert.deepEqual(filters.get("set"), { type: "integer", minimum: 0 })
-    } else assert.deepEqual(parameters, [])
+    }
     if (name === "GetProfilingStatus") {
       const status = spec.components.schemas.ProfilingStatus
       assert.deepEqual(status.properties.state.enum, ["NOT_SUPPORTED", "IDLE", "RUNNING", "STOPPED"])
@@ -1102,10 +1143,14 @@ for (const name of operationNames) {
   ) {
     assert.equal(operation.requestBody, undefined)
     const queries = operation.parameters.filter((p) => p.in === "query")
+    if (name === "GetHealJob") {
+      assert.deepEqual(queries[0].schema.enum, ["AUTOMATIC", "REPAIR", "EXECUTION"])
+      assert.equal(queries[1].schema.pattern, "^(0|[1-9][0-9]{0,19})$")
+    }
     const fields = observationLists.includes(name)
       ? ["startTime", "endTime", "filter"]
       : name === "GetHealJob"
-        ? []
+        ? ["view", "afterSequence", "bucket", "object", "versionId"]
         : ["filter"]
     assert.deepEqual(
       queries.map((p) => p.name),
@@ -1114,15 +1159,19 @@ for (const name of operationNames) {
     assert.ok(queries.every((p) => !p.required && p.schema.type === (p.name === "pageSize" ? "integer" : "string")))
   }
   if (name === "ListPools" || name === "ListDecommissions" || name === "GetSiteResync") {
-    const parameters = new Map(operation.parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
+    const parameters = new Map(entry[verb].parameters.filter((p) => p.in === "query").map((p) => [p.name, p.schema]))
     assert.equal(parameters.get("pageToken")?.type, "string")
     assert.equal(parameters.get("pageSize")?.type, "integer")
     assert.equal(parameters.get("pageSize").default, 50)
     if (name === "ListPools") {
-      assert.deepEqual(parameters.get("view")?.enum, ["BASIC", "OPERATIONS"])
+      assert.deepEqual(parameters.get("view")?.enum, ["BASIC", "OPERATIONS", "DETAIL"])
       assert.equal(parameters.get("view").default, "BASIC")
       assert.equal(parameters.get("filter")?.type, "string")
-    } else if (name === "ListDecommissions") assert.equal(parameters.get("pool")?.type, "string")
+    } else if (name === "ListDecommissions") {
+      assert.deepEqual(parameters.get("view")?.enum, ["BASIC", "DETAIL"])
+      assert.equal(parameters.get("view").default, "BASIC")
+      assert.equal(parameters.get("pool")?.type, "string")
+    }
   }
   if (name === "GetSiteReplication" || name === "GetSiteReplicationStatus") {
     const overview = name === "GetSiteReplication"
@@ -1215,7 +1264,7 @@ for (const name of operationNames) {
       assert.equal(parameters.get("includeModuleState")?.type, "boolean")
       assert.equal(parameters.get("includeModuleState").default, false)
       if (name === "ListNotificationTargets") {
-        assert.deepEqual(parameters.get("view")?.enum, ["FULL", "ARN"])
+        assert.deepEqual(parameters.get("view")?.enum, ["FULL", "ARN", "ONLINE"])
         assert.equal(parameters.get("view").default, "FULL")
       }
     }
@@ -1237,9 +1286,14 @@ for (const name of operationNames) {
       [
         [resource, "path", true],
         ["etag", "query", true],
+        ...(tierDelete ? [["force", "query", undefined]] : []),
         ["requestId", "query", false],
       ],
     )
+    if (tierDelete) {
+      assert.equal(operation.parameters[2].schema.type, "boolean")
+      assert.equal(operation.parameters[2].schema.default, false)
+    }
     if (emptyDelete) {
       assertRequestId(operation.parameters[2].schema)
       assert.equal(
@@ -1615,8 +1669,8 @@ for (const name of operationNames) {
                 : bindingDelta
                   ? "PolicyBindingDelta"
                   : (sharedRequest ?? maintenanceName + "Request")
-    if (!accessKeySearch) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
-    const schema = accessKeySearch ? request : spec.components.schemas[schemaName]
+    if (!accessKeyAction) assert.equal(request.$ref, "#/components/schemas/" + schemaName)
+    const schema = accessKeyAction ? request : spec.components.schemas[schemaName]
     if (settingsClear || lifecycleWrite || backfillCancel || replicationRemove || name === "ModifyObjectTags") {
       assert.deepEqual(
         operation.parameters.map((p) => [p.name, p.in]),
@@ -2236,7 +2290,17 @@ for (const name of operationNames) {
         operation.responses["200"].content["application/json"].schema.$ref,
         "#/components/schemas/SearchPolicyBindingsResponse",
       )
-    } else if (accessKeySearch) {
+    } else if (name === "RevokeAccessKeySessions") {
+      assert.equal(path, "/accessKeys:revokeSessions")
+      assert.deepEqual(schema.required, ["provider", "parent"])
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.properties.provider.enum, ["builtin", "ldap", "openid"])
+      assert.equal(schema.properties.parent.minLength, 1)
+      const result = operation.responses["200"].content["application/json"].schema
+      assert.deepEqual(result.required, ["revokedCount"])
+      assert.equal(result.properties.revokedCount.type, "string")
+      assert.equal(result.properties.revokedCount.pattern, "^[0-9]+$")
+    } else if (name === "SearchAccessKeys") {
       assert.equal(path, "/accessKeys:search")
       assert.deepEqual(schema.required, ["provider", "principals"])
       assert.equal(schema.additionalProperties, false)

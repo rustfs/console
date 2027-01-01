@@ -7,7 +7,6 @@ import { Window, type HTMLInputElement as TestInput } from "happy-dom"
 import ts from "typescript"
 import { capabilityCheckGroups, type ConsoleCapability } from "../../lib/permission-capabilities"
 import type { PermissionResourceContext } from "../../lib/permission-resources"
-import { getAttachmentContentDisposition } from "../../lib/content-disposition"
 import type { AdminClient } from "../../lib/admin-client"
 import { inspection, versionPage } from "../../lib/admin-objects"
 
@@ -73,7 +72,6 @@ async function importComponent(path: string) {
 }
 
 const { ObjectSummary } = await importComponent("../../components/object/summary.tsx")
-const { ObjectShareDialog } = await importComponent("../../components/object/share-dialog.tsx")
 const { ObjectVersions } = await importComponent("../../components/object/versions.tsx")
 const { BucketNewForm } = await importComponent("../../components/buckets/new-form.tsx")
 const { ObjectInfo } = await importComponent("../../components/object/info.tsx")
@@ -120,8 +118,40 @@ async function mount(
   const versions: Version[] = [{ Key: "file.txt", VersionId: "old-version", IsLatest: false }]
   const api = {
     getObjectDeletion: options.deletion ?? (async () => undefined),
-    inspectObject: t.mock.fn<AdminClient["inspectObject"]>(options.inspect ?? (async () => undefined)),
-    searchObjectVersions: t.mock.fn<AdminClient["searchObjectVersions"]>(options.history ?? (async () => undefined)),
+    objects: {
+      download: async (_bucket: string, selector: unknown, intent: string) => {
+        urlRequests.push([selector, intent])
+        return { uri: "/rustfs/admin/media/objectDownloads/private", revision: "preview-generation" }
+      },
+    },
+    downloadObject: async (...args: unknown[]) => {
+      urlRequests.push(args)
+      downloads.push(args)
+    },
+    updateProtection: async (key: string, change: unknown, revision?: string) =>
+      mutations.push({ operation: "protection", args: [key, change, revision] }),
+    inspectObject: t.mock.fn<AdminClient["inspectObject"]>(
+      options.inspect ??
+        (async (_bucket, selector) => {
+          if (options.missing) throw Object.assign(new Error("Missing"), { status: 404 })
+          if (options.infoReadFailure) throw Object.assign(new Error("Metadata unavailable"), { status: 403 })
+          const rule = options.retentionDate
+            ? { mode: "GOVERNANCE", retainUntilTime: options.retentionDate }
+            : undefined
+          return {
+            metadata: { Key: selector.object, ContentLength: 1n },
+            revision: "current",
+            legalHold: { state: "AVAILABLE", data: options.legalHold !== "OFF" },
+            retention: { state: rule ? "AVAILABLE" : "NOT_CONFIGURED", data: rule },
+            tags: { state: "AVAILABLE", data: { values: options.tags ?? [] } },
+          } as Awaited<ReturnType<AdminClient["inspectObject"]>>
+        }),
+    ),
+    searchObjectVersions: t.mock.fn<AdminClient["searchObjectVersions"]>(
+      options.history ??
+        (async () =>
+          ({ rows: versions, nextPageToken: undefined }) as Awaited<ReturnType<AdminClient["searchObjectVersions"]>>),
+    ),
     listObjectVersions: t.mock.fn(async () => ({ Versions: versions })),
     headObject: t.mock.fn(async () => {
       if (options.missing) throw Object.assign(new Error("Missing"), { $metadata: { httpStatusCode: 404 } })
@@ -219,7 +249,6 @@ async function mount(
   })
   const mocks = {
     ObjectSummary,
-    ObjectShareDialog,
     DropdownMenu: passthrough,
     DropdownMenuContent: passthrough,
     DropdownMenuItem: button,
@@ -403,30 +432,20 @@ function readPermissions(authTypes: string[]) {
     )
 }
 
-test("query-only object access can download and share when the metadata HEAD fails", async (t) => {
+test("query-only access cannot launch private streams or share links", async (t) => {
   const ui = await mount(t, ObjectInfo, infoProps, readPermissions(["REST-QUERY-STRING"]), { infoReadFailure: true })
-  assert.equal(ui.findButton("Preview"), undefined)
-  await ui.click(ui.findButton("Download"))
-  await ui.click(ui.findButton("Share"))
-  await ui.click(ui.findButton("Generate and copy link"))
-  assert.deepEqual(ui.urlRequests, [
-    ["file.txt", 3600, getAttachmentContentDisposition("file.txt")],
-    ["file.txt", 7200],
-  ])
-  assert.equal(ui.downloads.length, 1)
-  assert.deepEqual(
-    ui.checks.map(({ capability }) => capability),
-    ["objects.download", "objects.share"],
-  )
-})
-
-test("header-only object access exposes no signed download, share or preview control", async (t) => {
-  const ui = await mount(t, ObjectInfo, infoProps, readPermissions(["REST-HEADER"]))
-  assert.equal(ui.findButton("Download"), undefined)
-  assert.equal(ui.findButton("Preview"), undefined)
-  assert.equal(ui.findButton("Share"), undefined)
-  assert.equal(ui.findButton("Generate and copy link"), undefined)
+  await ui.click(ui.findButton("Actions"))
+  for (const label of ["Preview", "Download", "Share", "Generate and copy link"])
+    assert.equal(ui.findButton(label), undefined)
   assert.deepEqual(ui.urlRequests, [])
+})
+test("header-only object access can use private preview and download without sharing", async (t) => {
+  const ui = await mount(t, ObjectInfo, infoProps, readPermissions(["REST-HEADER"]))
+  await ui.click(ui.findButton("Actions"))
+  assert.ok(ui.findButton("Preview"))
+  await ui.click(ui.findButton("Download"))
+  assert.equal(ui.findButton("Share"), undefined)
+  assert.deepEqual(ui.urlRequests, [["file.txt", "file.txt", undefined, "current"]])
 })
 
 for (const [name, component] of [
@@ -435,20 +454,22 @@ for (const [name, component] of [
 ] as const) {
   test(`the ${name} hides sharing after a confirmed missing object`, async (t) => {
     const ui = await mount(t, component, infoProps, () => true, { missing: true })
-    assert.equal(ui.api.headObject.mock.callCount(), 1)
+    assert.equal(ui.api.inspectObject.mock.callCount(), 1)
+    assert.equal(ui.api.headObject.mock.callCount(), 0)
     assert.equal(ui.findButton("Share"), undefined)
     assert.deepEqual(ui.urlRequests, [])
   })
   test(`the ${name} does not offer browser-normalized share links or presign on inspection`, async (t) => {
     const ui = await mount(t, component, { ...infoProps, objectKey: "a/./b.txt" }, () => true)
     assert.equal(ui.findButton("Share"), undefined)
-    assert.equal(ui.api.headObject.mock.callCount(), 1)
+    assert.equal(ui.api.inspectObject.mock.callCount(), 1)
+    assert.equal(ui.api.headObject.mock.callCount(), 0)
     assert.equal(ui.api.getObjectInfo.mock.callCount(), 0)
     assert.deepEqual(ui.urlRequests, [])
   })
 }
 
-test("the direct object page can share without metadata access and rechecks before signing", async (t) => {
+test("a historical share grant alone cannot enable external links", async (t) => {
   const ui = await mount(
     t,
     ObjectView,
@@ -456,15 +477,9 @@ test("the direct object page can share without metadata access and rechecks befo
     (cap) => cap === "objects.share",
   )
   assert.equal(ui.findButton("Download"), undefined)
-  await ui.click(ui.findButton("Share"))
-  await ui.click(ui.findButton("Generate and copy link"))
-  assert.deepEqual(ui.checks, [{ capability: "objects.share", context: { bucket: "bucket", objectKey: "file.txt" } }])
-  assert.deepEqual(ui.urlRequests, [["file.txt", 7200]])
-  ui.denySubmission()
-  await ui.click(ui.findButton("Share"))
-  await ui.click(ui.findButton("Generate and copy link"))
-  assert.deepEqual(ui.urlRequests, [["file.txt", 7200]])
-  assert.match(ui.container.textContent, /Access Denied/)
+  assert.equal(ui.findButton("Share"), undefined)
+  assert.deepEqual(ui.urlRequests, [])
+  assert.deepEqual(ui.checks, [])
 })
 
 test("the object details page offers a signed download independently of metadata access", async (t) => {
@@ -472,7 +487,7 @@ test("the object details page offers a signed download independently of metadata
     t,
     ObjectView,
     { bucketName: "bucket", objectKey: "file.txt" },
-    readPermissions(["REST-QUERY-STRING"]),
+    readPermissions(["REST-HEADER"]),
     { infoReadFailure: true },
   )
   await ui.click(ui.findButton("Download"))
@@ -511,11 +526,9 @@ test("a version preview rechecks both read types and its download retains the se
     context: { bucket: "bucket", objectKey: "file.txt", versionId: "old-version" },
   })
   await ui.click(ui.findButton("Preview download"))
-  assert.deepEqual(ui.urlRequests.at(-1), [
-    "file.txt",
-    3600,
-    getAttachmentContentDisposition("file.txt"),
-    "old-version",
+  assert.deepEqual(ui.urlRequests, [
+    [{ object: "file.txt", versionId: "old-version", revision: undefined }, "PREVIEW"],
+    ["file.txt", "file.txt", "old-version", "preview-generation"],
   ])
   assert.deepEqual(ui.checks.at(-1), {
     capability: "objects.version.download",
@@ -523,7 +536,7 @@ test("a version preview rechecks both read types and its download retains the se
   })
   ui.denySubmission()
   await ui.click(ui.findButton("Preview download"))
-  assert.equal(ui.urlRequests.length, 1)
+  assert.equal(ui.urlRequests.length, 2)
 })
 
 test("query-only access cannot open a preview requiring a metadata HEAD", async (t) => {
@@ -544,6 +557,7 @@ test("conditional legal-hold permission uses the same requested status as the ac
       legalHold: "OFF",
     },
   )
+  await ui.click(ui.findButton("Actions"))
   const hold = ui.container.querySelector('input[type="checkbox"]')!
   assert.equal((hold as unknown as HTMLInputElement).disabled, false)
   await ui.clickSelector('input[type="checkbox"]')
@@ -551,7 +565,9 @@ test("conditional legal-hold permission uses the same requested status as the ac
     capability: "objects.legalHold.edit",
     context: { bucket: "bucket", objectKey: "file.txt", legalHoldStatus: "ON" },
   })
-  assert.deepEqual(ui.mutations, [{ operation: "legalHold", args: ["file.txt", true] }])
+  assert.deepEqual(ui.mutations, [
+    { operation: "protection", args: ["file.txt", { legalHoldEnabled: true }, "current"] },
+  ])
 })
 
 test("legal-hold writes use the selected object key even when reading its metadata is denied", async (t) => {
@@ -566,66 +582,29 @@ test("legal-hold writes use the selected object key even when reading its metada
       infoReadFailure: true,
     },
   )
-  await ui.clickSelector('input[type="checkbox"]')
-  assert.deepEqual(ui.mutations, [{ operation: "legalHold", args: ["file.txt", true] }])
-})
-
-test("conditional tag editing evaluates the exact sanitized tag set sent to the object API", async (t) => {
-  const ui = await mount(
-    t,
-    ObjectInfo,
-    infoProps,
-    (capability, context) =>
-      capability === "objects.tag.view" ||
-      (capability === "objects.tag.edit" && context.requestTags?.kind === "public"),
-    {
-      potential: (capability) => capability === "objects.tag.edit",
-      tags: [
-        { Key: "existing", Value: "kept" },
-        { Key: "empty", Value: "" },
-      ],
-    },
-  )
-  await ui.click(ui.findButton("Set Tags"))
-  await ui.input("kind", '[name="object-tag-key"]')
-  await ui.input("public", '[name="object-tag-value"]')
-  await ui.click(ui.findButton("Add"))
-  assert.deepEqual(ui.checks.at(-1), {
-    capability: "objects.tag.edit",
-    context: { bucket: "bucket", objectKey: "file.txt", requestTags: { existing: "kept", kind: "public" } },
-  })
+  await ui.click(ui.findButton("Actions"))
+  assert.equal(ui.container.querySelector('input[type="checkbox"]'), null)
+  await ui.click(ui.findButton("Enable"))
   assert.deepEqual(ui.mutations, [
-    {
-      operation: "tags",
-      args: [
-        "file.txt",
-        [
-          { Key: "existing", Value: "kept" },
-          { Key: "kind", Value: "public" },
-        ],
-      ],
-    },
+    { operation: "protection", args: ["file.txt", { legalHoldEnabled: true }, undefined] },
   ])
 })
 
-test("clearing the last tag sends an explicit empty tag map and an empty SDK tag set", async (t) => {
-  const ui = await mount(
-    t,
-    ObjectInfo,
-    infoProps,
-    (capability, context) =>
-      capability === "objects.tag.view" || (capability === "objects.tag.edit" && context.requestTags !== undefined),
-    {
-      potential: (capability) => capability === "objects.tag.edit",
-      tags: [{ Key: "last", Value: "value" }],
-    },
-  )
-  await ui.click(ui.findButton("Set Tags"))
-  await ui.clickSelector('[aria-label="Delete Tag"]')
-  await ui.confirm()
-  assert.deepEqual(ui.checks.at(-1)?.context.requestTags, {})
-  assert.deepEqual(ui.mutations, [{ operation: "tags", args: ["file.txt", []] }])
-})
+for (const tags of [
+  [
+    { Key: "existing", Value: "kept" },
+    { Key: "empty", Value: "" },
+  ],
+  [{ Key: "last", Value: "value" }],
+]) {
+  test("unversioned tag sets without a write token cannot be replaced or cleared: " + tags.length, async (t) => {
+    const ui = await mount(t, ObjectInfo, infoProps, () => true, { tags })
+    await ui.click(ui.findButton("Actions"))
+    assert.equal(ui.findButton("Set Tags"), undefined)
+    assert.deepEqual(ui.mutations, [])
+    assert.equal(ui.api.getObjectTags.mock.callCount(), 0)
+  })
+}
 
 test("retention works with legal hold off and uses one identical date and mode for checking and writing", async (t) => {
   const date = "2099-01-02T03:04:05.000Z"
@@ -644,6 +623,7 @@ test("retention works with legal hold off and uses one identical date and mode f
     },
   )
   assert.equal((ui.container.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement).checked, false)
+  await ui.click(ui.findButton("Actions"))
   await ui.click(ui.findButton("Retention"))
   await ui.input(date, '[name="retention-date"]')
   await ui.click(ui.findButton("Confirm"))
@@ -652,7 +632,10 @@ test("retention works with legal hold off and uses one identical date and mode f
     context: { bucket: "bucket", objectKey: "file.txt", retentionMode: "GOVERNANCE", retainUntilDate: date },
   })
   assert.deepEqual(ui.mutations, [
-    { operation: "retention", args: ["file.txt", { Mode: "GOVERNANCE", RetainUntilDate: date }] },
+    {
+      operation: "protection",
+      args: ["file.txt", { retention: { mode: "GOVERNANCE", retainUntilTime: date } }, "current"],
+    },
   ])
 })
 
@@ -671,13 +654,14 @@ test("resetting retention checks explicit absence of a date instead of the exist
       retentionDate: "2099-01-02T03:04:05.000Z",
     },
   )
+  await ui.click(ui.findButton("Actions"))
   await ui.click(ui.findButton("Retention"))
   await ui.click(ui.findButton("Reset"))
   assert.deepEqual(ui.checks.at(-1), {
     capability: "objects.retention.edit",
     context: { bucket: "bucket", objectKey: "file.txt", retentionMode: "GOVERNANCE" },
   })
-  assert.deepEqual(ui.mutations, [{ operation: "retention", args: ["file.txt", { Mode: "GOVERNANCE" }] }])
+  assert.deepEqual(ui.mutations, [{ operation: "protection", args: ["file.txt", { clearRetention: true }, "current"] }])
 })
 
 test("a possible conditional grant cannot write when the completed legal-hold facts are denied", async (t) => {
@@ -685,6 +669,7 @@ test("a possible conditional grant cannot write when the completed legal-hold fa
     potential: (capability) => capability === "objects.legalHold.edit",
     legalHold: "OFF",
   })
+  await ui.click(ui.findButton("Actions"))
   await ui.clickSelector('input[type="checkbox"]')
   assert.deepEqual(ui.mutations, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
@@ -701,6 +686,7 @@ test("historical version buttons use version permissions without requiring ordin
       capability,
     ),
   )
+  await ui.click(ui.findButton("Actions"))
   assert.ok(ui.findButton("Download"))
   assert.ok(ui.findButton("Delete"))
   assert.ok(ui.findButton("Preview"))
@@ -717,6 +703,7 @@ test("ordinary object permissions do not expose historical version mutation or d
   const ui = await mount(t, ObjectVersions, versionProps, (capability) =>
     ["objects.version.list", "objects.download", "objects.delete", "objects.preview"].includes(capability),
   )
+  await ui.click(ui.findButton("Actions"))
   assert.equal(ui.findButton("Download"), undefined)
   assert.equal(ui.findButton("Delete"), undefined)
   assert.equal(ui.findButton("Preview"), undefined)
@@ -733,11 +720,17 @@ test("version deletion submits only the explicitly confirmed version and never r
     (capability) => ["objects.version.list", "objects.version.delete"].includes(capability),
     { deletion: async () => submit },
   )
+  await ui.click(ui.findButton("Actions"))
   await ui.click(ui.findButton("Delete"))
   assert.equal(submit.mock.callCount(), 1)
   assert.deepEqual(submit.mock.calls[0].arguments, [
     "bucket",
-    { scope: "EXACT", object: "file.txt", versionId: "old-version", allVersions: false, confirm: true },
+    {
+      scope: "BATCH",
+      items: [{ object: "file.txt", versionId: "old-version", revision: undefined }],
+      allVersions: false,
+      confirm: true,
+    },
   ])
   assert.deepEqual(ui.mutations, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
@@ -748,6 +741,7 @@ test("version deletion rechecks permission before mutating after a dialog has be
     ["objects.version.list", "objects.version.delete"].includes(capability),
   )
   ui.denySubmission()
+  await ui.click(ui.findButton("Actions"))
   await ui.click(ui.findButton("Delete"))
   assert.deepEqual(ui.mutations, [])
   assert.deepEqual(ui.errors, ["Access Denied"])
@@ -807,8 +801,11 @@ for (const scenario of ["owner", "iam", "legacy", "unavailable", "account", "den
       await ui.render()
       assert.equal(list().refreshTrigger, 0)
       await React.act(async () => list().onRefresh())
-      assert.equal(list().refreshTrigger, 1)
-      assert.equal(ui.permissions.retryPermissions.mock.callCount(), scenario === "owner" ? 0 : 1)
+      assert.equal(list().refreshTrigger, scenario === "legacy" ? 0 : 1)
+      assert.equal(
+        ui.permissions.retryPermissions.mock.callCount(),
+        scenario === "owner" || scenario === "legacy" ? 0 : 1,
+      )
     },
   )
 }
@@ -869,11 +866,11 @@ for (const directoryMode of ["admin", undefined] as const) {
 }
 
 for (const directoryMode of ["admin", "failed", undefined] as const) {
-  test("deep links probe bucket existence only in the legacy flow: " + (directoryMode ?? "legacy"), async (t) => {
+  test("deep links never probe the data endpoint: " + (directoryMode ?? "legacy"), async (t) => {
     const ui = await mount(t, BrowserContent, { bucketName: "bucket", keyPath: "nested/" }, () => false, {
       directoryMode,
     })
-    assert.equal(ui.headBucket.mock.callCount(), directoryMode ? 0 : 1)
+    assert.equal(ui.headBucket.mock.callCount(), 0)
   })
 }
 
@@ -885,8 +882,8 @@ const readOnlyInspection: AdminClient["inspectObject"] = async (_bucket, input) 
     info: { sizeBytes: "9007199254740993", contentType: "text/plain" },
     tags: { state: "AVAILABLE", canEdit: false },
     tagSet: [{ key: "fixture", value: "visible" }],
-    retention: { state: "PERMISSION_DENIED" },
-    legalHold: { state: "UNAVAILABLE" },
+    retention: { state: "PERMISSION_DENIED", canEdit: false },
+    legalHold: { state: "UNAVAILABLE", canEdit: false },
   })
 
 test("the detail drawer consumes one projection, defers permissions, and keeps projected tags read-only", async (t) => {
@@ -946,8 +943,8 @@ test("editable inspected object tags send only the changed key and use the retur
   await ui.clickSelector('[aria-label="Delete Tag"]')
   await ui.confirm()
   assert.deepEqual(writes, [
-    { object: "file.txt", etag: '"one"', upsert: [{ key: "kind", value: "private" }] },
-    { object: "file.txt", etag: '"two"', remove: ["kind"] },
+    { object: "file.txt", revision: "object", etag: '"one"', upsert: [{ key: "kind", value: "private" }] },
+    { object: "file.txt", revision: "object", etag: '"two"', remove: ["kind"] },
   ])
   assert.doesNotMatch(ui.container.textContent, /kind:private/)
   assert.deepEqual(ui.mutations, [])
@@ -1016,7 +1013,10 @@ test("a denied inspection cannot disclose native tags or unlock legacy controls"
   assert.equal(ui.api.getObjectTags.mock.callCount(), 0)
   await ui.click(ui.findButton("Actions"))
   assert.equal(ui.findButton("Set Tags"), undefined)
-  assert.equal(ui.findButton("Retention"), undefined)
+  assert.ok(ui.findButton("Retention"))
+  assert.equal(ui.container.querySelector('input[type="checkbox"]'), null)
+  assert.ok(ui.findButton("Enable"))
+  assert.ok(ui.findButton("Disable"))
 })
 
 const latest = {

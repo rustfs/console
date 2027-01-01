@@ -13,7 +13,14 @@ export function managementRoute(
     async fetch(input, init) {
       requests.push(`${init?.method} ${input}`)
       if (input === root + "/v5/apiCapabilities") {
-        return Response.json({ name: "apiCapabilities", apiVersion: "v5", methods: [method] })
+        return Response.json({
+          name: "apiCapabilities",
+          apiVersion: "v5",
+          methods: [method],
+          ...(method === "CreateObjectZipDownload" && {
+            features: ["OBJECT_MANAGEMENT_V2/CreateObjectZipDownload", "OBJECT_MANAGEMENT_V2/ReadObjectDownload"],
+          }),
+        })
       }
       return reply()
     },

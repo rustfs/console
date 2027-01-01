@@ -12,7 +12,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useAdmin, useApi } from "@/contexts/api-context"
-import { useS3 } from "@/contexts/s3-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useResource } from "@/hooks/use-resource"
 import { createKvClient } from "@/lib/kv-cache/client"
@@ -36,10 +35,9 @@ function Catalog() {
   const { t } = useTranslation()
   const router = useRouter()
   const params = useSearchParams()
-  const s3 = useS3()
   const api = useApi()
   const admin = useAdmin()
-  const client = useMemo(() => createKvClient(s3, api), [s3, api])
+  const client = useMemo(() => createKvClient(api, admin), [api, admin])
   const { names, record } = useKvDirectory()
   const { mayCapability, hasFetchedPolicy, hasPendingChecks, permissionServiceStatus, retryPermissions } =
     usePermissions()
@@ -69,7 +67,7 @@ function Catalog() {
   const check = useCallback(
     async (signal: AbortSignal) => {
       try {
-        const overview = await admin.getKvOverview(client, bucket, activeTab.current === "overview", signal)
+        const overview = await admin.getKvOverview(bucket, activeTab.current === "overview", signal)
         signal.throwIfAborted()
         sampleInvalidated.current = null
         record(bucket, true)
@@ -83,13 +81,13 @@ function Catalog() {
         throw error
       }
     },
-    [admin, client, bucket, record, remember],
+    [admin, bucket, record, remember],
   )
   const binding = useResource(allowed ? check : null)
   const bindingEtag = binding.data?.bindingEtag
   const boundClient = useMemo(
-    () => bindKvClient(client, bucket, bindingEtag, admin),
-    [client, bucket, bindingEtag, admin],
+    () => bindKvClient(createKvClient(api, admin, bindingEtag), bucket, bindingEtag, admin),
+    [api, bucket, bindingEtag, admin],
   )
   const sampleMissing = tab === "overview" && !!bindingEtag && !binding.data?.sample
   const reload = binding.reload

@@ -10,10 +10,13 @@ for (const file of bucketPages) {
 
     assert.match(source, /getAccountBucketDisplayUsage\(userInfo\)/)
     const hook = await readFile("hooks/use-bucket-page.ts", "utf8")
-    assert.match(hook, /if\s*\(force && !sessionIdentity\)\s*await fetchUserPolicy\(\)/)
+    const historical = await readFile("tests/fixtures/legacy/usage-page.ts", "utf8")
+    assert.match(historical, /if\s*\(force && !sessionIdentity\)\s*await fetchUserPolicy\(\)/)
+    assert.match(hook, /scope\.listBucketSummaries\(/)
+    assert.doesNotMatch(hook, /\.listBuckets\(|getBucketPolicyStatus|fetchUserPolicy/)
     assert.match(source, /useBucketPage\(\{\s*view:\s*"FULL"/)
     if (file.includes("app/(dashboard)/browser/page.tsx")) {
-      assert.match(source, /forceOnMount:\s*true/)
+      assert.doesNotMatch(source, /listBuckets\(/)
       assert.match(hook, /if\s*\(!scope.ready\)\s*return/)
     }
     assert.doesNotMatch(source, /getDataUsageInfo/)

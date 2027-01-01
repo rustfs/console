@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
-import { useS3 } from "@/contexts/s3-context"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
 import { kvRouteForKnownBucket } from "@/lib/kv-cache/workspace"
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,7 @@ export function useKvDirectory() {
 
 // Keep only names confirmed in this authenticated client. Never probe ListBuckets results.
 export function KvDirectoryProvider({ children }: { children: ReactNode }) {
-  const client = useS3()
+  const client = useAdmin()
   const [state, setState] = useState(() => ({ client, names: new Set<string>(), generation: 0 }))
   if (state.client !== client) setState({ client, names: new Set(), generation: state.generation + 1 })
   const record = useCallback(

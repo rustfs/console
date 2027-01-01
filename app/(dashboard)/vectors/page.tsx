@@ -70,12 +70,18 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
   const buckets = usePages(
     useCallback(
       async (nextToken: string | undefined, signal: AbortSignal) => {
-        // Keep continuation tokens on the protocol that issued the first page.
+        // Both clients share the session's management endpoint. Tag both kinds of opaque cursors.
         const native = nextToken?.startsWith("native:")
         const page = native
           ? undefined
           : await listBucketSummaries(
-              { view: "BASIC", kind: "VECTOR", pageSize: 100, search: prefix, pageToken: nextToken },
+              {
+                view: "BASIC",
+                kind: "VECTOR",
+                pageSize: 100,
+                search: prefix,
+                pageToken: nextToken?.slice("admin:".length),
+              },
               signal,
             )
         if (page) {
@@ -88,7 +94,7 @@ function Catalog({ client, selected, tab }: { client: VectorClient; selected: st
               creationTime: Date.parse(CreationDate) / 1000,
             }
           })
-          return { items, nextToken: page.nextPageToken }
+          return { items, nextToken: page.nextPageToken && "admin:" + page.nextPageToken }
         }
         const data = await client.call(
           "ListVectorBuckets",

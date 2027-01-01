@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { GetBucketPolicyCommand, S3Client } from "@aws-sdk/client-s3"
-import { createBucketOnce, deleteBucketOnce, deleteBucketPolicy, putBucketPolicy } from "../../lib/bucket-write"
+import {
+  createBucketOnce,
+  deleteBucketOnce,
+  deleteBucketPolicy,
+  putBucketPolicy,
+} from "../fixtures/legacy/bucket-write"
 import { addS3ErrorMiddleware } from "../../lib/s3-error-middleware"
 
 test("a failed policy save or delete sends one signed request and leaves read retries intact", async (t) => {

@@ -2,7 +2,7 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts"
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@aws-sdk/types"
 import { resolveAwsEndpoint } from "@/lib/api-prefix"
 import { addApiPrefixMiddleware } from "@/lib/api-prefix-middleware"
-import { StsEndpointUnavailableError } from "@/lib/sts-error"
+import { StsEndpointUnavailableError } from "./sts-error"
 import type { SiteConfig } from "@/types/config"
 
 /**

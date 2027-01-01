@@ -62,7 +62,7 @@ function BrowserBucketsPage() {
 
   const [formVisible, setFormVisible] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
-  const page = useBucketPage({ view: "FULL", search: searchTerm, forceOnMount: true, managementOnly: true })
+  const page = useBucketPage({ view: "FULL", search: searchTerm })
   const { rows: data, error: loadError, pending, policyLoading, admin } = page
   const canCreateBucket = hasFetchedPolicy && mayCapability("bucket.create")
   const endpointNotFound = usesDefaultEndpoint && loadError === "endpoint"
@@ -329,7 +329,6 @@ function BrowserBucketsPage() {
       <BucketPages {...page} />
       {!pending && !loadError && !formVisible && !searchTerm && <EnterpriseSupportPrompt source="buckets" />}
       <BucketNewForm
-        managementOnly
         show={formVisible && !endpointNotFound}
         onShowChange={setFormVisible}
         onProvisioned={page.recordProvisioned}

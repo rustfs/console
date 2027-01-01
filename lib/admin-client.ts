@@ -1,3 +1,4 @@
+import { adminError } from "./admin-error"
 import { createObjectClient } from "./admin-object-client"
 import { objectRoutes, type ObjectMethod } from "./admin-object-contract"
 import type { ApiClient, ApiTransport } from "./api-client"
@@ -123,8 +124,7 @@ import {
 } from "./module-switches"
 import { readReleaseInfo } from "./version-check"
 import { readServerLicense } from "./server-license"
-import { assertKvBinding, validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
-import type { KvClient } from "./kv-cache/client"
+import { validatedPlacement, validCacheBucket, type KvOverview } from "./kv-cache/workspace"
 import { kvDeletionBody, validEntryKey } from "./kv-cache/entries"
 import type { StorageUnitSystem } from "./storage-units"
 import { parseUint64, validEtag } from "./admin-values"
@@ -461,25 +461,6 @@ function readKvOverview(bucket: string, includeSample: boolean, value: GetKvOver
     }
   })
   return { ...overview, sample: { state: "AVAILABLE", items } }
-}
-
-async function adminError(response: Response) {
-  const payload = await response.json().catch(() => null)
-  const error = payload?.error
-  const info =
-    Array.isArray(error?.details) &&
-    error.details.find(
-      (detail: Record<string, unknown>) =>
-        detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" && detail.domain === "admin.rustfs.com",
-    )
-  return Object.assign(
-    new Error(typeof error?.message === "string" ? error.message : `Admin API error ${response.status}`),
-    {
-      status: response.status,
-      code: typeof error?.status === "string" ? error.status : undefined,
-      reason: typeof info?.reason === "string" ? info.reason : undefined,
-    },
-  )
 }
 
 function shareRead<T>(load: () => Promise<T>) {
@@ -1387,20 +1368,15 @@ export function createAdminClient(
     return policyDetails(name, await sendV5(adminV5.GetPolicy, { id: name }))
   }
 
-  // An absent reader selects the legacy flow before any business request. A cursor must never cross protocols.
-  async function listBucketSummaries(
-    query: BucketQuery,
-    request?: AbortSignal,
-    managementOnly = false,
-    canReadKind?: () => Promise<boolean>,
-  ) {
+  async function listBucketSummaries(query: BucketQuery, request?: AbortSignal, canReadKind?: () => Promise<boolean>) {
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
     const offer = enabled.includes("ListBucketSummaries") ? await capabilities() : undefined
     scope.throwIfAborted()
     if (!offer || !advertised(offer, "ListBucketSummaries", query.view)) {
-      if (managementOnly || query.pageToken) throw new Error("Bucket listing capability changed")
-      return undefined
+      // The management Vector API can start a list without Admin summaries.
+      if (query.kind === "VECTOR" && !query.pageToken) return undefined
+      throw new Error("Bucket listing capability changed")
     }
     // Check the catalog grant only when the serving cluster can classify the list.
     if (query.kind && (!offer.features?.includes("BUCKET_KIND_FILTER") || (canReadKind && !(await canReadKind())))) {
@@ -1532,9 +1508,16 @@ export function createAdminClient(
     scope.throwIfAborted()
     const submit = await objectSubmitter("CreateObjectDeletion", true)
     scope.throwIfAborted()
-    if (!submit) return undefined
+    if (
+      !submit &&
+      (!validEtag(bindingEtag) || !enabled.includes("CreateObjectDeletion") || !(await supports("GetKvOverview")))
+    )
+      throw new Error("KV deletion capability unavailable")
     if (!validCacheBucket(bucket)) throw new Error("Invalid KV bucket")
     const body = kvDeletionBody(keys, bindingEtag)
+    // Cluster engine entries use a bound, synchronous management operation.
+    // Never retry a chosen job via the per-key route.
+    if (!submit) return
     let used = false
     return async () => {
       if (used) throw new Error("KV selection already submitted")
@@ -2490,12 +2473,7 @@ export function createAdminClient(
     return system.value
   }
 
-  async function getKvOverview(
-    engine: Pick<KvClient, "placement">,
-    bucket: string,
-    includeSample: boolean,
-    request?: AbortSignal,
-  ): Promise<KvOverview> {
+  async function getKvOverview(bucket: string, includeSample: boolean, request?: AbortSignal): Promise<KvOverview> {
     if (!validCacheBucket(bucket)) throw new Error("Invalid bucket name")
     const scope = request ? AbortSignal.any([signal, request]) : signal
     scope.throwIfAborted()
@@ -2505,13 +2483,10 @@ export function createAdminClient(
       const query = includeSample ? new URLSearchParams({ includeSample: "true" }) : undefined
       return readKvOverview(bucket, includeSample, await sendV5(adminV5.GetKvOverview, { bucket, query, scope }))
     }
-    const placement = await assertKvBinding(engine, bucket, scope)
-    scope.throwIfAborted()
-    return { placement }
+    throw new Error("KV overview capability unavailable")
   }
 
   async function verifyKvEntryRead(
-    engine: Pick<KvClient, "placement" | "verify">,
     bucket: string,
     key: string,
     bindingEtag: string | undefined,
@@ -2533,13 +2508,7 @@ export function createAdminClient(
       throw new Error("Invalid KV read verification")
     }
 
-    // Only the native flow needs a separate binding check. The v5 service checks the binding before and after the read.
-    scope.throwIfAborted()
-    await assertKvBinding(engine, bucket, scope)
-    scope.throwIfAborted()
-    const state = await engine.verify(bucket, key, scope)
-    scope.throwIfAborted()
-    return { state }
+    throw new Error("KV verification capability unavailable")
   }
 
   const getRuntimeCapabilities = shareRead(async (): Promise<RuntimeCapabilitiesNormalization> => {

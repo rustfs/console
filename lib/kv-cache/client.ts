@@ -1,19 +1,9 @@
-import {
-  CreateBucketCommand,
-  DeleteBucketCommand,
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  ListObjectsV2Command,
-  type S3Client,
-} from "@aws-sdk/client-s3"
-import forge from "node-forge"
-import { addApiPrefixToPath, clientApiPrefix } from "../api-prefix-middleware"
 import type { ApiClient } from "../api-client"
-import { decodeS3UrlEncodedObjectList } from "../s3-object-encoding"
+import type { AdminClient } from "../admin-client"
+import { parseUint64, validEtag } from "../admin-values"
 import { encodeQuery, MAX_QUERY_BYTES, MAX_QUERY_KEYS } from "./diagnosis"
 import { validEntryKey, validEntryPrefix } from "./entries"
-import { kvErrorCode, validCacheBucket, validatedPlacement } from "./workspace"
+import { validCacheBucket } from "./workspace"
 
 export type KvPlacement = {
   version: string
@@ -31,46 +21,7 @@ function bucketName(bucket: string) {
   return bucket
 }
 
-function objectTarget(bucket: string, key: string) {
-  if (!validEntryKey(key)) throw new Error("Invalid cache key path")
-  return { Bucket: bucketName(bucket), Key: key }
-}
-
-function header(name: string, value: string) {
-  return <T extends { request: unknown }, R>(next: (args: T) => Promise<R>) =>
-    async (args: T) => {
-      const { headers } = args.request as { headers: Record<string, string> }
-      headers[name] = value
-      return next(args)
-    }
-}
-
-export async function kvEndpoint(client: S3Client, runtimeEndpoint = false) {
-  const endpoint = await client.config.endpoint?.()
-  if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) throw new Error("Missing S3 endpoint")
-  const { protocol, hostname, port, path } = endpoint
-  const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
-  const origin = `${protocol}//${host}${port ? `:${port}` : ""}`
-  return origin + addApiPrefixToPath(path.replace(/\/$/, ""), runtimeEndpoint ? "" : clientApiPrefix(client))
-}
-
-function parsePlacement(raw: string): KvPlacement {
-  // Rust serializes version as a u64. Capture the token before Number can round it.
-  const data = JSON.parse(raw, (key, value: unknown, context?: { source?: string }) => {
-    if (key === "version" && typeof value === "number") {
-      // Older browsers lack reviver context. RustFS serializes the version first.
-      return (
-        context?.source ??
-        (Number.isSafeInteger(value) ? String(value) : raw.match(/^\s*\{\s*"version"\s*:\s*(\d+)\s*,/)?.[1])
-      )
-    }
-    return value
-  })
-  return { ...validatedPlacement(data), raw }
-}
-
-function parseQuery(raw: string, count: number): KvQuery {
-  const data = JSON.parse(raw)
+function parseQuery(data: KvQuery, count: number): KvQuery {
   const present: unknown = data?.present
   if (!Array.isArray(present) || present.length !== count || !present.every((item) => typeof item === "boolean"))
     throw new Error("Invalid KV query result")
@@ -80,143 +31,89 @@ function parseQuery(raw: string, count: number): KvQuery {
 }
 
 export function isKvMissing(error: unknown) {
-  const code = kvErrorCode(error)
-  const metadata = (error as { $metadata?: { httpStatusCode?: number } } | undefined)?.$metadata
-  return code === "NoSuchKey" || (code === "NotFound" && metadata?.httpStatusCode === 404)
+  const failure = error as { status?: number; reason?: string } | undefined
+  return failure?.status === 404 && failure.reason === "KV_ENTRY_NOT_FOUND"
 }
 
-export function createKvClient(client: S3Client, api: ApiClient) {
-  async function operation(bucket: string, op: "prefix-query" | "placement-view", json: string, signal?: AbortSignal) {
-    const url = `${await kvEndpoint(client, api.directDataEndpoint)}/${bucketName(bucket)}?x-rustfs-engine-op=${op}`
-    const body = new TextEncoder().encode(json)
-    if (body.byteLength > MAX_QUERY_BYTES) throw new Error("KV query exceeds request limit")
-    // Use the active session's S3 SigV4 signer, but address S3 directly rather than the Admin API.
-    const response: Response | null = await api.request(
-      url,
+type EntryResponse = { key: string; etag: string; sizeBytes: string; lastModified: string }
+
+function entry(value: EntryResponse): KvEntry {
+  if (
+    typeof value?.key !== "string" ||
+    !value.key ||
+    typeof value.etag !== "string" ||
+    typeof value.lastModified !== "string" ||
+    !Number.isFinite(Date.parse(value.lastModified))
+  )
+    throw new Error("Invalid KV entry")
+  return {
+    key: value.key,
+    size: parseUint64(value.sizeBytes),
+    etag: value.etag,
+    lastModified: new Date(value.lastModified),
+  }
+}
+
+export function createKvClient(api: ApiClient, admin: Pick<AdminClient, "getKvOverview">, bindingEtag?: string) {
+  function operation(
+    bucket: string,
+    action: "create" | "remove" | "deleteEntry" | "head" | "list" | "query",
+    fields: object,
+    signal?: AbortSignal,
+  ) {
+    if (action !== "create" && !validEtag(bindingEtag)) throw new Error("Missing KV binding")
+    return api.post(
+      `/rustfs/admin/consoleKv/${bucketName(bucket)}`,
       {
-        method: "POST",
-        dataRequest: true,
-        aws: { apiPrefix: clientApiPrefix(client) },
-        signal,
-        body,
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Amz-Content-Sha256": forge.md.sha256.create().update(json, "utf8").digest().toHex(),
-        },
+        action,
+        ...(action !== "create" && { bindingEtag }),
+        ...fields,
       },
-      false,
+      { signal, suppress403Redirect: true, suppressBodyLogging: true },
     )
-    if (!response || response.status !== 200) throw new Error("Invalid KV response")
-    return response.text()
   }
   return {
     async placement(bucket: string, signal?: AbortSignal) {
-      return parsePlacement(await operation(bucket, "placement-view", "", signal))
+      return (await admin.getKvOverview(bucketName(bucket), false, signal)).placement
     },
-
-    async query(bucket: string, keys: string[], signal?: AbortSignal) {
-      const count = keys.length
-      if (count < 1 || count > MAX_QUERY_KEYS) throw new Error("Invalid KV query size")
-      return parseQuery(await operation(bucket, "prefix-query", encodeQuery(keys), signal), count)
-    },
-
-    // A successful CreateBucket can also mean the name already existed. The caller must check placement.
     async create(bucket: string, signal?: AbortSignal) {
-      const command = new CreateBucketCommand({ Bucket: bucketName(bucket) })
-      command.middlewareStack.add(header("x-rustfs-bucket-engine", "kv-cache"), { step: "build", name: "kvEngine" })
-      await client.send(command, { abortSignal: signal })
+      await operation(bucket, "create", {}, signal)
     },
-
     async remove(bucket: string, force = false, signal?: AbortSignal) {
-      const command = new DeleteBucketCommand({ Bucket: bucketName(bucket) })
-      if (force)
-        command.middlewareStack.add(header("x-rustfs-force-delete", "true"), {
-          step: "build",
-          name: "forceDeleteKvBucket",
-        })
-      await client.send(command, { abortSignal: signal })
+      await operation(bucket, "remove", { force }, signal)
     },
-
-    async list(bucket: string, { prefix, token, limit }: ListOptions = {}, signal?: AbortSignal) {
-      if (prefix !== undefined && !validEntryPrefix(prefix)) throw new Error("Invalid cache key prefix")
-      const output = decodeS3UrlEncodedObjectList(
-        await client.send(
-          new ListObjectsV2Command({
-            Bucket: bucketName(bucket),
-            Prefix: prefix,
-            ContinuationToken: token,
-            MaxKeys: limit,
-            EncodingType: "url",
-          }),
-          { abortSignal: signal },
-        ),
-      )
-      const items: KvEntry[] = (output.Contents ?? []).map(({ Key, Size, LastModified, ETag }) => {
-        if (!Key) throw new Error("Missing cache key")
-        return { key: Key, size: Size, lastModified: LastModified, etag: ETag }
-      })
-      const nextToken = output.IsTruncated ? output.NextContinuationToken : undefined
+    async query(bucket: string, keys: string[], signal?: AbortSignal) {
+      if (keys.length < 1 || keys.length > MAX_QUERY_KEYS) throw new Error("Invalid KV query size")
+      if (new TextEncoder().encode(encodeQuery(keys)).byteLength > MAX_QUERY_BYTES)
+        throw new Error("KV query exceeds request limit")
+      return parseQuery(await operation(bucket, "query", { keys }, signal), keys.length)
+    },
+    async deleteEntry(bucket: string, key: string, signal?: AbortSignal) {
+      if (!validEntryKey(key)) throw new Error("Invalid cache key path")
+      await operation(bucket, "deleteEntry", { key }, signal)
+    },
+    async head(bucket: string, key: string, signal?: AbortSignal) {
+      if (!validEntryKey(key)) throw new Error("Invalid cache key path")
+      const item = entry(await operation(bucket, "head", { key }, signal))
+      if (item.key !== key) throw new Error("Invalid KV entry")
+      return item
+    },
+    async list(bucket: string, { prefix = "", token, limit = 1000 }: ListOptions = {}, signal?: AbortSignal) {
+      if (!validEntryPrefix(prefix)) throw new Error("Invalid cache key prefix")
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid KV page size")
+      const output = await operation(bucket, "list", { prefix, token, limit }, signal)
+      if (!Array.isArray(output?.items) || output.items.length > limit || !("nextToken" in output))
+        throw new Error("Invalid KV listing")
+      const items: KvEntry[] = output.items.map(entry)
       if (
-        typeof output.IsTruncated !== "boolean" ||
-        (output.Name !== undefined && output.Name !== bucket) ||
-        (output.KeyCount !== undefined && output.KeyCount !== items.length) ||
-        (limit !== undefined && items.length > limit) ||
-        (prefix && items.some(({ key }) => !key.startsWith(prefix))) ||
+        items.some(({ key }) => !key.startsWith(prefix)) ||
         new Set(items.map(({ key }) => key)).size !== items.length
       )
         throw new Error("Invalid KV listing")
-      if (output.IsTruncated && (!nextToken || nextToken === token)) throw new Error("Invalid KV continuation token")
-      return { items, nextToken }
-    },
-
-    async head(bucket: string, key: string, signal?: AbortSignal): Promise<KvEntry> {
-      const command = new HeadObjectCommand(objectTarget(bucket, key))
-      command.middlewareStack.add(header("cache-control", "no-cache, no-store"), {
-        step: "build",
-        name: "verifyKvMetadata",
-      })
-      const result = await client.send(command, { abortSignal: signal })
-      return { key, size: result.ContentLength, etag: result.ETag, lastModified: result.LastModified }
-    },
-
-    async verify(bucket: string, key: string, signal?: AbortSignal): Promise<"readable" | "missing"> {
-      const command = new GetObjectCommand(objectTarget(bucket, key))
-      command.middlewareStack.add(header("cache-control", "no-cache, no-store"), {
-        step: "build",
-        name: "verifyKvRead",
-      })
-      try {
-        const { Body, ContentLength, $metadata } = await client.send(command, { abortSignal: signal })
-        if ($metadata.httpStatusCode !== 200 || (!Body && ContentLength !== 0)) {
-          await Body?.transformToWebStream().cancel()
-          throw new Error("Incomplete KV read")
-        }
-        if (Body) {
-          const reader = Body.transformToWebStream().getReader()
-          let bytes = 0
-          try {
-            while (true) {
-              const { done, value } = await reader.read()
-              if (done) break
-              bytes += value.byteLength
-            }
-          } finally {
-            reader.releaseLock()
-          }
-          if (ContentLength !== undefined && bytes !== ContentLength) throw new Error("Incomplete KV read")
-        }
-        return "readable"
-      } catch (error) {
-        // GET has an error body. An unclassified HTTP 404 is not evidence of a cache miss.
-        if (kvErrorCode(error) === "NoSuchKey") return "missing"
-        throw error
-      }
-    },
-
-    async deleteEntry(bucket: string, key: string, signal?: AbortSignal) {
-      await client.send(new DeleteObjectCommand(objectTarget(bucket, key)), { abortSignal: signal })
+      const next: unknown = output.nextToken
+      if (next !== null && (typeof next !== "string" || !next || next === token || !next.startsWith(prefix)))
+        throw new Error("Invalid KV continuation token")
+      return { items, nextToken: next ?? undefined }
     },
   }
 }

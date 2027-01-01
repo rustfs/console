@@ -3,7 +3,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import test, { type TestContext } from "node:test"
 import { configManager } from "../../lib/config"
-import { getStsToken } from "../../lib/sts"
+import { getStsToken } from "../fixtures/legacy/sts"
 
 async function listen(t: TestContext, requests: string[]) {
   const server = createServer((req, res) => {

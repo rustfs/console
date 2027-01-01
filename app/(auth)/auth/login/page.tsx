@@ -10,7 +10,7 @@ import { useMessage } from "@/lib/feedback/message"
 import { configManager } from "@/lib/config"
 import { InvalidConsoleEndpointError } from "@/lib/console-endpoints"
 import { fetchOidcProviders, initiateOidcLogin } from "@/lib/oidc"
-import { StsEndpointUnavailableError } from "@/lib/sts-error"
+import { SessionEndpointUnavailableError } from "@/lib/session-error"
 import type { OidcProvider } from "@/types/config"
 
 export default function LoginPage() {
@@ -40,10 +40,8 @@ function LoginPageContent() {
   const loginPendingRef = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [endpointError, setEndpointError] = useState<InvalidConsoleEndpointError>()
-  const [stsEndpointUnavailable, setStsEndpointUnavailable] = useState(false)
-  const stsEndpointError = t(
-    "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.",
-  )
+  const [sessionEndpointUnavailable, setSessionEndpointUnavailable] = useState(false)
+  const sessionEndpointError = t("Could not reach the management endpoint. Check the address and your connection.")
   const [oidcProviders, setOidcProviders] = useState<OidcProvider[]>([])
   // The pending second-factor exchange. The long-term credentials it needs stay
   // in this component's state for the duration and are never persisted.
@@ -109,7 +107,7 @@ function LoginPageContent() {
     loginPendingRef.current = true
     setSubmitting(true)
 
-    setStsEndpointUnavailable(false)
+    setSessionEndpointUnavailable(false)
 
     const credentials = method === "accessKeyAndSecretKey" ? accessKeyAndSecretKey : sts
 
@@ -131,8 +129,8 @@ function LoginPageContent() {
     } catch (error) {
       if (error instanceof InvalidConsoleEndpointError) {
         setEndpointError(error)
-      } else if (error instanceof StsEndpointUnavailableError) {
-        setStsEndpointUnavailable(true)
+      } else if (error instanceof SessionEndpointUnavailableError) {
+        setSessionEndpointUnavailable(true)
       } else {
         message.error(t("Login Failed"))
       }
@@ -162,8 +160,8 @@ function LoginPageContent() {
       setMfaError(
         error instanceof InvalidConsoleEndpointError
           ? error.displayMessage(t)
-          : error instanceof StsEndpointUnavailableError
-            ? stsEndpointError
+          : error instanceof SessionEndpointUnavailableError
+            ? sessionEndpointError
             : (error as Error)?.message || t("Invalid verification code"),
       )
       setMfaCode("")
@@ -212,14 +210,16 @@ function LoginPageContent() {
       method={method}
       setMethod={(value) => {
         setMethod(value)
-        setStsEndpointUnavailable(false)
+        setSessionEndpointUnavailable(false)
       }}
       accessKeyAndSecretKey={accessKeyAndSecretKey}
       setAccessKeyAndSecretKey={setAccessKeyAndSecretKey}
       sts={sts}
       setSts={setSts}
       handleLogin={handleLogin}
-      exchangeError={endpointError?.displayMessage(t) ?? (stsEndpointUnavailable ? stsEndpointError : undefined)}
+      exchangeError={
+        endpointError?.displayMessage(t) ?? (sessionEndpointUnavailable ? sessionEndpointError : undefined)
+      }
       submitting={submitting}
       oidcProviders={oidcProviders}
       onOidcLogin={handleOidcLogin}

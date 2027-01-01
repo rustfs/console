@@ -22,7 +22,6 @@ import * as React from "react"
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiEdit2Line } from "@remixicon/react"
-import { useBucket } from "@/hooks/use-bucket"
 import { BucketSettingsRouteContext } from "@/hooks/use-bucket-settings-route"
 import { settingsRouteVisible } from "@/lib/bucket-navigation"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -105,7 +104,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const { t } = useTranslation()
   const formatBytes = useFormatBytes()
   const message = useMessage()
-  const bucketApi = useBucket()
   const {
     getBucketQuotaConfig,
     saveBucketQuota,
@@ -122,31 +120,13 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     getBucketVersioningSettings,
     saveBucketVersioning,
   } = useAdmin()
-  const {
-    getBucketSettings,
-    getBucketPolicy,
-    getBucketEncryption,
-    getBucketCors,
-    getBucketTagging,
-    getObjectLockConfiguration,
-    getBucketVersioning,
-    getBucketQuota,
-  } = bucketApi
-  const {
-    canCapability,
-    checkCapability,
-    fetchUserPolicy,
-    canAction,
-    checkAction,
-    hasFetchedPolicy,
-    permissionServiceStatus,
-    quotaEditMode,
-  } = usePermissions()
+  const { getBucketSettings } = useAdmin()
+  const { canCapability, fetchUserPolicy, canAction, hasFetchedPolicy, permissionServiceStatus, quotaEditMode } =
+    usePermissions()
   const { getKeyList } = useSSE()
   const route = React.useContext(BucketSettingsRouteContext)
   const page = route?.bucket === bucketName && route.reader === getBucketSettings ? route : undefined
   const bucketContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const [legacy, setLegacy] = React.useState<boolean>()
   const [loaded, setLoaded] = React.useState<{
     bucket: string
     reader: typeof getBucketSettings
@@ -165,14 +145,14 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     )
   }
   const [policyRevision, setPolicyRevision] = React.useState<BucketPolicyRevision>()
-  const policyWritable = legacy === true || Boolean(policyRevision)
+  const policyWritable = Boolean(policyRevision)
   const canPutBucketPolicy = policyWritable && canEdit("bucket.policy.put")
   const canDeleteBucketPolicy = policyWritable && canEdit("bucket.policy.delete")
   const canEditBucketPolicy = canPutBucketPolicy || canDeleteBucketPolicy
   const [encryptionRevision, setEncryptionRevision] = React.useState<BucketEncryptionRevision>()
-  const canEditEncryption = (legacy === true || Boolean(encryptionRevision)) && canEdit("bucket.encryption.edit")
+  const canEditEncryption = Boolean(encryptionRevision) && canEdit("bucket.encryption.edit")
   const [corsEtag, setCorsEtag] = React.useState<string>()
-  const corsWritable = legacy === true || corsEtag !== undefined
+  const corsWritable = corsEtag !== undefined
   const canPutCors = corsWritable && canEdit("bucket.cors.edit")
   const canDeleteCors =
     Boolean(currentSettings) &&
@@ -181,11 +161,11 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const canEditCors = canPutCors || canDeleteCors
   const supportsChecks = permissionServiceStatus !== "unsupported"
   const [tagRevision, setTagRevision] = React.useState<BucketTagRevision>()
-  const canEditTags = (legacy === true || Boolean(tagRevision)) && canEdit("bucket.tag.edit")
+  const canEditTags = Boolean(tagRevision) && canEdit("bucket.tag.edit")
   const [versioningEtag, setVersioningEtag] = React.useState<string>()
-  const canEditVersioning = (legacy === true || Boolean(versioningEtag)) && canEdit("bucket.versioning.edit")
+  const canEditVersioning = Boolean(versioningEtag) && canEdit("bucket.versioning.edit")
   const [objectLockEtag, setObjectLockEtag] = React.useState<string>()
-  const canEditObjectLock = (legacy === true || Boolean(objectLockEtag)) && canEdit("bucket.objectLock.edit")
+  const canEditObjectLock = Boolean(objectLockEtag) && canEdit("bucket.objectLock.edit")
 
   const [policy, setPolicy] = React.useState<string | null>(null)
   const [policyType, setPolicyType] = React.useState<BucketPolicyType | "custom">("private")
@@ -220,7 +200,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const versioningEditCurrent =
     pendingVersioning?.bucket === bucketName &&
     pendingVersioning.save === saveBucketVersioning &&
-    (legacy === true) === !pendingVersioning.etag
+    !!pendingVersioning.etag
   const [versioningError, setVersioningError] = React.useState("")
   const versioningSwitchRef = React.useRef<HTMLButtonElement | null>(null)
   const [mutation, setMutation] = React.useState<BucketMutation | null>(null)
@@ -228,7 +208,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const requestRef = React.useRef<AbortController | null>(null)
   const mutationRef = React.useRef<BucketMutation | null>(null)
 
-  // The conditional v5 write checks authorization on the server. Keep the extra preflight for legacy writes.
   const beginMutation = (next: BucketMutation) => {
     if (loading || mutationRef.current) return false
     if (
@@ -265,9 +244,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   }>()
   const [policyReview, setPolicyReview] = React.useState("")
   const policyEditCurrent =
-    policyEdit?.bucket === bucketName &&
-    policyEdit.save === saveBucketPolicy &&
-    (legacy === true) === !policyEdit.revision
+    policyEdit?.bucket === bucketName && policyEdit.save === saveBucketPolicy && !!policyEdit.revision
   const [policyFormPolicy, setPolicyFormPolicy] = React.useState<BucketPolicyType | "custom">("private")
   const [policyFormContent, setPolicyFormContent] = React.useState("{}")
   const [policyFormError, setPolicyFormError] = React.useState("")
@@ -280,9 +257,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   }>()
   const [encryptionReview, setEncryptionReview] = React.useState("")
   const encryptionEditCurrent =
-    encryptionEdit?.bucket === bucketName &&
-    encryptionEdit.save === saveBucketEncryption &&
-    (legacy === true) === !encryptionEdit.revision
+    encryptionEdit?.bucket === bucketName && encryptionEdit.save === saveBucketEncryption && !!encryptionEdit.revision
   const [encryptFormType, setEncryptFormType] = React.useState("disabled")
   const [encryptFormKmsKeyId, setEncryptFormKmsKeyId] = React.useState("")
   const [kmsKeyOptions, setKmsKeyOptions] = React.useState<{ label: string; value: string }[]>([])
@@ -293,8 +268,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
   const [showCorsModal, setShowCorsModal] = React.useState(false)
   const [corsEdit, setCorsEdit] = React.useState<{ bucket: string; save: typeof saveBucketCors; etag?: string }>()
   const [corsReview, setCorsReview] = React.useState("")
-  const corsEditCurrent =
-    corsEdit?.bucket === bucketName && corsEdit.save === saveBucketCors && (legacy === true) === !corsEdit.etag
+  const corsEditCurrent = corsEdit?.bucket === bucketName && corsEdit.save === saveBucketCors && !!corsEdit.etag
   const [corsFormEnabled, setCorsFormEnabled] = React.useState(false)
   const [corsFormContent, setCorsFormContent] = React.useState(stringifyBucketCorsConfig())
 
@@ -309,8 +283,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     tags: Tag[]
   }>()
   const [tagReview, setTagReview] = React.useState("")
-  const tagEditCurrent =
-    tagEdit?.bucket === bucketName && tagEdit.save === saveBucketTags && (legacy === true) === !tagEdit.revision
+  const tagEditCurrent = tagEdit?.bucket === bucketName && tagEdit.save === saveBucketTags && !!tagEdit.revision
 
   const [showQuotaModal, setShowQuotaModal] = React.useState(false)
   const [quotaEdit, setQuotaEdit] = React.useState<{ bucket: string; save: typeof saveBucketQuota; etag: string }>()
@@ -336,9 +309,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     etag?: string
   }>()
   const retentionEditCurrent =
-    retentionEdit?.bucket === bucketName &&
-    retentionEdit.save === saveBucketObjectLock &&
-    (legacy === true) === !retentionEdit.etag
+    retentionEdit?.bucket === bucketName && retentionEdit.save === saveBucketObjectLock && !!retentionEdit.etag
   const [retentionReview, setRetentionReview] = React.useState("")
   const [retentionFormMode, setRetentionFormMode] = React.useState("GOVERNANCE")
   const [retentionFormUnit, setRetentionFormUnit] = React.useState("Days")
@@ -357,43 +328,26 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     requestRef.current?.abort()
     const controller = new AbortController()
     requestRef.current = controller
-    const read = async <T,>(action: string, fetchSetting: (bucket: string) => Promise<T>) => {
-      if (supportsChecks && !(await checkAction(action, { bucket: bucketName }))) throw new Error("Access denied")
-      if (requestVersion !== requestVersionRef.current) return
-      return fetchSetting(bucketName)
-    }
     setLoading(true)
     try {
       const settings = page?.settings ?? (await getBucketSettings(bucketName, "all", controller.signal))
       if (requestVersion !== requestVersionRef.current) return
-      setLegacy(settings === undefined)
-      if (settings && settings.view !== "all") throw new Error("Incomplete bucket settings")
+      if (settings?.view !== "all") throw new Error("Incomplete bucket settings")
       setTagRevision(settings?.tagRevision)
       setPolicyRevision(settings?.policyRevision)
       setCorsEtag(settings?.corsEtag)
       setEncryptionRevision(settings?.encryptionRevision)
       setObjectLockEtag(settings?.objectLockEtag)
       setVersioningEtag(settings?.versioningEtag)
-      const results = settings
-        ? [
-            settings.policy,
-            settings.encryption,
-            settings.cors,
-            settings.tags,
-            settings.objectLock,
-            settings.versioning,
-            settings.quota,
-          ]
-        : await Promise.allSettled([
-            read("s3:GetBucketPolicy", getBucketPolicy),
-            read("s3:GetBucketEncryption", getBucketEncryption),
-            read("s3:GetBucketCors", getBucketCors),
-            read("s3:GetBucketTagging", getBucketTagging),
-            read("s3:GetBucketObjectLockConfiguration", getObjectLockConfiguration),
-            read("s3:GetBucketVersioning", getBucketVersioning),
-            read("s3:GetBucketQuota", getBucketQuota),
-          ])
-      if (requestVersion !== requestVersionRef.current) return
+      const results = [
+        settings.policy,
+        settings.encryption,
+        settings.cors,
+        settings.tags,
+        settings.objectLock,
+        settings.versioning,
+        settings.quota,
+      ]
 
       const nextErrors: Partial<Record<BucketSettingKey, string>> = {}
       const readSetting = <T,>(
@@ -459,7 +413,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       })
     } catch (error) {
       if (requestVersion !== requestVersionRef.current) return
-      setLegacy(false)
       setTagRevision(undefined)
       setPolicyRevision(undefined)
       setCorsEtag(undefined)
@@ -483,22 +436,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (requestVersion === requestVersionRef.current) setLoading(false)
     }
-  }, [
-    applyObjectLock,
-    page,
-    bucketName,
-    supportsChecks,
-    checkAction,
-    getBucketSettings,
-    getBucketCors,
-    getBucketEncryption,
-    getBucketPolicy,
-    getBucketQuota,
-    getBucketTagging,
-    getBucketVersioning,
-    getObjectLockConfiguration,
-    t,
-  ])
+  }, [applyObjectLock, page, bucketName, getBucketSettings, t])
 
   // Consume the route response once. Reapplying it when an unrelated reader
   // changes would roll a successful edit back to the initial revision.
@@ -601,13 +539,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("policy")) return
     const signal = requestRef.current?.signal
     try {
-      if (
-        !policyEdit.revision &&
-        !(await checkCapability(policyFormPolicy === "private" ? "bucket.policy.delete" : "bucket.policy.put", {
-          bucket: bucketName,
-        }))
-      )
-        throw new Error(t("Permission required"))
+      if (!policyEdit.revision) return
       if (policyFormPolicy === "private" && !canDeleteBucketPolicy) {
         message.error(t("Edit Failed"))
         return
@@ -627,13 +559,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
                 Version: "2012-10-17",
                 Statement: setBucketPolicy([], policyFormPolicy, bucketName, ""),
               })
-      if (policyEdit.revision) {
-        if (!(await replacePolicy(policyEdit.revision, next, signal))) return
-      } else if (next === null) {
-        await bucketApi.deleteBucketPolicy(bucketName)
-      } else {
-        await bucketApi.putBucketPolicy(bucketName, next)
-      }
+      if (!(await replacePolicy(policyEdit.revision, next, signal))) return
       if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowPolicyModal(false)
@@ -644,7 +570,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       if (!signal?.aborted) finishMutation()
     }
     await fetchUserPolicy()
-    if (!policyEdit.revision) await fetchData()
   }
 
   const openEncryptModal = () => {
@@ -751,8 +676,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("encryption")) return
     const signal = requestRef.current?.signal
     try {
-      if (!encryptionEdit.revision && !(await checkCapability("bucket.encryption.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      if (!encryptionEdit.revision) return
       if (signal?.aborted) return
       if (encryptFormType === "SSE-KMS" && !encryptFormKmsKeyId) {
         message.error(t("Please select a KMS key for SSE-KMS encryption"))
@@ -760,24 +684,14 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       }
       const sseAlgorithm = encryptFormType === "SSE-KMS" ? "aws:kms" : "AES256"
       const kmsMasterKeyId = sseAlgorithm === "aws:kms" ? encryptFormKmsKeyId : undefined
-      if (encryptionEdit.revision) {
-        const [first, ...otherRules] = encryptionEdit.revision.config?.rules ?? []
-        const config: BucketEncryptionWrite | null =
-          encryptFormType === "disabled"
-            ? null
-            : {
-                rules: [{ ...first, sseAlgorithm, kmsMasterKeyId }, ...otherRules],
-              }
-        if (!(await replaceEncryption(encryptionEdit.revision.etag, config, signal))) return
-      } else if (encryptFormType === "disabled") {
-        await bucketApi.deleteBucketEncryption(bucketName)
-      } else {
-        await bucketApi.putBucketEncryption(bucketName, {
-          Rules: [
-            { ApplyServerSideEncryptionByDefault: { SSEAlgorithm: sseAlgorithm, KMSMasterKeyID: kmsMasterKeyId } },
-          ],
-        })
-      }
+      const [first, ...otherRules] = encryptionEdit.revision.config?.rules ?? []
+      const config: BucketEncryptionWrite | null =
+        encryptFormType === "disabled"
+          ? null
+          : {
+              rules: [{ ...first, sseAlgorithm, kmsMasterKeyId }, ...otherRules],
+            }
+      if (!(await replaceEncryption(encryptionEdit.revision.etag, config, signal))) return
       if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowEncryptModal(false)
@@ -787,7 +701,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (!signal?.aborted) finishMutation()
     }
-    if (!encryptionEdit.revision) await fetchData()
   }
 
   const openCorsModal = () => {
@@ -843,18 +756,10 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!beginMutation("cors")) return
     const signal = requestRef.current?.signal
     try {
-      const action = corsFormEnabled ? "s3:PutBucketCors" : "s3:DeleteBucketCors"
-      if (!corsEdit.etag && !(await checkAction(action, { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      if (!corsEdit.etag) return
       if (signal?.aborted) return
       const next = corsFormEnabled ? corsValidation.config : null
-      if (corsEdit.etag) {
-        if (!(await replaceCors(corsEdit.etag, next, signal))) return
-      } else if (next) {
-        await bucketApi.putBucketCors(bucketName, next)
-      } else {
-        await bucketApi.deleteBucketCors(bucketName)
-      }
+      if (!(await replaceCors(corsEdit.etag, next, signal))) return
       if (signal?.aborted) return
       message.success(t("Edit Success"))
       setShowCorsModal(false)
@@ -864,7 +769,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (!signal?.aborted) finishMutation()
     }
-    if (!corsEdit.etag) await fetchData()
   }
 
   const startTagEdit = () => {
@@ -933,17 +837,8 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     }
     if (!beginMutation("tagging")) return
     try {
-      if (!tagEdit.revision && !(await checkCapability("bucket.tag.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-      const latestResponse = tagEdit.revision
-        ? null
-        : await getBucketTagging(bucketName).catch((error: unknown) => {
-            if (isMissingBucketConfiguration(error, "tagging")) return null
-            throw error
-          })
-      const latest = tagEdit.revision
-        ? tagEdit.tags
-        : (latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? [])
+      if (!tagEdit.revision) return
+      const latest = tagEdit.tags
       const nextKey = tagFormKey.trim()
       const nextValue = tagFormValue.trim()
       const editingTag = editingTagIndex >= 0 ? tagEdit.tags[editingTagIndex] : null
@@ -961,14 +856,9 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       const next = editingTag
         ? latest.map((item) => (item.Key === editingTag.Key ? { Key: nextKey, Value: nextValue } : item))
         : [...latest, { Key: nextKey, Value: nextValue }]
-      if (tagEdit.revision) {
-        if (!(await replaceTags(tagEdit.revision, next))) return
-      } else {
-        await bucketApi.putBucketTagging(bucketName, { TagSet: next })
-      }
+      if (!(await replaceTags(tagEdit.revision, next))) return
       message.success(t("Tag Update Success"))
       setShowTagModal(false)
-      if (!tagEdit.revision) await fetchData()
     } catch (err) {
       message.error(`${t("Tag Update Failed")}: ${(err as Error).message}`)
     } finally {
@@ -980,26 +870,16 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     if (!canEditTags || !tagEditCurrent || !tagEdit || tagReview || deleteTagIndex === null) return
     if (!beginMutation("tagging")) return
     try {
-      if (!tagEdit.revision && !(await checkCapability("bucket.tag.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      if (!tagEdit.revision) return
       const target = tagEdit.tags[deleteTagIndex]
       if (!target) throw new Error(t("Configuration changed. Refresh and try again."))
-      const latestResponse = tagEdit.revision ? null : await getBucketTagging(bucketName)
-      const latest = tagEdit.revision
-        ? tagEdit.tags
-        : (latestResponse?.TagSet?.map((item) => ({ Key: item.Key ?? "", Value: item.Value ?? "" })) ?? [])
+      const latest = tagEdit.tags
       const matches = latest.filter((item) => item.Key === target.Key)
       if (matches.length !== 1) throw new Error(t("Configuration changed. Refresh and try again."))
       const next = latest.filter((item) => item.Key !== target.Key)
-      if (tagEdit.revision) {
-        if (!(await replaceTags(tagEdit.revision, next))) return
-      } else {
-        if (next.length === 0) await bucketApi.deleteBucketTagging(bucketName)
-        else await bucketApi.putBucketTagging(bucketName, { TagSet: next })
-      }
+      if (!(await replaceTags(tagEdit.revision, next))) return
       message.success(t("Tag Update Success"))
       setDeleteTagIndex(null)
-      if (!tagEdit.revision) await fetchData()
     } catch (err) {
       message.error(t("Tag Delete Failed", { error: (err as Error).message }))
     } finally {
@@ -1049,21 +929,13 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     let attempted = false
     setVersioningError("")
     try {
-      if (!etag && !(await checkCapability("bucket.versioning.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      if (!etag) return
       if (requestVersion !== requestVersionRef.current) return
-      if (etag) {
-        attempted = true
-        const saved = await saveBucketVersioning(bucketName, etag, enabled ? "ENABLED" : "SUSPENDED", signal)
-        if (requestVersion !== requestVersionRef.current) return
-        if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved versioning settings")
-        applyVersioningSection(saved)
-      } else {
-        const next = enabled ? "Enabled" : "Suspended"
-        await bucketApi.putBucketVersioning(bucketName, next)
-        if (requestVersion !== requestVersionRef.current) return
-        setVersioning(next)
-      }
+      attempted = true
+      const saved = await saveBucketVersioning(bucketName, etag, enabled ? "ENABLED" : "SUSPENDED", signal)
+      if (requestVersion !== requestVersionRef.current) return
+      if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved versioning settings")
+      applyVersioningSection(saved)
       setPendingVersioning(undefined)
       message.success(t("Edit Success"))
     } catch (err) {
@@ -1240,29 +1112,17 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     const requestVersion = requestVersionRef.current
     const signal = requestRef.current?.signal
     let v5WriteAttempted = false
-    let refreshLegacy = false
     try {
-      if (!retentionEdit.etag && !(await checkCapability("bucket.objectLock.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
+      if (!retentionEdit.etag) return
       if (requestVersion !== requestVersionRef.current) return
       const days = unit === "Days" ? period : undefined
       const years = unit === "Years" ? period : undefined
       const { etag } = retentionEdit
-      if (etag) {
-        v5WriteAttempted = true
-        const saved = await saveBucketObjectLock(bucketName, etag, { mode, days, years }, signal)
-        if (requestVersion !== requestVersionRef.current) return
-        if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved Object Lock settings")
-        updateRetentionSection(saved)
-      } else {
-        await bucketApi.putObjectLockConfiguration(bucketName, {
-          ObjectLockEnabled: "Enabled",
-          Rule: {
-            DefaultRetention: { Mode: mode, Days: days, Years: years },
-          },
-        })
-        refreshLegacy = true
-      }
+      v5WriteAttempted = true
+      const saved = await saveBucketObjectLock(bucketName, etag, { mode, days, years }, signal)
+      if (requestVersion !== requestVersionRef.current) return
+      if (saved.state === "UNAVAILABLE") throw new Error("Could not confirm saved Object Lock settings")
+      updateRetentionSection(saved)
       if (requestVersion !== requestVersionRef.current) return
       message.success(t("Edit Success"))
       setShowRetentionModal(false)
@@ -1285,7 +1145,6 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
     } finally {
       if (requestVersion === requestVersionRef.current) finishMutation()
     }
-    if (refreshLegacy && requestVersion === requestVersionRef.current) await fetchData()
   }
 
   const policyLabel =
@@ -1346,7 +1205,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
       <SectionNavigation items={settingsNav} />
 
       <div className="min-w-0 max-w-5xl space-y-8" aria-busy={loading || mutation !== null}>
-        {legacy === false && !canEditTags && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
+        {!canEditTags && <p className="text-sm text-muted-foreground">{t("Read-only settings")}</p>}
         <BucketSettingsSection
           id="access-sharing"
           title={t("Access & Sharing")}
@@ -1608,7 +1467,7 @@ export function BucketInfo({ bucketName }: BucketInfoProps) {
               <ul className="flex flex-wrap gap-2 pt-1" aria-label={t("Tags")}>
                 {tags.map((tag, index) => (
                   <li key={`${tag.Key}-${index}`} className="flex max-w-full items-center border bg-muted/40 text-xs">
-                    {!legacy && !tagRevision ? (
+                    {!tagRevision ? (
                       <span className="break-all px-3 py-2 text-sm">
                         {tag.Key}:{tag.Value}
                       </span>

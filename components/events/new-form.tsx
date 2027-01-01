@@ -4,7 +4,7 @@ import * as React from "react"
 import { useState, useEffect, useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -18,9 +18,6 @@ import {
 } from "@/components/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { useBucket } from "@/hooks/use-bucket"
-import { usePermissions } from "@/hooks/use-permissions"
-import { useEventTarget } from "@/hooks/use-event-target"
 import { useMessage } from "@/lib/feedback/message"
 import { EVENT_OPTIONS, toS3Events, type NotificationFormV5 } from "@/lib/events"
 import { scheduleMicrotask } from "@/lib/schedule-microtask"
@@ -29,57 +26,24 @@ interface EventsNewFormProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   bucketName: string
-  onSuccess?: () => void
   disabled?: boolean
-  native?: NotificationFormV5
+  native: NotificationFormV5
 }
 
-export function EventsNewForm({
-  open,
-  onOpenChange,
-  bucketName,
-  onSuccess,
-  disabled = false,
-  native,
-}: EventsNewFormProps) {
+export function EventsNewForm({ open, onOpenChange, bucketName, disabled = false, native }: EventsNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { getEventTargetArnList } = useEventTarget()
-  const { putBucketNotifications, listBucketNotifications } = useBucket()
-  const { checkCapability } = usePermissions()
 
   const [resourceName, setResourceName] = useState("")
   const [prefix, setPrefix] = useState("")
   const [suffix, setSuffix] = useState("")
   const [events, setEvents] = useState<string[]>([])
-  const [legacyArns, setArnList] = useState<string[]>([])
-  const arns = native?.arns ?? legacyArns
+  const arns = native.arns
   const [arnLoading, setArnLoading] = useState(false)
-  const [arnError, setArnError] = useState("")
-  const [arnReloadVersion, setArnReloadVersion] = useState(0)
   const [resourceNameError, setResourceNameError] = useState("")
   const [eventsError, setEventsError] = useState("")
   const [saveError, setSaveError] = useState("")
   const [submitting, setSubmitting] = useState(false)
-
-  const loadArnList = useCallback(async () => {
-    setArnLoading(true)
-    setArnError("")
-    try {
-      const res = (await getEventTargetArnList()) as string[]
-      setArnList(res ?? [])
-    } catch {
-      setArnList([])
-      setArnError(t("Unable to load event targets."))
-    } finally {
-      setArnLoading(false)
-    }
-  }, [getEventTargetArnList, t])
-
-  const legacy = !native
-  useEffect(() => {
-    if (open && legacy) scheduleMicrotask(() => loadArnList())
-  }, [arnReloadVersion, legacy, loadArnList, open])
 
   const loadMore = async () => {
     if (!native?.loadMore) return
@@ -133,7 +97,7 @@ export function EventsNewForm({
   }
 
   const handleSubmit = async () => {
-    if (disabled || submitting || arnLoading || arnError) {
+    if (disabled || submitting || arnLoading) {
       if (disabled) {
         message.warning(t("Notify is disabled. Enable notify before managing bucket event subscriptions."))
       }
@@ -152,60 +116,14 @@ export function EventsNewForm({
         return
       }
 
-      if (native) {
-        await native.save({
-          target: resourceName,
-          events: uniqueS3Events,
-          prefix: prefix || undefined,
-          suffix: suffix || undefined,
-        })
-        message.success(t("Create Success"))
-        onOpenChange(false)
-        resetForm()
-        return
-      }
-
-      if (!(await checkCapability("bucket.events.edit", { bucket: bucketName })))
-        throw new Error(t("Permission required"))
-
-      const currentResponse = await listBucketNotifications(bucketName)
-      const currentNotifications = (currentResponse ?? {}) as unknown as Record<string, unknown>
-
-      const arn = resourceName
-      const baseConfig = {
-        Id: `notification-${Date.now()}`,
-        Events: uniqueS3Events,
-        Filter:
-          prefix || suffix
-            ? {
-                Key: {
-                  FilterRules: [
-                    ...(prefix ? [{ Name: "Prefix" as const, Value: prefix }] : []),
-                    ...(suffix ? [{ Name: "Suffix" as const, Value: suffix }] : []),
-                  ],
-                },
-              }
-            : undefined,
-      }
-
-      const newLambda = arn.includes(":lambda:") ? [{ ...baseConfig, LambdaFunctionArn: arn }] : []
-      const newQueue = arn.includes(":sqs:") ? [{ ...baseConfig, QueueArn: arn }] : []
-      const newTopic = !arn.includes(":lambda:") && !arn.includes(":sqs:") ? [{ ...baseConfig, TopicArn: arn }] : []
-
-      const merged = {
-        ...currentNotifications,
-        LambdaFunctionConfigurations: [
-          ...((currentNotifications.LambdaFunctionConfigurations as unknown[]) ?? []),
-          ...newLambda,
-        ],
-        QueueConfigurations: [...((currentNotifications.QueueConfigurations as unknown[]) ?? []), ...newQueue],
-        TopicConfigurations: [...((currentNotifications.TopicConfigurations as unknown[]) ?? []), ...newTopic],
-      }
-
-      await putBucketNotifications(bucketName, merged)
+      await native.save({
+        target: resourceName,
+        events: uniqueS3Events,
+        prefix: prefix || undefined,
+        suffix: suffix || undefined,
+      })
       message.success(t("Create Success"))
       onOpenChange(false)
-      onSuccess?.()
       resetForm()
     } catch (error) {
       console.error("Failed to create bucket notification:", error)
@@ -259,21 +177,6 @@ export function EventsNewForm({
                 {saveError}
               </div>
             ) : null}
-            {arnError ? (
-              <Alert variant="destructive">
-                <AlertTitle>{t("Unable to load event targets.")}</AlertTitle>
-                <AlertDescription>{t("Refresh to try again.")}</AlertDescription>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                  onClick={() => setArnReloadVersion((value) => value + 1)}
-                >
-                  {t("Refresh")}
-                </Button>
-              </Alert>
-            ) : null}
             <DialogSection title={t("Configuration")}>
               <Field>
                 <FieldLabel htmlFor="event-resource-name">{t("Amazon Resource Name")}</FieldLabel>
@@ -284,7 +187,7 @@ export function EventsNewForm({
                       setResourceName(value ?? "")
                       if (value) setResourceNameError("")
                     }}
-                    disabled={disabled || submitting || arnLoading || Boolean(arnError) || !arns.length}
+                    disabled={disabled || submitting || arnLoading || !arns.length}
                   >
                     <SelectTrigger
                       id="event-resource-name"
@@ -315,9 +218,7 @@ export function EventsNewForm({
                   </Button>
                 )}
                 {arnLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
-                {!arnLoading && !arnError && arns.length === 0 ? (
-                  <FieldDescription>{t("No Data")}</FieldDescription>
-                ) : null}
+                {!arnLoading && arns.length === 0 ? <FieldDescription>{t("No Data")}</FieldDescription> : null}
                 {resourceNameError ? (
                   <FieldDescription id="event-resource-name-error" role="alert" className="text-destructive">
                     {resourceNameError}
@@ -405,11 +306,7 @@ export function EventsNewForm({
             >
               {t("Cancel")}
             </Button>
-            <Button
-              type="submit"
-              className="w-full sm:w-auto"
-              disabled={disabled || submitting || arnLoading || Boolean(arnError)}
-            >
+            <Button type="submit" className="w-full sm:w-auto" disabled={disabled || submitting || arnLoading}>
               {submitting ? t("Saving…") : t("Save")}
             </Button>
           </DialogFooter>

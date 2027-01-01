@@ -711,7 +711,7 @@
   "Local filesystem": "Système de fichiers local",
   "Login": "Connexion",
   "Login Failed": "Échec de la connexion",
-  "Couldn't reach the data endpoint to exchange credentials with STS. Check the data endpoint address and browser access.": "Impossible de joindre le point de terminaison des données pour échanger les identifiants via STS. Vérifiez son adresse et l’accès depuis le navigateur.",
+  "Could not reach the management endpoint. Check the address and your connection.": "Le point de terminaison de gestion est inaccessible. Vérifiez l’adresse et votre connexion.",
   "Login Problems?": "Problèmes de connexion ?",
   "Login Success": "Connexion réussie",
   "Login with {name}": "Se connecter avec {name}",

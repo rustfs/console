@@ -164,7 +164,7 @@ function TableCatalog({
     enabled: !direct && canList,
     search: bucketSearch,
   })
-  const choosingBucket = summaries.kind === "GENERAL"
+  const choosingBucket = bucketKind === "GENERAL"
   const emptyListing = !bucketNames.length && !bucketSearch && !summaries.previous && !summaries.next
   const {
     allRows: catalogRows,
@@ -542,6 +542,7 @@ function TableCatalog({
 
   const switchKind = (kind: "TABLE" | "GENERAL") => {
     setBucketSearch("")
+    setBucketNames([])
     setSelectedBucket("")
     setBucketKind(kind)
   }
@@ -1009,7 +1010,7 @@ function TableCatalog({
   const renderWorkspace = () => {
     const selectedCatalogUri = selectedInfo?.catalogUri || (config ? `${catalogRequestPrefix}/${selectedBucket}` : "")
 
-    if (initializing) {
+    if (initializing || (listingPending && !bucketNames.length)) {
       return (
         <div className="flex min-h-96 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
           <Spinner className="size-6" aria-hidden />
@@ -1526,7 +1527,7 @@ function TableCatalog({
                 {t("Table buckets")}
               </Button>
             )}
-            {summaries.kind && canListS3 && (!emptyListing || choosingBucket) && (
+            {canListS3 && (choosingBucket || (summaries.kind === "TABLE" && !emptyListing)) && (
               <Button variant="outline" onClick={() => switchKind(choosingBucket ? "TABLE" : "GENERAL")}>
                 {choosingBucket ? t("Table buckets") : t("Enable table bucket")}
               </Button>

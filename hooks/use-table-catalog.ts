@@ -11,7 +11,6 @@ import {
   TABLE_CATALOG_PREFIX,
   tableBucketCatalogPath,
   tableCatalogPath,
-  tableCatalogUrl,
   tablesCatalogPath,
   viewCatalogPath,
   viewsCatalogPath,
@@ -359,11 +358,11 @@ function checkCatalogPage<T extends { namespace: string[] }>(
   return page
 }
 
-const catalogOptions = { dataRequest: true, suppress403Redirect: true, redirect: "error" } as const
+const catalogOptions = { suppress403Redirect: true, redirect: "error" } as const
 
 export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
-  const { api, dataEndpoint } = useApiReady()
-  if (!api || !dataEndpoint) throw new Error("The table catalog requires an authenticated data endpoint")
+  const { api } = useApiReady()
+  if (!api) throw new Error("The table catalog requires an authenticated session")
   const normalizedCatalogPrefix = normalizeTableCatalogPrefix(catalogPrefix)
   const catalogPrefixRef = useRef(normalizedCatalogPrefix)
   // Keep request callbacks stable while allowing the page to swap to the
@@ -372,21 +371,25 @@ export function useTableCatalog(catalogPrefix: string = TABLE_CATALOG_PREFIX) {
     catalogPrefixRef.current = normalizedCatalogPrefix
   }, [normalizedCatalogPrefix])
 
-  const requestUrl = useCallback(
-    (path: string) => tableCatalogUrl(dataEndpoint, path, api.directDataEndpoint),
-    [api, dataEndpoint],
-  )
+  // Catalog prefixes describe external Iceberg clients. Strip only the
+  // prefix we constructed locally and send the operation on the admin port.
+  const requestUrl = useCallback((path: string, prefix = catalogPrefixRef.current) => {
+    const mount = buildTableCatalogPath("", prefix) + "/"
+    if (!path.startsWith(mount)) throw new Error("Invalid table catalog path")
+    return "/rustfs/admin/consoleTables/" + path.slice(mount.length)
+  }, [])
 
   const getCatalogConfig = useCallback(async () => {
-    // The canonical config route is the discovery bootstrap. Operational
-    // requests switch to the prefix advertised by this response.
-    const response = await api.get(requestUrl(buildTableCatalogPath("config")), catalogOptions)
+    const response = await api.get(requestUrl(buildTableCatalogPath("config"), TABLE_CATALOG_PREFIX), catalogOptions)
     return normalizeCatalogConfig(response)
   }, [api, requestUrl])
 
   const getTableBucket = useCallback(
     async (bucket: string, requestPrefix = catalogPrefixRef.current) => {
-      const response = await api.get(requestUrl(tableBucketCatalogPath(bucket, requestPrefix)), catalogOptions)
+      const response = await api.get(
+        requestUrl(tableBucketCatalogPath(bucket, requestPrefix), requestPrefix),
+        catalogOptions,
+      )
       return normalizeTableBucket(response, bucket)
     },
     [api, requestUrl],

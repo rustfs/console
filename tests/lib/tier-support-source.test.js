@@ -80,7 +80,8 @@ test("Wasabi required fields expose native semantics while preserving custom val
 test("Lifecycle reads Wasabi aliases dynamically and requires an explicit selection", () => {
   const source = fs.readFileSync("components/lifecycle/new-form.tsx", "utf8")
 
-  assert.match(source, /item\[item\.type\]/)
+  assert.match(source, /adminLifecycle\.tiers, \.\.\.adminLifecycle\.referencedTiers/)
+  assert.match(source, /label: name, value: name, type: provider/)
   assert.doesNotMatch(source, /tierOptions\[0\]\.value/)
   assert.match(source, /selectedTierType === "wasabi"/)
   assert.doesNotMatch(source, /newRule\.wasabi|payload\.wasabi/)

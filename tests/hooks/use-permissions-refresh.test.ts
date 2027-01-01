@@ -20,7 +20,7 @@ import type { PermissionRequest, PermissionResult } from "../../lib/effective-pe
 const mocksKey = Symbol.for("browser-permission-refresh")
 const mockExports: Record<string, string[]> = {
   "@/contexts/auth-context": ["useAuth"],
-  "@/contexts/api-context": ["useApiOptional", "useAdminOptional", "useApiReady"],
+  "@/contexts/api-context": ["useApiOptional", "useAdminOptional", "useApiReady", "useAdmin"],
   "@/contexts/s3-context": ["useS3Ready"],
   "next/navigation": ["useRouter", "usePathname", "useSearchParams"],
   "react-i18next": ["useTranslation"],
@@ -39,7 +39,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/buckets/new-form": ["BucketNewForm"],
   "@/components/buckets/actions": ["BucketActions"],
   "@/components/buckets/usage-overview": ["BucketUsageOverview"],
-  "@/hooks/use-bucket": ["useBucket"],
+  "@/tests/fixtures/legacy/usage": ["useLegacyReader"],
   "@/components/kv-cache/directory": ["useKvDirectory"],
   "@/hooks/use-object": ["useObject"],
   "@/lib/feedback/dialog": ["useDialog"],
@@ -94,6 +94,16 @@ const { default: BrowserPage } = (await import(
 const { BucketList } = (await import(
   moduleUrl("components/buckets/list.tsx", overrides)
 )) as typeof import("../../components/buckets/list")
+// Only the historical accountinfo/observed_usage cases use this old
+// consumer. All management tests import the production page hook above.
+const historyOverrides = {
+  ...overrides,
+  "@/hooks/use-bucket-page": moduleUrl("tests/fixtures/legacy/usage-page.ts", {
+    "@/hooks/use-permissions": permissionsUrl,
+  }),
+}
+const { default: UsageBrowser } = await import(moduleUrl("app/(dashboard)/browser/page.tsx", historyOverrides))
+const { BucketList: UsageList } = await import(moduleUrl("components/buckets/list.tsx", historyOverrides))
 const { useFirstAccessibleDashboardRoute } = (await import(
   moduleUrl("hooks/use-first-accessible-dashboard-route.ts", overrides)
 )) as typeof import("../../hooks/use-first-accessible-dashboard-route")
@@ -181,6 +191,7 @@ function makeApi(
 async function mountBrowser(
   t: TestContext,
   options: {
+    historicalUsage?: boolean
     surface?: "Browser" | "BucketList"
     bucketName?: string
     deniedPolicyStatus?: boolean
@@ -241,7 +252,13 @@ async function mountBrowser(
     if (options.listBucketsError) throw options.listBucketsError
     return { Buckets: [{ Name: options.bucketName ?? "test-bucket" }] }
   })
-  const listBucketSummaries = t.mock.fn<AdminClient["listBucketSummaries"]>(options.readPage ?? (async () => undefined))
+  const listBucketSummaries = t.mock.fn<AdminClient["listBucketSummaries"]>(
+    options.readPage ??
+      (async () => {
+        if (options.listBucketsError) throw options.listBucketsError
+        return { rows: [{ Name: options.bucketName ?? "test-bucket", CreationDate: "" }], nextPageToken: undefined }
+      }),
+  )
   const getBucketPolicyStatus = t.mock.fn(async () => {
     if (options.deniedPolicyStatus) throw new Error("AccessDenied")
     return { PolicyStatus: { IsPublic: false } }
@@ -264,7 +281,8 @@ async function mountBrowser(
     useSearchParams: () => searchParams,
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
-    useBucket: () => ({ listBuckets, listBucketSummaries, getBucketPolicyStatus }),
+    useAdmin: () => ({ ...admin, listBucketSummaries }),
+    useLegacyReader: () => ({ listBuckets, getBucketPolicyStatus, forceOnMount: options.surface !== "BucketList" }),
     useKvDirectory: () => ({ names: new Set<string>() }),
     useObject: () => ({}),
     useDataTable: (table: UsageTable) => ({ table }),
@@ -352,12 +370,12 @@ async function mountBrowser(
             null,
             pathname.replace(/\/$/, "") === "/browser"
               ? options.surface === "BucketList"
-                ? createElement(BucketList, {
+                ? createElement(options.historicalUsage ? UsageList : BucketList, {
                     title: "Buckets",
                     emptyDescription: "No buckets",
-                    getBucketHref: (name) => `/custom-buckets/${encodeURIComponent(name)}`,
+                    getBucketHref: (name: string) => `/custom-buckets/${encodeURIComponent(name)}`,
                   })
-                : createElement(BrowserPage)
+                : createElement(options.historicalUsage ? UsageBrowser : BrowserPage)
               : pathname === "/account"
                 ? createElement(ProfileProbe)
                 : createElement("div", null, "Other page"),
@@ -583,7 +601,7 @@ test("an exact-object query route checks object read permission rather than buck
 
 for (const deniedPolicyStatus of [false, true]) {
   test(`Browser stays mounted during permission refresh when bucket policy status ${deniedPolicyStatus ? "is denied" : "succeeds"}`, async (t) => {
-    const mounted = await mountBrowser(t, { deniedPolicyStatus })
+    const mounted = await mountBrowser(t, { historicalUsage: true, deniedPolicyStatus })
     assert.ok(mounted.container.querySelector('[role="status"]'))
     assert.equal(mounted.listBuckets.mock.callCount(), 0)
     assert.equal(mounted.firstRoute.isReady, false)
@@ -603,7 +621,7 @@ for (const deniedPolicyStatus of [false, true]) {
 }
 
 test("manual refresh and returning to Browser still force fresh buckets and account usage", async (t) => {
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   await mounted.resolve(0)
   await mounted.resolve(1)
   await mounted.refresh()
@@ -632,7 +650,12 @@ for (const [usesDefaultS3Endpoint, status, showsConfiguration] of [
     const listBucketsError = Object.assign(new Error(`ListBuckets returned ${status}`), {
       $metadata: { httpStatusCode: status },
     })
-    const mounted = await mountBrowser(t, { isAdmin: true, usesDefaultS3Endpoint, listBucketsError })
+    const mounted = await mountBrowser(t, {
+      historicalUsage: true,
+      isAdmin: true,
+      usesDefaultS3Endpoint,
+      listBucketsError,
+    })
     await mounted.resolve(0)
 
     const configLink = mounted.container.querySelector('a[href="/config"]')
@@ -652,7 +675,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
   for (const olderOutcome of ["success", "failure"] as const) {
     test(`${surface} ignores an older polling ${olderOutcome} after a newer manual refresh completes`, async (t) => {
       const errors = t.mock.method(console, "error", () => {})
-      const mounted = await mountBrowser(t, { surface })
+      const mounted = await mountBrowser(t, { historicalUsage: true, surface })
       await mounted.resolve(0)
       if (surface === "Browser") await mounted.resolve(1)
       const older = mounted.requests.length
@@ -679,7 +702,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
 for (const olderOutcome of ["success", "failure"] as const) {
   test(`an older ${olderOutcome} cannot clear loading or publish while the latest refresh is pending`, async (t) => {
     const errors = t.mock.method(console, "error", () => {})
-    const mounted = await mountBrowser(t)
+    const mounted = await mountBrowser(t, { historicalUsage: true })
     await mounted.resolve(0)
     await mounted.resolve(1)
     const previous = mounted.permissions.userInfo
@@ -701,7 +724,7 @@ for (const olderOutcome of ["success", "failure"] as const) {
 
 for (const olderOutcome of ["grant", "deny", "failure"] as const) {
   test(`an older owner ${olderOutcome} cannot replace the latest same-identity owner result`, async (t) => {
-    const mounted = await mountBrowser(t, { deferOwners: true })
+    const mounted = await mountBrowser(t, { historicalUsage: true, deferOwners: true })
     await mounted.resolve(0)
     await mounted.resolve(1)
     const older = mounted.requests.length
@@ -722,7 +745,7 @@ for (const olderOutcome of ["grant", "deny", "failure"] as const) {
 
 for (const surface of ["Browser", "BucketList"] as const) {
   test(`${surface} renders complete bucket statistics without scanner details`, async (t) => {
-    const mounted = await mountBrowser(t, { surface })
+    const mounted = await mountBrowser(t, { historicalUsage: true, surface })
     const info = {
       policy,
       buckets: [
@@ -768,7 +791,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
   })
 
   test(`${surface} renders missing bucket statistics as placeholders`, async (t) => {
-    const mounted = await mountBrowser(t, { surface })
+    const mounted = await mountBrowser(t, { historicalUsage: true, surface })
     const info = { policy, buckets: [{ name: "test-bucket" }] }
     await mounted.resolve(0, info)
     if (surface === "Browser") await mounted.resolve(1, info)
@@ -783,7 +806,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
 }
 
 test("the first denied policy never mounts Browser and redirects to forbidden", async (t) => {
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   await mounted.resolve(0, { policy: "" })
   assert.equal(mounted.mounts, 0)
   assert.deepEqual(
@@ -794,7 +817,7 @@ test("the first denied policy never mounts Browser and redirects to forbidden", 
 
 for (const failure of ["revoked policy", "HTTP 401", "HTTP 403", "malformed policy", "invalid policy type"] as const) {
   test(`a refresh with ${failure} clears permission data and removes Browser`, async (t) => {
-    const mounted = await mountBrowser(t)
+    const mounted = await mountBrowser(t, { historicalUsage: true })
     await mounted.resolve(0)
     if (failure === "HTTP 401" || failure === "HTTP 403") {
       const errors = t.mock.method(console, "error", () => {})
@@ -829,6 +852,7 @@ for (const status of [401, 403]) {
     t.mock.method(console, "error", () => {})
     let allowed = true
     const mounted = await mountBrowser(t, {
+      historicalUsage: true,
       search: "bucket=alice-data",
       effective: ({ action, bucket }) => ({
         decision: allowed && action === "s3:ListBucket" && bucket === "alice-data" ? "allowed" : "denied",
@@ -852,7 +876,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
   for (const [failure, makeError] of temporaryFailures) {
     test(`${surface} retains completed usage and permission after a ${failure} polling failure`, async (t) => {
       const errors = t.mock.method(console, "error", () => {})
-      const mounted = await mountBrowser(t, { surface })
+      const mounted = await mountBrowser(t, { historicalUsage: true, surface })
       const complete = accountInfo(90)
       await mounted.resolve(0, complete)
       if (surface === "Browser") await mounted.resolve(1, complete)
@@ -883,7 +907,7 @@ for (const surface of ["Browser", "BucketList"] as const) {
 for (const [failure, makeError] of temporaryFailures) {
   test(`an initial ${failure} account request remains unknown without fabricating a prior result`, async (t) => {
     t.mock.method(console, "error", () => {})
-    const mounted = await mountBrowser(t)
+    const mounted = await mountBrowser(t, { historicalUsage: true })
     await act(async () => mounted.requests[0].reject(makeError()))
     assert.equal(mounted.permissions.userInfo, null)
     assert.equal(mounted.permissions.userPolicy, null)
@@ -895,7 +919,7 @@ for (const [failure, makeError] of temporaryFailures) {
 
 test("a temporary failure for a new identity never restores the previous identity's complete usage", async (t) => {
   t.mock.method(console, "error", () => {})
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   await mounted.resolve(0, accountInfo(90))
   await mounted.resolve(1, accountInfo(90))
   const request = mounted.requests.length
@@ -909,7 +933,7 @@ test("a temporary failure for a new identity never restores the previous identit
 
 test("a newer transient failure retains the last complete value and still rejects an older in-flight result", async (t) => {
   t.mock.method(console, "error", () => {})
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   const complete = accountInfo(90)
   await mounted.resolve(0, complete)
   await mounted.resolve(1, complete)
@@ -925,7 +949,7 @@ test("a newer transient failure retains the last complete value and still reject
 
 for (const change of ["access key", "secret", "session token", "api", "logout"] as const) {
   test(`${change} discards in-flight policy refreshes and blocks stale refresh callbacks`, async (t) => {
-    const mounted = await mountBrowser(t)
+    const mounted = await mountBrowser(t, { historicalUsage: true })
     await mounted.resolve(0)
     const staleRefresh = mounted.permissions.fetchUserPolicy
     const next = makeApi()
@@ -967,7 +991,7 @@ for (const change of ["access key", "secret", "session token", "api", "logout"] 
 }
 
 test("administrators can mount Browser before account policy resolves", async (t) => {
-  const mounted = await mountBrowser(t, { isAdmin: true })
+  const mounted = await mountBrowser(t, { historicalUsage: true, isAdmin: true })
   assert.ok(mounted.container.querySelector("main"))
   assert.equal(mounted.firstRoute.route, "/browser")
   for (let index = 0; index < mounted.requests.length; index += 1) await mounted.resolve(index, { policy: "" })
@@ -976,7 +1000,7 @@ test("administrators can mount Browser before account policy resolves", async (t
 })
 
 test("API and S3 readiness continue to block guarded content", async (t) => {
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   await mounted.readiness(false, true)
   await mounted.resolve(0)
   assert.equal(mounted.mounts, 0)
@@ -989,7 +1013,7 @@ test("API and S3 readiness continue to block guarded content", async (t) => {
 
 test("observed_usage resists out-of-order refreshes, tenant switches, and bucket recreation", async (t) => {
   t.mock.method(console, "error", () => {})
-  const mounted = await mountBrowser(t)
+  const mounted = await mountBrowser(t, { historicalUsage: true })
   const observedSnapshot = (objects: number, completedAt: number, progressObjects = 7) => ({
     policy,
     buckets: [
@@ -1269,7 +1293,11 @@ test("global bucket discovery does not grant object listing inside a replication
 })
 
 test("administrator discovery waits for initial policy invalidation and policy reads follow refresh", async (t) => {
-  const mounted = await mountBrowser(t, { isAdmin: true, effective: () => ({ decision: "allowed" }) })
+  const mounted = await mountBrowser(t, {
+    historicalUsage: true,
+    isAdmin: true,
+    effective: () => ({ decision: "allowed" }),
+  })
   assert.ok(mounted.container.querySelector("main"))
   assert.equal(mounted.listBuckets.mock.callCount(), 0)
   await mounted.resolve(0)
@@ -1342,6 +1370,7 @@ test("warm bucket entry shares the navigation batch and never infers creation ri
 
 test("legacy listing keeps its permission check and does not issue a denied native request", async (t) => {
   const mounted = await mountBrowser(t, {
+    historicalUsage: true,
     isAdmin: true,
     effective: ({ action }) => ({ decision: action === "s3:ListAllMyBuckets" ? "denied" : "allowed" }),
   })
@@ -1977,3 +2006,19 @@ test("a cancellation-only session reaches its upload history without a list, rea
   assert.equal(mounted.listBuckets.mock.callCount(), 0)
   assert.equal(mounted.permissions.mayCapability("objects.upload", { bucket: "test-bucket" }), false)
 })
+
+for (const surface of ["Browser", "BucketList"] as const) {
+  test(`${surface} never uses a native listing or an account snapshot when management discovery fails`, async (t) => {
+    const view = await mountBrowser(t, {
+      surface,
+      readPage: async () => {
+        throw new Error("Bucket listing capability changed")
+      },
+    })
+    await view.resolve(0)
+    assert.equal(view.listBucketSummaries.mock.callCount(), 1)
+    assert.equal(view.listBuckets.mock.callCount(), 0)
+    assert.equal(view.getBucketPolicyStatus.mock.callCount(), 0)
+    assert.equal(view.requests.length, 1)
+  })
+}

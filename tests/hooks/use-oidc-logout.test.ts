@@ -19,9 +19,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/spinner": ["Spinner"],
   "@/hooks/use-permissions": ["usePermissions"],
   "@/lib/mfa-challenge": ["fetchMfaChallenge"],
-  "@/lib/sts": ["getStsToken"],
-  "@/lib/api-prefix-middleware": ["addApiPrefixMiddleware"],
-  "@/lib/bucket-replication-delete": ["addDeleteReplicationMiddleware"],
+  "@/lib/console-session": ["createConsoleSession"],
 }
 const constructors: Record<string, string> = {
   "@/lib/api-client": "ApiClient",
@@ -82,7 +80,21 @@ const { DashboardAuthGuard } = (await import(
 )) as typeof import("../../components/dashboard-auth-guard")
 
 type Auth = ReturnType<typeof UseAuth>
-type Middleware = (next: (args: unknown) => Promise<unknown>) => (args: unknown) => Promise<unknown>
+import { ApiClient as ManagementClient } from "../../lib/api-client"
+
+type Failure = { Code?: string; $metadata: { httpStatusCode: number } }
+
+async function managementError(handler: ApiErrorHandler, failure: Failure) {
+  const status = failure.$metadata.httpStatusCode
+  const api = new ManagementClient(
+    { fetch: async () => Response.json({ Code: failure.Code }, { status }) },
+    { management: true, baseUrl: "https://localhost/rustfs/admin/v5", errorHandler: handler },
+  )
+  await assert.rejects(
+    api.get("/rustfs/admin/consoleTables/config"),
+    (error: Error & { status?: number; code?: string }) => error.status === status && error.code === failure.Code,
+  )
+}
 const config = {
   serverHost: "https://admin.example.test",
   api: { baseURL: "https://admin.example.test/gateway/rustfs/admin/v3" },
@@ -110,7 +122,7 @@ async function mountDashboard(
     expiration?: string
     expectAuthenticated?: boolean
     configError?: InvalidConsoleEndpointError
-    getStsToken?: () => Promise<unknown>
+    createConsoleSession?: () => Promise<unknown>
     onCredentials?: (auth: Auth) => void
   } = {},
 ) {
@@ -167,7 +179,6 @@ async function mountDashboard(
     }),
   }
   const apiHandlers: ApiErrorHandler[] = []
-  const s3Handlers: Middleware[] = []
   let routeAllowed = true
   Reflect.set(globalThis, mocksKey, {
     configManager,
@@ -187,10 +198,8 @@ async function mountDashboard(
     Button: ({ children, render }: { children: ReactNode; render?: ReactElement<{ children?: ReactNode }> }) =>
       render ? cloneElement(render, {}, children) : createElement("button", null, children),
     fetchMfaChallenge: async () => ({ required: false }),
-    getStsToken:
-      options.getStsToken ?? (async () => ({ ...credentials, Expiration: new Date(credentials.Expiration) })),
-    addApiPrefixMiddleware: () => {},
-    addDeleteReplicationMiddleware: () => {},
+    createConsoleSession:
+      options.createConsoleSession ?? (async () => ({ ...credentials, Expiration: new Date(credentials.Expiration) })),
     AwsClient: class {},
     ApiClient: class {
       constructor(_client: unknown, options: { errorHandler: ApiErrorHandler }) {
@@ -198,11 +207,8 @@ async function mountDashboard(
       }
     },
     S3Client: class {
-      config = {}
-      middlewareStack = {
-        addRelativeTo(middleware: Middleware, options: { name: string }) {
-          if (options.name === "handleXmlResponse") s3Handlers.push(middleware)
-        },
+      constructor() {
+        assert.fail("Console must never create a data client")
       }
     },
   })
@@ -213,7 +219,7 @@ async function mountDashboard(
     apiReady: boolean
     s3Ready: boolean
     apiExists: boolean
-    s3Exists: boolean
+    displayConfigExists: boolean
   }[] = []
   function ClientProbe() {
     const auth = useAuth()
@@ -221,11 +227,11 @@ async function mountDashboard(
     const s3 = useS3Ready()
     clientSnapshots.push({
       session: auth.credentials?.AccessKeyId,
-      dataEndpoint: api.dataEndpoint,
+      dataEndpoint: s3.endpoint,
       apiReady: api.isReady,
       s3Ready: s3.isReady,
       apiExists: !!api.api,
-      s3Exists: !!s3.client,
+      displayConfigExists: !!s3.region,
     })
     return null
   }
@@ -273,7 +279,6 @@ async function mountDashboard(
   const expectAuthenticated = options.expectAuthenticated ?? !options.anonymous
   assert.equal(!!container.querySelector("main"), expectAuthenticated)
   assert.equal(apiHandlers.length, expectAuthenticated ? 1 : 0)
-  assert.equal(s3Handlers.length, expectAuthenticated ? 1 : 0)
   return {
     browser,
     clientSnapshots,
@@ -284,10 +289,7 @@ async function mountDashboard(
     get latestApiHandler() {
       return apiHandlers.at(-1)!
     },
-    latestS3Error: (error: unknown) =>
-      s3Handlers.at(-1)!(async () => {
-        throw error
-      })({}),
+    latestManagementError: (error: Failure) => managementError(apiHandlers.at(-1)!, error),
     container,
     router,
     configManager,
@@ -295,10 +297,7 @@ async function mountDashboard(
     replaceDocument,
     // Keep the callbacks from clients created BEFORE logout so stale closures are exercised.
     apiHandler: apiHandlers[0],
-    s3Error: (error: unknown) =>
-      s3Handlers[0](async () => {
-        throw error
-      })({}),
+    managementError: (error: Failure) => managementError(apiHandlers[0], error),
     get auth() {
       return auth!
     },
@@ -356,12 +355,12 @@ test("a first dashboard visit goes to login without an expiration notice", async
   assert.equal(mounted.auth.consumeSessionExpirationNotice(), false)
 })
 
-test("late STS credentials cannot replace a newer cross-tab session", async (t) => {
+test("late Console session credentials cannot replace a newer cross-tab session", async (t) => {
   const issued = Promise.withResolvers<unknown>()
   const started = Promise.withResolvers<void>()
   const mounted = await mountDashboard(t, {
     token: null,
-    getStsToken: () => {
+    createConsoleSession: () => {
       started.resolve()
       return issued.promise
     },
@@ -480,7 +479,7 @@ const apiFailures = [
   { status: 403, path: "/version", target: "/403/" },
   { status: 403, path: "/buckets", target: "/403/" },
 ]
-const s3Failures = [
+const managementFailures = [
   { $metadata: { httpStatusCode: 401 } },
   { $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" },
   { $metadata: { httpStatusCode: 403 }, Code: "InvalidAccessKeyId" },
@@ -488,14 +487,14 @@ const s3Failures = [
 ]
 
 for (const phase of ["config pending", "navigation started"]) {
-  test(`old API and S3 error callbacks cannot navigate during logout: ${phase}`, async (t) => {
+  test(`old API and management error callbacks cannot navigate during logout: ${phase}`, async (t) => {
     const mounted = await mountDashboard(t)
     const pending = await pendingLogout(mounted)
     if (phase === "navigation started") await pending.finish()
     await act(async () => {
       for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
-      for (const error of s3Failures) {
-        await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+      for (const error of managementFailures) {
+        await mounted.managementError(error)
       }
     })
     assert.equal(mounted.router.replace.mock.callCount(), 0)
@@ -524,10 +523,10 @@ for (const { status, path, target } of apiFailures) {
   })
 }
 
-for (const error of s3Failures) {
-  test(`S3 ${error.Code ?? "401"} still logs out outside federated logout`, async (t) => {
+for (const error of managementFailures) {
+  test(`Management ${error.Code ?? "401"} still logs out outside federated logout`, async (t) => {
     const mounted = await mountDashboard(t)
-    await act(async () => assert.rejects(mounted.s3Error(error), (caught) => caught === error))
+    await act(async () => mounted.managementError(error))
     assert.deepEqual(
       mounted.router.replace.mock.calls.map((call) => call.arguments),
       [["/auth/login/"]],
@@ -538,11 +537,11 @@ for (const error of s3Failures) {
   })
 }
 
-test("unrelated S3 errors remain rejected during federated logout", async (t) => {
+test("unrelated management errors remain rejected during federated logout", async (t) => {
   const mounted = await mountDashboard(t)
   await mounted.logout()
   const error = Object.assign(new Error("Denied"), { $metadata: { httpStatusCode: 403 }, Code: "AccessDenied" })
-  await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+  await mounted.managementError(error)
 })
 
 for (const method of ["sts", "password"]) {
@@ -644,7 +643,7 @@ test("a legacy OIDC session from another tab is migrated before logout with its 
   assert.equal(mounted.router.replace.mock.callCount(), 0)
 })
 
-for (const service of ["API", "S3"]) {
+for (const service of ["API", "management"]) {
   test(`old ${service} callbacks cannot erase a cross-tab session before child effects run`, async (t) => {
     let failure: Promise<unknown> | undefined
     const mounted = await mountDashboard(t, {
@@ -653,7 +652,7 @@ for (const service of ["API", "S3"]) {
         failure =
           service === "API"
             ? mounted.apiHandler.handle401()
-            : mounted.s3Error({ $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" }).catch(() => undefined)
+            : mounted.managementError({ $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" })
       },
     })
     await mounted.logout()
@@ -724,20 +723,20 @@ test("restoring an old logged-out document preserves a newer session and reloads
 })
 
 for (const phase of ["before storage event", "after storage event"]) {
-  test("old API and S3 callbacks preserve ordinary cross-tab logins " + phase, async (t) => {
+  test("old API and management callbacks preserve ordinary cross-tab logins " + phase, async (t) => {
     const mounted = await mountDashboard(t, { token: null })
     const serialized = serializeSession({ ...credentials, AccessKeyId: "ordinary", SessionToken: "different" })
     mounted.browser.localStorage.setItem(sessionKey(), serialized)
     if (phase === "after storage event") await mounted.syncStorage(sessionKey(), serialized)
     await act(async () => {
       for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
-      for (const error of s3Failures) await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+      for (const error of managementFailures) await mounted.managementError(error)
     })
     assert.equal(mounted.router.replace.mock.callCount(), 0)
     assert.equal(mounted.browser.localStorage.getItem(sessionKey()), serialized)
     assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
   })
-  test(`old API and S3 callbacks preserve a replacement session ${phase}`, async (t) => {
+  test(`old API and management callbacks preserve a replacement session ${phase}`, async (t) => {
     const mounted = await mountDashboard(t)
     const replacement = { ...credentials, AccessKeyId: "replacement", SessionToken: "replacement-token" }
     const serialized = serializeSession(replacement, "replacement-logout")
@@ -746,7 +745,7 @@ for (const phase of ["before storage event", "after storage event"]) {
       await mounted.syncStorage(sessionKey(), serialized, mounted.browser.sessionStorage)
     await act(async () => {
       for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
-      for (const error of s3Failures) await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+      for (const error of managementFailures) await mounted.managementError(error)
     })
     assert.equal(mounted.router.replace.mock.callCount(), 0)
     assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), serialized)
@@ -797,7 +796,7 @@ test("a queued old storage event reloads the latest session instead of its obsol
   assert.equal(mounted.auth.credentials?.AccessKeyId, "replacement")
 })
 
-for (const service of ["API", "S3"]) {
+for (const service of ["API", "management"]) {
   test(`new ${service} callbacks still expire a replacement session`, async (t) => {
     const mounted = await mountDashboard(t, { token: null })
     await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "replacement" }))
@@ -805,7 +804,7 @@ for (const service of ["API", "S3"]) {
       if (service === "API") await mounted.latestApiHandler.handle401()
       else {
         const error = { Code: "ExpiredToken", $metadata: { httpStatusCode: 400 } }
-        await assert.rejects(mounted.latestS3Error(error), (caught) => caught === error)
+        await mounted.latestManagementError(error)
       }
     })
     assert.equal(mounted.auth.isAuthenticated, false)
@@ -919,14 +918,16 @@ test("replacement credentials never expose old clients while new configuration i
   const snapshots = mounted.clientSnapshots.filter((snapshot) => snapshot.session === "replacement")
   assert.ok(snapshots.length > 0)
   assert.ok(
-    snapshots.every((snapshot) => !snapshot.apiExists && !snapshot.s3Exists && !snapshot.apiReady && !snapshot.s3Ready),
+    snapshots.every(
+      (snapshot) => !snapshot.apiExists && !snapshot.displayConfigExists && !snapshot.apiReady && !snapshot.s3Ready,
+    ),
   )
   assert.ok(snapshots.every((snapshot) => snapshot.dataEndpoint === null))
   await act(async () => pending.resolve(config))
   const ready = mounted.clientSnapshots.at(-1)!
   assert.equal(ready.session, "replacement")
   assert.equal(ready.dataEndpoint, config.s3.endpoint)
-  assert.equal(ready.apiReady && ready.s3Ready && ready.apiExists && ready.s3Exists, true)
+  assert.equal(ready.apiReady && ready.s3Ready && ready.apiExists && ready.displayConfigExists, true)
 })
 
 test("a late configuration for another deployment cannot construct clients with the current session", async (t) => {
@@ -936,7 +937,11 @@ test("a late configuration for another deployment cannot construct clients with 
   await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "replacement" }))
   const snapshots = mounted.clientSnapshots.filter((snapshot) => snapshot.session === "replacement")
   assert.ok(snapshots.length)
-  assert.ok(snapshots.every((snapshot) => !snapshot.apiExists && !snapshot.s3Exists && snapshot.dataEndpoint === null))
+  assert.ok(
+    snapshots.every(
+      (snapshot) => !snapshot.apiExists && !snapshot.displayConfigExists && snapshot.dataEndpoint === null,
+    ),
+  )
 })
 
 test("a late federated logout cannot redirect or erase a new login", async (t) => {

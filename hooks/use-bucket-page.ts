@@ -1,12 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { SortingState } from "@tanstack/react-table"
-import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
-import { loadBucketPolicyStatuses } from "@/lib/bucket-policy-status"
 import type { BucketKind, BucketOrder, BucketRow, BucketView } from "@/lib/admin-listings"
-import { normalizeDateToIso } from "@/lib/safe-date"
 
 const emptyRows: BucketRow[] = []
 
@@ -17,8 +15,6 @@ interface Options {
   search?: string
   enabled?: boolean
   manualEntry?: boolean
-  managementOnly?: boolean
-  forceOnMount?: boolean
   pageSize?: number
 }
 
@@ -41,13 +37,10 @@ export function useBucketPage({
   search = "",
   enabled = true,
   manualEntry = false,
-  managementOnly = false,
-  forceOnMount = false,
   pageSize = 50,
 }: Options) {
-  const { listBuckets, listBucketSummaries, getBucketPolicyStatus } = useBucket()
-  const { checkAction, permissionServiceStatus, hasFetchedPolicy, fetchUserPolicy, userPolicy, sessionIdentity } =
-    usePermissions()
+  const { listBucketSummaries } = useAdmin()
+  const { checkAction, permissionServiceStatus, hasFetchedPolicy, userPolicy, sessionIdentity } = usePermissions()
   const checks = permissionServiceStatus !== "unsupported"
   const ready = enabled && (!checks || hasFetchedPolicy)
   const [result, setResult] = useState<Result>()
@@ -70,27 +63,37 @@ export function useBucketPage({
       ready,
       checks,
       manualEntry,
-      listBuckets,
       listBucketSummaries,
       view,
       kind,
       allowS3,
       pageSize,
       policy,
+      sessionIdentity,
       checkAction,
     }),
-    [ready, checks, manualEntry, listBuckets, listBucketSummaries, view, kind, allowS3, pageSize, policy, checkAction],
+    [
+      ready,
+      checks,
+      manualEntry,
+      listBucketSummaries,
+      view,
+      kind,
+      allowS3,
+      pageSize,
+      policy,
+      sessionIdentity,
+      checkAction,
+    ],
   )
   const active = result?.scope === scope ? result : undefined
-  const local = active?.admin === false && !active.error
-  // A denied list still permits manual entry. Retry only on refresh or a new permission scope.
-  const denied = manualEntry && active?.error === "denied" && active.request.revision === revision
-  const filter = local || denied ? active.request.filter : search.trim()
-  const sort = local ? active.request.sort : orderBy
+  // A failed list still permits manual entry. Retry only on refresh or a new permission scope.
+  const manual = manualEntry && active?.error && active.request.revision === revision
+  const filter = manual ? active.request.filter : search.trim()
+  const sort = orderBy
   const cursorScope = useMemo(() => ({ scope, filter, sort }), [scope, filter, sort])
   const [position, setPosition] = useState<{ cursorScope: object; tokens: string[]; kind?: BucketKind }>()
   const tokens = position?.cursorScope === cursorScope ? position.tokens : undefined
-  const permitted = useRef<object | null>(null)
   const token = tokens?.at(-1)
   const pageKind = token ? position?.kind : scope.kind
   const request = useMemo(() => ({ scope, filter, sort, token, revision }), [scope, filter, sort, token, revision])
@@ -100,7 +103,6 @@ export function useBucketPage({
     if (!scope.ready) return
     const controller = new AbortController()
     const signal = controller.signal
-    const force = forceOnMount || request.revision > 0
     const load = async () => {
       // Let the permission provider retire the previous identity before starting discovery.
       await Promise.resolve()
@@ -116,62 +118,24 @@ export function useBucketPage({
           orderBy: request.sort,
         },
         signal,
-        managementOnly,
         // Reuse the navigation permission hint. The server authorizes every page.
         () => scope.checkAction("admin:GetTableBucket", { bucket: "" }, false),
       )
       if (signal.aborted) return
-      if (page) {
-        setResult({ scope, request, admin: true, kind: page.kind, rows: page.rows, next: page.nextPageToken })
-        return
-      }
-
-      if (!scope.allowS3) {
-        setResult({ scope, request, admin: false, rows: [] })
-        return
-      }
-      // Admin authorizes each listing. Only the legacy list needs a separate check.
-      if (
-        (scope.manualEntry || (scope.view === "FULL" && scope.checks)) &&
-        permitted.current !== scope &&
-        !(await scope.checkAction("s3:ListAllMyBuckets"))
-      ) {
-        if (!signal.aborted) setResult({ scope, request, admin: false, rows: [], error: "denied" })
-        return
-      }
-      if (signal.aborted) return
-      permitted.current = scope
-      const { Buckets } = await scope.listBuckets(force ? { force: true } : undefined)
-      if (signal.aborted) return
-      const rows = (Buckets ?? [])
-        .flatMap((item) =>
-          item.Name ? [{ Name: item.Name, CreationDate: normalizeDateToIso(item.CreationDate) }] : [],
-        )
-        .sort((a, b) => a.Name.localeCompare(b.Name))
-      const native = { scope, request, rows, admin: false }
-      const loadPolicies = scope.view === "FULL" && rows.length > 0
-      setResult({ ...native, policyLoading: loadPolicies })
-      if (scope.view !== "FULL") return
-      // SESSION intentionally has no bucket usage. Never poll or refresh it for row sizes.
-      if (force && !sessionIdentity) await fetchUserPolicy()
-      if (signal.aborted || !loadPolicies) return
-      const policyMap = await loadBucketPolicyStatuses(
-        rows.map((row) => row.Name),
-        async (bucket) => {
-          if (scope.checks && !(await scope.checkAction("s3:GetBucketPolicyStatus", { bucket }))) return {}
-          if (signal.aborted) return {}
-          return getBucketPolicyStatus(bucket)
-        },
-      )
-      if (!signal.aborted)
-        setResult({ ...native, rows: rows.map((row) => ({ ...row, IsPublic: policyMap[row.Name] })) })
+      setResult({
+        scope,
+        request,
+        admin: !!page,
+        kind: page?.kind,
+        rows: page?.rows ?? emptyRows,
+        next: page?.nextPageToken,
+      })
     }
     const fail = (err: unknown) => {
       if (signal.aborted) return
       const error = err as { status?: number; $metadata?: { httpStatusCode?: number } }
       const nativeStatus = error?.$metadata?.httpStatusCode
       const reason = (nativeStatus ?? error?.status) === 403 ? "denied" : nativeStatus === 404 ? "endpoint" : "request"
-      if (reason === "denied") permitted.current = null
       setResult({ scope, request, admin: false, rows: [], error: reason })
     }
     if (request.filter) {
@@ -183,25 +147,9 @@ export function useBucketPage({
     }
     void load().catch(fail)
     return () => controller.abort()
-  }, [scope, request, pageKind, forceOnMount, managementOnly, fetchUserPolicy, getBucketPolicyStatus, sessionIdentity])
+  }, [scope, request, pageKind])
 
   const rows = active?.rows
-  const polling = view === "FULL" && local && !!rows?.length && hasFetchedPolicy && !sessionIdentity
-  useEffect(() => {
-    if (!polling) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void fetchUserPolicy()
-    }, 30000)
-    return () => window.clearInterval(timer)
-  }, [polling, fetchUserPolicy])
-
-  const visible = useMemo(
-    () =>
-      local && search
-        ? (rows?.filter((row) => row.Name.toLowerCase().includes(search.trim().toLowerCase())) ?? [])
-        : (rows ?? []),
-    [local, search, rows],
-  )
   const move = (next: string[]) => setPosition({ cursorScope, tokens: next, kind: active?.kind })
   const failed = !!active?.error
   const restart = failed || !!active?.created
@@ -227,7 +175,7 @@ export function useBucketPage({
   }
   const next = restart ? undefined : active?.next
   return {
-    rows: visible,
+    rows: rows ?? emptyRows,
     allRows: rows ?? emptyRows,
     admin: !!active?.admin,
     kind: active?.kind,

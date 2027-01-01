@@ -24,10 +24,14 @@ test("management redirects cannot be re-enabled by callers or bleed into data cl
     admin.get("https://admin.example.test/front/rustfs/admin/v4/runtime/capabilities"),
     /operation unavailable/,
   )
-  await admin.post("https://data.example.test/kv", {}, { dataRequest: true, redirect: "manual" })
+  await assert.rejects(
+    admin.post("https://data.example.test/kv", {}, { dataRequest: true, redirect: "manual" }),
+    /operation unavailable/,
+  )
+  await admin.post("/rustfs/admin/consoleKv/kv", {}, { redirect: "follow" })
   await new ApiClient(transport).post("https://data.example.test/vectors", {})
   await assert.rejects(admin.get("/shared"), /operation unavailable/)
-  assert.deepEqual(redirects, ["manual", undefined])
+  assert.deepEqual(redirects, ["error", undefined])
 })
 
 test(`V5 quota reads stay on the selected management prefix after rejection or timeout`, async () => {

@@ -5,7 +5,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
-import type { NotificationItem } from "../../lib/events"
+import { buildNotificationFilterRules, extractNotificationFilterValues, type NotificationItem } from "../../lib/events"
 
 type Props = {
   children?: React.ReactNode
@@ -93,89 +93,20 @@ function setupDom(t: TestContext) {
   return { browser, container, root }
 }
 
-test("BucketEventsTab parses lowercase S3 prefix/suffix FilterRules case-insensitively", async (t) => {
-  const { root } = setupDom(t)
-  let capturedRows: NotificationItem[] = []
-  const passthrough = ({ children }: Props) => React.createElement("div", null, children)
-  const translation = { t: (key: string) => key }
-  const feedback = { error: () => {}, success: () => {}, warning: () => {} }
-  const dialog = { warning: () => {} }
-  let canReadModules = false
-  const permissionChecks: string[] = []
-  const permissions = {
-    canCapability: () => true,
-    checkCapability: async () => true,
-    canAction: (action: string) => {
-      permissionChecks.push(action)
-      return action === "admin:ServerInfo" && canReadModules
-    },
-  }
-  const moduleSwitches = { getModuleSwitches: t.mock.fn(async () => ({ notify_enabled: true })) }
-  const admin = { getBucketNotifications: async () => undefined }
-  const bucketApi = {
-    listBucketNotifications: async () => ({
-      QueueConfigurations: [
-        {
-          Id: "rule-lower",
-          QueueArn: "arn:rustfs:sqs:us-east-1:primary:webhook",
-          Events: ["s3:ObjectCreated:*"],
-          Filter: {
-            Key: {
-              FilterRules: [
-                { Name: "prefix", Value: "logs/" },
-                { Name: "suffix", Value: ".json" },
-                { Name: "customRule", Value: "preserve-me" },
-              ],
-            },
-          },
-        },
-      ],
-    }),
-    putBucketNotifications: async () => {},
-  }
-
-  const mocks = {
-    invoke(specifier: string, name: string, ...args: unknown[]) {
-      if (name === "useTranslation") return translation
-      if (name === "useMessage") return feedback
-      if (name === "useDialog") return dialog
-      if (name === "usePermissions") return permissions
-      if (name === "useModuleSwitches") return moduleSwitches
-      if (name === "useAdmin") return admin
-      if (name === "useBucket") return bucketApi
-      if (name === "useDataTable") {
-        const opts = args[0] as { data: NotificationItem[] }
-        capturedRows = opts.data
-        return { table: {} }
-      }
-      if (name === "getEventsColumns") return []
-      if (name === "EventsNewForm" || name === "EventsEditForm" || name === "DataTable") return null
-      if (specifier === "@remixicon/react") return null
-      if (specifier.startsWith("@/components/")) return passthrough((args[0] ?? {}) as Props)
-      throw new Error(`Unexpected mock ${specifier}:${name}`)
-    },
-  }
-
-  Object.defineProperty(globalThis, mocksKey, { configurable: true, value: mocks })
-  await React.act(async () => {
-    root.render(React.createElement(BucketEventsTab, { bucketName: "demo" }))
-  })
-
-  assert.deepEqual([...new Set(permissionChecks)], ["admin:ServerInfo"])
-  assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 0)
-  assert.equal(capturedRows.length, 1)
-  assert.equal(capturedRows[0].prefix, "logs/")
-  assert.equal(capturedRows[0].suffix, ".json")
-  assert.deepEqual(capturedRows[0].filterRules, [
+test("legacy notification filters accept lowercase keys and preserve extra rules on round trips", () => {
+  const rules = [
     { Name: "prefix", Value: "logs/" },
     { Name: "suffix", Value: ".json" },
     { Name: "customRule", Value: "preserve-me" },
+  ]
+  const { prefix, suffix } = extractNotificationFilterValues(rules)
+  assert.equal(prefix, "logs/")
+  assert.equal(suffix, ".json")
+  assert.deepEqual(buildNotificationFilterRules(rules, prefix!, suffix!), [
+    { Name: "Prefix", Value: "logs/" },
+    { Name: "Suffix", Value: ".json" },
+    { Name: "customRule", Value: "preserve-me" },
   ])
-  canReadModules = true
-  await React.act(async () => {
-    root.render(React.createElement(BucketEventsTab, { bucketName: "demo" }))
-  })
-  assert.equal(moduleSwitches.getModuleSwitches.mock.callCount(), 1)
 })
 
 function mountSubscriptions(t: TestContext, read: (bucket: string, signal: AbortSignal) => Promise<unknown>) {
@@ -358,7 +289,7 @@ test("a denied destination page removes cached choices but keeps the authorized 
   assert.equal(view.calls.length, 2)
 })
 
-test("EventsEditForm recovers lowercase prefix/suffix from filterRules and preserves additional FilterRules on save", async (t) => {
+test("EventsEditForm submits the resolved lowercase prefix and suffix through the signed rule operation", async (t) => {
   const { browser, container, root } = setupDom(t)
   const savedConfigs: Array<Record<string, unknown>> = []
   const passthrough = ({ children }: Props) => React.createElement("div", null, children)
@@ -382,21 +313,11 @@ test("EventsEditForm recovers lowercase prefix/suffix from filterRules and prese
   const translation = { t: (key: string) => key }
   const feedback = { error: () => {}, success: () => {}, warning: () => {} }
   const permissions = { checkCapability: async () => true }
-  const eventTargetApi = { getEventTargetArnList: async () => [arn] }
-  const bucketApi = {
-    listBucketNotifications: async () => ({ QueueConfigurations: [existingRule] }),
-    putBucketNotifications: async (_bucket: string, payload: Record<string, unknown>) => {
-      savedConfigs.push(payload)
-    },
-  }
-
   const mocks = {
     invoke(specifier: string, name: string, ...args: unknown[]) {
       if (name === "useTranslation") return translation
       if (name === "useMessage") return feedback
       if (name === "usePermissions") return permissions
-      if (name === "useEventTarget") return eventTargetApi
-      if (name === "useBucket") return bucketApi
       const props = (args[0] ?? {}) as Props
       if (name === "Dialog") return props.open ? passthrough(props) : null
       if (name === "Button") {
@@ -438,6 +359,12 @@ test("EventsEditForm recovers lowercase prefix/suffix from filterRules and prese
         onOpenChange: () => {},
         bucketName: "demo",
         subscription,
+        native: {
+          arns: [arn],
+          save: async (payload: Record<string, unknown>) => {
+            savedConfigs.push(payload)
+          },
+        },
       }),
     )
   })
@@ -453,13 +380,6 @@ test("EventsEditForm recovers lowercase prefix/suffix from filterRules and prese
   })
 
   assert.equal(savedConfigs.length, 1)
-  const queueRules = savedConfigs[0].QueueConfigurations as Array<{
-    Filter?: { Key?: { FilterRules?: Array<{ Name: string; Value: string }> } }
-  }>
-  const filterRules = queueRules[0]?.Filter?.Key?.FilterRules ?? []
-  assert.deepEqual(filterRules, [
-    { Name: "Prefix", Value: "logs/" },
-    { Name: "Suffix", Value: ".json" },
-    { Name: "customRule", Value: "preserve-me" },
-  ])
+  assert.deepEqual(savedConfigs[0], { target: arn, prefix: "logs/", suffix: ".json", events: existingRule.Events })
+  assert.deepEqual(subscription.filterRules, existingRule.Filter.Key.FilterRules)
 })

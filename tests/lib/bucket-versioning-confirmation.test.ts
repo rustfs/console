@@ -18,7 +18,6 @@ const mockExports: Record<string, string[]> = {
   "@/contexts/api-context": ["useAdmin"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiArrowRightSLine", "RiCloseLine", "RiEdit2Line"],
-  "@/hooks/use-bucket": ["useBucket"],
   "@/hooks/use-permissions": ["usePermissions"],
   "@/hooks/use-sse": ["useSSE"],
   "@/components/buckets/settings-layout": ["BucketSettingRow", "BucketSettingsSection"],
@@ -143,29 +142,40 @@ async function mountBucket(
   let hasFetchedPolicy = options.hasFetchedPolicy ?? true
   let bucketName = "test-bucket"
   const writes: { bucket: string; status: string; result: ReturnType<typeof Promise.withResolvers<void>> }[] = []
+  const projectionRead: AdminClient["getBucketSettings"] = async (bucket) => {
+    if (options.pendingRead) await options.pendingRead
+    return bucketSettings(bucket, "all", {
+      name: "buckets/" + bucket + "/settings",
+      sections: {
+        objectLock:
+          options.readError === "objectLock"
+            ? { state: "PERMISSION_DENIED" }
+            : { state: options.objectLock ? "AVAILABLE" : "NOT_CONFIGURED", etag: '"lock"' },
+        versioning:
+          options.readError === "versioning"
+            ? { state: "PERMISSION_DENIED" }
+            : { state: options.status ? "AVAILABLE" : "NOT_CONFIGURED", etag: '"initial"' },
+      },
+      ...(options.objectLock && { objectLock: { enabled: true as const } }),
+      ...(options.status && {
+        versioning: options.status === "Enabled" ? ("ENABLED" as const) : ("SUSPENDED" as const),
+      }),
+    })
+  }
+  const write: AdminClient["saveBucketVersioning"] = async (bucket, etag, value) => {
+    assert.equal(etag, '"initial"')
+    const status = value === "ENABLED" ? "Enabled" : "Suspended"
+    const result = Promise.withResolvers<void>()
+    writes.push({ bucket, status, result })
+    await result.promise
+    return { state: "AVAILABLE" as const, etag: '"changed"', versioning: { Status: status } }
+  }
   const api = {
-    getBucketSettings: t.mock.fn<AdminClient["getBucketSettings"]>(options.readSettings ?? (async () => undefined)),
-    getBucketPolicy: t.mock.fn(async () => null),
-    getBucketEncryption: async () => null,
-    getBucketCors: async () => null,
-    getBucketTagging: async () => ({ TagSet: [] }),
-    getObjectLockConfiguration: async () => {
-      if (options.readError === "objectLock") throw new Error("AccessDenied")
-      return { ObjectLockConfiguration: { ObjectLockEnabled: options.objectLock ? "Enabled" : undefined } }
-    },
-    getBucketVersioning: async () => {
-      if (options.readError === "versioning") throw new Error("AccessDenied")
-      if (options.pendingRead) await options.pendingRead
-      return { Status: options.status }
-    },
+    getBucketSettings: t.mock.fn<AdminClient["getBucketSettings"]>(options.readSettings ?? projectionRead),
+    getBucketPolicy: t.mock.fn<() => Promise<null>>(async () => assert.fail("no data-port fallback")),
     getBucketQuota: t.mock.fn<AdminClient["getBucketQuota"]>(options.readQuota ?? (async () => null)),
     putBucketQuota: t.mock.fn<(bucket: string, config: unknown) => Promise<void>>(),
     deleteBucketQuota: t.mock.fn<(bucket: string) => Promise<void>>(),
-    putBucketVersioning: (bucket: string, status: string) => {
-      const result = Promise.withResolvers<void>()
-      writes.push({ bucket, status, result })
-      return result.promise
-    },
   }
   const canCapability = t.mock.fn((capability: string) =>
     capability === "bucket.versioning.edit"
@@ -198,13 +208,13 @@ async function mountBucket(
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
     useAdmin: () => ({
+      ...api,
       supportsBucketQuotaEdits: options.supportsQuotaEdits ?? (async () => false),
       getBucketQuotaConfig: options.readQuotaConfig,
       saveBucketQuota: options.writeQuota,
       getBucketVersioningSettings: options.readVersioning,
-      saveBucketVersioning: options.writeVersioning,
+      saveBucketVersioning: options.writeVersioning ?? write,
     }),
-    useBucket: () => api,
     useSSE: () => ({ getKeyList }),
     usePermissions: () => ({
       canAction,
@@ -331,7 +341,7 @@ async function mountBucket(
   }
 }
 
-test("individual bucket reads wait for the first policy and only load permitted sections", async (t) => {
+test("bucket settings wait for the first policy and use one server-authorized projection", async (t) => {
   const checkAction = t.mock.fn(async (action: string) => action === "s3:GetBucketQuota")
   const view = await mountBucket(t, { hasFetchedPolicy: false, checkAction })
   assert.equal(checkAction.mock.callCount(), 0)
@@ -340,21 +350,23 @@ test("individual bucket reads wait for the first policy and only load permitted 
 
   await view.render({ hasFetchedPolicy: true })
   await view.render()
-  assert.equal(checkAction.mock.callCount(), 7)
-  assert.equal(view.api.getBucketQuota.mock.callCount(), 1)
+  assert.equal(checkAction.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
   assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
   assert.equal(view.writes.length, 0)
 })
 
-test("discarded policy checks cannot start a bucket read after a session change", async (t) => {
+test("a discarded projection cannot publish results or start native reads after a session change", async (t) => {
   const pending = Promise.withResolvers<boolean>()
   const checkAction = t.mock.fn(async () => pending.promise)
-  const view = await mountBucket(t, { checkAction })
-  assert.equal(checkAction.mock.callCount(), 7)
+  const view = await mountBucket(t, { checkAction, pendingRead: pending.promise })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(checkAction.mock.callCount(), 0)
   view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async () => undefined)
   await view.render({ hasFetchedPolicy: false })
   await act(async () => pending.resolve(true))
-  assert.equal(checkAction.mock.callCount(), 7)
+  assert.equal(checkAction.mock.callCount(), 0)
   assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
   assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
   assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
@@ -386,7 +398,7 @@ test("confirmation sends one enable request and blocks duplicate submits and can
   })
 
   assert.equal(view.writes.length, 1)
-  assert.equal(view.checkCapability.mock.callCount(), 1)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
   assert.equal(view.writes[0].bucket, "test-bucket")
   assert.equal(view.writes[0].status, "Enabled")
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
@@ -400,17 +412,20 @@ test("confirmation sends one enable request and blocks duplicate submits and can
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "true")
 })
 
-test("failed versioning writes keep the prior state and confirmation available for retry", async (t) => {
+test("a rejected versioning write keeps the old state and needs a new confirmation", async (t) => {
   const view = await mountBucket(t)
   await view.click(view.versionSwitch())
   await view.click(view.button("Enable Versioning"))
-  await act(async () => view.writes[0].result.reject(new Error("AccessDenied")))
+  await act(async () => view.writes[0].result.reject(Object.assign(new Error("AccessDenied"), { status: 403 })))
 
   assert.ok(view.dialog())
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
   assert.match(view.dialog()?.querySelector('[role="alert"]')?.textContent ?? "", /AccessDenied/)
   assert.equal(view.message.success.mock.callCount(), 0)
 
+  assert.equal(view.button("Enable Versioning").disabled, true)
+  await view.click(view.button("Cancel"))
+  await view.click(view.versionSwitch())
   await view.click(view.button("Enable Versioning"))
   assert.equal(view.writes.length, 2)
   await act(async () => view.writes[1].result.resolve())

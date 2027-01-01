@@ -4694,6 +4694,34 @@ test("bucket kinds select separate server pages and preserve public vector ident
   assert.equal(params[2].get("prefix"), "pho")
 })
 
+test("all S3 bucket searches omit the kind filter even with an account-wide Table grant", async () => {
+  const reports = { name: "buckets/reports", bucket: "reports" }
+  const f = fixture([
+    Response.json(kindOffer),
+    Response.json(summaryBody),
+    Response.json({ bucketSummaries: [reports] }),
+    new Response(null, { status: 403 }),
+  ])
+  const search = { ...listing, search: "reports" }
+  const general = { ...search, kind: "GENERAL" as const }
+  const canReadKind = async () => true
+  assert.deepEqual((await f.client.listBucketSummaries(general, undefined, canReadKind))?.rows, [])
+  const all = await f.client.listBucketSummaries(search, undefined, canReadKind)
+  assert.equal(all?.rows[0].Name, "reports")
+  await assert.rejects(f.client.listBucketSummaries(general, undefined, canReadKind), { status: 403 })
+  assert.deepEqual(
+    f.requests.slice(1).map((url) => {
+      const params = new URL(url).searchParams
+      return [params.get("kind"), params.get("filter")]
+    }),
+    [
+      ["GENERAL", 'bucket : "reports"'],
+      [null, 'bucket : "reports"'],
+      ["GENERAL", 'bucket : "reports"'],
+    ],
+  )
+})
+
 test("classifying buckets requires an advertised selector and a catalog grant", async () => {
   for (const offer of [listingCapabilities, kindOffer]) {
     const f = fixture([Response.json(offer), Response.json(summaryBody)])

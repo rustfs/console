@@ -1825,6 +1825,8 @@
   "PyIceberg example": "PyIceberg example",
   "References": "References",
   "Required": "Required",
+  "All S3 buckets": "Tüm S3 bucket’ları",
+  "General purpose": "Genel amaçlı",
   "S3 Buckets": "S3 Bucket’ları",
   "S3 Tables": "S3 Tables",
   "S3 bucket": "S3 bucket",

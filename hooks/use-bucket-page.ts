@@ -32,7 +32,7 @@ interface Result {
 
 export function useBucketPage({
   view,
-  kind = "GENERAL",
+  kind,
   allowS3 = true,
   search = "",
   enabled = true,

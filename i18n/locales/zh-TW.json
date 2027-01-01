@@ -1825,6 +1825,8 @@
   "PyIceberg example": "PyIceberg 範例",
   "References": "引用數",
   "Required": "必填",
+  "All S3 buckets": "全部 S3 儲存貯體",
+  "General purpose": "一般用途儲存貯體",
   "S3 Buckets": "S3 儲存貯體",
   "S3 Tables": "S3 Tables",
   "S3 bucket": "S3 儲存貯體",

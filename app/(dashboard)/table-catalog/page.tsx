@@ -541,6 +541,8 @@ function TableCatalog({
   }, [readBucket, message, selectedBucket, t])
 
   const switchKind = (kind: "TABLE" | "GENERAL") => {
+    hasLoadedRef.current = false
+    setInitializing(true)
     setBucketSearch("")
     setBucketNames([])
     setSelectedBucket("")
@@ -745,11 +747,6 @@ function TableCatalog({
       message.error(t("Copy Failed"))
     }
   }
-
-  const filteredBuckets = React.useMemo(() => {
-    const term = bucketSearch.trim().toLowerCase()
-    return term ? bucketNames.filter((name) => name.toLowerCase().includes(term)) : bucketNames
-  }, [bucketNames, bucketSearch])
 
   const filteredTables = React.useMemo(() => {
     const term = tableSearch.trim().toLowerCase()
@@ -1010,7 +1007,7 @@ function TableCatalog({
   const renderWorkspace = () => {
     const selectedCatalogUri = selectedInfo?.catalogUri || (config ? `${catalogRequestPrefix}/${selectedBucket}` : "")
 
-    if (initializing || (listingPending && !bucketNames.length)) {
+    if (initializing) {
       return (
         <div className="flex min-h-96 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
           <Spinner className="size-6" aria-hidden />
@@ -1054,7 +1051,8 @@ function TableCatalog({
         />
       )
     }
-    if (emptyListing) {
+    const loadingBuckets = listingPending || refreshing
+    if (emptyListing && !loadingBuckets) {
       if (summaries.kind === "TABLE")
         return (
           <EmptyState className="min-h-96" icon={<RiTableLine aria-hidden />} title={t("No buckets found")}>
@@ -1105,7 +1103,8 @@ function TableCatalog({
           search={bucketSearch}
           onSearch={setBucketSearch}
           searchLabel={direct ? undefined : choosingBucket ? t("Search buckets") : t("Search table buckets")}
-          names={filteredBuckets}
+          names={loadingBuckets ? [] : bucketNames}
+          emptyContent={loadingBuckets ? <span role="status">{t("Loading…")}</span> : undefined}
           selected={selectedBucket}
           onSelect={setSelectedBucket}
           icon={RiTableLine}

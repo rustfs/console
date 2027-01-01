@@ -1195,26 +1195,16 @@ test("the bucket selector discards an incomplete listing before auto-selecting a
   assert.match(container.textContent, /No options available/)
 })
 
-test("the S3 picker can return to Table buckets during a request and after a failure", async (t) => {
+async function mountTableCatalog(t: TestContext, api: { listBucketSummaries: Mock }) {
   const { default: TableCatalogPage } = await load("../../app/(dashboard)/table-catalog/page.tsx")
-  const delayed = Promise.withResolvers<{ kind: string; rows: { Name: string }[] }>()
-  const requests: string[] = []
-  let attempts = 0
-  const api = {
-    listBucketSummaries: async ({ kind, pageToken }: { kind: string; pageToken?: string }) => {
-      requests.push(kind + (pageToken ?? ""))
-      if (kind === "TABLE") return { kind, rows: [{ Name: "orders" }], nextPageToken: "next" }
-      if (++attempts === 1) return delayed.promise
-      throw new Error("S3 listing unavailable")
-    },
-  }
+  const { CatalogBucketPane } = await load("../../components/table-catalog/bucket-pane.tsx")
   const permissions = {
     hasFetchedPolicy: true,
     canAction: (action: string) => action !== "admin:GetTableCatalog",
     canAccessPath: () => false,
     checkAction: async () => true,
   }
-  const { container } = await mount(t, React.createElement(TableCatalogPage), {
+  return mount(t, React.createElement(TableCatalogPage), {
     useSearchParams: () => new URLSearchParams(),
     usePermissions: () => permissions,
     useAdmin: () => api,
@@ -1227,12 +1217,64 @@ test("the S3 picker can return to Table buckets during a request and after a fai
     TABLE_CATALOG_PREFIX: () => "/iceberg",
     resolveTableCatalogPrefix: () => "/iceberg",
     PageHeader: ({ actions }: { actions: React.ReactNode }) => actions,
-    CatalogBucketPane: ({ names, children }: { names: string[]; children?: React.ReactNode }) =>
-      React.createElement("div", null, names.join(","), children),
+    CatalogBucketPane,
+    SearchInput: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
+      React.createElement("input", {
+        defaultValue: value,
+        onInput: (e: React.FormEvent<HTMLInputElement>) => onChange(e.currentTarget.value),
+      }),
     BucketPages: ({ next }: { next?: () => void }) => React.createElement("button", { onClick: next }, "Next"),
     Button: ({ children, onClick }: React.ComponentProps<"button">) =>
       React.createElement("button", { onClick }, children),
   })
+}
+
+test("editing an empty Table bucket search retains focus during and after the next request", async (t) => {
+  const delayed = Promise.withResolvers<{ kind: string; rows: { Name: string }[] }>()
+  const api = {
+    listBucketSummaries: async ({ kind, search }: { kind: string; search: string }) => {
+      if (search === "zzz") return delayed.promise
+      return { kind, rows: search ? [] : [{ Name: "orders" }] }
+    },
+  }
+  const { container, browser } = await mountTableCatalog(t, api)
+  const input = container.querySelector("input")
+  assert.ok(input)
+  input.focus()
+  const edit = async (value: string) => {
+    await React.act(async () => {
+      input.value = value
+      input.dispatchEvent(new browser.Event("input", { bubbles: true }))
+    })
+    await React.act(() => browser.happyDOM.waitUntilComplete())
+  }
+  assert.match(container.textContent, /orders/)
+  await edit("zzzz")
+  assert.match(container.textContent, /No matching buckets/)
+  await edit("zzz")
+  assert.ok(browser.document.activeElement === input)
+  assert.equal(container.querySelector('aside [role="status"]')?.textContent, "Loading…")
+  await React.act(async () => delayed.resolve({ kind: "TABLE", rows: [] }))
+  assert.ok(browser.document.activeElement === input)
+  assert.match(container.textContent, /No matching buckets/)
+  await edit("")
+  assert.ok(browser.document.activeElement === input)
+  assert.match(container.textContent, /orders/)
+})
+
+test("the S3 picker can return to Table buckets during a request and after a failure", async (t) => {
+  const delayed = Promise.withResolvers<{ kind: string; rows: { Name: string }[] }>()
+  const requests: string[] = []
+  let attempts = 0
+  const api = {
+    listBucketSummaries: async ({ kind, pageToken }: { kind: string; pageToken?: string }) => {
+      requests.push(kind + (pageToken ?? ""))
+      if (kind === "TABLE") return { kind, rows: [{ Name: "orders" }], nextPageToken: "next" }
+      if (++attempts === 1) return delayed.promise
+      throw new Error("S3 listing unavailable")
+    },
+  }
+  const { container } = await mountTableCatalog(t, api)
   const click = (name: string) =>
     React.act(async () => {
       const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === name)
@@ -1280,8 +1322,8 @@ test("transfer bucket suggestions respect listing grants independently of the de
         },
       }
       const api = {
-        listBucketSummaries: async ({ view }: { view: string }) => {
-          calls.push(view)
+        listBucketSummaries: async ({ view, kind: filter }: { view: string; kind?: string }) => {
+          calls.push(filter ?? view)
           if (kind === "v5-denied") throw Object.assign(new Error("denied"), { status: 403 })
           if (kind === "v5") return { rows: [{ Name: "archive", CreationDate: "2026-01-01" }] }
           throw Object.assign(new Error("Listing unavailable"), { status: kind.endsWith("-denied") ? 403 : 501 })

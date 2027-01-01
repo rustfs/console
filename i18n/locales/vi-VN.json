@@ -1825,6 +1825,8 @@
   "PyIceberg example": "Ví dụ PyIceberg",
   "References": "Tham chiếu",
   "Required": "Bắt buộc",
+  "All S3 buckets": "Tất cả thùng chứa S3",
+  "General purpose": "Đa dụng",
   "S3 Buckets": "Thùng chứa S3",
   "S3 Tables": "Bảng S3 (S3 Tables)",
   "S3 bucket": "Thùng chứa S3",

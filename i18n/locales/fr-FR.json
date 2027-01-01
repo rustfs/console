@@ -1825,6 +1825,8 @@
   "PyIceberg example": "PyIceberg example",
   "References": "References",
   "Required": "Required",
+  "All S3 buckets": "Tous les compartiments S3",
+  "General purpose": "Usage général",
   "S3 Buckets": "Compartiments S3",
   "S3 Tables": "S3 Tables",
   "S3 bucket": "S3 bucket",

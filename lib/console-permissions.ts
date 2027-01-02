@@ -17,6 +17,7 @@ export type ConsoleScope = string
 export const CONSOLE_SCOPES = {
   CONSOLE_ADMIN: "consoleAdmin",
   VIEW_BROWSER: "console:Browser",
+  VIEW_S3_EXPRESS: "console:S3Express",
   VIEW_TABLE_CATALOG: "console:TableCatalog",
   VIEW_VECTORS: "console:Vectors",
   VIEW_ACCESS_KEYS: "console:AccessKeys",
@@ -42,6 +43,7 @@ export const CONSOLE_SCOPES = {
 export const PAGE_PERMISSIONS: Record<string, ConsoleScope[]> = {
   "/browser": [CONSOLE_SCOPES.VIEW_BROWSER],
   "/buckets": [CONSOLE_SCOPES.VIEW_BROWSER],
+  "/s3-express": [CONSOLE_SCOPES.VIEW_S3_EXPRESS],
   "/table-catalog": [CONSOLE_SCOPES.VIEW_TABLE_CATALOG],
   "/vectors": [CONSOLE_SCOPES.VIEW_VECTORS],
   "/access-keys": [CONSOLE_SCOPES.VIEW_ACCESS_KEYS],

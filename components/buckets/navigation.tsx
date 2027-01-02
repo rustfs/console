@@ -13,7 +13,13 @@ function revealCurrentItem(link: HTMLAnchorElement | null) {
   link?.scrollIntoView({ block: "nearest", inline: "nearest" })
 }
 
-export function BucketNavigation({ bucketName }: { bucketName: string }) {
+export function BucketNavigation({
+  bucketName,
+  isDirectoryBucket = false,
+}: {
+  bucketName: string
+  isDirectoryBucket?: boolean
+}) {
   const pathname = usePathname()
   const { t } = useTranslation()
   const { canAccessPath, isAdmin, hasResolvedAdmin, hasFetchedPolicy } = usePermissions()
@@ -23,6 +29,7 @@ export function BucketNavigation({ bucketName }: { bucketName: string }) {
   const items = getBucketNavigationItems(
     bucketName,
     page?.bucket === bucketName ? (href) => settingsRouteVisible(page.settings, href) : canAccessPath,
+    { isDirectoryBucket },
   )
   if (!items.length) return null
 

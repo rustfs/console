@@ -10,7 +10,10 @@ import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useBucketKind, useS3ExpressActions } from "@/hooks/use-s3-express"
 import { LifecycleNewForm } from "@/components/lifecycle/new-form"
+import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
+import { hasConsoleActionPotential } from "@/lib/console-policy-parser"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 
@@ -23,17 +26,32 @@ import type { SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
 interface BucketLifecycleTabProps {
   bucketName: string
   hideTitle?: boolean
+  isDirectoryBucket?: boolean
   renderHeader?: (actions: React.ReactNode) => React.ReactNode
 }
 
-export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader }: BucketLifecycleTabProps) {
+export function BucketLifecycleTab({
+  bucketName,
+  hideTitle = false,
+  isDirectoryBucket: isDirectoryBucketProp,
+  renderHeader,
+}: BucketLifecycleTabProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { canCapability } = usePermissions()
+  const { canCapability, isAdmin, userPolicy, vectorPolicy } = usePermissions()
+  const bucketKindInfo = useBucketKind(bucketName) as { isDirectoryBucket?: boolean } | null | undefined
+  const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
+  const expressActions = useS3ExpressActions()
+  const expressActionsRef = React.useRef(expressActions)
+  React.useLayoutEffect(() => {
+    expressActionsRef.current = expressActions
+  }, [expressActions])
   const { getBucketLifecycle, removeBucketLifecycleRule, saveBucketLifecycleRule } = useAdmin()
   const lifecycleContext = React.useMemo(() => ({ bucket: bucketName }), [bucketName])
-  const canEditLifecycle = canCapability("bucket.lifecycle.edit", lifecycleContext)
+  const canEditLifecycle = isDirectoryBucket
+    ? isAdmin || hasConsoleActionPotential(vectorPolicy ?? userPolicy, "s3express:PutLifecycleConfiguration")
+    : canCapability("bucket.lifecycle.edit", lifecycleContext)
 
   const [standardRules, setStandardRules] = React.useState<LifecycleRule[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -76,6 +94,48 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     setAdminLifecycle(undefined)
     const isCurrent = () => requestVersion === requestVersionRef.current
 
+    if (isDirectoryBucket) {
+      try {
+        const res = await expressActionsRef.current.getBucketLifecycleConfiguration(bucketName).catch((err) => {
+          if (isMissingBucketConfiguration(err, "lifecycle")) return { Rules: [] as LifecycleRule[] }
+          throw err
+        })
+        if (!isCurrent()) return
+        const rules = res.Rules ?? []
+        applyAdminLifecycle({
+          sections: {
+            standard: {
+              state: rules.length > 0 ? "AVAILABLE" : "NOT_CONFIGURED",
+              etag: '"express"',
+              editable: true,
+            },
+            hourly: { state: "UNSUPPORTED", editable: false },
+            versioning: { state: "NOT_CONFIGURED" },
+            tiers: { state: "UNSUPPORTED" },
+          },
+          standardRules: rules as BucketLifecycleRead["standardRules"],
+          hourly: undefined,
+          versioning: undefined,
+          tiers: [],
+          referencedTiers: [],
+          nextTiers: undefined,
+          nextTierPageToken: undefined,
+          canSaveRule: true,
+          canRemoveRule: true,
+        })
+      } catch {
+        if (!isCurrent()) return
+        const error = t("Unable to load lifecycle rules. Refresh before making changes.")
+        setStandardRules([])
+        setHourlyConfig(null)
+        setLoadError(error)
+        setHourlyLoadError("")
+        setLoading(false)
+        setHourlyLoading(false)
+      }
+      return
+    }
+
     try {
       const response = await getBucketLifecycle(bucketName, request.signal)
       if (!isCurrent()) return
@@ -92,7 +152,7 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
       setHourlyLoading(false)
       return
     }
-  }, [applyAdminLifecycle, bucketName, getBucketLifecycle, t])
+  }, [applyAdminLifecycle, bucketName, getBucketLifecycle, isDirectoryBucket, t])
 
   React.useEffect(() => {
     loadData()
@@ -157,6 +217,29 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
     if (!adminLifecycle?.canSaveRule)
       throw new Error(t("Unable to load lifecycle rules. Refresh before making changes."))
     const version = requestVersionRef.current
+    if (isDirectoryBucket) {
+      if (body.kind !== "STANDARD" || "hours" in body.rule) throw new Error(t("Failed to create rule"))
+      const r = body.rule
+      const nextRule: LifecycleRule = {
+        ID: r.id,
+        Status: r.status === "Disabled" ? "Disabled" : "Enabled",
+        Filter: { Prefix: r.filter?.prefix ?? "" },
+        ...(r.expiration && {
+          Expiration: {
+            ...(r.expiration.days !== undefined ? { Days: r.expiration.days } : {}),
+            ...(r.expiration.expiredObjectDeleteMarker ? { ExpiredObjectDeleteMarker: true } : {}),
+          },
+        }),
+        ...(r.abortIncompleteMultipartUpload?.daysAfterInitiation !== undefined && {
+          AbortIncompleteMultipartUpload: {
+            DaysAfterInitiation: r.abortIncompleteMultipartUpload.daysAfterInitiation,
+          },
+        }),
+      }
+      await expressActionsRef.current.putBucketLifecycleConfiguration(bucketName, [...standardRules, nextRule])
+      if (version === requestVersionRef.current) await loadData()
+      return
+    }
     const result = await saveBucketLifecycleRule(bucketName, body)
     if (version === requestVersionRef.current) applyAdminLifecycle({ ...adminLifecycle, ...result })
   }
@@ -168,6 +251,14 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
 
       const version = requestVersionRef.current
       try {
+        if (isDirectoryBucket) {
+          const remaining = standardRules.filter((item) => lifecycleRowKey(item) !== lifecycleRowKey(row))
+          await expressActionsRef.current.putBucketLifecycleConfiguration(bucketName, remaining)
+          if (version !== requestVersionRef.current) return
+          await loadData()
+          message.success(t("Delete Success"))
+          return
+        }
         const section = row.hourlyHours === undefined ? "standard" : "hourly"
         const etag = adminLifecycle.sections[section].etag
         const ruleId = row.ID || row.ruleHandle
@@ -198,7 +289,18 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         setMutatingRuleId(null)
       }
     },
-    [adminLifecycle, applyAdminLifecycle, bucketName, canDeleteRule, loadData, message, removeBucketLifecycleRule, t],
+    [
+      adminLifecycle,
+      applyAdminLifecycle,
+      bucketName,
+      canDeleteRule,
+      isDirectoryBucket,
+      loadData,
+      message,
+      removeBucketLifecycleRule,
+      standardRules,
+      t,
+    ],
   )
 
   const confirmDelete = React.useCallback(
@@ -357,6 +459,17 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         </div>
       )}
 
+      {isDirectoryBucket ? (
+        <Alert>
+          <AlertTitle>{t("Directory Bucket Lifecycle Restrictions")}</AlertTitle>
+          <AlertDescription>
+            {t(
+              "Directory buckets support expiration by days and aborting incomplete multipart uploads with prefix filters. Transitions, versioning, and tag filters are unsupported.",
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {loadError ? (
         <Alert variant="destructive">
           <AlertTitle>{t("Lifecycle rules unavailable")}</AlertTitle>
@@ -454,7 +567,8 @@ export function BucketLifecycleTab({ bucketName, hideTitle = false, renderHeader
         onOpenChange={setNewFormOpen}
         bucketName={bucketName}
         standardAvailable={standardAvailable}
-        hourlyConfig={hourlyAvailable ? hourlyConfig : null}
+        hourlyConfig={!isDirectoryBucket && hourlyAvailable ? hourlyConfig : null}
+        isDirectoryBucket={isDirectoryBucket}
         adminLifecycle={adminLifecycle}
         loadMoreTiers={adminLifecycle?.nextTiers && adminLifecycle.nextTierPageToken ? loadMoreTiers : undefined}
         saveRule={adminLifecycle?.canSaveRule ? saveRule : undefined}

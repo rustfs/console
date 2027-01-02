@@ -18,7 +18,10 @@ import {
   RiArrowUpSLine,
   RiArrowDownSLine,
   RiMore2Line,
+  RiFileAddFill,
 } from "@remixicon/react"
+import { Badge } from "@/components/ui/badge"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -101,6 +104,9 @@ import {
 import { ObjectNewForm } from "@/components/object/new-form"
 import { TaskStatsButton } from "@/components/tasks/stats-button"
 import { ObjectTransferDialog } from "@/components/object/transfer-dialog"
+import { ObjectAppendDialog } from "@/components/s3-express/append-dialog"
+import { useBucketKind, useS3ExpressSession } from "@/hooks/use-s3-express"
+import { classifyExpressObjectError, isValidClientToken, type S3ExpressZonalClient } from "@/lib/s3-express"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface ObjectRow {
@@ -153,6 +159,9 @@ function ObjectActionGate({
 interface ObjectListProps {
   reader: ObjectReader | null | "failed"
   bucket: string
+  isDirectoryBucket?: boolean
+  zonalClient?: S3ExpressZonalClient | null
+  buildPath?: (path?: string | string[]) => string
   heading?: React.ReactNode
   navigation?: React.ReactNode
   path: string
@@ -167,6 +176,9 @@ interface ObjectListProps {
 export function ObjectList({
   reader,
   bucket,
+  isDirectoryBucket: isDirectoryBucketProp,
+  zonalClient: zonalClientProp,
+  buildPath,
   heading,
   navigation,
   path,
@@ -195,6 +207,38 @@ export function ObjectList({
     hasFetchedPolicy,
     isLoading,
   } = usePermissions()
+  const bucketKindInfo = useBucketKind(bucket) as
+    | {
+        bucketKind?: "general" | "directory" | "unknown"
+        isDirectoryBucket?: boolean
+        loading?: boolean
+        reload?: () => Promise<void>
+      }
+    | null
+    | undefined
+  const reloadBucketKind = bucketKindInfo?.reload
+  const reloadBucketKindRef = React.useRef(reloadBucketKind)
+  React.useEffect(() => {
+    reloadBucketKindRef.current = reloadBucketKind
+  }, [reloadBucketKind])
+  const hookBucketKind =
+    bucketKindInfo?.bucketKind ??
+    (bucketKindInfo?.isDirectoryBucket === true
+      ? "directory"
+      : bucketKindInfo?.isDirectoryBucket === false
+        ? "general"
+        : bucketKindInfo
+          ? "unknown"
+          : "general")
+  const activeBucketKind = isDirectoryBucketProp === true ? "directory" : hookBucketKind
+  const isDirectoryBucket = activeBucketKind === "directory"
+  const bucketKindUnknown = activeBucketKind === "unknown"
+  const bucketKindLoading = Boolean(bucketKindInfo?.loading)
+  const sessionHook = useS3ExpressSession(isDirectoryBucket && !zonalClientProp ? bucket : "") as
+    | { zonalClient?: S3ExpressZonalClient | null }
+    | null
+    | undefined
+  const activeZonalClient = zonalClientProp ?? sessionHook?.zonalClient ?? null
 
   const [searchTerm, setSearchTerm] = React.useState("")
   const [storedDeletedView, setDeletedView] = useLocalStorage<ObjectListDeletedView>(
@@ -233,7 +277,7 @@ export function ObjectList({
     remaining?: string[]
   }>()
   React.useEffect(() => {
-    if (!deleteDialogOpen || deleteOffer) return
+    if (!deleteDialogOpen || deleteOffer || isDirectoryBucket) return
     let active = true
     getObjectDeletion().then(
       (submit) => {
@@ -246,7 +290,7 @@ export function ObjectList({
     return () => {
       active = false
     }
-  }, [deleteDialogOpen, deleteOffer, getObjectDeletion])
+  }, [deleteDialogOpen, deleteOffer, getObjectDeletion, isDirectoryBucket])
   const removal = deleteOffer?.source === getObjectDeletion ? deleteOffer : undefined
   const actionScope = `${bucket}\0${path}`
   const actionScopeRef = React.useRef(actionScope)
@@ -265,7 +309,12 @@ export function ObjectList({
   const [renameSourceKey, setRenameSourceKey] = React.useState("")
   const [renameDialogScope, setRenameDialogScope] = React.useState(actionScope)
   const [renameName, setRenameName] = React.useState("")
+  const [renameOverwriteGuard, setRenameOverwriteGuard] = React.useState(true)
+  const [renameClientToken, setRenameClientToken] = React.useState("")
+  const [renameError, setRenameError] = React.useState("")
   const [renameSubmitting, setRenameSubmitting] = React.useState(false)
+  const renameSubmittingRef = React.useRef(false)
+  const [appendTarget, setAppendTarget] = React.useState<{ key: string; size?: number } | null>(null)
   const [transfer, setTransfer] = React.useState<{ mode: "copy" | "move"; key: string } | null>(null)
   const refreshButtonRef = React.useRef<HTMLButtonElement>(null)
   const actionTriggerRef = React.useRef<HTMLElement | null>(null)
@@ -285,8 +334,8 @@ export function ObjectList({
 
   const prefix = path
   // The management reader authorizes the exact prefix. Other routes may allow upload without listing.
-  const directRead = typeof reader === "function" && isAdmin
-  const refreshingPolicy = directRead && hasFetchedPolicy && isLoading
+  const directRead = typeof reader === "function" && (isAdmin || isDirectoryBucket)
+  const refreshingPolicy = directRead && !isDirectoryBucket && hasFetchedPolicy && isLoading
   const canList = directRead
     ? !refreshingPolicy
     : typeof reader === "function" && canAction("s3:ListBucket", { bucket, prefix })
@@ -300,9 +349,9 @@ export function ObjectList({
     return () => window.clearTimeout(timer)
   }, [actionScope, searchTerm])
   const search = submittedSearch?.scope === actionScope ? submittedSearch.term : ""
-  const requestedView = deletedView
-  const onlyDeleted = deletedView === "only"
-  const includeDeleted = deletedView !== "hide"
+  const requestedView: ObjectListDeletedView = isDirectoryBucket ? "hide" : deletedView
+  const onlyDeleted = !isDirectoryBucket && deletedView === "only"
+  const includeDeleted = !isDirectoryBucket && deletedView !== "hide"
   const listScope = React.useMemo(
     () =>
       createObjectListScope({
@@ -331,7 +380,10 @@ export function ObjectList({
       : []),
   ])
 
-  const bucketPath = React.useCallback((p?: string | string[]) => buildBucketPath(bucket, p), [bucket])
+  const bucketPath = React.useCallback(
+    (p?: string | string[]) => (buildPath ? buildPath(p) : buildBucketPath(bucket, p)),
+    [bucket, buildPath],
+  )
   const requestIdRef = React.useRef(0)
   const inFlight = React.useRef<AbortController | null>(null)
   React.useEffect(
@@ -521,6 +573,12 @@ export function ObjectList({
     void fetchObjects({ resetPagination: true })
   }, [fetchObjects])
 
+  const handleRefresh = () => {
+    void reloadBucketKind?.()
+    if (onRefresh) onRefresh()
+    else resetAndFetchObjects()
+  }
+
   const prevRefreshTriggerRef = React.useRef(refreshTrigger)
 
   React.useEffect(() => {
@@ -534,6 +592,7 @@ export function ObjectList({
     prevRefreshTriggerRef.current = refreshTrigger
 
     if (isRefresh || shouldResetPagination) {
+      if (isRefresh) void reloadBucketKindRef.current?.()
       resetAndFetchObjects()
     } else {
       void fetchObjects({ resetPagination: true })
@@ -581,11 +640,16 @@ export function ObjectList({
       if (!key) return
       const loadingMsg = message.loading(t("Getting URL"), { duration: 0 })
       try {
+        const filename = key.split("/").pop() ?? ""
+        if (isDirectoryBucket && activeZonalClient) {
+          await activeZonalClient.downloadObject(key, filename)
+          message.success(t("Download ready"))
+          return
+        }
         if (!(await checkCapability("objects.download", { bucket, objectKey: key }))) {
           message.error(t("Access Denied"))
           return
         }
-        const filename = key.split("/").pop() ?? ""
         const row = rowsByKey.get(key)
         await downloadObject(key, filename, row?.VersionId, row?.Revision)
         message.success(t("Download ready"))
@@ -595,7 +659,7 @@ export function ObjectList({
         loadingMsg.destroy()
       }
     },
-    [bucket, checkCapability, message, t, downloadObject, rowsByKey],
+    [activeZonalClient, bucket, checkCapability, downloadObject, isDirectoryBucket, message, rowsByKey, t],
   )
 
   const getRenameValidationMessage = React.useCallback(
@@ -620,6 +684,9 @@ export function ObjectList({
       setRenameSourceKey(key)
       setRenameDialogScope(actionScope)
       setRenameName(getObjectBaseName(key))
+      setRenameOverwriteGuard(true)
+      setRenameClientToken("")
+      setRenameError("")
       setRenameDialogOpen(true)
     },
     [actionScope],
@@ -708,29 +775,50 @@ export function ObjectList({
               const canPreview =
                 active &&
                 isObject &&
-                (row.original.Actions?.includes("PREVIEW") ?? true) &&
-                canCapability("objects.preview", { bucket, objectKey: key })
+                (isDirectoryBucket
+                  ? Boolean(activeZonalClient)
+                  : (row.original.Actions?.includes("PREVIEW") ?? true) &&
+                    canCapability("objects.preview", { bucket, objectKey: key }))
               const canDownload =
                 active &&
                 isObject &&
-                (row.original.Actions?.includes("DOWNLOAD") ?? true) &&
-                canCapability("objects.download", { bucket, objectKey: key })
+                (isDirectoryBucket
+                  ? Boolean(activeZonalClient)
+                  : (row.original.Actions?.includes("DOWNLOAD") ?? true) &&
+                    canCapability("objects.download", { bucket, objectKey: key }))
               const canRename =
-                active && isObject && mayCapability("objects.rename", { bucket, objectKey: key, prefix })
-              const canCopy = active && isObject && canCapability("objects.copy", { bucket, objectKey: key })
-              const canMove = active && isObject && mayCapability("objects.move", { bucket, objectKey: key })
+                active &&
+                isObject &&
+                (isDirectoryBucket
+                  ? Boolean(activeZonalClient)
+                  : mayCapability("objects.rename", { bucket, objectKey: key, prefix }))
+              const canAppend = active && isDirectoryBucket && isObject && Boolean(activeZonalClient)
+              const canCopy =
+                active && !isDirectoryBucket && isObject && canCapability("objects.copy", { bucket, objectKey: key })
+              const canMove =
+                active && !isDirectoryBucket && isObject && mayCapability("objects.move", { bucket, objectKey: key })
               const canDelete =
                 active &&
-                (isObject
-                  ? canCapability("objects.delete", { bucket, objectKey: key })
-                  : mayCapability("objects.bulkDelete", { bucket, prefix: key }))
+                (isDirectoryBucket
+                  ? Boolean(activeZonalClient)
+                  : isObject
+                    ? canCapability("objects.delete", { bucket, objectKey: key })
+                    : mayCapability("objects.bulkDelete", { bucket, prefix: key }))
               const canForceCleanup =
                 active &&
+                !isDirectoryBucket &&
                 row.original.type === "prefix" &&
                 canCapability("objects.forceCleanup", { bucket, objectKey: key })
 
               const noActions =
-                !canPreview && !canDownload && !canRename && !canCopy && !canMove && !canDelete && !canForceCleanup
+                !canPreview &&
+                !canDownload &&
+                !canRename &&
+                !canAppend &&
+                !canCopy &&
+                !canMove &&
+                !canDelete &&
+                !canForceCleanup
               return (
                 <DropdownMenu onOpenChange={onOpenChange}>
                   <DropdownMenuTrigger
@@ -787,6 +875,21 @@ export function ObjectList({
                         {t("Rename")}
                       </DropdownMenuItem>
                     ) : null}
+                    {canAppend ? (
+                      <DropdownMenuItem
+                        className={OBJECT_ACTION_MENU_ITEM_CLASS}
+                        onClick={() => {
+                          actionTriggerRef.current = getRowActionTrigger(row.id)
+                          setAppendTarget({
+                            key,
+                            size: row.original.Size !== undefined ? Number(row.original.Size) : undefined,
+                          })
+                        }}
+                      >
+                        <RiFileAddFill className="size-4" aria-hidden />
+                        {t("Append Data")}
+                      </DropdownMenuItem>
+                    ) : null}
                     {canCopy ? (
                       <DropdownMenuItem
                         className={OBJECT_ACTION_MENU_ITEM_CLASS}
@@ -811,7 +914,7 @@ export function ObjectList({
                         {t("Move")}
                       </DropdownMenuItem>
                     ) : null}
-                    {canDelete && (canPreview || canDownload || canRename || canCopy || canMove) ? (
+                    {canDelete && (canPreview || canDownload || canRename || canAppend || canCopy || canMove) ? (
                       <DropdownMenuSeparator />
                     ) : null}
                     {canDelete ? (
@@ -846,6 +949,7 @@ export function ObjectList({
       },
     ],
     [
+      activeZonalClient,
       formatBytes,
       t,
       displayKey,
@@ -860,6 +964,7 @@ export function ObjectList({
       prefix,
       openDeleteDialog,
       nextToken,
+      isDirectoryBucket,
       setRowActionTrigger,
       getRowActionTrigger,
     ],
@@ -907,13 +1012,18 @@ export function ObjectList({
   )
   const canBulkDelete =
     checkedKeys.length > 0 &&
-    checkedKeys.every((key) =>
-      rowsByKey.get(key)?.type === "prefix"
-        ? mayCapability("objects.bulkDelete", { bucket, prefix: key })
-        : canCapability("objects.delete", { bucket, objectKey: key }),
-    )
+    (isDirectoryBucket
+      ? Boolean(activeZonalClient)
+      : checkedKeys.every((key) =>
+          rowsByKey.get(key)?.type === "prefix"
+            ? mayCapability("objects.bulkDelete", { bucket, prefix: key })
+            : canCapability("objects.delete", { bucket, objectKey: key }),
+        ))
   const canBulkDownload =
-    checkedKeys.length > 0 && !!zip?.create && checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false)
+    !isDirectoryBucket &&
+    checkedKeys.length > 0 &&
+    !!zip?.create &&
+    checkedKeys.every((key) => rowsByKey.get(key)?.deleted === false)
   const canDeleteAllVersions =
     deleteDialogForVersionedBucket &&
     !!removal &&
@@ -970,6 +1080,10 @@ export function ObjectList({
   }
 
   const downloadMultiple = async () => {
+    if (isDirectoryBucket) {
+      message.warning(t("Bulk ZIP download is not supported for Directory Buckets"))
+      return
+    }
     if (!zip || preparingZip.current) return
     if (!zip.create) {
       message.error(t("Download Failed"))
@@ -1009,28 +1123,69 @@ export function ObjectList({
   }
 
   const handleRenameOpenChange = (open: boolean) => {
-    if (renameSubmitting) return
+    if (renameSubmitting || renameSubmittingRef.current) return
     setRenameDialogOpen(open)
     if (!open) {
       setRenameSourceKey("")
       setRenameName("")
+      setRenameClientToken("")
+      setRenameOverwriteGuard(true)
+      setRenameError("")
     }
   }
 
+  const renameClientTokenError =
+    isDirectoryBucket && renameClientToken.trim() && !isValidClientToken(renameClientToken.trim())
+      ? t("Client token must be 1-64 visible ASCII characters")
+      : ""
+
   const handleConfirmRename = async () => {
-    if (!renameSourceKey || renameSubmitting || renameDialogScope !== actionScope) return
+    if (!renameSourceKey || renameSubmitting || renameSubmittingRef.current || renameDialogScope !== actionScope) return
+    if (bucketKindUnknown) {
+      setRenameError(
+        bucketKindLoading ? t("Loading…") : t("Unable to load this setting. Refresh before making changes."),
+      )
+      return
+    }
 
     const validation = validateObjectRename(renameSourceKey, renameName)
     if (validation) {
       message.warning(getRenameValidationMessage(validation))
       return
     }
+    if (renameClientTokenError) {
+      setRenameError(renameClientTokenError)
+      return
+    }
 
     const targetKey = buildRenamedObjectKey(renameSourceKey, renameName)
     const loadingMsg = message.loading(t("Renaming object"), { duration: 0 })
+    renameSubmittingRef.current = true
     setRenameSubmitting(true)
+    setRenameError("")
 
     try {
+      if (isDirectoryBucket) {
+        if (!activeZonalClient) {
+          throw new Error(t("Unavailable"))
+        }
+        await activeZonalClient.renameObject({
+          sourceKey: renameSourceKey,
+          targetKey,
+          overwrite: !renameOverwriteGuard,
+          clientToken: renameClientToken.trim() || undefined,
+        })
+        if (actionScopeRef.current !== renameDialogScope) return
+        message.success(t("Object renamed"))
+        table.resetRowSelection()
+        setRenameDialogOpen(false)
+        setRenameSourceKey("")
+        setRenameName("")
+        setRenameClientToken("")
+        setRenameError("")
+        resetAndFetchObjects()
+        return
+      }
       if (kvBuckets.has(bucket)) {
         message.error(t("Access Denied"))
         return
@@ -1065,6 +1220,21 @@ export function ObjectList({
       throw new Error("Object transfer unavailable")
     } catch (err) {
       if (actionScopeRef.current !== renameDialogScope) return
+      if (isDirectoryBucket) {
+        const kind = classifyExpressObjectError(err)
+        const rawErrMsg = (err as Error)?.message
+        let errMsg = rawErrMsg ? t(rawErrMsg) : t("Rename Failed")
+        if (kind === "preconditionFailed") {
+          errMsg = t("Target object already exists (412 PreconditionFailed). Choose another name or allow overwrite.")
+        } else if (kind === "idempotentMismatch") {
+          errMsg = t("Client token was previously used with different rename parameters.")
+        } else if (kind === "accessDenied") {
+          errMsg = t("Access Denied. A ReadWrite S3 Express session is required to rename objects.")
+        }
+        setRenameError(errMsg)
+        message.error(errMsg)
+        return
+      }
       if ((err as { status?: number })?.status === 403) {
         message.error(t("Access Denied"))
         return
@@ -1072,6 +1242,7 @@ export function ObjectList({
       message.error(t("Rename Failed"))
     } finally {
       loadingMsg.destroy()
+      renameSubmittingRef.current = false
       setRenameSubmitting(false)
     }
   }
@@ -1080,8 +1251,8 @@ export function ObjectList({
     if (
       deleteCheckRef.current ||
       deleteDialogScope !== actionScope ||
-      !removal ||
-      removal.failed ||
+      (!isDirectoryBucket && (!removal || removal.failed)) ||
+      (isDirectoryBucket && !activeZonalClient) ||
       !confirmKeys.length
     )
       return
@@ -1097,11 +1268,45 @@ export function ObjectList({
         message.error(t("Delete Failed"))
         return
       }
+      if (isDirectoryBucket && activeZonalClient) {
+        const resolvedKeys: string[] = []
+        for (const key of keys) {
+          const row = rowsByKey.get(key)!
+          if (row.type === "prefix") {
+            let continuationToken: string | undefined
+            const seenTokens = new Set<string>()
+            for (;;) {
+              const page = await activeZonalClient.listObjects({ prefix: key, continuationToken })
+              for (const item of page.Contents) {
+                resolvedKeys.push(item.Key)
+              }
+              if (!page.IsTruncated || !page.NextContinuationToken || seenTokens.has(page.NextContinuationToken)) break
+              seenTokens.add(page.NextContinuationToken)
+              continuationToken = page.NextContinuationToken
+            }
+            if (!resolvedKeys.includes(key)) resolvedKeys.push(key)
+          } else {
+            resolvedKeys.push(key)
+          }
+        }
+        const uniqueKeys = Array.from(new Set(resolvedKeys))
+        if (uniqueKeys.length === 1) {
+          await activeZonalClient.deleteObject(uniqueKeys[0]!)
+        } else if (uniqueKeys.length > 1) {
+          await activeZonalClient.deleteObjects(uniqueKeys)
+        }
+        if (actionScopeRef.current !== deleteDialogScope) return
+        setDeleteDialogOpen(false)
+        table.resetRowSelection()
+        message.success(t("Delete Success"))
+        resetAndFetchObjects()
+        return
+      }
       if (deleteAllVersions && !canDeleteAllVersions) {
         message.error(t("Access Denied"))
         return
       }
-      if (removal.submit) {
+      if (removal?.submit) {
         const input: Deletion = {
           scope: "BATCH",
           ...(bucketEtag.current && { bucketEtag: bucketEtag.current }),
@@ -1227,12 +1432,7 @@ export function ObjectList({
                 </span>
               </Button>
             ) : null}
-            <Button
-              ref={refreshButtonRef}
-              type="button"
-              variant="outline"
-              onClick={() => (onRefresh ? onRefresh() : resetAndFetchObjects())}
-            >
+            <Button ref={refreshButtonRef} type="button" variant="outline" onClick={handleRefresh}>
               <RiRefreshLine className="size-4" aria-hidden />
               <span>{t("Refresh")}</span>
             </Button>
@@ -1254,6 +1454,21 @@ export function ObjectList({
           prefix={prefix}
           asPrefix={creation.kind === "FOLDER"}
           bucketEtag={creation.etag}
+          onCreateObject={
+            isDirectoryBucket && activeZonalClient
+              ? async (fullKey, kind) => {
+                  if (kind === "FOLDER") {
+                    await activeZonalClient.createFolder(fullKey)
+                  } else {
+                    await activeZonalClient.putObject({
+                      key: fullKey,
+                      body: new Uint8Array(0),
+                      contentType: "application/octet-stream",
+                    })
+                  }
+                }
+              : undefined
+          }
           onSuccess={onRefresh ?? resetAndFetchObjects}
         />
       )}
@@ -1269,23 +1484,25 @@ export function ObjectList({
               clearable
               className="lg:max-w-sm"
             />
-            <RadioGroup
-              value={deletedView}
-              onValueChange={(value) => setDeletedView(resolveObjectListDeletedView(value))}
-              className="flex w-auto flex-wrap items-center gap-x-4 gap-y-2"
-              aria-label={t("Deleted Objects")}
-            >
-              {OBJECT_LIST_DELETED_VIEW_OPTIONS.map((option) => (
-                <label
-                  key={option.value}
-                  htmlFor={`object-list-deleted-view-${option.value}`}
-                  className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer"
-                >
-                  <RadioGroupItem id={`object-list-deleted-view-${option.value}`} value={option.value} />
-                  <span>{t(option.labelKey)}</span>
-                </label>
-              ))}
-            </RadioGroup>
+            {!isDirectoryBucket ? (
+              <RadioGroup
+                value={deletedView}
+                onValueChange={(value) => setDeletedView(resolveObjectListDeletedView(value))}
+                className="flex w-auto flex-wrap items-center gap-x-4 gap-y-2"
+                aria-label={t("Deleted Objects")}
+              >
+                {OBJECT_LIST_DELETED_VIEW_OPTIONS.map((option) => (
+                  <label
+                    key={option.value}
+                    htmlFor={`object-list-deleted-view-${option.value}`}
+                    className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer"
+                  >
+                    <RadioGroupItem id={`object-list-deleted-view-${option.value}`} value={option.value} />
+                    <span>{t(option.labelKey)}</span>
+                  </label>
+                ))}
+              </RadioGroup>
+            ) : null}
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <span id="object-list-page-size-label">{t("Objects per batch")}</span>
               <Select
@@ -1474,7 +1691,11 @@ export function ObjectList({
                 void handleConfirmDelete()
               }}
               disabled={
-                checkingDelete || deleteDialogScope !== actionScope || !removal || removal.failed || !confirmKeys.length
+                checkingDelete ||
+                deleteDialogScope !== actionScope ||
+                (!isDirectoryBucket && (!removal || removal.failed)) ||
+                (isDirectoryBucket && !activeZonalClient) ||
+                !confirmKeys.length
               }
             >
               {t("Delete")}
@@ -1565,17 +1786,65 @@ export function ObjectList({
         />
       ) : null}
 
+      <ObjectAppendDialog
+        open={appendTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setAppendTarget(null)
+        }}
+        bucketName={bucket}
+        objectKey={appendTarget?.key ?? null}
+        initialSize={appendTarget?.size}
+        zonalClient={activeZonalClient}
+        finalFocus={returnFocusToAction}
+        onSuccess={resetAndFetchObjects}
+      />
+
       <Dialog open={renameDialogOpen} onOpenChange={handleRenameOpenChange} disablePointerDismissal>
         <DialogContent className="sm:max-w-md" finalFocus={returnFocusToAction}>
           <DialogHeader>
-            <DialogTitle>{t("Rename Object")}</DialogTitle>
-            <DialogDescription className="break-all">{renameSourceKey}</DialogDescription>
+            <DialogTitle className="flex flex-wrap items-center gap-2">
+              <span>{t("Rename Object")}</span>
+              {isDirectoryBucket ? (
+                <Badge variant="secondary" className="text-[11px]">
+                  {t("Zero-Copy")}
+                </Badge>
+              ) : null}
+            </DialogTitle>
+            <DialogDescription className="break-all">
+              <bdi dir="ltr">{renameSourceKey}</bdi>
+            </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-2">
+          <DialogBody className="space-y-3">
+            {bucketKindUnknown ? (
+              bucketKindLoading ? (
+                <p className="text-xs text-muted-foreground" role="status">
+                  {t("Loading…")}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <Alert variant="destructive" role="alert">
+                    <AlertDescription>
+                      {t("Unable to load this setting. Refresh before making changes.")}
+                    </AlertDescription>
+                  </Alert>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void reloadBucketKind?.()}>
+                    {t("Retry")}
+                  </Button>
+                </div>
+              )
+            ) : null}
+            {renameError ? (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{renameError}</AlertDescription>
+              </Alert>
+            ) : null}
             <Input
               name="object-rename-name"
               value={renameName}
-              onChange={(e) => setRenameName(e.target.value)}
+              onChange={(e) => {
+                setRenameName(e.target.value)
+                setRenameError("")
+              }}
               aria-label={t("Object Name")}
               autoComplete="off"
               spellCheck={false}
@@ -1584,13 +1853,56 @@ export function ObjectList({
             {renameValidation ? (
               <p className="text-xs text-destructive">{getRenameValidationMessage(renameValidation)}</p>
             ) : null}
+            {isDirectoryBucket ? (
+              <div className="space-y-3 border-t pt-3">
+                <label
+                  htmlFor="object-rename-overwrite-guard"
+                  className="flex cursor-pointer items-center gap-2 text-sm"
+                >
+                  <Checkbox
+                    id="object-rename-overwrite-guard"
+                    checked={renameOverwriteGuard}
+                    onCheckedChange={(checked) => setRenameOverwriteGuard(checked === true)}
+                    disabled={renameSubmitting}
+                  />
+                  <span>{t("Prevent overwriting existing target (If-None-Match: *)")}</span>
+                </label>
+                <div className="space-y-1">
+                  <label htmlFor="object-rename-client-token" className="text-xs font-medium text-muted-foreground">
+                    {t("Client Token (Optional Idempotency Key)")}
+                  </label>
+                  <Input
+                    id="object-rename-client-token"
+                    name="object-rename-client-token"
+                    value={renameClientToken}
+                    onChange={(e) => {
+                      setRenameClientToken(e.target.value)
+                      setRenameError("")
+                    }}
+                    placeholder={t("1-64 visible ASCII characters")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    dir="ltr"
+                    disabled={renameSubmitting}
+                    aria-invalid={Boolean(renameClientTokenError)}
+                  />
+                  {renameClientTokenError ? <p className="text-xs text-destructive">{renameClientTokenError}</p> : null}
+                </div>
+              </div>
+            ) : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" disabled={renameSubmitting} onClick={() => handleRenameOpenChange(false)}>
               {t("Cancel")}
             </Button>
             <Button
-              disabled={Boolean(renameValidation) || renameSubmitting || renameDialogScope !== actionScope}
+              disabled={
+                Boolean(renameValidation) ||
+                Boolean(renameClientTokenError) ||
+                bucketKindUnknown ||
+                renameSubmitting ||
+                renameDialogScope !== actionScope
+              }
               onClick={handleConfirmRename}
             >
               {t("Rename")}

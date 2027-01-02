@@ -14,6 +14,7 @@ interface ObjectNewFormProps {
   bucketEtag?: string
   prefix: string
   asPrefix?: boolean
+  onCreateObject?: (fullKey: string, kind: "FILE" | "FOLDER") => Promise<void>
   onSuccess?: () => void
 }
 
@@ -24,6 +25,7 @@ export function ObjectNewForm({
   bucketEtag,
   prefix,
   asPrefix = false,
+  onCreateObject,
   onSuccess,
 }: ObjectNewFormProps) {
   const { t } = useTranslation()
@@ -39,7 +41,11 @@ export function ObjectNewForm({
     const fullKey = prefix + objectKey + (asPrefix && !objectKey.endsWith("/") ? "/" : "")
     setBusy(true)
     try {
-      await objectApi.createEmptyObject(fullKey, asPrefix ? "FOLDER" : "FILE", bucketEtag)
+      if (onCreateObject) {
+        await onCreateObject(fullKey, asPrefix ? "FOLDER" : "FILE")
+      } else {
+        await objectApi.createEmptyObject(fullKey, asPrefix ? "FOLDER" : "FILE", bucketEtag)
+      }
       onShowChange(false)
       setObjectKey("")
       message.success(t("Create Success"))

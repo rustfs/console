@@ -27,6 +27,7 @@ import {
   RiDeleteBin5Line,
   RiTableLine,
   RiBubbleChartLine,
+  RiFlashlightLine,
   RiRadarLine,
 } from "@remixicon/react"
 import type { ComponentType } from "react"
@@ -58,6 +59,7 @@ const iconMap: Record<string, ComponentType<{ className?: string }>> = {
   "ri:delete-bin-5-line": RiDeleteBin5Line,
   "ri:table-line": RiTableLine,
   "ri:bubble-chart-line": RiBubbleChartLine,
+  "ri:flashlight-line": RiFlashlightLine,
   "ri:radar-line": RiRadarLine,
 }
 

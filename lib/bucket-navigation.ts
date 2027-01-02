@@ -16,10 +16,12 @@ export function getBucketEntryRoute(canAccessPath: (path: string) => boolean): s
   )
 }
 
+const DIRECTORY_UNSUPPORTED_ROUTES = new Set<string>(["/replication", "/events", "/on-demand-migration"])
+
 type NavigationHints = { navigation?: readonly string[]; allowedActions?: readonly string[] }
 
 export function settingsRouteVisible(hints: NavigationHints, href: string) {
-  const route = href.split("?", 1)[0]
+  const route = href.split("?", 1)[0] ?? ""
   if (route === "/buckets") return true
   if (route === "/on-demand-migration")
     return hints.allowedActions?.includes("admin:GetBucketOnDemandMigration") === true
@@ -32,11 +34,19 @@ export function settingsRouteVisible(hints: NavigationHints, href: string) {
   return Boolean(entry && hints.navigation?.includes(entry))
 }
 
-export function getBucketNavigationItems(bucketName: string, canAccessPath: (path: string) => boolean) {
+export function getBucketNavigationItems(
+  bucketName: string,
+  canAccessPath: (path: string) => boolean,
+  options?: { isDirectoryBucket?: boolean },
+) {
   if (!bucketName) return []
 
   const query = new URLSearchParams({ bucket: bucketName }).toString()
-  return BUCKET_NAVIGATION_ITEMS.filter((item) => canAccessPath(`${item.route}?${query}`)).map((item) => ({
+  return BUCKET_NAVIGATION_ITEMS.filter(
+    (item) =>
+      (!options?.isDirectoryBucket || !DIRECTORY_UNSUPPORTED_ROUTES.has(item.route)) &&
+      canAccessPath(`${item.route}?${query}`),
+  ).map((item) => ({
     ...item,
     href: `${item.route}?${query}`,
   }))

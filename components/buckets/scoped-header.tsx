@@ -15,11 +15,15 @@ export function BucketScopedHeader({
   bucketName,
   href,
   actions,
+  isDirectoryBucket = false,
+  zoneId,
 }: {
   title: string
   bucketName: string
   href: string
   actions?: ReactNode
+  isDirectoryBucket?: boolean
+  zoneId?: string
 }) {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
@@ -29,12 +33,34 @@ export function BucketScopedHeader({
     <ResourceScopedHeader
       name={bucketName}
       nameActions={<BucketAddressActions bucketName={bucketName} />}
-      description={title}
-      href={picker ? href : (getBucketEntryRoute(canAccessPath) ?? href)}
-      backLabel={picker ? t("Change bucket") : t("S3 Buckets")}
+      description={
+        isDirectoryBucket ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span>{title}</span>
+            <span className="inline-flex items-center border bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+              {t("Directory")}
+            </span>
+            {zoneId ? (
+              <span className="inline-flex items-center border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <bdi dir="ltr">{zoneId}</bdi>
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          title
+        )
+      }
+      href={
+        isDirectoryBucket && canAccessPath("/s3-express")
+          ? "/s3-express"
+          : picker
+            ? href
+            : (getBucketEntryRoute(canAccessPath) ?? href)
+      }
+      backLabel={isDirectoryBucket ? t("S3 Express") : picker ? t("Change bucket") : t("S3 Buckets")}
       actions={actions}
     >
-      <BucketNavigation bucketName={bucketName} />
+      <BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />
     </ResourceScopedHeader>
   )
 }

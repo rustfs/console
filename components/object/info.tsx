@@ -11,6 +11,7 @@ import {
   RiCloseLine,
   RiMoreLine,
   RiArrowDownSLine,
+  RiFileAddFill,
 } from "@remixicon/react"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
@@ -53,12 +54,17 @@ import {
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
+import { ObjectAppendDialog } from "@/components/s3-express/append-dialog"
+import { useBucketKind, useS3ExpressSession } from "@/hooks/use-s3-express"
+import type { S3ExpressZonalClient } from "@/lib/s3-express"
 import { isMissingObject } from "@/lib/s3-location"
 import { ObjectSummary } from "@/components/object/summary"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
 
 interface ObjectInfoProps {
   bucketName: string
+  isDirectoryBucket?: boolean
+  zonalClient?: S3ExpressZonalClient | null
   objectKey: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -66,13 +72,30 @@ interface ObjectInfoProps {
   onPreview: (params: { key?: string; data?: Record<string, unknown> }) => void
 }
 
-export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPreview }: ObjectInfoProps) {
+export function ObjectInfo({
+  bucketName,
+  isDirectoryBucket: isDirectoryBucketProp,
+  zonalClient: zonalClientProp,
+  objectKey,
+  open,
+  onOpenChange,
+  onRefresh,
+  onPreview,
+}: ObjectInfoProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
   const objectApi = useObject(bucketName)
   const { inspectObject } = useAdmin()
   const { canCapability, mayCapability, checkCapability, hasPendingChecks } = usePermissions()
+  const bucketKindInfo = useBucketKind(bucketName) as { isDirectoryBucket?: boolean } | null | undefined
+  const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
+  const sessionHook = useS3ExpressSession(isDirectoryBucket && !zonalClientProp ? bucketName : "") as
+    | { zonalClient?: S3ExpressZonalClient | null }
+    | null
+    | undefined
+  const activeZonalClient = zonalClientProp ?? sessionHook?.zonalClient ?? null
+  const [showAppendDialog, setShowAppendDialog] = React.useState(false)
 
   const [inspection, setInspection] = React.useState<Inspection | null>()
   const [inspectError, setInspectError] = React.useState<{ message: string; missing: boolean }>()
@@ -113,26 +136,35 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
       : state === "PERMISSION_DENIED"
         ? t("Access Denied")
         : t("Unavailable")
-  const canDownloadObject = active && canCapability("objects.download", objectPermissionContext)
-  const canPreviewObject = active && canCapability("objects.preview", objectPermissionContext)
-  const modifyTags = inspection?.tags.data?.modify
+  const canDownloadObject =
+    active &&
+    (isDirectoryBucket ? Boolean(activeZonalClient) : canCapability("objects.download", objectPermissionContext))
+  const canPreviewObject =
+    active &&
+    (isDirectoryBucket ? Boolean(activeZonalClient) : canCapability("objects.preview", objectPermissionContext))
+  const canAppendObject = active && isDirectoryBucket && Boolean(activeZonalClient)
+  const modifyTags = !isDirectoryBucket ? inspection?.tags.data?.modify : undefined
   const canEditObjectTags = active && !!modifyTags
   const canViewVersions =
-    active && canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
+    active &&
+    !isDirectoryBucket &&
+    canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
   const canEditLegalHold =
     active &&
+    !isDirectoryBucket &&
     !inspectError?.missing &&
     inspection?.canEditHold !== false &&
     inspection?.objectLockEnabled !== false &&
     mayCapability("objects.legalHold.edit", objectPermissionContext)
   const canEditRetention =
     active &&
+    !isDirectoryBucket &&
     !inspectError?.missing &&
     inspection?.canEditRetention !== false &&
     inspection?.objectLockEnabled !== false &&
     mayCapability("objects.retention.edit", objectPermissionContext)
   useCapabilityChecks(
-    active
+    active && !isDirectoryBucket
       ? [
           { capability: "objects.download", context: objectPermissionContext },
           { capability: "objects.preview", context: objectPermissionContext },
@@ -150,6 +182,14 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
 
   const loadObjectInfo = React.useCallback(
     async (key: string, requestId: number, signal?: AbortSignal) => {
+      if (isDirectoryBucket && activeZonalClient) {
+        const head = await activeZonalClient.headObject(key, signal)
+        if (requestId !== requestIdRef.current) return false
+        setInspectError(undefined)
+        setInspection(null)
+        setObject(head as unknown as Record<string, unknown>)
+        return true
+      }
       const projection = await inspectObject(
         bucketName,
         { object: key, sections: ["metadata", "tags", "retention", "legalHold"] },
@@ -172,8 +212,9 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         setRetainUntilDate(rule?.retainUntilTime ?? "")
         setRetentionMode(rule?.mode ?? "GOVERNANCE")
       }
+      return true
     },
-    [bucketName, inspectObject],
+    [activeZonalClient, bucketName, inspectObject, isDirectoryBucket],
   )
 
   React.useEffect(() => {
@@ -218,11 +259,16 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
   const download = async () => {
     if (!canDownloadObject || !resolvedObjectKey) return
     try {
+      const filename = resolvedObjectKey.split("/").pop() ?? ""
+      if (isDirectoryBucket && activeZonalClient) {
+        await activeZonalClient.downloadObject(resolvedObjectKey, filename)
+        message.success(t("Download ready"))
+        return
+      }
       if (!(await checkCapability("objects.download", objectPermissionContext))) {
         message.error(t("Access Denied"))
         return
       }
-      const filename = resolvedObjectKey.split("/").pop() ?? ""
       await objectApi.downloadObject(resolvedObjectKey, filename, undefined, inspection?.revision)
       message.success(t("Download ready"))
     } catch (err) {
@@ -421,6 +467,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
         open={open}
         onOpenChange={(nextOpen) => {
           if (!nextOpen && (showTagView || showRetentionView || showVersions)) return
+          if (!nextOpen && showAppendDialog) return
           onOpenChange(nextOpen)
         }}
         swipeDirection="right"
@@ -444,7 +491,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11">
-              {(inspection || inspectError) && (
+              {(inspection !== undefined || inspectError) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -457,6 +504,7 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
               {showActions &&
                 !canDownloadObject &&
                 !canPreviewObject &&
+                !canAppendObject &&
                 !canViewVersions &&
                 !canEditObjectTags &&
                 !canEditRetention &&
@@ -472,9 +520,19 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
                 </Button>
               ) : null}
               {canPreviewObject ? (
-                <Button variant="outline" size="sm" onClick={() => onPreview({ key: resolvedObjectKey })}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onPreview({ key: resolvedObjectKey, data: object ?? undefined })}
+                >
                   <RiEyeLine className="size-4" aria-hidden />
                   {t("Preview")}
+                </Button>
+              ) : null}
+              {canAppendObject ? (
+                <Button variant="outline" size="sm" onClick={() => setShowAppendDialog(true)}>
+                  <RiFileAddFill className="size-4" aria-hidden />
+                  {t("Append Data")}
                 </Button>
               ) : null}
               {hasMoreActions && (
@@ -528,57 +586,59 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
             <div className="border-t pt-5">
               <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} etag={object?.ETag} />
             </div>
-            <details className="group border-t pt-3">
-              <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
-                {t("Object protection")}
-                <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
-              </summary>
-              <div className="space-y-4 pt-3">
-                <div className="flex items-center justify-between gap-3 min-w-0">
-                  <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
-                    {t("Legal Hold")}
-                  </label>
-                  {!readable(inspection?.legalHold.state) ||
-                  (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold) ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span>{sectionLabel(inspection?.legalHold.state)}</span>
-                      {canEditLegalHold && (
-                        <>
-                          <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(true)}>
-                            {t("Enable")}
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(false)}>
-                            {t("Disable")}
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <Switch
-                      id="object-legal-hold"
-                      checked={lockStatus}
-                      onCheckedChange={toggleLegalHold}
-                      disabled={!canEditLegalHold}
-                    />
-                  )}
-                </div>
-                <div className="flex items-start justify-between gap-3">
-                  <span className="font-medium text-muted-foreground">
-                    {t("Retention")} {t("Policy")}
-                  </span>
-                  <div className="flex flex-col gap-1">
-                    <span className="truncate" title={retention}>
-                      {retention || (inspection ? sectionLabel(inspection.retention.state) : "-")}
-                    </span>
-                    {retainUntilDate && (
-                      <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
-                        {retainUntilDate}
-                      </span>
+            {!isDirectoryBucket && (
+              <details className="group border-t pt-3">
+                <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
+                  {t("Object protection")}
+                  <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
+                </summary>
+                <div className="space-y-4 pt-3">
+                  <div className="flex items-center justify-between gap-3 min-w-0">
+                    <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
+                      {t("Legal Hold")}
+                    </label>
+                    {!readable(inspection?.legalHold.state) ||
+                    (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold) ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{sectionLabel(inspection?.legalHold.state)}</span>
+                        {canEditLegalHold && (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(true)}>
+                              {t("Enable")}
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(false)}>
+                              {t("Disable")}
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <Switch
+                        id="object-legal-hold"
+                        checked={lockStatus}
+                        onCheckedChange={toggleLegalHold}
+                        disabled={!canEditLegalHold}
+                      />
                     )}
                   </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="font-medium text-muted-foreground">
+                      {t("Retention")} {t("Policy")}
+                    </span>
+                    <div className="flex flex-col gap-1">
+                      <span className="truncate" title={retention}>
+                        {retention || (inspection ? sectionLabel(inspection.retention.state) : "-")}
+                      </span>
+                      {retainUntilDate && (
+                        <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
+                          {retainUntilDate}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </details>
+              </details>
+            )}
             <details className="group border-t pt-3">
               <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
                 {t("Metadata")}
@@ -625,6 +685,21 @@ export function ObjectInfo({ bucketName, objectKey, open, onOpenChange, onPrevie
           </div>
         </DrawerContent>
       </Drawer>
+
+      <ObjectAppendDialog
+        open={showAppendDialog}
+        onOpenChange={setShowAppendDialog}
+        bucketName={bucketName}
+        objectKey={resolvedObjectKey || null}
+        initialSize={typeof object?.ContentLength === "number" ? object.ContentLength : undefined}
+        zonalClient={activeZonalClient}
+        onSuccess={() => {
+          if (resolvedObjectKey) {
+            void loadObjectInfo(resolvedObjectKey, ++requestIdRef.current)
+          }
+          onRefresh?.()
+        }}
+      />
 
       <Dialog
         open={showTagView}

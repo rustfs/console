@@ -71,6 +71,10 @@ function isVectorRoute(path: string) {
   return /^\/vectors\/?(?:[?#]|$)/.test(path)
 }
 
+function isExpressRoute(path: string) {
+  return /^\/s3-express\/?(?:[?#]|$)/.test(path)
+}
+
 function kvBucketContext(path: string) {
   if (routeName(path) !== "/kv-cache") return
   const bucket = new URLSearchParams(path.split("?")[1]?.split("#")[0]).get("bucket")
@@ -399,7 +403,7 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   const hasPendingChecks = useCallback(
     (path?: string) => {
       if (!path) return permissionClient.hasPending()
-      if (isVectorRoute(path)) return !hasFetchedPolicy || isOwner === undefined
+      if (isVectorRoute(path) || isExpressRoute(path)) return !hasFetchedPolicy || isOwner === undefined
       const actions = dashboardActions(path)
       if (actions?.some((action) => permissionClient.hasPending({ action }))) return true
       const kv = kvBucketContext(path)
@@ -438,7 +442,9 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
   )
   const accountUnavailable = policyUnavailable || isOwner === null
   const hasUnavailableChecks = useCallback(
-    (path: string) => permissionClient.status === "unavailable" || (isVectorRoute(path) && accountUnavailable),
+    (path: string) =>
+      permissionClient.status === "unavailable" ||
+      ((isVectorRoute(path) || isExpressRoute(path)) && accountUnavailable),
     [permissionClient, accountUnavailable],
   )
   const retryPermissions = useCallback(() => {
@@ -516,6 +522,8 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       const allowed = (item: string) => {
         if (!item.startsWith("console:") && item !== CONSOLE_SCOPES.CONSOLE_ADMIN) return canAction(item)
         if (item === CONSOLE_SCOPES.VIEW_VECTORS) return isOwner || hasConsoleScopes(vectorPolicy ?? undefined, [item])
+        if (item === CONSOLE_SCOPES.VIEW_S3_EXPRESS)
+          return isAdmin || hasConsoleScopes(vectorPolicy ?? undefined, [item])
         return isAdmin || hasConsoleScopes(userPolicy ?? undefined, [item])
       }
       return matchAll ? actions.every(allowed) : actions.some(allowed)

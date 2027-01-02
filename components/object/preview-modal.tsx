@@ -39,6 +39,7 @@ interface ObjectPreviewModalProps {
     ContentLength?: number
     Key?: string
     Media?: ObjectMedia
+    PreviewUrl?: string
   } | null
 }
 
@@ -144,7 +145,8 @@ export function ObjectPreviewModal({ show, onShowChange, onDownload, object }: O
       close?.()
     }
   }, [show, ticket, hls, objects])
-  const previewUrl = hls ? (ticket?.uri ?? "") : stream && stream.ticket === ticket ? stream.url : ""
+  const previewUrl =
+    object?.PreviewUrl || (hls ? (ticket?.uri ?? "") : stream && stream.ticket === ticket ? stream.url : "")
   const hasPreviewUrl = Boolean(previewUrl)
   const objectSize = Number(object?.ContentLength ?? 0)
   const objectKey = object?.Key ?? ""

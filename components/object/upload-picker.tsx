@@ -42,6 +42,7 @@ interface ObjectUploadPickerProps {
   prefix: string
   canUpload?: boolean
   bucketEtag?: string
+  onUploadFiles?: (items: Array<{ file: File; key: string }>) => Promise<void>
   onSuccess?: () => void
 }
 
@@ -219,6 +220,7 @@ export function ObjectUploadPicker({
   prefix,
   canUpload = false,
   bucketEtag,
+  onUploadFiles,
   onSuccess,
 }: ObjectUploadPickerProps) {
   const { t } = useTranslation()
@@ -453,6 +455,21 @@ export function ObjectUploadPicker({
         file,
         key: buildUploadObjectKey(effectivePrefix, relativePath),
       }))
+      if (onUploadFiles) {
+        let processed = 0
+        for (const task of tasks) {
+          await onUploadFiles([task])
+          processed += 1
+          setAddProgress(Math.round((processed / tasks.length) * 100))
+        }
+        if (mountedRef.current) {
+          setItems([])
+        }
+        message.success(t("Upload Completed"))
+        onSuccess?.()
+        onShowChange(false)
+        return
+      }
       const batchSize = 50
       let processed = 0
       for (let i = 0; i < tasks.length; i += batchSize) {

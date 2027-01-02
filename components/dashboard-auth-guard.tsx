@@ -63,11 +63,28 @@ function DashboardAuthGuardContent({ children }: { children: React.ReactNode }) 
   const ready = isReady && isAuthenticated && hasResolvedAdmin && (isAdmin || hasFetchedPolicy)
   const bucket = ready && /^\/buckets\/?$/.test(pathname) ? searchParams.get("bucket") : null
   const settings = useBucketSettingsRoute(bucket, useAdminOptional()?.getBucketSettings)
-  const unavailable = settings ? settings.unavailable : hasUnavailableChecks(accessPath)
-  const routeAllowed = settings
-    ? Boolean(settings.page)
-    : canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys })
-  const routePending = settings ? settings.pending : !routeAllowed && hasPendingChecks(accessPath)
+  const expressRedirect = Boolean(bucket && settings?.expressRedirect)
+  const unavailable = expressRedirect
+    ? hasUnavailableChecks("/s3-express")
+    : settings
+      ? settings.unavailable
+      : hasUnavailableChecks(accessPath)
+  const routeAllowed = expressRedirect
+    ? canAccessDashboardRoute("/s3-express", { isAdmin, canAccessPath, allowSelfAccessKeys })
+    : settings
+      ? Boolean(settings.page)
+      : canAccessDashboardRoute(accessPath, { isAdmin, canAccessPath, allowSelfAccessKeys })
+  const routePending = expressRedirect
+    ? !routeAllowed && hasPendingChecks("/s3-express")
+    : settings
+      ? settings.pending
+      : !routeAllowed && hasPendingChecks(accessPath)
+
+  useEffect(() => {
+    if (ready && expressRedirect && bucket && routeAllowed && !getIsLoggingOut()) {
+      router.replace(`/s3-express?bucket=${encodeURIComponent(bucket)}&tab=properties`)
+    }
+  }, [ready, expressRedirect, bucket, routeAllowed, getIsLoggingOut, router])
 
   useEffect(() => {
     if (isReady && !isAuthenticated && !getIsLoggingOut()) {

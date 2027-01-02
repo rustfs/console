@@ -2,6 +2,7 @@ import { adminError } from "./admin-error"
 import { joinURL } from "ufo"
 import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
+import { redactSensitiveUrl } from "./s3-express"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
 import { adminEndpoint, isAdminV5Path, isConsolePath } from "./admin-endpoint"
@@ -127,7 +128,7 @@ export class ApiClient {
       // The legacy heal protocol puts its clientToken in the request and response URLs.
       const privateUrl = management || params?.clientToken !== undefined
       if (!privateUrl) {
-        logger.log("[request] url:", url)
+        logger.log("[request] url:", redactSensitiveUrl(url))
         logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
       }
 

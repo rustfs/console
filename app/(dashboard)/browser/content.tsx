@@ -22,6 +22,9 @@ import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { useObject } from "@/hooks/use-object"
 import { useAdmin } from "@/contexts/api-context"
 import { usePermissions } from "@/hooks/use-permissions"
+import { useBucketKind } from "@/hooks/use-s3-express"
+import { isValidAccessPointAlias } from "@/lib/s3-express"
+import { Badge } from "@/components/ui/badge"
 import { createObjectPreviewInfo } from "@/lib/object-preview"
 
 interface BrowserContentProps {
@@ -55,6 +58,24 @@ export function BrowserContent({
     isOwner,
     hasResolvedOwner,
   } = usePermissions()
+  const bucketKindInfo = useBucketKind(bucketName) as
+    | { isDirectoryBucket?: boolean; zoneId?: string; loading?: boolean; reload?: () => Promise<void> }
+    | null
+    | undefined
+  const isDirectoryBucket = Boolean(bucketKindInfo?.isDirectoryBucket)
+  const isAccessPointAlias = Boolean(bucketName && isValidAccessPointAlias(bucketName))
+  const directoryZoneId = bucketKindInfo?.zoneId
+
+  React.useEffect(() => {
+    if (!bucketName) return
+    if (!isDirectoryBucket && !isAccessPointAlias) return
+    const nextParams = new URLSearchParams()
+    nextParams.set("bucket", bucketName)
+    if (keyPath) {
+      nextParams.set("prefix", keyPath.endsWith("/") ? keyPath : `${keyPath}/`)
+    }
+    router.replace(`/s3-express?${nextParams.toString()}`)
+  }, [bucketName, isDirectoryBucket, isAccessPointAlias, keyPath, router])
 
   const isObjectList = (!exact && keyPath.endsWith("/")) || keyPath === ""
   const prefix = keyPath.endsWith("/") ? keyPath : keyPath ? `${keyPath}/` : ""
@@ -138,6 +159,7 @@ export function BrowserContent({
   }
 
   const handleRefresh = () => {
+    void bucketKindInfo?.reload?.()
     if (reader === "failed") {
       setPlan(undefined)
       setRetryPlan((value) => value + 1)
@@ -311,9 +333,19 @@ export function BrowserContent({
             href={bucketPath()}
             className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {bucketName}
+            <bdi dir="ltr">{bucketName}</bdi>
           </Link>
         </h1>
+        {isDirectoryBucket ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary">{t("Directory")}</Badge>
+            {directoryZoneId ? (
+              <Badge variant="outline" className="font-mono">
+                <bdi dir="ltr">{directoryZoneId}</bdi>
+              </Badge>
+            ) : null}
+          </span>
+        ) : null}
         <BucketAddressActions bucketName={bucketName} managementOnly />
         {!isObjectList && (
           <Button size="sm" variant="outline" onClick={() => handleOpenInfo(bucketName, keyPath)}>
@@ -330,7 +362,7 @@ export function BrowserContent({
       {!isObjectList ? (
         <div className="flex min-w-0 flex-col gap-5">
           <PageHeader>{heading}</PageHeader>
-          <BucketNavigation bucketName={bucketName} />
+          <BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />
         </div>
       ) : null}
 
@@ -339,8 +371,9 @@ export function BrowserContent({
           <ObjectList
             reader={reader}
             heading={heading}
-            navigation={<BucketNavigation bucketName={bucketName} />}
+            navigation={<BucketNavigation bucketName={bucketName} isDirectoryBucket={isDirectoryBucket} />}
             bucket={bucketName}
+            isDirectoryBucket={isDirectoryBucket}
             path={prefix}
             onOpenInfo={handleOpenInfo}
             onUploadClick={openUploadPicker}
@@ -356,6 +389,7 @@ export function BrowserContent({
 
       <ObjectInfo
         bucketName={bucketName}
+        isDirectoryBucket={isDirectoryBucket}
         objectKey={infoKey}
         open={infoOpen}
         onOpenChange={handleInfoOpenChange}

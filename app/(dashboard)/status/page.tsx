@@ -14,6 +14,7 @@ import { usePermissions } from "@/hooks/use-permissions"
 import { buildRunningStatusView } from "@/lib/performance-data"
 import { cn } from "@/lib/utils"
 import { PerformanceBackendCard } from "../_components/performance-backend-card"
+import { PerformanceExpressCard } from "../_components/performance-express-card"
 import { PerformanceServerList } from "../_components/performance-server-list"
 import { PerformanceSummaryCards, StatusTime } from "../_components/performance-summary-cards"
 import { PerformanceUsageCard } from "../_components/performance-usage-card"
@@ -166,6 +167,8 @@ function RunningStatus() {
             />
           </div>
         )}
+
+        <PerformanceExpressCard t={t} />
       </div>
       {!waiting && view?.health === "online" && errors.length === 0 && <EnterpriseSupportPrompt source="status" />}
     </Page>

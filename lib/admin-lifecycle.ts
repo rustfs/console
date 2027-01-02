@@ -14,6 +14,7 @@ export function newStandardAdminRule({
   NoncurrentVersionExpiration,
   Transitions,
   NoncurrentVersionTransitions,
+  AbortIncompleteMultipartUpload,
 }: LifecycleRule): StandardRule {
   const tag = ({ Key, Value }: { Key?: string; Value?: string }) => ({ key: Key, value: Value })
   return {
@@ -36,6 +37,11 @@ export function newStandardAdminRule({
       noncurrentDays: NoncurrentDays,
       storageClass: StorageClass,
     })),
+    ...(AbortIncompleteMultipartUpload && {
+      abortIncompleteMultipartUpload: {
+        daysAfterInitiation: AbortIncompleteMultipartUpload.DaysAfterInitiation,
+      },
+    }),
   }
 }
 

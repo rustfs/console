@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useEffectEvent, useCallback, useMemo } from "react"
+import { useState, useEffect, useEffectEvent, useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBinLine } from "@remixicon/react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -19,14 +19,14 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
-import { useBucket } from "@/hooks/use-bucket"
-import { usePermissions } from "@/hooks/use-permissions"
-import { useTiers, type TierRow } from "@/hooks/use-tiers"
 import { useMessage } from "@/lib/feedback/message"
 import { randomUUID } from "@/lib/functions"
-import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
+
+import type { BucketLifecycleRead } from "@/lib/admin-client"
+import { newStandardAdminRule } from "@/lib/admin-lifecycle"
+import type { SaveBucketLifecycleRuleRequest } from "@/lib/admin-v5-contract"
+import type { LifecycleRule } from "@/lib/lifecycle-display"
 import {
-  getHourlyLifecycleError,
   isPositiveLifecycleHours,
   MAX_LIFECYCLE_HOURS,
   type HourlyLifecycleConfiguration,
@@ -50,6 +50,9 @@ interface LifecycleNewFormProps {
   standardAvailable: boolean
   hourlyConfig: HourlyLifecycleConfiguration | null
   isDirectoryBucket?: boolean
+  adminLifecycle?: BucketLifecycleRead
+  loadMoreTiers?: () => Promise<void>
+  saveRule?: (body: SaveBucketLifecycleRuleRequest) => Promise<void>
   onSuccess?: () => void
 }
 
@@ -65,18 +68,13 @@ export function LifecycleNewForm({
   standardAvailable,
   hourlyConfig,
   isDirectoryBucket = false,
+  adminLifecycle,
+  loadMoreTiers,
+  saveRule,
   onSuccess,
 }: LifecycleNewFormProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const {
-    putBucketLifecycleConfiguration,
-    getBucketVersioning,
-    getBucketLifecycleConfiguration,
-    putBucketHourlyLifecycle,
-  } = useBucket()
-  const { checkCapability } = usePermissions()
-  const { listTiers } = useTiers()
 
   const [activeTab, setActiveTab] = useState<"expire" | "transition" | "abort-mpu">("expire")
   const [versionType, setVersionType] = useState("current")
@@ -88,13 +86,14 @@ export function LifecycleNewForm({
   const [expiredDeleteMark, setExpiredDeleteMark] = useState(false)
   const [tags, setTags] = useState<Tag[]>([{ key: "", value: "" }])
   const [tiers, setTiers] = useState<Array<{ label: string; value: string; type: string }>>([])
+  const tierReadVersion = useRef(0)
   const [tiersLoading, setTiersLoading] = useState(false)
   const [tiersError, setTiersError] = useState("")
-  const [tiersReloadVersion, setTiersReloadVersion] = useState(0)
+
   const [versioningMode, setVersioningMode] = useState<BucketVersioningMode>("unversioned")
   const [versioningLoading, setVersioningLoading] = useState(false)
   const [versioningError, setVersioningError] = useState("")
-  const [versioningReloadVersion, setVersioningReloadVersion] = useState(0)
+
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState("")
   const [fieldErrors, setFieldErrors] = useState<{
@@ -121,54 +120,68 @@ export function LifecycleNewForm({
   )
 
   const loadTiers = useCallback(async () => {
+    if (adminLifecycle) {
+      const rows = new Map(
+        [...adminLifecycle.tiers, ...adminLifecycle.referencedTiers].map(({ name, provider }) => [
+          name,
+          { label: name, value: name, type: provider },
+        ]),
+      )
+      setTiers([...rows.values()])
+      setTiersLoading(false)
+      setTiersError(adminLifecycle.sections.tiers.state === "AVAILABLE" ? "" : t("Unable to load storage tiers."))
+    } else setTiersError(t("Unable to load storage tiers."))
+  }, [adminLifecycle, t])
+
+  const nextTierPage = async () => {
+    if (!loadMoreTiers || tiersLoading) return
+    const read = ++tierReadVersion.current
     setTiersLoading(true)
-    setTiersError("")
     try {
-      const res = await listTiers({ suppress403Redirect: true })
-      if (res) {
-        const tierOptions = res.map((item: TierRow) => {
-          const config = item[item.type] as { name?: string } | undefined
-          return {
-            label: config?.name ?? "",
-            value: config?.name ?? "",
-            type: item.type,
-          }
-        })
-        setTiers(tierOptions)
+      await loadMoreTiers()
+    } catch (error) {
+      if (read !== tierReadVersion.current) return
+      if ((error as { status?: number })?.status === 403) {
+        setTiers([])
+        setStorageType("")
       }
-    } catch {
-      setTiers([])
       setTiersError(t("Unable to load storage tiers."))
     } finally {
-      setTiersLoading(false)
+      if (read === tierReadVersion.current) setTiersLoading(false)
     }
-  }, [listTiers, t])
+  }
 
   const loadVersioningStatus = useCallback(async () => {
     if (!bucketName) {
       setVersioningMode("unversioned")
       return
     }
-    setVersioningLoading(true)
-    setVersioningError("")
-    try {
-      const resp = await getBucketVersioning(bucketName)
-      setVersioningMode(getBucketVersioningMode(resp.Status))
-    } catch {
-      setVersioningMode("unversioned")
-      setVersioningError(t("Unable to load versioning status."))
-    } finally {
+    if (adminLifecycle) {
+      const state = adminLifecycle.sections.versioning.state
+      const status =
+        adminLifecycle.versioning === "ENABLED"
+          ? "Enabled"
+          : adminLifecycle.versioning === "SUSPENDED"
+            ? "Suspended"
+            : undefined
+      setVersioningMode(getBucketVersioningMode(status))
       setVersioningLoading(false)
-    }
-  }, [bucketName, getBucketVersioning, t])
+      setVersioningError(
+        state === "AVAILABLE" || state === "NOT_CONFIGURED" ? "" : t("Unable to load versioning status."),
+      )
+    } else setVersioningError(t("Unable to load versioning status."))
+  }, [adminLifecycle, bucketName, t])
 
   useEffect(() => {
     if (open && standardAvailable && !isDirectoryBucket) void loadVersioningStatus()
-  }, [open, standardAvailable, isDirectoryBucket, loadVersioningStatus, versioningReloadVersion])
+  }, [open, standardAvailable, isDirectoryBucket, loadVersioningStatus])
 
   useEffect(() => {
     if (open && standardAvailable && !isDirectoryBucket && activeTab === "transition") void loadTiers()
-  }, [open, standardAvailable, isDirectoryBucket, activeTab, loadTiers, tiersReloadVersion])
+    return () => {
+      tierReadVersion.current += 1
+    }
+  }, [open, standardAvailable, isDirectoryBucket, activeTab, loadTiers])
 
   useEffect(() => {
     if (!effectiveHasVersionHistory) {
@@ -238,6 +251,15 @@ export function LifecycleNewForm({
     if (!isDirectoryBucket && !hourlyExpiration) {
       if (activeTab === "expire" && expiredDeleteMark && hasCompleteLifecycleTags(tags)) {
         errors.deleteMarker = `${t("Delete Marker Handling")}: ${t("Tags")} ${t("Unsupported")}`
+      } else if (
+        saveRule &&
+        activeTab === "expire" &&
+        versionType === "current" &&
+        expiredDeleteMark &&
+        typeof days === "number" &&
+        days > 0
+      ) {
+        errors.deleteMarker = t("Save current version expiration and delete marker cleanup as separate rules.")
       }
     }
 
@@ -279,46 +301,36 @@ export function LifecycleNewForm({
     }
     setSubmitting(true)
     setSaveError("")
+    let resultUncertain = false
     try {
+      if (!saveRule) throw new Error(t("Configuration changed. Refresh and try again."))
       if (hourlyExpiration) {
         if (!hourlyConfig) throw new Error(t("Hourly lifecycle rules unavailable"))
-        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
         if (hourlyConfig.rules.length >= MAX_LIFECYCLE_RULES) {
           throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
         }
         const completeTags = tags.filter((tag) => tag.key.trim() && tag.value.trim())
-        await putBucketHourlyLifecycle(bucketName, hourlyConfig.revision, [
-          ...hourlyConfig.rules,
-          {
-            id: `${randomUUID()}-expiration`,
-            status: "Enabled",
-            hours,
-            filter: { ...(prefix ? { prefix } : {}), ...(completeTags.length > 0 ? { tags: completeTags } : {}) },
-          },
-        ])
-      } else {
-        let currentConfig: { Rules?: unknown[] } | null = null
-        try {
-          currentConfig = (await getBucketLifecycleConfiguration(bucketName)) as {
-            Rules?: unknown[]
-          }
-        } catch (error) {
-          if (!isMissingBucketConfiguration(error, "lifecycle")) {
-            throw error
-          }
+        const rule = {
+          id: `${randomUUID()}-expiration`,
+          status: "Enabled" as const,
+          hours,
+          filter: { ...(prefix ? { prefix } : {}), ...(completeTags.length > 0 ? { tags: completeTags } : {}) },
         }
-
+        const etag = adminLifecycle?.sections.hourly.etag
+        if (!etag) throw new Error(t("Configuration changed. Refresh and try again."))
+        resultUncertain = true
+        await saveRule({ kind: "HOURLY", intent: "CREATE", etag, rule })
+      } else {
         const filter = isDirectoryBucket ? { Prefix: prefix } : buildLifecycleFilter(prefix, tags)
         const baseId = randomUUID()
-        const baseRule: Record<string, unknown> = {
+        const baseRule: LifecycleRule = {
           ID: baseId,
           Status: "Enabled",
           Filter: filter,
         }
 
         const daysValue = days === "" ? 0 : Number(days)
-        let newRules: Record<string, unknown>[]
+        let newRules: LifecycleRule[]
 
         if (activeTab === "abort-mpu") {
           newRules = [
@@ -344,29 +356,28 @@ export function LifecycleNewForm({
           newRules = [baseRule]
         }
 
-        const existingRules = currentConfig?.Rules ?? []
-        if (existingRules.length + newRules.length > MAX_LIFECYCLE_RULES) {
-          throw new Error(t("Lifecycle configuration cannot contain more than 1000 rules."))
-        }
-        const payload = { Rules: [...existingRules, ...newRules] }
-
-        if (!(await checkCapability("bucket.lifecycle.edit", { bucket: bucketName })))
-          throw new Error(t("Permission required"))
-        await putBucketLifecycleConfiguration(bucketName, payload)
+        const etag = adminLifecycle?.sections.standard.etag
+        if (!etag) throw new Error(t("Configuration changed. Refresh and try again."))
+        const [rule] = newRules
+        if (newRules.length !== 1 || !rule) throw new Error(t("Failed to create rule"))
+        resultUncertain = true
+        await saveRule({ kind: "STANDARD", intent: "CREATE", etag, rule: newStandardAdminRule(rule) })
       }
       message.success(t("Create Success"))
-      onSuccess?.()
       onOpenChange(false)
     } catch (error) {
-      const hourlyError = hourlyExpiration ? getHourlyLifecycleError(error) : "failed"
+      const rejected = error as Error & { status?: number; reason?: string }
       let errorMessage = (error as Error).message || t("Failed to create rule")
-      if (hourlyError === "conflict") {
-        errorMessage = t("Configuration changed. Refresh and try again.")
-        onSuccess?.()
-      } else if (hourlyError === "forbidden") {
-        errorMessage = t("Permission required")
-      } else if (hourlyError === "unavailable" || hourlyError === "unsupported") {
-        errorMessage = t("Hourly lifecycle rules unavailable")
+      if (saveRule) {
+        const conflict = rejected.status === 409 && rejected.reason === "ETAG_MISMATCH"
+        errorMessage = t(
+          conflict
+            ? "Configuration changed. Refresh and try again."
+            : rejected.status === 403
+              ? "Permission required"
+              : "Failed to create rule",
+        )
+        if (resultUncertain && (conflict || !rejected.status || rejected.status >= 500)) onSuccess?.()
       }
       setSaveError(errorMessage)
       message.error(errorMessage)
@@ -422,7 +433,9 @@ export function LifecycleNewForm({
                   variant="outline"
                   size="sm"
                   className="mt-2"
-                  onClick={() => setVersioningReloadVersion((value) => value + 1)}
+                  onClick={() => {
+                    onSuccess?.()
+                  }}
                 >
                   {t("Refresh")}
                 </Button>
@@ -437,7 +450,9 @@ export function LifecycleNewForm({
                   variant="outline"
                   size="sm"
                   className="mt-2"
-                  onClick={() => setTiersReloadVersion((value) => value + 1)}
+                  onClick={() => {
+                    onSuccess?.()
+                  }}
                 >
                   {t("Refresh")}
                 </Button>
@@ -821,6 +836,17 @@ export function LifecycleNewForm({
                       </Select>
                     </FieldContent>
                     {tiersLoading ? <FieldDescription>{t("Loading")}</FieldDescription> : null}
+                    {loadMoreTiers && !tiersError ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={nextTierPage}
+                        disabled={tiersLoading || submitting}
+                      >
+                        {t("Load more")}
+                      </Button>
+                    ) : null}
                     <FieldError id="lifecycle-storage-type-error">{fieldErrors.storageType}</FieldError>
                   </Field>
                   {selectedTierType === "wasabi" ? (

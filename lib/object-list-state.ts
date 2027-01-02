@@ -4,6 +4,8 @@ export interface ObjectListScope {
   pageSize: number
   /** Wire-level flag: whether the listing request asks for delete markers. */
   includeDeleted: boolean
+  deletedView?: ObjectListDeletedView
+  search?: string
 }
 
 export type ObjectListDeletedView = "hide" | "show" | "only"
@@ -99,7 +101,9 @@ export function isSameObjectListScope(left: ObjectListScope, right: ObjectListSc
     left.bucket === right.bucket &&
     left.prefix === right.prefix &&
     left.pageSize === right.pageSize &&
-    left.includeDeleted === right.includeDeleted
+    left.includeDeleted === right.includeDeleted &&
+    left.deletedView === right.deletedView &&
+    left.search === right.search
   )
 }
 

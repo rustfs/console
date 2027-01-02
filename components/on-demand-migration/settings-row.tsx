@@ -13,26 +13,21 @@ import { buildModuleBucketPath } from "@/lib/module-bucket-route"
 import { getOnDemandMigrationErrorKind, isOnDemandMigrationRouteMissing } from "@/lib/on-demand-migration"
 import type { OnDemandMigrationStatus } from "@/types/on-demand-migration"
 
-export function OnDemandMigrationSettingsRow({ bucketName }: { bucketName: string }) {
+export function OnDemandMigrationSettingsRow({ bucketName, allowed }: { bucketName: string; allowed?: boolean }) {
   const { t } = useTranslation()
   const { getStatus } = useOnDemandMigration()
   const { canCapability, hasFetchedPolicy, hasResolvedAdmin, isAdmin, isLoading } = usePermissions()
+  const [expanded, setExpanded] = React.useState(false)
   const [status, setStatus] = React.useState<OnDemandMigrationStatus | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [hidden, setHidden] = React.useState(false)
   const [loadError, setLoadError] = React.useState("")
   const requestVersionRef = React.useRef(0)
-  const permissionsReady = hasResolvedAdmin && (isAdmin || hasFetchedPolicy) && !isLoading
-  const canView = canCapability("bucket.onDemandMigration.view")
+  const permissionsReady = allowed !== undefined || (hasResolvedAdmin && (isAdmin || hasFetchedPolicy) && !isLoading)
+  const canView = allowed ?? (expanded && canCapability("bucket.onDemandMigration.view"))
 
   const loadStatus = React.useCallback(async () => {
-    if (!permissionsReady || !canView) {
-      if (permissionsReady) {
-        setHidden(true)
-        setLoading(false)
-      }
-      return
-    }
+    if (!expanded || !permissionsReady || !canView) return
     const version = ++requestVersionRef.current
     setLoading(true)
     try {
@@ -53,7 +48,7 @@ export function OnDemandMigrationSettingsRow({ bucketName }: { bucketName: strin
     } finally {
       if (version === requestVersionRef.current) setLoading(false)
     }
-  }, [bucketName, canView, getStatus, permissionsReady])
+  }, [bucketName, canView, expanded, getStatus, permissionsReady])
 
   React.useEffect(() => {
     void loadStatus()
@@ -63,6 +58,23 @@ export function OnDemandMigrationSettingsRow({ bucketName }: { bucketName: strin
   }, [loadStatus])
 
   if (hidden) return null
+  if (allowed === false) return null
+  const details = {
+    title: t("On-demand migration"),
+    description: t("Serve missing objects from an external source while migrating them into RustFS."),
+  }
+  if (!expanded) {
+    return (
+      <BucketSettingRow
+        {...details}
+        action={
+          <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={() => setExpanded(true)}>
+            {t("View Details")}
+          </Button>
+        }
+      />
+    )
+  }
   if (permissionsReady && !canView) return null
 
   if (!permissionsReady || loading) {
@@ -91,8 +103,7 @@ export function OnDemandMigrationSettingsRow({ bucketName }: { bucketName: strin
 
   return (
     <BucketSettingRow
-      title={t("On-demand migration")}
-      description={t("Serve missing objects from an external source while migrating them into RustFS.")}
+      {...details}
       status={state.label}
       statusVariant={state.variant}
       action={

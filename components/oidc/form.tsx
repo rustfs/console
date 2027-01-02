@@ -21,6 +21,7 @@ interface OidcFormProps {
   isCreateMode: boolean
   isReadOnly: boolean
   secretConfigured: boolean
+  disableBeforeDelete?: boolean
   restartRequired: boolean
   readOnlyDescription?: string
   isSaving: boolean
@@ -44,6 +45,7 @@ export function OidcForm({
   isCreateMode,
   isReadOnly,
   secretConfigured,
+  disableBeforeDelete,
   restartRequired,
   readOnlyDescription,
   isSaving,
@@ -302,7 +304,7 @@ export function OidcForm({
               value={values.redirect_uri}
               onChange={(event) => onChange("redirect_uri", event.target.value)}
               autoComplete="off"
-              placeholder="https://rustfs.example.com/rustfs/admin/v3/oidc/callback/default"
+              placeholder="https://rustfs.example.com/rustfs/admin/auth/v5/oidc/callback/default"
               spellCheck={false}
               disabled={fieldsDisabled || !showRedirectUri}
             />
@@ -456,10 +458,20 @@ export function OidcForm({
           </Button>
         ) : null}
         {!isCreateMode && !isReadOnly ? (
-          <Button type="button" variant="outline" onClick={onDelete} disabled={isSaving || isValidating}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onDelete}
+            disabled={disableBeforeDelete || isSaving || isValidating}
+          >
             {t("Delete")}
           </Button>
         ) : null}
+        {disableBeforeDelete && !isReadOnly && (
+          <p className="w-full text-end text-sm text-muted-foreground">
+            {t("Disable the provider and restart RustFS before deleting it.")}
+          </p>
+        )}
       </div>
     </section>
   )

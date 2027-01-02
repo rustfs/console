@@ -89,8 +89,9 @@ function S3ExpressWorkspace() {
   const { t } = useTranslation()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { client: s3Client, isReady: s3Ready } = useS3Ready()
-  const { isAdmin, userPolicy } = usePermissions()
+  const { endpoint: s3Endpoint, isReady: s3Ready } = useS3Ready()
+  const { isAdmin, userPolicy, vectorPolicy } = usePermissions()
+  const effectiveExpressPolicy = vectorPolicy ?? userPolicy
   const { capabilities, isLoading: capsLoading, reload: reloadCapabilities } = useS3ExpressCapabilities()
   const expressActions = useS3ExpressActions()
 
@@ -114,8 +115,9 @@ function S3ExpressWorkspace() {
   const [openNameError, setOpenNameError] = React.useState("")
 
   const canExpress = React.useCallback(
-    (action: string, resource?: string) => isAdmin || hasConsoleActionPotential(userPolicy, action, resource),
-    [isAdmin, userPolicy],
+    (action: string, resource?: string) =>
+      isAdmin || hasConsoleActionPotential(effectiveExpressPolicy, action, resource),
+    [effectiveExpressPolicy, isAdmin],
   )
   const canListDirectoryBuckets = canExpress("s3express:ListAllMyDirectoryBuckets")
   const canCreateDirectoryBucket = capabilities.canCreateDirectoryBuckets && canExpress("s3express:CreateBucket")
@@ -142,7 +144,7 @@ function S3ExpressWorkspace() {
   )
 
   const loadDirectoryBuckets = React.useCallback(async () => {
-    if (!s3Ready || !s3Client) return
+    if (!s3Ready || !s3Endpoint) return
     if (!canListDirectoryBuckets) {
       setBuckets([])
       setLoading(false)
@@ -165,7 +167,7 @@ function S3ExpressWorkspace() {
     } finally {
       setLoading(false)
     }
-  }, [canListDirectoryBuckets, capabilities.accountId, expressActions, s3Client, s3Ready, t])
+  }, [canListDirectoryBuckets, capabilities.accountId, expressActions, s3Endpoint, s3Ready, t])
 
   React.useEffect(() => {
     void loadDirectoryBuckets()

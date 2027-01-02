@@ -81,9 +81,11 @@ const imports: Record<string, string> = {
       }),
     },
   });`),
-  "@/hooks/use-bucket": moduleUrl(`export const useBucket = () => ({
-    listBuckets: async () => ({ Buckets: globalThis.__bucketListUsageTestState.buckets }),
-    getBucketPolicyStatus: async () => ({ PolicyStatus: { IsPublic: false } }),
+  "@/components/buckets/pages": moduleUrl(`export const BucketPages = () => null;`),
+  "@/hooks/use-bucket-page": moduleUrl(`export const useBucketPage = () => ({
+    rows:globalThis.__bucketListUsageTestState.buckets,
+    allRows:globalThis.__bucketListUsageTestState.buckets,
+    admin:false,
   });`),
   "@/hooks/use-permissions": moduleUrl(`export const usePermissions = () => ({
     userInfo: globalThis.__bucketListUsageTestState.userInfo,
@@ -104,10 +106,7 @@ const imports: Record<string, string> = {
   "@/lib/bucket-policy-status": moduleUrl(`export const loadBucketPolicyStatuses = async () => ({});`),
 }
 
-const rawSource = readFileSync(new URL("../../components/buckets/list.tsx", import.meta.url), "utf8").replace(
-  /const \[data, setData\] = React\.useState<BucketListRow\[\]>\(\[\]\)/,
-  "const [data, setData] = React.useState<BucketListRow[]>(() => (globalThis as Record<string, unknown>).__bucketListUsageTestState ? ((globalThis as unknown as { __bucketListUsageTestState: { buckets: BucketListRow[] } }).__bucketListUsageTestState.buckets) : [])",
-)
+const rawSource = readFileSync(new URL("../../components/buckets/list.tsx", import.meta.url), "utf8")
 
 const transpiled = ts
   .transpileModule(rawSource, {

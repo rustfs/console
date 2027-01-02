@@ -18,27 +18,30 @@ test("only explicit missing-configuration errors may be treated as empty", () =>
 })
 
 test("lifecycle creation aborts on unknown reads and keeps actions visible", () => {
-  assert.match(lifecycleSource, /isMissingBucketConfiguration\(error, "lifecycle"\)/)
+  assert.match(lifecycleSource, /if \(!saveRule\) throw/)
+  for (const section of ["standard", "hourly"]) {
+    const body = lifecycleSource.split(`const etag = adminLifecycle?.sections.${section}.etag`)[1]
+    assert.match(body, /^\s*if \(!etag\) throw[\s\S]*?await saveRule\(/)
+  }
   assert.match(lifecycleSource, /role="alert"/)
   assert.match(lifecycleSource, /grid-rows-\[auto_minmax\(0,1fr\)_auto\]/)
   assert.match(lifecycleSource, /<form[\s\S]{0,120}onSubmit=/)
 })
 
-test("replication reads existing rules before creating a remote target", () => {
-  const readIndex = replicationSource.indexOf("await getBucketReplication(bucketName)")
-  const targetIndex = replicationSource.indexOf("await setRemoteReplicationTarget(bucketName, config)")
-  assert.notEqual(readIndex, -1)
-  assert.notEqual(targetIndex, -1)
-  assert.ok(readIndex < targetIndex)
-  assert.match(replicationSource, /isMissingBucketConfiguration\(error, "replication"\)/)
+test("replication submits a single revision-aware save without intermediate target writes", () => {
+  assert.match(replicationSource, /if \(submitting \|\| controlsLocked \|\| !canManageReplication\) return/)
+  assert.match(replicationSource, /newTarget: \{[\s\S]*await saveRule\(draft, attempt.current.id\)/)
+  assert.doesNotMatch(replicationSource, /setRemoteReplicationTarget|putBucketReplication/)
   assert.match(replicationSource, /role="alert"/)
 })
 
 test("event subscription never replaces unread configuration and cannot double-submit", () => {
   assert.doesNotMatch(eventsSource, /catch\s*\{[\s\S]{0,100}currentNotifications\s*=\s*\{\}/)
-  assert.match(eventsSource, /if \(disabled \|\| submitting \|\| arnLoading \|\| arnError\)/)
+  assert.match(eventsSource, /if \(disabled \|\| submitting \|\| arnLoading\)/)
   assert.match(eventsSource, /disabled=\{disabled \|\| submitting\}/)
-  assert.match(eventsSource, /disabled=\{disabled \|\| submitting \|\| arnLoading \|\| Boolean\(arnError\)\}/)
+  assert.match(eventsSource, /disabled=\{disabled \|\| submitting \|\| arnLoading\}/)
+  assert.match(eventsSource, /await native\.save\(/)
+  assert.doesNotMatch(eventsSource, /putBucketNotificationConfiguration/)
   assert.match(eventsSource, /role="alert"/)
   assert.match(eventsSource, /grid-rows-\[auto_minmax\(0,1fr\)_auto\]/)
 })

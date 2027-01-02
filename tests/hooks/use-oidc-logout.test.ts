@@ -5,6 +5,9 @@ import { act, cloneElement, createElement, useEffect, type ReactElement, type Re
 import { createRoot } from "react-dom/client"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import { sessionScope } from "../../lib/auth-session"
+import { managementRoute } from "../lib/management-route"
+import { InvalidConsoleEndpointError } from "../../lib/console-endpoints"
 import type { ApiErrorHandler } from "../../lib/api-error-handler"
 import type { useAuth as UseAuth } from "../../contexts/auth-context"
 
@@ -16,9 +19,7 @@ const mockExports: Record<string, string[]> = {
   "@/components/ui/spinner": ["Spinner"],
   "@/hooks/use-permissions": ["usePermissions"],
   "@/lib/mfa-challenge": ["fetchMfaChallenge"],
-  "@/lib/sts": ["getStsToken"],
-  "@/lib/api-prefix-middleware": ["addApiPrefixMiddleware"],
-  "@/lib/bucket-replication-delete": ["addDeleteReplicationMiddleware"],
+  "@/lib/console-session": ["createConsoleSession"],
 }
 const constructors: Record<string, string> = {
   "@/lib/api-client": "ApiClient",
@@ -29,7 +30,8 @@ const overrides: Record<string, string> = {}
 const dataUrl = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`
 const mocks = 'globalThis[Symbol.for("oidc-logout-navigation")]'
 overrides["@/lib/config"] = dataUrl(
-  `export const configManager = { loadConfig: (...args) => ${mocks}.configManager.loadConfig(...args), clearCache: () => {} }`,
+  `import { configManager as actual } from "@/lib/config";
+  export const configManager = { ...actual, getSessionScope: () => ${mocks}.configManager.getSessionScope(), loadConfig: (...args) => ${mocks}.configManager.loadConfig(...args), clearCache: () => {} }`,
 )
 
 function moduleUrl(path: string) {
@@ -78,18 +80,38 @@ const { DashboardAuthGuard } = (await import(
 )) as typeof import("../../components/dashboard-auth-guard")
 
 type Auth = ReturnType<typeof UseAuth>
-type Middleware = (next: (args: unknown) => Promise<unknown>) => (args: unknown) => Promise<unknown>
-const config = {
-  serverHost: "https://s3.example.test",
-  api: { baseURL: "https://s3.example.test/rustfs/admin/v3" },
-  s3: { endpoint: "https://s3.example.test", region: "us-east-1" },
+import { ApiClient as ManagementClient } from "../../lib/api-client"
+
+type Failure = { Code?: string; $metadata: { httpStatusCode: number } }
+
+async function managementError(handler: ApiErrorHandler, failure: Failure) {
+  const status = failure.$metadata.httpStatusCode
+  const api = new ManagementClient(
+    { fetch: async () => Response.json({ Code: failure.Code }, { status }) },
+    { management: true, baseUrl: "https://localhost/rustfs/admin/v5", errorHandler: handler },
+  )
+  await assert.rejects(
+    api.get("/rustfs/admin/consoleTables/config"),
+    (error: Error & { status?: number; code?: string }) => error.status === status && error.code === failure.Code,
+  )
 }
-const logoutUrl = `${config.serverHost}/rustfs/admin/v3/oidc/logout?logout_token=test-logout-token`
+const config = {
+  serverHost: "https://admin.example.test",
+  api: { baseURL: "https://admin.example.test/gateway/rustfs/admin/v3" },
+  s3: { endpoint: "https://s3.example.test", region: "us-east-1" },
+  stsEndpoint: "https://sts.example.test",
+}
+const logoutUrl = `${config.serverHost}/rustfs/admin/auth/v5/oidc/logout?logout_token=test-logout-token`
 const credentials = {
   AccessKeyId: "test-access",
   SecretAccessKey: "test-secret",
   SessionToken: "test-session",
   Expiration: "2099-01-01T00:00:00.000Z",
+}
+
+const sessionKey = () => sessionScope(config).key
+function serializeSession(value: Partial<typeof credentials>, logoutToken?: string) {
+  return JSON.stringify({ targets: sessionScope(config).targets, credentials: value, logoutToken })
 }
 
 async function mountDashboard(
@@ -99,6 +121,8 @@ async function mountDashboard(
     token?: string | null
     expiration?: string
     expectAuthenticated?: boolean
+    configError?: InvalidConsoleEndpointError
+    createConsoleSession?: () => Promise<unknown>
     onCredentials?: (auth: Auth) => void
   } = {},
 ) {
@@ -135,19 +159,26 @@ async function mountDashboard(
     },
   })
   if (!options.anonymous) {
-    browser.localStorage.setItem(
-      "auth.credentials",
-      JSON.stringify({ ...credentials, Expiration: options.expiration ?? credentials.Expiration }),
-    )
-    browser.localStorage.setItem("auth.isAdmin", "true")
     const token = options.token === undefined ? "test-logout-token" : options.token
-    if (token !== null) browser.localStorage.setItem("auth.oidcSession", JSON.stringify({ logoutToken: token }))
+    const location = token ? browser.sessionStorage : browser.localStorage
+    location.setItem(
+      sessionKey(),
+      serializeSession(
+        { ...credentials, Expiration: options.expiration ?? credentials.Expiration },
+        token ?? undefined,
+      ),
+    )
   }
 
   const router = { replace: t.mock.fn<(path: string) => void>(), push: t.mock.fn<(path: string) => void>() }
-  const configManager = { loadConfig: t.mock.fn(async () => config) }
+  const configManager = {
+    getSessionScope: () => sessionScope(config),
+    loadConfig: t.mock.fn(async () => {
+      if (options.configError) throw options.configError
+      return config
+    }),
+  }
   const apiHandlers: ApiErrorHandler[] = []
-  const s3Handlers: Middleware[] = []
   let routeAllowed = true
   Reflect.set(globalThis, mocksKey, {
     configManager,
@@ -167,9 +198,8 @@ async function mountDashboard(
     Button: ({ children, render }: { children: ReactNode; render?: ReactElement<{ children?: ReactNode }> }) =>
       render ? cloneElement(render, {}, children) : createElement("button", null, children),
     fetchMfaChallenge: async () => ({ required: false }),
-    getStsToken: async () => ({ ...credentials, Expiration: new Date(credentials.Expiration) }),
-    addApiPrefixMiddleware: () => {},
-    addDeleteReplicationMiddleware: () => {},
+    createConsoleSession:
+      options.createConsoleSession ?? (async () => ({ ...credentials, Expiration: new Date(credentials.Expiration) })),
     AwsClient: class {},
     ApiClient: class {
       constructor(_client: unknown, options: { errorHandler: ApiErrorHandler }) {
@@ -177,21 +207,19 @@ async function mountDashboard(
       }
     },
     S3Client: class {
-      config = {}
-      middlewareStack = {
-        addRelativeTo(middleware: Middleware, options: { name: string }) {
-          if (options.name === "handleXmlResponse") s3Handlers.push(middleware)
-        },
+      constructor() {
+        assert.fail("Console must never create a data client")
       }
     },
   })
   let auth: Auth
   const clientSnapshots: {
     session?: string
+    dataEndpoint: string | null
     apiReady: boolean
     s3Ready: boolean
     apiExists: boolean
-    s3Exists: boolean
+    displayConfigExists: boolean
   }[] = []
   function ClientProbe() {
     const auth = useAuth()
@@ -199,10 +227,11 @@ async function mountDashboard(
     const s3 = useS3Ready()
     clientSnapshots.push({
       session: auth.credentials?.AccessKeyId,
+      dataEndpoint: s3.endpoint,
       apiReady: api.isReady,
       s3Ready: s3.isReady,
       apiExists: !!api.api,
-      s3Exists: !!s3.client,
+      displayConfigExists: !!s3.region,
     })
     return null
   }
@@ -250,7 +279,6 @@ async function mountDashboard(
   const expectAuthenticated = options.expectAuthenticated ?? !options.anonymous
   assert.equal(!!container.querySelector("main"), expectAuthenticated)
   assert.equal(apiHandlers.length, expectAuthenticated ? 1 : 0)
-  assert.equal(s3Handlers.length, expectAuthenticated ? 1 : 0)
   return {
     browser,
     clientSnapshots,
@@ -261,10 +289,7 @@ async function mountDashboard(
     get latestApiHandler() {
       return apiHandlers.at(-1)!
     },
-    latestS3Error: (error: unknown) =>
-      s3Handlers.at(-1)!(async () => {
-        throw error
-      })({}),
+    latestManagementError: (error: Failure) => managementError(apiHandlers.at(-1)!, error),
     container,
     router,
     configManager,
@@ -272,10 +297,7 @@ async function mountDashboard(
     replaceDocument,
     // Keep the callbacks from clients created BEFORE logout so stale closures are exercised.
     apiHandler: apiHandlers[0],
-    s3Error: (error: unknown) =>
-      s3Handlers[0](async () => {
-        throw error
-      })({}),
+    managementError: (error: Failure) => managementError(apiHandlers[0], error),
     get auth() {
       return auth!
     },
@@ -290,11 +312,11 @@ async function mountDashboard(
       routeAllowed = false
       await render()
     },
-    async syncStorage(key: string, newValue: string | null) {
+    async syncStorage(key: string, newValue: string | null, storage = browser.localStorage) {
       await act(async () => {
-        const oldValue = browser.localStorage.getItem(key)
-        if (newValue === null) browser.localStorage.removeItem(key)
-        else browser.localStorage.setItem(key, newValue)
+        const oldValue = storage.getItem(key)
+        if (newValue === null) storage.removeItem(key)
+        else storage.setItem(key, newValue)
         browser.dispatchEvent(
           new browser.StorageEvent("storage", {
             key,
@@ -333,6 +355,39 @@ test("a first dashboard visit goes to login without an expiration notice", async
   assert.equal(mounted.auth.consumeSessionExpirationNotice(), false)
 })
 
+test("late Console session credentials cannot replace a newer cross-tab session", async (t) => {
+  const issued = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  const mounted = await mountDashboard(t, {
+    token: null,
+    createConsoleSession: () => {
+      started.resolve()
+      return issued.promise
+    },
+  })
+  const pending = mounted.auth.login({ accessKeyId: "login", secretAccessKey: "login-secret" })
+  await started.promise
+  const replacement = serializeSession({ ...credentials, AccessKeyId: "replacement" })
+  await mounted.syncStorage(sessionKey(), replacement)
+  issued.resolve({ ...credentials, Expiration: new Date(credentials.Expiration) })
+  await assert.rejects(pending, /Login session changed/)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), replacement)
+  assert.equal(mounted.auth.credentials?.AccessKeyId, "replacement")
+})
+
+test("a replacement login retains only its temporary credentials and own logout handle", async (t) => {
+  const mounted = await mountDashboard(t)
+  const extra = { ...credentials, longTermKey: "not-for-storage", recoveryCode: "not-for-storage" }
+  await act(async () => mounted.auth.loginWithStsCredentials(extra))
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
+  assert.deepEqual(JSON.parse(mounted.browser.sessionStorage.getItem(sessionKey())!), {
+    ...JSON.parse(serializeSession(credentials)),
+    oidc: true,
+  })
+  assert.equal(await mounted.logout(), false)
+  assert.equal(mounted.navigate.mock.callCount(), 0)
+})
+
 test("OIDC logout clears local credentials and navigates only to the federated logout endpoint", async (t) => {
   const mounted = await mountDashboard(t)
   assert.equal(await mounted.logout(), true)
@@ -342,7 +397,8 @@ test("OIDC logout clears local credentials and navigates only to the federated l
   )
   assert.equal(mounted.router.replace.mock.callCount(), 0)
   assert.equal(mounted.auth.isAuthenticated, false)
-  for (const key of ["auth.credentials", "auth.isAdmin", "auth.oidcSession"])
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
+  for (const key of [sessionKey(), "auth.isAdmin", "auth.oidcSession"])
     assert.equal(mounted.browser.localStorage.getItem(key), null)
   assert.equal(mounted.container.querySelector("main"), null)
   assert.equal(mounted.container.querySelector("a")?.getAttribute("href"), "/auth/login")
@@ -403,7 +459,7 @@ for (const failure of ["config", "navigation"]) {
       [["/auth/login/"]],
     )
     assert.equal(errors.mock.callCount(), 1)
-    assert.ok(errors.mock.calls[0].arguments.includes(error))
+    assert.deepEqual(errors.mock.calls[0].arguments, ["Failed to start OIDC logout"])
   })
 }
 
@@ -423,7 +479,7 @@ const apiFailures = [
   { status: 403, path: "/version", target: "/403/" },
   { status: 403, path: "/buckets", target: "/403/" },
 ]
-const s3Failures = [
+const managementFailures = [
   { $metadata: { httpStatusCode: 401 } },
   { $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" },
   { $metadata: { httpStatusCode: 403 }, Code: "InvalidAccessKeyId" },
@@ -431,14 +487,14 @@ const s3Failures = [
 ]
 
 for (const phase of ["config pending", "navigation started"]) {
-  test(`old API and S3 error callbacks cannot navigate during logout: ${phase}`, async (t) => {
+  test(`old API and management error callbacks cannot navigate during logout: ${phase}`, async (t) => {
     const mounted = await mountDashboard(t)
     const pending = await pendingLogout(mounted)
     if (phase === "navigation started") await pending.finish()
     await act(async () => {
       for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
-      for (const error of s3Failures) {
-        await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+      for (const error of managementFailures) {
+        await mounted.managementError(error)
       }
     })
     assert.equal(mounted.router.replace.mock.callCount(), 0)
@@ -467,10 +523,10 @@ for (const { status, path, target } of apiFailures) {
   })
 }
 
-for (const error of s3Failures) {
-  test(`S3 ${error.Code ?? "401"} still logs out outside federated logout`, async (t) => {
+for (const error of managementFailures) {
+  test(`Management ${error.Code ?? "401"} still logs out outside federated logout`, async (t) => {
     const mounted = await mountDashboard(t)
-    await act(async () => assert.rejects(mounted.s3Error(error), (caught) => caught === error))
+    await act(async () => mounted.managementError(error))
     assert.deepEqual(
       mounted.router.replace.mock.calls.map((call) => call.arguments),
       [["/auth/login/"]],
@@ -481,11 +537,11 @@ for (const error of s3Failures) {
   })
 }
 
-test("unrelated S3 errors remain rejected during federated logout", async (t) => {
+test("unrelated management errors remain rejected during federated logout", async (t) => {
   const mounted = await mountDashboard(t)
   await mounted.logout()
   const error = Object.assign(new Error("Denied"), { $metadata: { httpStatusCode: 403 }, Code: "AccessDenied" })
-  await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+  await mounted.managementError(error)
 })
 
 for (const method of ["sts", "password"]) {
@@ -508,8 +564,8 @@ for (const method of ["sts", "password"]) {
 }
 
 test("a sign-out in another tab goes to login without an expiration notice", async (t) => {
-  const mounted = await mountDashboard(t)
-  await mounted.syncStorage("auth.credentials", null)
+  const mounted = await mountDashboard(t, { token: null })
+  await mounted.syncStorage(sessionKey(), null)
   assert.deepEqual(
     mounted.router.replace.mock.calls.map((call) => call.arguments),
     [["/auth/login/"]],
@@ -517,41 +573,77 @@ test("a sign-out in another tab goes to login without an expiration notice", asy
   assert.equal(mounted.auth.consumeSessionExpirationNotice(), false)
 })
 
+test("ordinary login and logout in another tab do not replace an active OIDC identity", async (t) => {
+  const mounted = await mountDashboard(t)
+  const ordinary = serializeSession({ ...credentials, AccessKeyId: "separate" })
+  await mounted.syncStorage(sessionKey(), ordinary)
+  assert.equal(mounted.auth.credentials?.AccessKeyId, credentials.AccessKeyId)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), ordinary)
+  await mounted.syncStorage(sessionKey(), null)
+  assert.equal(mounted.auth.credentials?.AccessKeyId, credentials.AccessKeyId)
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  assert.equal(await mounted.logout(), true)
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
+  assert.deepEqual(
+    mounted.navigate.mock.calls.map((call) => call.arguments),
+    [[logoutUrl]],
+  )
+})
+
+test("federated logout clears the tab but preserves a newer ordinary login in another tab", async (t) => {
+  const mounted = await mountDashboard(t)
+  const pending = await pendingLogout(mounted)
+  const ordinary = serializeSession({ ...credentials, AccessKeyId: "other-tab", SessionToken: "other-session" })
+  await mounted.syncStorage(sessionKey(), ordinary)
+  assert.equal(mounted.auth.credentials?.AccessKeyId, credentials.AccessKeyId)
+  await pending.finish()
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), ordinary)
+  assert.deepEqual(
+    mounted.navigate.mock.calls.map((call) => call.arguments),
+    [[logoutUrl]],
+  )
+})
+
 test("a cross-tab login batched with expiration discards the previous session's notice", async (t) => {
   const mounted = await mountDashboard(t)
-  const replacement = JSON.stringify({ ...credentials, AccessKeyId: "replacement" })
+  const replacement = serializeSession({ ...credentials, AccessKeyId: "replacement" })
   await act(async () => {
     await mounted.apiHandler.handle401()
-    mounted.browser.localStorage.setItem("auth.credentials", replacement)
+    mounted.browser.localStorage.setItem(sessionKey(), replacement)
     mounted.browser.dispatchEvent(
-      new mounted.browser.StorageEvent("storage", { key: "auth.credentials", newValue: replacement }),
+      new mounted.browser.StorageEvent("storage", { key: sessionKey(), newValue: replacement }),
     )
   })
   assert.equal(mounted.auth.credentials?.AccessKeyId, "replacement")
   assert.equal(mounted.router.replace.mock.callCount(), 0)
 
-  await mounted.syncStorage("auth.credentials", null)
+  await mounted.syncStorage(sessionKey(), null)
   assert.equal(mounted.auth.consumeSessionExpirationNotice(), false)
 })
 
-test("a session received from another tab can log out with its own OIDC token", async (t) => {
+test("a legacy OIDC session from another tab is migrated before logout with its own token", async (t) => {
   const mounted = await mountDashboard(t)
   await mounted.logout()
-  await mounted.syncStorage("auth.credentials", JSON.stringify({ ...credentials, AccessKeyId: "other-tab" }))
-  await mounted.syncStorage("auth.oidcSession", JSON.stringify({ logoutToken: "other-tab-token" }))
+  await mounted.syncStorage(
+    sessionKey(),
+    serializeSession({ ...credentials, AccessKeyId: "other-tab" }, "other-tab-token"),
+  )
   assert.equal(mounted.auth.isAuthenticated, true)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
+  assert.ok(mounted.browser.sessionStorage.getItem(sessionKey()))
   assert.equal(await mounted.logout(), true)
   assert.deepEqual(
     mounted.navigate.mock.calls.map((call) => call.arguments),
-    [[logoutUrl], [`${config.serverHost}/rustfs/admin/v3/oidc/logout?logout_token=other-tab-token`]],
+    [[logoutUrl], [`${config.serverHost}/rustfs/admin/auth/v5/oidc/logout?logout_token=other-tab-token`]],
   )
   assert.equal(mounted.auth.isAuthenticated, false)
-  assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), null)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
   assert.equal(mounted.browser.localStorage.getItem("auth.oidcSession"), null)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
 })
 
-for (const service of ["API", "S3"]) {
+for (const service of ["API", "management"]) {
   test(`old ${service} callbacks cannot erase a cross-tab session before child effects run`, async (t) => {
     let failure: Promise<unknown> | undefined
     const mounted = await mountDashboard(t, {
@@ -560,11 +652,11 @@ for (const service of ["API", "S3"]) {
         failure =
           service === "API"
             ? mounted.apiHandler.handle401()
-            : mounted.s3Error({ $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" }).catch(() => undefined)
+            : mounted.managementError({ $metadata: { httpStatusCode: 403 }, Code: "UnauthorizedAccess" })
       },
     })
     await mounted.logout()
-    await mounted.syncStorage("auth.credentials", JSON.stringify({ ...credentials, AccessKeyId: "other-tab" }))
+    await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "other-tab" }))
     await act(async () => failure)
     assert.ok(failure, "the new authenticated session runs its child effect")
     assert.equal(mounted.router.replace.mock.callCount(), 0)
@@ -576,9 +668,9 @@ test("deleted, invalid and unrelated storage values preserve an in-flight logout
   const mounted = await mountDashboard(t)
   await mounted.logout()
   const updates: [string, string | null][] = [
-    ["auth.credentials", null],
-    ["auth.credentials", JSON.stringify({ AccessKeyId: "incomplete" })],
-    ["auth.credentials", JSON.stringify({ ...credentials, Expiration: "2000-01-01T00:00:00.000Z" })],
+    [sessionKey(), null],
+    [sessionKey(), serializeSession({ AccessKeyId: "incomplete" })],
+    [sessionKey(), serializeSession({ ...credentials, Expiration: "2000-01-01T00:00:00.000Z" })],
     ["auth.oidcSession", JSON.stringify({ logoutToken: "unrelated-token" })],
     ["theme", "dark"],
   ]
@@ -597,7 +689,7 @@ test("deleted, invalid and unrelated storage values preserve an in-flight logout
 test("a repeated current-credentials storage event cannot interrupt logout config loading", async (t) => {
   const mounted = await mountDashboard(t)
   const pending = await pendingLogout(mounted)
-  await mounted.syncStorage("auth.credentials", JSON.stringify(credentials))
+  await mounted.syncStorage(sessionKey(), serializeSession(credentials, "test-logout-token"))
   await act(async () => mounted.apiHandler.handle401())
   assert.equal(mounted.auth.getIsLoggingOut(), true)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
@@ -613,9 +705,7 @@ test("restoring an old logged-out document preserves a newer session and reloads
   const mounted = await mountDashboard(t)
   await mounted.logout()
   const newSession = {
-    "auth.credentials": JSON.stringify({ ...credentials, AccessKeyId: "new-session" }),
-    "auth.isAdmin": "false",
-    "auth.oidcSession": JSON.stringify({ logoutToken: "new-logout-token" }),
+    [sessionKey()]: serializeSession({ ...credentials, AccessKeyId: "new-session" }, "new-logout-token"),
   }
   for (const [key, value] of Object.entries(newSession)) mounted.browser.localStorage.setItem(key, value)
   const event = new mounted.browser.Event("pageshow")
@@ -633,34 +723,43 @@ test("restoring an old logged-out document preserves a newer session and reloads
 })
 
 for (const phase of ["before storage event", "after storage event"]) {
-  test(`old API and S3 callbacks preserve a replacement session ${phase}`, async (t) => {
-    const mounted = await mountDashboard(t)
-    const replacement = { ...credentials, AccessKeyId: "replacement", SessionToken: "replacement-token" }
-    const serialized = JSON.stringify(replacement)
-    mounted.browser.localStorage.setItem("auth.credentials", serialized)
-    mounted.browser.localStorage.setItem("auth.isAdmin", "true")
-    mounted.browser.localStorage.setItem("auth.oidcSession", JSON.stringify({ logoutToken: "replacement-logout" }))
-    if (phase === "after storage event") await mounted.syncStorage("auth.credentials", serialized)
+  test("old API and management callbacks preserve ordinary cross-tab logins " + phase, async (t) => {
+    const mounted = await mountDashboard(t, { token: null })
+    const serialized = serializeSession({ ...credentials, AccessKeyId: "ordinary", SessionToken: "different" })
+    mounted.browser.localStorage.setItem(sessionKey(), serialized)
+    if (phase === "after storage event") await mounted.syncStorage(sessionKey(), serialized)
     await act(async () => {
       for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
-      for (const error of s3Failures) await assert.rejects(mounted.s3Error(error), (caught) => caught === error)
+      for (const error of managementFailures) await mounted.managementError(error)
     })
     assert.equal(mounted.router.replace.mock.callCount(), 0)
-    assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), serialized)
-    assert.equal(mounted.browser.localStorage.getItem("auth.isAdmin"), "true")
-    assert.equal(
-      mounted.browser.localStorage.getItem("auth.oidcSession"),
-      JSON.stringify({ logoutToken: "replacement-logout" }),
-    )
+    assert.equal(mounted.browser.localStorage.getItem(sessionKey()), serialized)
+    assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
+  })
+  test(`old API and management callbacks preserve a replacement session ${phase}`, async (t) => {
+    const mounted = await mountDashboard(t)
+    const replacement = { ...credentials, AccessKeyId: "replacement", SessionToken: "replacement-token" }
+    const serialized = serializeSession(replacement, "replacement-logout")
+    mounted.browser.sessionStorage.setItem(sessionKey(), serialized)
+    if (phase === "after storage event")
+      await mounted.syncStorage(sessionKey(), serialized, mounted.browser.sessionStorage)
+    await act(async () => {
+      for (const { status, path } of apiFailures) await mounted.apiHandler.handleByStatus(status, path)
+      for (const error of managementFailures) await mounted.managementError(error)
+    })
+    assert.equal(mounted.router.replace.mock.callCount(), 0)
+    assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), serialized)
+    assert.equal(mounted.browser.localStorage.getItem("auth.isAdmin"), null)
+    assert.equal(JSON.parse(serialized).logoutToken, "replacement-logout")
   })
 }
 
 test("reusing an access key with a new session token protects the replacement session", async (t) => {
-  const mounted = await mountDashboard(t)
-  const serialized = JSON.stringify({ ...credentials, SessionToken: "replacement-token" })
-  mounted.browser.localStorage.setItem("auth.credentials", serialized)
+  const mounted = await mountDashboard(t, { token: null })
+  const serialized = serializeSession({ ...credentials, SessionToken: "replacement-token" })
+  mounted.browser.localStorage.setItem(sessionKey(), serialized)
   await act(async () => mounted.apiHandler.handle401())
-  assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), serialized)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), serialized)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
 })
 
@@ -669,9 +768,13 @@ test("logout followed by login in the same React batch persists the new session 
   const replacement = { ...credentials, AccessKeyId: "replacement" }
   await act(async () => {
     mounted.auth.logout()
-    assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), null)
+    assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
     await mounted.auth.loginWithStsCredentials(replacement)
-    assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), JSON.stringify(replacement))
+    assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
+    assert.deepEqual(JSON.parse(mounted.browser.sessionStorage.getItem(sessionKey())!), {
+      ...JSON.parse(serializeSession(replacement)),
+      oidc: true,
+    })
   })
   await act(async () => mounted.apiHandler.handle401())
   assert.equal(mounted.auth.credentials?.AccessKeyId, "replacement")
@@ -679,29 +782,29 @@ test("logout followed by login in the same React batch persists the new session 
 })
 
 test("a queued old storage event reloads the latest session instead of its obsolete payload", async (t) => {
-  const mounted = await mountDashboard(t)
+  const mounted = await mountDashboard(t, { token: null })
   const replacement = { ...credentials, AccessKeyId: "replacement" }
-  mounted.browser.localStorage.setItem("auth.credentials", JSON.stringify(replacement))
+  mounted.browser.localStorage.setItem(sessionKey(), serializeSession(replacement))
   await act(async () =>
     mounted.browser.dispatchEvent(
       new mounted.browser.StorageEvent("storage", {
-        key: "auth.credentials",
-        newValue: JSON.stringify(credentials),
+        key: sessionKey(),
+        newValue: serializeSession(credentials, "test-logout-token"),
       }),
     ),
   )
   assert.equal(mounted.auth.credentials?.AccessKeyId, "replacement")
 })
 
-for (const service of ["API", "S3"]) {
+for (const service of ["API", "management"]) {
   test(`new ${service} callbacks still expire a replacement session`, async (t) => {
-    const mounted = await mountDashboard(t)
-    await mounted.syncStorage("auth.credentials", JSON.stringify({ ...credentials, AccessKeyId: "replacement" }))
+    const mounted = await mountDashboard(t, { token: null })
+    await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "replacement" }))
     await act(async () => {
       if (service === "API") await mounted.latestApiHandler.handle401()
       else {
         const error = { Code: "ExpiredToken", $metadata: { httpStatusCode: 400 } }
-        await assert.rejects(mounted.latestS3Error(error), (caught) => caught === error)
+        await mounted.latestManagementError(error)
       }
     })
     assert.equal(mounted.auth.isAuthenticated, false)
@@ -718,7 +821,8 @@ test("the expiration timer logs out an idle tab exactly at expiration", async (t
   now += 60_000
   await mounted.fireTimer(0)
   assert.equal(mounted.auth.isAuthenticated, false)
-  assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), null)
+  assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
   assert.equal(mounted.navigate.mock.callCount(), 0, "automatic expiration does not start IdP logout")
   assert.equal(mounted.router.replace.mock.calls[0].arguments[0], "/auth/login/")
   assert.equal(mounted.auth.consumeSessionExpirationNotice(), true)
@@ -731,7 +835,8 @@ for (const [expiration, shouldWarn] of [
 ] as const) {
   test(`stored credentials with ${expiration} are cleared and only a valid expiration produces a notice`, async (t) => {
     const mounted = await mountDashboard(t, { expiration, expectAuthenticated: false })
-    assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), null)
+    assert.equal(mounted.browser.localStorage.getItem(sessionKey()), null)
+    assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), null)
     assert.equal(mounted.router.replace.mock.calls[0].arguments[0], "/auth/login/")
     assert.equal(mounted.auth.consumeSessionExpirationNotice(), shouldWarn)
     assert.equal(mounted.auth.consumeSessionExpirationNotice(), false)
@@ -758,13 +863,13 @@ for (const phase of ["before storage event", "after storage event"]) {
     const start = Date.parse("2026-11-14T00:00:00Z")
     let now = start
     t.mock.method(Date, "now", () => now)
-    const mounted = await mountDashboard(t, { expiration: new Date(start + 60_000).toISOString() })
+    const mounted = await mountDashboard(t, { token: null, expiration: new Date(start + 60_000).toISOString() })
     const replacement = { ...credentials, AccessKeyId: "replacement" }
-    mounted.browser.localStorage.setItem("auth.credentials", JSON.stringify(replacement))
-    if (phase === "after storage event") await mounted.syncStorage("auth.credentials", JSON.stringify(replacement))
+    mounted.browser.localStorage.setItem(sessionKey(), serializeSession(replacement))
+    if (phase === "after storage event") await mounted.syncStorage(sessionKey(), serializeSession(replacement))
     now += 60_000
     await mounted.fireTimer(0)
-    assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), JSON.stringify(replacement))
+    assert.equal(mounted.browser.localStorage.getItem(sessionKey()), serializeSession(replacement))
     assert.equal(mounted.router.replace.mock.callCount(), 0)
     if (phase === "after storage event") assert.equal(mounted.timers[0].cancelled, true)
   })
@@ -797,7 +902,7 @@ test("a timer cannot interrupt pending federated logout even after local expirat
   now += 60_000
   await mounted.fireTimer(0)
   assert.equal(mounted.router.replace.mock.callCount(), 0)
-  assert.notEqual(mounted.browser.localStorage.getItem("auth.credentials"), null)
+  assert.notEqual(mounted.browser.sessionStorage.getItem(sessionKey()), null)
   await pending.finish()
   assert.deepEqual(
     mounted.navigate.mock.calls.map((call) => call.arguments),
@@ -806,23 +911,80 @@ test("a timer cannot interrupt pending federated logout even after local expirat
 })
 
 test("replacement credentials never expose old clients while new configuration is pending", async (t) => {
-  const mounted = await mountDashboard(t)
+  const mounted = await mountDashboard(t, { token: null })
   const pending = Promise.withResolvers<typeof config>()
   mounted.configManager.loadConfig.mock.mockImplementation(() => pending.promise)
-  await mounted.syncStorage("auth.credentials", JSON.stringify({ ...credentials, AccessKeyId: "replacement" }))
+  await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "replacement" }))
   const snapshots = mounted.clientSnapshots.filter((snapshot) => snapshot.session === "replacement")
   assert.ok(snapshots.length > 0)
   assert.ok(
-    snapshots.every((snapshot) => !snapshot.apiExists && !snapshot.s3Exists && !snapshot.apiReady && !snapshot.s3Ready),
+    snapshots.every(
+      (snapshot) => !snapshot.apiExists && !snapshot.displayConfigExists && !snapshot.apiReady && !snapshot.s3Ready,
+    ),
   )
+  assert.ok(snapshots.every((snapshot) => snapshot.dataEndpoint === null))
   await act(async () => pending.resolve(config))
   const ready = mounted.clientSnapshots.at(-1)!
   assert.equal(ready.session, "replacement")
-  assert.equal(ready.apiReady && ready.s3Ready && ready.apiExists && ready.s3Exists, true)
+  assert.equal(ready.dataEndpoint, config.s3.endpoint)
+  assert.equal(ready.apiReady && ready.s3Ready && ready.apiExists && ready.displayConfigExists, true)
+})
+
+test("a late configuration for another deployment cannot construct clients with the current session", async (t) => {
+  const mounted = await mountDashboard(t, { token: null })
+  const other = { ...config, s3: { ...config.s3, endpoint: "https://data.example.test:9000/tenant" } }
+  mounted.configManager.loadConfig.mock.mockImplementation(async () => other)
+  await mounted.syncStorage(sessionKey(), serializeSession({ ...credentials, AccessKeyId: "replacement" }))
+  const snapshots = mounted.clientSnapshots.filter((snapshot) => snapshot.session === "replacement")
+  assert.ok(snapshots.length)
+  assert.ok(
+    snapshots.every(
+      (snapshot) => !snapshot.apiExists && !snapshot.displayConfigExists && snapshot.dataEndpoint === null,
+    ),
+  )
+})
+
+test("a late federated logout cannot redirect or erase a new login", async (t) => {
+  const mounted = await mountDashboard(t)
+  const pending = await pendingLogout(mounted)
+  const replacement = serializeSession({ ...credentials, AccessKeyId: "replacement" }, "new-token")
+  await mounted.syncStorage(sessionKey(), replacement, mounted.browser.sessionStorage)
+  await pending.finish()
+  assert.equal(mounted.navigate.mock.callCount(), 0)
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), replacement)
+  assert.equal(mounted.auth.getIsLoggingOut(), false)
+})
+
+test(`V5 late session errors do not replace a pending federated logout or resend the read`, async (t) => {
+  const mounted = await mountDashboard(t)
+  const root = config.serverHost + "/gateway/rustfs/admin"
+  const started = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<Response>()
+  const { admin, requests } = managementRoute(
+    root,
+    "GetBucketQuota",
+    () => {
+      started.resolve()
+      return reply.promise
+    },
+    mounted.apiHandler,
+  )
+  const rejected = assert.rejects(admin.getBucketQuota("photos"), { status: 401 })
+  await started.promise
+  const pending = await pendingLogout(mounted)
+  reply.resolve(new Response(null, { status: 401 }))
+  await rejected
+  assert.deepEqual(requests, [`GET ${root}/v5/apiCapabilities`, `GET ${root}/v5/buckets/photos/quota`])
+  assert.equal(mounted.router.replace.mock.callCount(), 0)
+  await pending.finish()
+  assert.deepEqual(
+    mounted.navigate.mock.calls.map((call) => call.arguments),
+    [[logoutUrl]],
+  )
 })
 
 test("an existing session still expires when the browser refuses localStorage", async (t) => {
-  const mounted = await mountDashboard(t)
+  const mounted = await mountDashboard(t, { token: null })
   for (const method of ["getItem", "setItem", "removeItem"] as const) {
     t.mock.method(mounted.browser.localStorage, method, () => {
       throw new Error("Storage denied")
@@ -836,7 +998,7 @@ test("an existing session still expires when the browser refuses localStorage", 
 
 test("a quota failure rejects login without creating an untracked in-memory session", async (t) => {
   const mounted = await mountDashboard(t)
-  t.mock.method(mounted.browser.localStorage, "setItem", () => {
+  t.mock.method(mounted.browser.sessionStorage, "setItem", () => {
     throw new Error("Quota exceeded")
   })
   await act(async () =>
@@ -845,7 +1007,7 @@ test("a quota failure rejects login without creating an untracked in-memory sess
     }),
   )
   assert.equal(mounted.auth.credentials?.AccessKeyId, credentials.AccessKeyId)
-  assert.equal(mounted.browser.localStorage.getItem("auth.credentials"), JSON.stringify(credentials))
+  assert.equal(mounted.browser.sessionStorage.getItem(sessionKey()), serializeSession(credentials, "test-logout-token"))
   await act(async () => mounted.latestApiHandler.handle401())
   assert.equal(mounted.auth.isAuthenticated, false)
 })
@@ -853,7 +1015,7 @@ test("a quota failure rejects login without creating an untracked in-memory sess
 test("a failed login cannot release pending OIDC logout protection", async (t) => {
   const mounted = await mountDashboard(t)
   const pending = await pendingLogout(mounted)
-  t.mock.method(mounted.browser.localStorage, "setItem", () => {
+  t.mock.method(mounted.browser.sessionStorage, "setItem", () => {
     throw new Error("Quota exceeded")
   })
   await act(async () =>
@@ -865,4 +1027,16 @@ test("a failed login cannot release pending OIDC logout protection", async (t) =
     mounted.navigate.mock.calls.map((call) => call.arguments),
     [[logoutUrl]],
   )
+})
+
+test("an invalid server endpoint blocks dashboard requests without clearing local or OIDC credentials", async (t) => {
+  const { browser, auth } = await mountDashboard(t, {
+    configError: new InvalidConsoleEndpointError("rustfs-s3-endpoint", false),
+    expectAuthenticated: false,
+  })
+  assert.equal(auth.isAuthenticated, true)
+  assert.match(browser.document.body.textContent!, /rustfs-s3-endpoint/)
+  assert.equal(browser.localStorage.getItem(sessionKey()), null)
+  assert.ok(browser.sessionStorage.getItem(sessionKey()))
+  assert.equal(JSON.parse(browser.sessionStorage.getItem(sessionKey())!).logoutToken, "test-logout-token")
 })

@@ -12,8 +12,8 @@ function getRuntimeLocale() {
   return undefined
 }
 
-export function formatInteger(value?: number | null, fallback = "--"): string {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
+export function formatInteger(value?: number | bigint | null, fallback = "--"): string {
+  if (typeof value !== "bigint" && (typeof value !== "number" || !Number.isFinite(value))) return fallback
 
   return new Intl.NumberFormat(getRuntimeLocale(), { maximumFractionDigits: 0 }).format(value)
 }

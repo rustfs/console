@@ -11,23 +11,25 @@ import { Spinner } from "@/components/ui/spinner"
 import { DataTable } from "@/components/data-table/data-table"
 import { useDataTable } from "@/hooks/use-data-table"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
+import { useKvDirectory } from "@/components/kv-cache/directory"
+import { ObjectJobDialog } from "@/components/object/job-dialog"
+import type { ObjectJob } from "@/lib/admin-object-jobs"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { copyToClipboard } from "@/lib/clipboard"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { formatDateTime } from "@/lib/functions"
-import { GetObjectCommand } from "@aws-sdk/client-s3"
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
-import { useS3 } from "@/contexts/s3-context"
 import type { ColumnDef } from "@tanstack/react-table"
 
 interface VersionRow {
+  Revision?: string
+  HeadRevision?: string
+  Actions?: string[]
   VersionId?: string
   LastModified?: Date
-  Size?: number
+  Size?: number | bigint
+  DeleteMarker?: boolean
   Key?: string
   IsLatest?: boolean
 }
@@ -53,10 +55,19 @@ export function ObjectVersions({
   const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
-  const { listObjectVersions, deleteObject, restoreObjectVersion } = useObject(bucketName)
-  const { canCapability, checkCapability } = usePermissions()
-  const client = useS3()
+  const { downloadObject, restoreObjectVersion } = useObject(bucketName)
+  const { searchObjectVersions, getObjectDeletion } = useAdmin()
+  const { names: kvBuckets } = useKvDirectory()
+  const [deletion, setDeletion] = React.useState<{ bucket: string; object: string; job: ObjectJob }>()
+  const { canCapability, checkCapability, hasPendingChecks } = usePermissions()
 
+  const request = React.useRef<AbortController | null>(null)
+  const cursors = React.useRef(new Set<string>())
+  const loadedVersions = React.useRef(new Set<string>())
+  const [projected, setProjected] = React.useState(false)
+  const [next, setNext] = React.useState<string>()
+  const [expanded, setExpanded] = React.useState<string>()
+  const [error, setError] = React.useState("")
   const [versions, setVersions] = React.useState<VersionRow[]>([])
   const [loading, setLoading] = React.useState(false)
   const [deletingVersionId, setDeletingVersionId] = React.useState<string | null>(null)
@@ -64,7 +75,7 @@ export function ObjectVersions({
     visible && objectKey
       ? [
           { capability: "objects.version.list", context: { bucket: bucketName, prefix: objectKey } },
-          ...versions.flatMap((version) => {
+          ...(projected ? [] : versions).flatMap((version) => {
             const context = { bucket: bucketName, objectKey, versionId: version.VersionId }
             return [
               { capability: "objects.version.preview" as const, context },
@@ -77,28 +88,61 @@ export function ObjectVersions({
       : [],
   )
 
-  const fetchVersions = React.useCallback(async () => {
-    if (!objectKey) return
-    setLoading(true)
-    try {
-      if (!(await checkCapability("objects.version.list", { bucket: bucketName, prefix: objectKey }))) {
-        message.error(t("Access Denied"))
+  const allowed =
+    visible && !!objectKey && canCapability("objects.version.list", { bucket: bucketName, prefix: objectKey })
+  const fetchVersions = React.useCallback(
+    async (pageToken?: string) => {
+      if (!allowed) return
+      request.current?.abort()
+      const controller = new AbortController()
+      request.current = controller
+      const { signal } = controller
+      if (!pageToken) {
+        cursors.current.clear()
+        loadedVersions.current.clear()
         setVersions([])
-        return
       }
-      const response = await listObjectVersions(objectKey)
-      setVersions((response as { Versions?: VersionRow[] }).Versions ?? [])
-    } catch {
-      message.error(t("Failed to fetch versions"))
-      setVersions([])
-    } finally {
-      setLoading(false)
-    }
-  }, [objectKey, bucketName, checkCapability, listObjectVersions, message, t])
+      setLoading(true)
+      setExpanded(undefined)
+      setNext(undefined)
+      setError("")
+      try {
+        const page = await searchObjectVersions(bucketName, { object: objectKey, pageSize: 50, pageToken }, signal)
+        if (signal.aborted) return
+        if (page) {
+          if (page.nextPageToken && cursors.current.has(page.nextPageToken)) throw new Error("Repeated version cursor")
+          if (page.rows.some((row) => loadedVersions.current.has(row.VersionId)))
+            throw new Error("Repeated object version")
+          for (const row of page.rows) loadedVersions.current.add(row.VersionId)
+          if (page.nextPageToken) cursors.current.add(page.nextPageToken)
+          setProjected(true)
+          setVersions((previous) => (pageToken ? [...previous, ...page.rows] : page.rows))
+          setNext(page.nextPageToken)
+          return
+        }
+        throw new Error("Version listing unavailable")
+      } catch (error) {
+        if (signal.aborted) return
+        const status = (error as { status?: number })?.status
+        if (status === 401 || status === 403) setVersions([])
+        setError(status === 403 ? t("Access Denied") : t("Failed to fetch versions"))
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
+    },
+    [allowed, objectKey, bucketName, searchObjectVersions, t],
+  )
 
   React.useEffect(() => {
-    if (visible) fetchVersions()
-  }, [visible, fetchVersions])
+    if (allowed) void fetchVersions()
+    else {
+      setVersions([])
+      setNext(undefined)
+      setError("")
+      setLoading(false)
+    }
+    return () => request.current?.abort()
+  }, [allowed, fetchVersions])
 
   const copyVersionId = React.useCallback(
     async (versionId: string) => {
@@ -111,19 +155,6 @@ export function ObjectVersions({
       }
     },
     [message, t],
-  )
-
-  const getSignedUrlWithVersion = React.useCallback(
-    async (key: string, versionId: string, expiresIn = 3600, responseContentDisposition?: string) => {
-      const command = new GetObjectCommand({
-        Bucket: bucketName,
-        Key: key,
-        VersionId: versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId,
-        ResponseContentDisposition: responseContentDisposition,
-      })
-      return prefixPresignedUrl(client, await getSignedUrl(client, command, { expiresIn }), bucketName)
-    },
-    [bucketName, client],
   )
 
   const downloadVersion = React.useCallback(
@@ -141,14 +172,13 @@ export function ObjectVersions({
           return
         }
         const filename = objectKey.split("/").pop() ?? ""
-        const url = await getSignedUrlWithVersion(objectKey, versionId, 3600, getAttachmentContentDisposition(filename))
-        downloadUrl(url, filename)
+        await downloadObject(objectKey, filename, versionId, row.Revision)
         message.success(t("Download ready"))
       } catch (err) {
         message.error((err as Error)?.message ?? t("Download Failed"))
       }
     },
-    [bucketName, checkCapability, getSignedUrlWithVersion, objectKey, message, t],
+    [bucketName, checkCapability, downloadObject, objectKey, message, t],
   )
 
   const deleteVersion = React.useCallback(
@@ -161,18 +191,36 @@ export function ObjectVersions({
           message.error(t("Access Denied"))
           return
         }
-        await deleteObject(objectKey, versionId)
-        message.success(t("Delete Success"))
-        await fetchVersions()
-        onRefreshParent()
+        if (kvBuckets.has(bucketName)) {
+          message.error(t("Access Denied"))
+          return
+        }
+        const submit = await getObjectDeletion()
+        if (submit) {
+          const job = await submit(bucketName, {
+            scope: "BATCH",
+            items: [{ object: objectKey, versionId, revision: row.Revision }],
+            confirm: true,
+            allVersions: false,
+          })
+          setDeletion({ bucket: bucketName, object: objectKey, job })
+          return
+        }
+        throw new Error("Object deletion unavailable")
       } catch (err) {
-        message.error((err as Error)?.message ?? t("Delete Failed"))
+        message.error((err as { status?: number })?.status === 403 ? t("Access Denied") : t("Delete Failed"))
       } finally {
         setDeletingVersionId(null)
       }
     },
-    [bucketName, checkCapability, deleteObject, objectKey, message, t, fetchVersions, onRefreshParent],
+    [bucketName, checkCapability, getObjectDeletion, kvBuckets, objectKey, message, t],
   )
+  function finishDeletion(success: boolean) {
+    setDeletion(undefined)
+    if (success) message.success(t("Delete Success"))
+    void fetchVersions()
+    onRefreshParent()
+  }
 
   const restoreVersion = React.useCallback(
     (row: VersionRow) => {
@@ -190,7 +238,7 @@ export function ObjectVersions({
               message.error(t("Access Denied"))
               return false
             }
-            await restoreObjectVersion(objectKey, versionId)
+            await restoreObjectVersion(objectKey, versionId, row.Revision, row.HeadRevision)
             message.success(t("Restore Success"))
             await fetchVersions()
             onRefreshParent()
@@ -207,7 +255,10 @@ export function ObjectVersions({
   const versionStats = React.useMemo(
     () => ({
       count: versions.length,
-      totalSize: versions.reduce((total, row) => total + (typeof row.Size === "number" ? row.Size : 0), 0),
+      totalSize: versions.reduce<bigint | undefined>((total, row) => {
+        if (row.DeleteMarker || total === undefined) return total
+        return row.Size === undefined ? undefined : total + BigInt(row.Size)
+      }, 0n),
     }),
     [versions],
   )
@@ -236,6 +287,7 @@ export function ObjectVersions({
               >
                 <RiFileCopyLine className="size-3" aria-hidden />
               </Button>
+              {row.original.DeleteMarker && <Badge variant="outline">{t("Delete Marker")}</Badge>}
               {row.original.IsLatest ? (
                 <Badge variant="secondary" className="shrink-0">
                   {t("Current")}
@@ -257,7 +309,7 @@ export function ObjectVersions({
         id: "size",
         accessorFn: (row) => row.Size ?? 0,
         header: () => t("Size"),
-        cell: ({ row }) => (typeof row.original.Size === "number" ? formatBytes(row.original.Size) : ""),
+        cell: ({ row }) => (row.original.DeleteMarker ? "-" : formatBytes(row.original.Size, "-")),
         meta: { width: 140 },
       },
       {
@@ -271,27 +323,57 @@ export function ObjectVersions({
             versionId: row.original.VersionId,
           }
 
+          const versionId = row.original.VersionId
+          if (!versionId) return null
+          if (projected && versionId !== expanded) {
+            return (
+              <Button variant="outline" size="sm" onClick={() => setExpanded(versionId)}>
+                {t("Actions")}
+              </Button>
+            )
+          }
+          const allowedAction = (name: string) => row.original.Actions?.includes(name) ?? true
+          const canRead = !row.original.DeleteMarker
+          const canMutate = versionId !== "00000000-0000-0000-0000-000000000000"
+          const preview =
+            (allowedAction("PREVIEW") || allowedAction("DOWNLOAD")) &&
+            canRead &&
+            canCapability("objects.version.preview", objectContext)
+          const restore =
+            allowedAction("RESTORE") &&
+            canRead &&
+            canMutate &&
+            !row.original.IsLatest &&
+            canCapability("objects.version.restore", objectContext)
+          const download =
+            allowedAction("DOWNLOAD") && canRead && canCapability("objects.version.download", objectContext)
+          const remove =
+            allowedAction("DELETE_VERSION") && canMutate && canCapability("objects.version.delete", objectContext)
+          if (projected && !preview && !restore && !download && !remove)
+            return (
+              <span className="text-muted-foreground">{hasPendingChecks() ? t("Loading") : t("Access Denied")}</span>
+            )
           return (
             <div className="flex flex-wrap gap-2">
-              {canCapability("objects.version.preview", objectContext) ? (
+              {preview ? (
                 <Button variant="outline" size="sm" onClick={() => onPreview(row.original.VersionId ?? "")}>
                   <RiEyeLine className="size-4" aria-hidden />
                   {t("Preview")}
                 </Button>
               ) : null}
-              {!row.original.IsLatest && canCapability("objects.version.restore", objectContext) ? (
+              {restore ? (
                 <Button variant="outline" size="sm" onClick={() => restoreVersion(row.original)}>
                   <RiLoopLeftLine className="size-4" aria-hidden />
                   {t("Restore")}
                 </Button>
               ) : null}
-              {canCapability("objects.version.download", objectContext) ? (
+              {download ? (
                 <Button variant="outline" size="sm" onClick={() => downloadVersion(row.original)}>
                   <RiDownloadCloud2Line className="size-4" aria-hidden />
                   {t("Download")}
                 </Button>
               ) : null}
-              {canCapability("objects.version.delete", objectContext) ? (
+              {remove ? (
                 <Button
                   variant="destructive"
                   size="sm"
@@ -315,12 +397,15 @@ export function ObjectVersions({
     [
       formatBytes,
       t,
+      projected,
+      expanded,
       onPreview,
       copyVersionId,
       restoreVersion,
       downloadVersion,
       deleteVersion,
       canCapability,
+      hasPendingChecks,
       bucketName,
       objectKey,
       deletingVersionId,
@@ -335,6 +420,15 @@ export function ObjectVersions({
 
   return (
     <Dialog open={visible} onOpenChange={(open) => !open && onClose()} disablePointerDismissal>
+      {visible && deletion?.bucket === bucketName && deletion.object === objectKey && (
+        <ObjectJobDialog
+          key={deletion.job.name}
+          initial={deletion.job}
+          title={t("Delete")}
+          onSuccess={() => finishDeletion(true)}
+          onClose={() => finishDeletion(false)}
+        />
+      )}
       <DialogContent className="max-h-[85dvh] sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>{t("Object Versions")}</DialogTitle>
@@ -343,15 +437,29 @@ export function ObjectVersions({
         <DialogBody className="space-y-5">
           {" "}
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
+            {next && <span>{t("Loaded objects only")}</span>}
             <span>
               {t("Versions")}: <span className="font-medium text-foreground">{versionStats.count}</span>
             </span>
             <span>
               {t("Total")} {t("Size")}:{" "}
-              <span className="font-medium text-foreground">{formatBytes(versionStats.totalSize)}</span>
+              <span className="font-medium text-foreground">{formatBytes(versionStats.totalSize, "-")}</span>
             </span>
           </div>
-          <DataTable table={table} isLoading={loading} emptyTitle={t("No Versions")} />
+          <DataTable table={table} isLoading={loading && !versions.length} emptyTitle={t("No Versions")} />
+          {next && (
+            <Button variant="outline" disabled={loading} onClick={() => void fetchVersions(next)}>
+              {t("Load more")}
+            </Button>
+          )}
+          {error && (
+            <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+              {error}
+              <Button variant="outline" size="sm" onClick={() => void fetchVersions()}>
+                {t("Refresh")}
+              </Button>
+            </div>
+          )}
         </DialogBody>
       </DialogContent>
     </Dialog>

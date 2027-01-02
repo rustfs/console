@@ -1,195 +1,228 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
-import { buildImmediateKeyDeletionRequest } from "@/lib/sse/key-deletion"
+import { useAdmin } from "@/contexts/api-context"
 import type {
-  KmsCancelDeletionRequest,
+  KmsBackupCapabilities,
+  KmsBackupResponse,
+  KmsBackupStatusResponse,
   KmsConfigPayload,
   KmsCreateKeyRequest,
-  KmsCreateKeyResponse,
-  KmsDeleteKeyOptions,
-  KmsDetailedStatusResponse,
   KmsKeyDetailResponse,
-  KmsKeyLifecycleResponse,
   KmsKeyListResponse,
+  KmsKeyMarker,
+  KmsKeyMetadataMutationResponse,
   KmsMutationResponse,
   KmsRekeyJobSnapshot,
   KmsRekeyStartRequest,
-  KmsServiceStatusResponse,
+  KmsRestoreAbortResponse,
+  KmsRestoreOperation,
+  KmsRestoreRequest,
+  KmsRestoreValidationResult,
   KmsStartRequest,
 } from "@/types/kms"
 
 export function useSSE() {
-  const api = useApi()
+  const admin = useAdmin()
 
-  const getKMSStatus = useCallback(async (): Promise<KmsServiceStatusResponse> => {
-    return (await api.get("/kms/service-status", { suppress403Redirect: true })) as KmsServiceStatusResponse
-  }, [api])
+  const getKMSStatus = useCallback(() => admin.getKms(), [admin])
 
   const configureKMS = useCallback(
-    async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
-      return (await api.post("/kms/configure", data, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })) as KmsMutationResponse
+    async (data: KmsConfigPayload, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.configureKms("ConfigureKms", data, etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const reconfigureKMS = useCallback(
-    async (data: KmsConfigPayload): Promise<KmsMutationResponse> => {
-      return (await api.post("/kms/reconfigure", data, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })) as KmsMutationResponse
+    async (data: KmsConfigPayload, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.configureKms("ReconfigureKms", data, etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const startKMS = useCallback(
-    async (data: KmsStartRequest = {}): Promise<KmsMutationResponse> => {
-      return (await api.post("/kms/start", data, { suppress403Redirect: true })) as KmsMutationResponse
+    async (data: KmsStartRequest = {}, etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.startKms(data.force, etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const stopKMS = useCallback(async (): Promise<KmsMutationResponse> => {
-    return (await api.post("/kms/stop", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+  const stopKMS = useCallback(
+    async (etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.stopKms(etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
 
-  const getConfiguration = useCallback(async () => {
-    return api.get("/kms/config", { suppress403Redirect: true }) as Promise<{
-      backend: string
-      default_key_id?: string | null
-      cache_enabled: boolean
-      cache_max_keys: number
-      cache_ttl_seconds: number
-    }>
-  }, [api])
+  const reloadKMS = useCallback(
+    async (etag?: string): Promise<KmsMutationResponse> => {
+      const result = await admin.reloadKms(etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const getConfiguration = useCallback(() => admin.getKmsConfig(), [admin])
 
   const clearCache = useCallback(async (): Promise<KmsMutationResponse> => {
-    return (await api.post("/kms/clear-cache", {}, { suppress403Redirect: true })) as KmsMutationResponse
-  }, [api])
+    const result = await admin.clearKmsCache()
+    if (result) return result
+    throw new Error("KMS operation unavailable")
+  }, [admin])
 
-  const getDetailedStatus = useCallback(async (): Promise<KmsDetailedStatusResponse> => {
-    return (await api.get("/kms/status", { suppress403Redirect: true })) as KmsDetailedStatusResponse
-  }, [api])
+  const getDetailedStatus = useCallback(() => admin.getKmsStatus(), [admin])
 
   const startRekey = useCallback(
     async (data: KmsRekeyStartRequest = {}): Promise<KmsRekeyJobSnapshot> => {
-      return (await api.post("/kms/keys/rekey", data, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
+      const result = await admin.rekeyKms(data)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const getRekeyStatus = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.get("/kms/keys/rekey/status", {
-      dedupe: false,
-      suppress403Redirect: true,
-    })) as KmsRekeyJobSnapshot
-  }, [api])
+  const getRekeyStatus = useCallback(
+    async (current?: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      // Keep polling the protocol and generation used for the displayed sweep.
+      if (!current || current.operation) {
+        const result = await admin.getKmsRekeyStatus(current?.operation)
+        if (result === null) throw Object.assign(new Error("no rekey sweep has run"), { status: 404 })
+        if (result) return result
+      }
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
 
-  const cancelRekey = useCallback(async (): Promise<KmsRekeyJobSnapshot> => {
-    return (await api.post("/kms/keys/rekey/cancel", {}, { suppress403Redirect: true })) as KmsRekeyJobSnapshot
-  }, [api])
+  const cancelRekey = useCallback(
+    async (current: KmsRekeyJobSnapshot): Promise<KmsRekeyJobSnapshot> => {
+      if (current.operation) return admin.cancelKmsRekey(current)
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
 
   const createKey = useCallback(
-    async (data: KmsCreateKeyRequest): Promise<KmsCreateKeyResponse> => {
-      const requestData = {
-        key_usage: data.key_usage || "EncryptDecrypt",
-        description: data.description,
-        tags: data.tags,
-      }
-      return (await api.post("/kms/keys", requestData, { suppress403Redirect: true })) as KmsCreateKeyResponse
+    async (data: KmsCreateKeyRequest, setDefault?: { etag?: string }) => {
+      const result = await admin.createKmsKey(data, setDefault)
+      if (result !== undefined) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const getKeyDetails = useCallback(
-    async (keyId: string): Promise<KmsKeyDetailResponse> => {
-      return (await api.get(`/kms/keys/${encodeURIComponent(keyId)}`, {
-        suppress403Redirect: true,
-      })) as KmsKeyDetailResponse
+    async (keyId: string, options: { impact?: boolean } = {}): Promise<KmsKeyDetailResponse> => {
+      const detail = await admin.getKmsKey(keyId, options)
+      if (detail) return detail
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const getKeyList = useCallback(
-    async (params?: { limit?: number; marker?: string }): Promise<KmsKeyListResponse> => {
-      const queryParams = new URLSearchParams()
-      if (params?.limit) queryParams.append("limit", params.limit.toString())
-      if (params?.marker) queryParams.append("marker", params.marker)
-      const url = queryParams.toString() ? `/kms/keys?${queryParams}` : "/kms/keys"
-      return (await api.get(url, { suppress403Redirect: true })) as KmsKeyListResponse
+    async (params?: { limit?: number; marker?: KmsKeyMarker }): Promise<KmsKeyListResponse> => {
+      const page = await admin.listKmsKeys(params)
+      if (page) return page
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const deleteKey = useCallback(
-    async (keyId: string, options: KmsDeleteKeyOptions = {}): Promise<KmsMutationResponse> => {
-      const queryParams = new URLSearchParams({ keyId: keyId })
-      if (options.pending_window_in_days != null) {
-        queryParams.append("pending_window_in_days", String(options.pending_window_in_days))
-      }
-      const url = `/kms/keys/delete?${queryParams.toString()}`
-      return (await api.delete(url, { suppress403Redirect: true })) as KmsMutationResponse
+  const updateKeyDescription = useCallback(
+    async (keyId: string, description: string, etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.updateKmsKey({ key_id: keyId, etag }, description)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const forceDeleteKey = useCallback(
-    async (keyId: string, confirmKeyId: string): Promise<KmsMutationResponse> => {
-      return (await api.delete("/kms/keys/delete", {
-        body: buildImmediateKeyDeletionRequest(keyId, confirmKeyId),
-        suppress403Redirect: true,
-      })) as KmsMutationResponse
+  const addKeyTags = useCallback(
+    async (keyId: string, tags: Record<string, string>, etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.addKmsKeyTags(
+        { key_id: keyId, etag },
+        Object.entries(tags).map(([key, value]) => ({ key, value })),
+      )
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const cancelKeyDeletion = useCallback(
-    async (request: string | KmsCancelDeletionRequest): Promise<KmsMutationResponse> => {
-      const keyId = typeof request === "string" ? request : request.key_id
-      const url = `/kms/keys/cancel-deletion?keyId=${encodeURIComponent(keyId)}`
-      return (await api.post(url, typeof request === "string" ? {} : request, {
-        suppress403Redirect: true,
-      })) as KmsMutationResponse
+  const removeKeyTags = useCallback(
+    async (keyId: string, tagKeys: string[], etag?: string): Promise<KmsKeyMetadataMutationResponse> => {
+      const result = await admin.removeKmsKeyTags({ key_id: keyId, etag }, tagKeys)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const rotateKey = useCallback(
-    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
-      return (await api.post(
-        "/kms/keys/rotate",
-        { key_id: keyId },
-        { suppress403Redirect: true },
-      )) as KmsKeyLifecycleResponse
-    },
-    [api],
+  const getKmsBackupCapabilities = useCallback(
+    (): Promise<KmsBackupCapabilities> => admin.getKmsBackupCapabilities(),
+    [admin],
   )
 
-  const enableKey = useCallback(
-    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
-      return (await api.post(
-        "/kms/keys/enable",
-        { key_id: keyId },
-        { suppress403Redirect: true },
-      )) as KmsKeyLifecycleResponse
+  const getKmsBackupStatus = useCallback(async (): Promise<KmsBackupStatusResponse> => {
+    const result = await admin.getKmsBackupStatus()
+    if (result) return result
+    throw new Error("KMS operation unavailable")
+  }, [admin])
+
+  const createKmsBackup = useCallback(
+    async (backupId?: string): Promise<KmsBackupResponse> => {
+      const result = await admin.createKmsBackup(backupId)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
   )
 
-  const disableKey = useCallback(
-    async (keyId: string): Promise<KmsKeyLifecycleResponse> => {
-      return (await api.post(
-        "/kms/keys/disable",
-        { key_id: keyId },
-        { suppress403Redirect: true },
-      )) as KmsKeyLifecycleResponse
+  const validateKmsRestore = useCallback(
+    async (file: File, observedGeneration?: string): Promise<KmsRestoreValidationResult> => {
+      const result = await admin.validateKmsRestore(file, observedGeneration)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
     },
-    [api],
+    [admin],
+  )
+
+  const restoreKms = useCallback(
+    async (request: KmsRestoreRequest): Promise<KmsRestoreOperation> => {
+      const result = await admin.createKmsRestore(request)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const getKmsRestoreOperation = useCallback(
+    async (restoreOrOperation: string): Promise<KmsRestoreOperation> => {
+      const result = await admin.getKmsRestoreOperation(restoreOrOperation)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
+  )
+
+  const abortKmsRestore = useCallback(
+    async (restoreOrOperation: string, confirmTargetKeyDir: string, etag: string): Promise<KmsRestoreAbortResponse> => {
+      const result = await admin.abortKmsRestore(restoreOrOperation, confirmTargetKeyDir, etag)
+      if (result) return result
+      throw new Error("KMS operation unavailable")
+    },
+    [admin],
   )
 
   return {
@@ -198,6 +231,7 @@ export function useSSE() {
     reconfigureKMS,
     startKMS,
     stopKMS,
+    reloadKMS,
     getConfiguration,
     clearCache,
     getDetailedStatus,
@@ -205,13 +239,24 @@ export function useSSE() {
     getRekeyStatus,
     cancelRekey,
     createKey,
-    rotateKey,
-    enableKey,
-    disableKey,
+    updateKeyDescription,
+    addKeyTags,
+    removeKeyTags,
+    getKmsLocalBackupCapabilities: admin.getKmsLocalBackupCapabilities,
+    getKmsLocalBackupStatus: admin.getKmsLocalBackupStatus,
+    createKmsLocalBackup: admin.createKmsLocalBackup,
+    dryRunKmsLocalRestore: admin.dryRunKmsLocalRestore,
+    restoreLocalKms: admin.restoreLocalKms,
+    abortKmsLocalRestore: admin.abortKmsLocalRestore,
+    getKmsBackupCapabilities,
+    getKmsBackupStatus,
+    createKmsBackup,
+    validateKmsRestore,
+    restoreKms,
+    getKmsRestoreOperation,
+    abortKmsRestore,
     getKeyDetails,
     getKeyList,
-    deleteKey,
-    forceDeleteKey,
-    cancelKeyDeletion,
+    prepareKeyAction: admin.prepareKmsKeyAction,
   }
 }

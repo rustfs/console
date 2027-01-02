@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { ChecksumAlgorithm, PutObjectCommand } from "@aws-sdk/client-s3"
 import { useTranslation } from "react-i18next"
 import { RiFolderAddLine, RiKey2Line, RiRefreshLine, RiShieldCheckLine, RiUploadCloudLine } from "@remixicon/react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -26,24 +25,12 @@ import { ObjectList } from "@/components/object/list"
 import { ObjectPathLinks } from "@/components/object/path-links"
 import { ObjectPreviewModal } from "@/components/object/preview-modal"
 import { ObjectUploadPicker } from "@/components/object/upload-picker"
-import { useS3Optional } from "@/contexts/s3-context"
 import { useTasks } from "@/contexts/task-context"
-import { useObject } from "@/hooks/use-object"
-import { usePermissions } from "@/hooks/use-permissions"
 import { useS3ExpressActions, useS3ExpressSession } from "@/hooks/use-s3-express"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
-import { downloadUrl } from "@/lib/export-file"
 import { useMessage } from "@/lib/feedback/message"
 import { createObjectPreviewInfo } from "@/lib/object-preview"
 import type { S3ControlAccessPointSummary } from "@/lib/s3-control"
-
-const EXPRESS_CHECKSUM_ALGORITHMS = [
-  { label: "CRC32C", value: ChecksumAlgorithm.CRC32C },
-  { label: "CRC32", value: ChecksumAlgorithm.CRC32 },
-  { label: "CRC64NVME", value: ChecksumAlgorithm.CRC64NVME },
-  { label: "SHA256", value: ChecksumAlgorithm.SHA256 },
-  { label: "SHA1", value: ChecksumAlgorithm.SHA1 },
-] as const
+import { EXPRESS_CHECKSUM_ALGORITHMS, type ExpressChecksumAlgorithm } from "@/lib/s3-express"
 
 type ExpressWriteCondition = "none" | "if-none-match" | "if-match"
 
@@ -66,13 +53,16 @@ export function ZonalObjectsPanel({
 }: ZonalObjectsPanelProps) {
   const { t } = useTranslation()
   const message = useMessage()
-  const s3Client = useS3Optional()
   const tasks = useTasks()
-  const { mayCapability } = usePermissions()
   const expressActions = useS3ExpressActions()
   const targetEndpoint = activeTarget || bucketName
-  const objectApi = useObject(targetEndpoint)
-  const { session, loading: sessionLoading, error: sessionError, inspectSession } = useS3ExpressSession(targetEndpoint)
+  const {
+    session,
+    loading: sessionLoading,
+    error: sessionError,
+    inspectSession,
+    zonalClient,
+  } = useS3ExpressSession(targetEndpoint)
 
   const [accessPoints, setAccessPoints] = React.useState<S3ControlAccessPointSummary[]>([])
   const [refreshTrigger, setRefreshTrigger] = React.useState(0)
@@ -81,6 +71,8 @@ export function ZonalObjectsPanel({
   const [infoKey, setInfoKey] = React.useState<string | null>(null)
   const [showPreview, setShowPreview] = React.useState(false)
   const [previewObject, setPreviewObject] = React.useState<Record<string, unknown> | null>(null)
+  const previewBlobUrlRef = React.useRef<string | null>(null)
+  const previewRequestIdRef = React.useRef(0)
 
   // Create Folder Dialog
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false)
@@ -90,7 +82,7 @@ export function ZonalObjectsPanel({
   // Direct Checksummed / Conditional PutObject Dialog
   const [checksumPutOpen, setChecksumPutOpen] = React.useState(false)
   const [putObjectKey, setPutObjectKey] = React.useState("")
-  const [putChecksumAlg, setPutChecksumAlg] = React.useState<ChecksumAlgorithm>(ChecksumAlgorithm.CRC32C)
+  const [putChecksumAlg, setPutChecksumAlg] = React.useState<ExpressChecksumAlgorithm>("CRC32C")
   const [putCondition, setPutCondition] = React.useState<ExpressWriteCondition>("none")
   const [putIfMatchEtag, setPutIfMatchEtag] = React.useState("")
   const [putFile, setPutFile] = React.useState<File | null>(null)
@@ -99,7 +91,7 @@ export function ZonalObjectsPanel({
   const [putError, setPutError] = React.useState("")
 
   const normalizedPrefix = prefix ? (prefix.endsWith("/") ? prefix : `${prefix}/`) : ""
-  const canUpload = mayCapability("objects.upload", { bucket: bucketName, prefix: normalizedPrefix })
+  const canUpload = Boolean(zonalClient)
 
   React.useEffect(() => {
     let cancelled = false
@@ -143,52 +135,98 @@ export function ZonalObjectsPanel({
     [activeTarget, bucketName],
   )
 
-  const handleBreadcrumbClick = (segmentPath: string) => {
-    const clean = segmentPath.replace(/^\/+/, "")
-    onPrefixChange(clean ? `${clean}/` : "")
-  }
+  const handleBreadcrumbClick = React.useCallback(
+    (segmentPath: string) => {
+      const clean = segmentPath.replace(/^\/+/, "")
+      onPrefixChange(clean ? `${clean}/` : "")
+    },
+    [onPrefixChange],
+  )
 
-  const handleRefresh = () => {
+  const handleRefresh = React.useCallback(() => {
     setRefreshTrigger((n) => n + 1)
-  }
+  }, [])
+
+  const handleOpenInfo = React.useCallback((_b: string, key: string) => {
+    setInfoKey(key)
+    setInfoOpen(true)
+  }, [])
+
+  const handleUploadClick = React.useCallback(() => {
+    setUploadPickerOpen(true)
+  }, [])
+
+  const revokePreviewBlobUrl = React.useCallback(() => {
+    if (previewBlobUrlRef.current && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(previewBlobUrlRef.current)
+      previewBlobUrlRef.current = null
+    }
+  }, [])
+
+  React.useEffect(() => {
+    return () => {
+      previewRequestIdRef.current += 1
+      revokePreviewBlobUrl()
+    }
+  }, [revokePreviewBlobUrl])
 
   const handleOpenPreview = React.useCallback(
     async ({ key, data }: { key?: string; data?: Record<string, unknown> }) => {
-      if (!key) return
-      const info = data ?? (await objectApi.getObjectInfo(key))
-      setPreviewObject(createObjectPreviewInfo(key, info))
-      setShowPreview(true)
+      if (!key || !zonalClient) return
+      const requestId = ++previewRequestIdRef.current
+      try {
+        const [info, blobRes] = await Promise.all([
+          data ? Promise.resolve(data) : zonalClient.headObject(key),
+          zonalClient.getObjectBlob(key),
+        ])
+        if (requestId !== previewRequestIdRef.current) return
+        revokePreviewBlobUrl()
+        const objectUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(blobRes.blob) : ""
+        previewBlobUrlRef.current = objectUrl || null
+        setPreviewObject(
+          createObjectPreviewInfo(key, {
+            ...info,
+            ContentType: blobRes.contentType ?? (info as { ContentType?: string }).ContentType,
+            ContentLength: blobRes.contentLength ?? (info as { ContentLength?: number }).ContentLength,
+            ...(objectUrl ? { PreviewUrl: objectUrl } : {}),
+          }),
+        )
+        setShowPreview(true)
+      } catch (err) {
+        if (requestId === previewRequestIdRef.current) {
+          message.error((err as Error)?.message || t("Preview unavailable"))
+        }
+      }
     },
-    [objectApi],
+    [message, revokePreviewBlobUrl, t, zonalClient],
+  )
+
+  const handlePreviewCallback = React.useCallback(
+    (params: { key?: string; data?: Record<string, unknown> }) => {
+      void handleOpenPreview(params)
+    },
+    [handleOpenPreview],
   )
 
   const handleDownloadPreview = async () => {
     const key = previewObject?.Key as string | undefined
-    if (!key) return
+    if (!key || !zonalClient) return
     try {
       const fileName = key.split("/").pop() || "download"
-      const url = await objectApi.getSignedUrl(key, 300, getAttachmentContentDisposition(fileName))
-      downloadUrl(url, fileName)
+      await zonalClient.downloadObject(key, fileName)
     } catch (err) {
       message.error((err as Error)?.message || t("Download Failed"))
     }
   }
 
   const handleCreateFolder = async () => {
-    if (!s3Client || folderSaving) return
+    if (!zonalClient || folderSaving) return
     const clean = folderName.trim().replace(/^\/+|\/+$/g, "")
     if (!clean) return
     setFolderSaving(true)
     try {
       const folderKey = `${normalizedPrefix}${clean}/`
-      await s3Client.send(
-        new PutObjectCommand({
-          Bucket: targetEndpoint,
-          Key: folderKey,
-          Body: new Uint8Array(0),
-          ContentType: "application/x-directory",
-        }),
-      )
+      await zonalClient.createFolder(folderKey)
       message.success(t("Create Success"))
       setFolderDialogOpen(false)
       setFolderName("")
@@ -201,7 +239,7 @@ export function ZonalObjectsPanel({
   }
 
   const handleChecksumPut = async () => {
-    if (!s3Client || putSaving) return
+    if (!zonalClient || putSaving) return
     const relKey = putObjectKey.trim().replace(/^\/+/, "")
     if (!relKey) {
       setPutError(t("Object key is required"))
@@ -216,17 +254,14 @@ export function ZonalObjectsPanel({
     try {
       const fullKey = `${normalizedPrefix}${relKey}`
       const payloadBytes = putFile ? new Uint8Array(await putFile.arrayBuffer()) : new TextEncoder().encode(putTextBody)
-      await s3Client.send(
-        new PutObjectCommand({
-          Bucket: targetEndpoint,
-          Key: fullKey,
-          Body: payloadBytes,
-          ContentType: putFile?.type || "application/octet-stream",
-          ChecksumAlgorithm: putChecksumAlg,
-          ...(putCondition === "if-none-match" ? { IfNoneMatch: "*" } : {}),
-          ...(putCondition === "if-match" ? { IfMatch: putIfMatchEtag.trim() } : {}),
-        }),
-      )
+      await zonalClient.putObject({
+        key: fullKey,
+        body: payloadBytes,
+        contentType: putFile?.type || "application/octet-stream",
+        checksumAlgorithm: putChecksumAlg,
+        ...(putCondition === "if-none-match" ? { ifNoneMatch: "*" } : {}),
+        ...(putCondition === "if-match" ? { ifMatch: putIfMatchEtag.trim() } : {}),
+      })
       message.success(t("Upload Completed"))
       setChecksumPutOpen(false)
       setPutObjectKey("")
@@ -373,21 +408,20 @@ export function ZonalObjectsPanel({
         <ObjectPathLinks objectKey={normalizedPrefix} bucketName={targetEndpoint} onClick={handleBreadcrumbClick} />
       </div>
 
-      {/* Zonal Object Table (with inline Append, Atomic Rename, Conditional Delete & 300s Presign) */}
+      {/* Zonal Object Table (with inline Append, Atomic Rename, Conditional Delete & Zonal Session) */}
       <ObjectList
+        reader={zonalClient?.objectReader ?? null}
         bucket={targetEndpoint}
         isDirectoryBucket
+        zonalClient={zonalClient}
         buildPath={buildExpressObjectPath}
         path={normalizedPrefix}
-        onOpenInfo={(_b, key) => {
-          setInfoKey(key)
-          setInfoOpen(true)
-        }}
-        onUploadClick={() => setUploadPickerOpen(true)}
+        onOpenInfo={handleOpenInfo}
+        onUploadClick={handleUploadClick}
         canUpload={canUpload}
         onRefresh={handleRefresh}
         refreshTrigger={refreshTrigger}
-        onPreview={(params) => void handleOpenPreview(params)}
+        onPreview={handlePreviewCallback}
       />
 
       <ObjectUploadPicker
@@ -396,11 +430,26 @@ export function ZonalObjectsPanel({
         bucketName={targetEndpoint}
         prefix={normalizedPrefix}
         canUpload={canUpload}
+        onUploadFiles={
+          zonalClient
+            ? async (items) => {
+                for (const item of items) {
+                  await zonalClient.putObject({
+                    key: item.key,
+                    body: item.file,
+                    contentType: item.file.type || "application/octet-stream",
+                  })
+                }
+              }
+            : undefined
+        }
         onSuccess={handleRefresh}
       />
 
       <ObjectInfo
         bucketName={targetEndpoint}
+        isDirectoryBucket
+        zonalClient={zonalClient}
         objectKey={infoKey}
         open={infoOpen}
         onOpenChange={setInfoOpen}
@@ -410,7 +459,14 @@ export function ZonalObjectsPanel({
 
       <ObjectPreviewModal
         show={showPreview}
-        onShowChange={setShowPreview}
+        onShowChange={(nextShow) => {
+          if (!nextShow) {
+            previewRequestIdRef.current += 1
+            setPreviewObject(null)
+            revokePreviewBlobUrl()
+          }
+          setShowPreview(nextShow)
+        }}
         object={previewObject}
         bucketName={targetEndpoint}
         onDownload={handleDownloadPreview}
@@ -498,7 +554,7 @@ export function ZonalObjectsPanel({
                 <FieldContent>
                   <Select
                     value={putChecksumAlg}
-                    onValueChange={(val) => val && setPutChecksumAlg(val as ChecksumAlgorithm)}
+                    onValueChange={(val) => val && setPutChecksumAlg(val as ExpressChecksumAlgorithm)}
                   >
                     <SelectTrigger id="express-put-checksum" aria-label={t("Checksum Algorithm")}>
                       <SelectValue />

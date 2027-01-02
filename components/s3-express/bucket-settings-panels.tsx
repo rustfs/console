@@ -24,7 +24,6 @@ import {
 } from "@/components/dialog"
 import { DANGER_BUTTON_CLASS } from "@/components/danger-button"
 import { Identifier } from "@/components/vectors/shared"
-import { useBucket } from "@/hooks/use-bucket"
 import { useS3ExpressActions, useS3ExpressCapabilities } from "@/hooks/use-s3-express"
 import { useSSE } from "@/hooks/use-sse"
 import { isMissingBucketConfiguration } from "@/lib/bucket-configuration"
@@ -40,7 +39,7 @@ import { cn } from "@/lib/utils"
 export function DirectoryBucketPolicyPanel({ bucketName, bucketArn }: { bucketName: string; bucketArn?: string }) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { getBucketPolicy, putBucketPolicy, deleteBucketPolicy } = useBucket()
+  const { getBucketPolicy, putBucketPolicy, deleteBucketPolicy } = useS3ExpressActions()
   const { capabilities } = useS3ExpressCapabilities()
   const resolvedArn =
     bucketArn || buildDirectoryBucketArn(bucketName, "us-east-1", capabilities.accountId || DEFAULT_RUSTFS_ACCOUNT_ID)
@@ -219,7 +218,7 @@ export function DirectoryBucketPolicyPanel({ bucketName, bucketArn }: { bucketNa
 export function DirectoryBucketEncryptionPanel({ bucketName }: { bucketName: string }) {
   const { t } = useTranslation()
   const message = useMessage()
-  const { getBucketEncryption, putBucketEncryption, deleteBucketEncryption } = useBucket()
+  const { getBucketEncryption, putBucketEncryption, deleteBucketEncryption } = useS3ExpressActions()
   const { getKeyList } = useSSE()
 
   const [algorithm, setAlgorithm] = React.useState<"AES256" | "aws:kms">("AES256")

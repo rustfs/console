@@ -1,54 +1,49 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
-import type {
-  DeleteOidcConfigResponse,
-  OidcConfigResponse,
-  SaveOidcConfigPayload,
-  SaveOidcConfigResponse,
-  ValidateOidcConfigPayload,
-  ValidateOidcConfigResponse,
-} from "@/types/oidc"
+import { useAdmin } from "@/contexts/api-context"
+import { readOidcDirectory } from "@/lib/oidc-directory"
+import type { OidcConfigProvider, SaveOidcConfigPayload, ValidateOidcConfigPayload } from "@/types/oidc"
 
 export function useOidcConfig() {
-  const api = useApi()
+  const admin = useAdmin()
 
-  const getOidcConfig = useCallback(async () => {
-    return (await api.get("/oidc/config", { suppress403Redirect: true })) as OidcConfigResponse
-  }, [api])
+  const getOidcConfig = useCallback(
+    (signal: AbortSignal) => readOidcDirectory(admin.listIdentityProviders, () => admin.getOidcRuntime(signal), signal),
+    [admin],
+  )
 
   const saveOidcConfig = useCallback(
-    async (providerId: string, payload: SaveOidcConfigPayload) => {
-      return (await api.put(`/oidc/config/${encodeURIComponent(providerId)}`, payload, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })) as SaveOidcConfigResponse
+    async (providerId: string, payload: SaveOidcConfigPayload, current: OidcConfigProvider | null) => {
+      const saved = current
+        ? await admin.updateOidcProvider(current, payload)
+        : await admin.createOidcProvider(providerId, payload)
+      if (saved) return { success: true, message: "", restart_required: true }
+      throw new Error("OIDC operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const deleteOidcConfig = useCallback(
-    async (providerId: string) => {
-      return (await api.delete(`/oidc/config/${encodeURIComponent(providerId)}`, {
-        suppress403Redirect: true,
-      })) as DeleteOidcConfigResponse
+    async (current: OidcConfigProvider) => {
+      if (await admin.deleteOidcProvider(current)) return { success: true, message: "", restart_required: true }
+      throw new Error("OIDC operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   const validateOidcConfig = useCallback(
     async (payload: ValidateOidcConfigPayload) => {
-      return (await api.post("/oidc/validate", payload, {
-        suppress403Redirect: true,
-        suppressBodyLogging: true,
-      })) as ValidateOidcConfigResponse
+      const result = await admin.validateOidcProvider(payload)
+      if (result) return { ...result, message: "" }
+      throw new Error("OIDC operation unavailable")
     },
-    [api],
+    [admin],
   )
 
   return {
     getOidcConfig,
+    getOidcProviderForEdit: admin.getOidcProviderForEdit,
     saveOidcConfig,
     deleteOidcConfig,
     validateOidcConfig,

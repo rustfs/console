@@ -21,7 +21,7 @@ const source = ts
           ? "useApiOptional"
           : null
     const stub = hook
-      ? `export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
+      ? `export const useAdminOptional = () => globalThis[Symbol.for("effective-permission-hook-fixture")].admin; export function ${hook}() { return globalThis[Symbol.for("effective-permission-hook-fixture")].${hook}() }`
       : null
     const url = stub
       ? `data:text/javascript,${encodeURIComponent(stub)}`
@@ -57,7 +57,6 @@ async function mount(
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
   const requests: PermissionRequest[] = []
   const api = {
-    resolveUrl: (path: string) => `https://fixture.invalid${path}`,
     async get(path: string) {
       return path === "/accountinfo?view=snapshot" ? { policy: identityPolicy } : { is_admin: false }
     },
@@ -71,6 +70,16 @@ async function mount(
   const setIsAdmin = () => {}
   Reflect.set(globalThis, mocksKey, {
     useApiOptional: () => api,
+    admin: {
+      async checkAccountPermissions(checks: PermissionRequest[]) {
+        const { results } = await api.post(
+          "/rustfs/admin/v5/account:checkPermissions",
+          { checks },
+          { suppressBodyLogging: true },
+        )
+        return { results: results.map((row) => ({ ...row, decision: row.decision.toUpperCase() })) }
+      },
+    },
     useAuth: () => ({ isAdmin: false, isAuthenticated: true, credentials, setIsAdmin }),
   })
   let permissions!: ReturnType<typeof UsePermissions>
@@ -116,7 +125,7 @@ test("a bucket-policy allowance enables an exact operation absent from the ident
   assert.ok(mounted.requests.some(({ action, object }) => action === "s3:PutObject" && object === "/file.txt"))
 })
 
-test("an explicitly empty warehouse object retains the bucket ARN on a legacy server", async (t) => {
+test("a missing permission service denies an explicitly empty warehouse object", async (t) => {
   const mounted = await mount(
     t,
     () => {
@@ -131,12 +140,12 @@ test("an explicitly empty warehouse object retains the bucket ARN on a legacy se
   await act(async () => {
     allowed = await mounted.permissions.checkAction("admin:GetTableNamespace", { bucket: "alice-data", objectKey: "" })
   })
-  assert.equal(allowed, true)
-  assert.equal(mounted.permissions.canAction("admin:GetTableNamespace", { bucket: "alice-data", objectKey: "" }), true)
+  assert.equal(allowed, false)
+  assert.equal(mounted.permissions.canAction("admin:GetTableNamespace", { bucket: "alice-data", objectKey: "" }), false)
   assert.ok(mounted.requests.some((request) => request.object === ""))
 })
 
-test("legacy bucket creation uses action potential when a resource variable cannot be resolved", async (t) => {
+test("a missing permission service never authorizes bucket creation from resource hints", async (t) => {
   const mounted = await mount(
     t,
     () => {
@@ -155,14 +164,14 @@ test("legacy bucket creation uses action potential when a resource variable cann
   )
   await act(async () => {
     await mounted.permissions.loadAction({ action: "s3:CreateBucket", context: { bucket: "fixture-alice-project" } })
-    assert.equal(mounted.permissions.mayCapability("bucket.create", { bucket: "fixture-alice-project" }), true)
+    assert.equal(mounted.permissions.mayCapability("bucket.create", { bucket: "fixture-alice-project" }), false)
   })
   let allowed = false
   await act(async () => {
     allowed = await mounted.permissions.checkCapability("bucket.create", { bucket: "fixture-alice-project" })
   })
-  assert.equal(allowed, true)
-  assert.equal(mounted.permissions.mayCapability("bucket.create", { bucket: "other-user-project" }), true)
+  assert.equal(allowed, false)
+  assert.equal(mounted.permissions.mayCapability("bucket.create", { bucket: "other-user-project" }), false)
 })
 
 test("legacy bucket creation remains unavailable when the action is absent", async (t) => {
@@ -204,6 +213,20 @@ test("an unknown-target hint shows an entry point but cannot authorize a concret
     allowed = await mounted.permissions.checkCapability("objects.upload", target)
   })
   assert.equal(allowed, false)
+})
+
+test("an unknown alternative cannot hide a granted bucket policy capability", async (t) => {
+  const mounted = await mount(t, ({ action }) => ({
+    decision: action === "s3:PutBucketPolicy" ? "allowed" : "unknown",
+  }))
+  const bucket = { bucket: "alice-data" }
+  await act(async () => {
+    assert.equal(mounted.permissions.capabilityState("bucket.policy.edit", bucket), "pending")
+  })
+  assert.equal(mounted.permissions.capabilityState("bucket.policy.edit", bucket), "allowed")
+  assert.equal(mounted.permissions.canCapability("bucket.policy.edit", bucket), true)
+  assert.equal(mounted.permissions.capabilityState("bucket.policy.delete", bucket), "unknown")
+  assert.equal(mounted.permissions.canCapability("bucket.policy.delete", bucket), false)
 })
 
 test("a task's old checker cannot inherit the next user's credentials", async (t) => {

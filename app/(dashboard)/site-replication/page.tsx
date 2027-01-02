@@ -16,11 +16,20 @@ import {
 } from "@remixicon/react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { CopyButton } from "@/components/copy-button"
 import { DataTable } from "@/components/data-table/data-table"
+import { SiteRepairLookup } from "@/components/site-replication/repair-lookup"
 import { SiteResyncDialog, SiteResyncState } from "@/components/site-replication/resync-dialog"
-import { siteActions, sitePermissions, resyncActivity, removalProblem } from "@/lib/site-replication-operations"
+import { SiteStatusDetails } from "@/components/site-replication/status-details"
+import {
+  siteActions,
+  sitePermissions,
+  resyncActivity,
+  removalProblem,
+  SiteResyncReadError,
+} from "@/lib/site-replication-operations"
 import { SiteReplicationEditForm } from "@/components/site-replication/edit-form"
 import { SiteReplicationNewForm } from "@/components/site-replication/new-form"
 import { Badge } from "@/components/ui/badge"
@@ -38,6 +47,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions, useActionChecks } from "@/hooks/use-permissions"
+import { SiteChangeUnconfirmed } from "@/lib/admin-site-actions"
 import { useSiteReplication } from "@/hooks/use-site-replication"
 import { useSystem } from "@/hooks/use-system"
 import { formatDateTime, formatDuration, formatInteger } from "@/lib/functions"
@@ -54,6 +64,8 @@ import {
   type SiteReplicationHealthIssue,
   type SiteReplicationHealthLevel,
 } from "@/lib/site-replication-health"
+import type { SiteListPeer, SiteOverview } from "@/lib/admin-site-overview"
+import { replicationAdminOrigin } from "@/lib/admin-replication"
 import { extractServerDeploymentId, resolveSiteReplicationLocalSite } from "@/lib/site-replication-local-site"
 import { isHttpsSiteReplicationEndpoint } from "@/lib/site-replication-tls"
 import { cn } from "@/lib/utils"
@@ -147,7 +159,9 @@ const OPERATION_LABELS: Record<string, string> = {
 function describeIssue(t: Translate, issue: SiteReplicationHealthIssue, siteName: (deploymentId: string) => string) {
   switch (issue.kind) {
     case "peer-offline":
-      return t("Site {site} is unreachable, so nothing replicates to it.", { site: siteName(issue.deploymentId) })
+      return t("Management sync with {site} is unavailable. Object replication may still be running.", {
+        site: siteName(issue.deploymentId),
+      })
     case "pending-operation": {
       const { operation, pendingPeers } = issue.operation
       const label = OPERATION_LABELS[operation] ? t(OPERATION_LABELS[operation]) : operation
@@ -211,11 +225,12 @@ function describeDrift(t: Translate, item: SiteReplicationDriftItem, siteName: (
     .join("; ")
 }
 
-function formatTlsVerification(t: (key: string) => string, peer: SiteReplicationPeerInfo) {
+function formatTlsVerification(t: (key: string) => string, peer: SiteListPeer) {
   if (!isHttpsSiteReplicationEndpoint(peer.endpoint)) {
     return <span className="text-muted-foreground">-</span>
   }
 
+  if ("etag" in peer) return <span className="text-muted-foreground">{t("Unknown")}</span>
   if (peer.skipTlsVerify) {
     return <Badge variant="destructive">{t("Skip TLS verification")}</Badge>
   }
@@ -243,9 +258,10 @@ export default function SiteReplicationPage() {
     `${formatInteger(volume.count)} (${formatBytes(volume.bytes)})`
   const dialog = useDialog()
   const message = useMessage()
-  const { canAction, hasPendingChecks, retryPermissions } = usePermissions()
+  const { canAction, checkAction, hasFetchedPolicy, hasPendingChecks, retryPermissions } = usePermissions()
   useActionChecks(Object.values(siteActions).map((action) => ({ action })))
   const {
+    getSiteOverview,
     getSiteReplicationInfo,
     getSiteReplicationStatus,
     removeSiteReplication,
@@ -254,7 +270,9 @@ export default function SiteReplicationPage() {
   } = useSiteReplication()
   const { getSystemInfo } = useSystem()
 
-  const [info, setInfo] = useState<SiteReplicationInfo | null>(null)
+  const [legacyInfo, setInfo] = useState<SiteReplicationInfo | null>(null)
+  const [projection, setProjection] = useState<SiteOverview>()
+  const info = projection ?? legacyInfo
   const [status, setStatus] = useState<SiteReplicationStatus | null>(null)
   const [serverDeploymentId, setServerDeploymentId] = useState("")
   const [loading, setLoading] = useState(false)
@@ -262,12 +280,13 @@ export default function SiteReplicationPage() {
   const [featureUnavailable, setFeatureUnavailable] = useState(false)
   const [statusUnavailable, setStatusUnavailable] = useState(false)
   const [newFormOpen, setNewFormOpen] = useState(false)
-  const [editingPeer, setEditingPeer] = useState<SiteReplicationPeerInfo | null>(null)
+  const [editingPeer, setEditingPeer] = useState<SiteListPeer | null>(null)
   const [pendingResyncDeploymentId, setPendingResyncDeploymentId] = useState("")
   const [job, setJob] = useState<{
     deploymentId: string
     result: SiteReplicationResyncResponse
     error?: string
+    pollingPaused?: boolean
   } | null>(null)
   const [jobOpen, setJobOpen] = useState(false)
   const [operationNotice, setOperationNotice] = useState("")
@@ -278,8 +297,28 @@ export default function SiteReplicationPage() {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const loadingRef = useRef(false)
 
-  const { canReadSites, canManageSites, canRemoveSites, canResyncSites } = sitePermissions(canAction)
-  const canReadServer = canReadSites && canAction("admin:ServerInfo")
+  // The initial account snapshot invalidates earlier permission checks.
+  const rights = sitePermissions((action) => hasFetchedPolicy && canAction(action))
+  const { canReadSites, canResyncSites } = rights
+  const canManageSites = rights.canManageSites && !projection?.needsRefresh
+  const canRemoveSites = rights.canRemoveSites && !projection?.needsRefresh
+  const acceptChange = useCallback(
+    (next: SiteOverview) => {
+      requestIdRef.current += 1
+      loadingRef.current = false
+      setLoading(false)
+      setInfo(null)
+      setStatus(null)
+      setProjection(next)
+      setServerDeploymentId(next.localDeploymentId)
+      setStatusUnavailable(next.enabled && !next.health)
+      setOperationNotice(
+        next.needsRefresh ? t("Refresh and check the site registrations and topology before retrying.") : "",
+      )
+      setUpdatedAt(new Date())
+    },
+    [t],
+  )
 
   const loadData = useCallback(
     async ({ quiet = false }: { quiet?: boolean } = {}) => {
@@ -287,13 +326,33 @@ export default function SiteReplicationPage() {
       const request = ++requestIdRef.current
       loadingRef.current = true
       if (!quiet) setLoading(true)
-      // Resolving the local peer does not require server inventory access.
-      const identity = canReadServer
-        ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false })
-            .then(extractServerDeploymentId)
-            .catch(() => "")
-        : Promise.resolve("")
       try {
+        // HEALTH checks ServerInfo on the server. A later legacy permission
+        // decision must not start another inventory scan.
+        const overview = await getSiteOverview("HEALTH")
+        if (request !== requestIdRef.current) return
+        if (overview) {
+          setProjection(overview)
+          if (!quiet) setOperationNotice("")
+          setInfo(null)
+          setStatus(null)
+          setStatusUnavailable(overview.enabled && !overview.health)
+          setServerDeploymentId(overview.localDeploymentId)
+          setFeatureUnavailable(false)
+          setError(null)
+          setUpdatedAt(new Date())
+          return
+        }
+        // Resolving the local peer does not require server inventory access.
+        const identity = checkAction("admin:ServerInfo")
+          .then((allowed) =>
+            allowed
+              ? getSystemInfo(undefined, { suppress403Redirect: true, includeInventory: false }).then(
+                  extractServerDeploymentId,
+                )
+              : "",
+          )
+          .catch(() => "")
         const nextInfo = await getSiteReplicationInfo()
         if (request !== requestIdRef.current) return
         setFeatureUnavailable(false)
@@ -301,6 +360,7 @@ export default function SiteReplicationPage() {
         const deploymentId = await identity
         if (request !== requestIdRef.current) return
         const details = result[0]
+        setProjection(undefined)
         setInfo(nextInfo)
         setServerDeploymentId(deploymentId)
         setStatus(details?.status === "fulfilled" ? details.value : null)
@@ -313,6 +373,7 @@ export default function SiteReplicationPage() {
         setUpdatedAt(new Date())
       } catch (loadError) {
         if (request !== requestIdRef.current) return
+        setProjection(undefined)
         setInfo(null)
         setStatus(null)
         setServerDeploymentId("")
@@ -325,7 +386,7 @@ export default function SiteReplicationPage() {
         }
       }
     },
-    [canReadSites, canReadServer, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
+    [canReadSites, checkAction, getSiteOverview, getSiteReplicationInfo, getSiteReplicationStatus, getSystemInfo, t],
   )
 
   useEffect(() => {
@@ -342,9 +403,9 @@ export default function SiteReplicationPage() {
     }
   }, [])
 
-  const replicationEnabled = canReadSites && !!(info?.enabled || info?.pendingOperation)
+  const replicationEnabled = canReadSites && !!(info?.enabled || legacyInfo?.pendingOperation)
   useEffect(() => {
-    if (!replicationEnabled) return
+    if (!replicationEnabled || newFormOpen || editingPeer || pendingRemoveDeploymentId || pendingIlmToggle) return
     const refresh = () => {
       if (document.visibilityState === "visible") void loadData({ quiet: true })
     }
@@ -354,10 +415,10 @@ export default function SiteReplicationPage() {
       window.clearInterval(interval)
       document.removeEventListener("visibilitychange", refresh)
     }
-  }, [loadData, replicationEnabled])
+  }, [loadData, replicationEnabled, newFormOpen, editingPeer, pendingRemoveDeploymentId, pendingIlmToggle])
 
-  const peers = useMemo(() => (canReadSites ? (info?.sites ?? []) : []), [canReadSites, info])
-  const pendingOperation = status?.pendingOperation ?? info?.pendingOperation
+  const peers = useMemo<SiteListPeer[]>(() => (canReadSites ? (info?.sites ?? []) : []), [canReadSites, info])
+  const pendingOperation = status?.pendingOperation ?? legacyInfo?.pendingOperation
   const retryStats = status?.retryStats ?? info?.retryStats
   const ilmExpiryEnabled = peers.some((peer) => peer.replicateIlmExpiry)
   // Never pick the local site by array or key position: every site returns
@@ -372,8 +433,8 @@ export default function SiteReplicationPage() {
   const localSummary = (localDeploymentId && status?.statsSummary[localDeploymentId]) || null
   const localMetric = (localDeploymentId && status?.metrics.metrics[localDeploymentId]) || null
   const health = useMemo(
-    () => assessSiteReplicationHealth({ info, status, localDeploymentId }),
-    [info, status, localDeploymentId],
+    () => projection?.health ?? assessSiteReplicationHealth({ info: legacyInfo, status, localDeploymentId }),
+    [legacyInfo, projection, status, localDeploymentId],
   )
   const failures = siteReplicationFailures(status)
   const siteName = (deploymentId: string) =>
@@ -386,7 +447,7 @@ export default function SiteReplicationPage() {
 
   const handleResync = useCallback(
     async (
-      peer: SiteReplicationPeerInfo,
+      peer: SiteListPeer,
       operation: SiteReplicationResyncOperation,
       quiet = false,
       pagination?: SiteReplicationResyncPagination,
@@ -394,31 +455,49 @@ export default function SiteReplicationPage() {
       if (!canResyncSites || !localDeploymentId || !peer.deploymentId || peer.deploymentId === localDeploymentId) return
       const request = ++resyncRequestIdRef.current
       setPendingResyncDeploymentId(peer.deploymentId)
+      let initial: SiteReplicationResyncResponse | undefined
       try {
-        // A cancel request targets the current job, so check its identity again.
-        if (operation === "cancel" && job?.deploymentId === peer.deploymentId) {
-          const current = await resyncSiteReplication("status", peer)
-          if (request !== resyncRequestIdRef.current) return
-          if (
-            current.resyncId !== job.result.resyncId ||
-            !resyncActivity(current).running ||
-            current.state === "canceling"
-          ) {
-            setJob({ deploymentId: peer.deploymentId, result: current })
-            setJobOpen(true)
-            message.warning(t("Configuration changed. Refresh and try again."))
-            return
-          }
-        }
-        const result = await resyncSiteReplication(operation, peer, pagination)
+        const previous =
+          operation !== "start" && job?.deploymentId === peer.deploymentId && job.result.resyncId
+            ? job.result
+            : undefined
+        if (operation === "cancel" && !previous) return
+        let result = await resyncSiteReplication(
+          operation,
+          peer,
+          pagination,
+          previous ? { previous, view: pagination ? "next" : quiet ? "poll" : "refresh" } : undefined,
+        )
         if (request !== resyncRequestIdRef.current) return
+        // A legacy lookup supplies the job ID, but its continuation is unusable on v5.
+        if (
+          !previous &&
+          !pagination &&
+          !result.nativePage &&
+          result.resyncId &&
+          (result.hasMoreBuckets || resyncActivity(result).running)
+        ) {
+          initial = result
+          result = await resyncSiteReplication("status", peer, undefined, { previous: result, view: "prepare" })
+          if (request !== resyncRequestIdRef.current) return
+        }
         setJob({ deploymentId: peer.deploymentId, result })
         if (!quiet) setJobOpen(true)
-        if (operation !== "status" || !resyncActivity(result).running) void loadData({ quiet: true })
+        if (!result.nativePage && (operation !== "status" || !resyncActivity(result).running))
+          void loadData({ quiet: true })
       } catch (resyncError) {
         if (request !== resyncRequestIdRef.current) return
         const error = (resyncError as Error).message || t("Operation Failed")
-        setJob((previous) => (previous?.deploymentId === peer.deploymentId ? { ...previous, error } : previous))
+        const pollingPaused = resyncError instanceof SiteResyncReadError
+        if (initial) {
+          setJob({ deploymentId: peer.deploymentId, result: initial, error, pollingPaused })
+          setJobOpen(true)
+        } else {
+          setJob((previous) =>
+            previous?.deploymentId === peer.deploymentId ? { ...previous, error, pollingPaused } : previous,
+          )
+          if (!quiet && operation === "status" && job?.deploymentId === peer.deploymentId) setJobOpen(true)
+        }
         if (!quiet) message.error(error)
       } finally {
         if (request === resyncRequestIdRef.current) setPendingResyncDeploymentId("")
@@ -434,7 +513,8 @@ export default function SiteReplicationPage() {
   }, [jobPeer])
 
   useEffect(() => {
-    if (!jobPeer || !job || pendingResyncDeploymentId || !resyncActivity(job.result).running) return
+    if (!jobPeer || !job || job.pollingPaused || pendingResyncDeploymentId || !resyncActivity(job.result).running)
+      return
     const update = () => {
       if (document.visibilityState === "visible") void handleResync(jobPeer, "status", true)
     }
@@ -447,7 +527,7 @@ export default function SiteReplicationPage() {
   }, [job, jobPeer, pendingResyncDeploymentId, handleResync])
 
   const confirmResync = useCallback(
-    (peer: SiteReplicationPeerInfo, operation: "start" | "cancel") => {
+    (peer: SiteListPeer, operation: "start" | "cancel") => {
       const label = operation === "start" ? t("Start Resync") : t("Cancel Resync")
       dialog.warning({
         title: label,
@@ -462,8 +542,9 @@ export default function SiteReplicationPage() {
 
   // Edits do not replay writes made while the old address was unreachable, so
   // an endpoint change is followed by the resync that recovers them.
-  const handleEditSuccess = (peer: SiteReplicationPeerInfo, nextEndpoint: string) => {
-    void loadData()
+  const handleEditSuccess = (peer: SiteListPeer, nextEndpoint: string, next?: SiteOverview) => {
+    if (next) acceptChange(next)
+    else void loadData()
 
     const advice = siteReplicationResyncAdvice({
       isLocal: peer.deploymentId === localDeploymentId,
@@ -498,16 +579,52 @@ export default function SiteReplicationPage() {
   }
 
   const ensureCurrentSites = useCallback(async () => {
+    const changed = () => new Error(t("Configuration changed. Refresh and try again."))
+    if (projection && (await getSiteOverview("BASIC"))?.etag !== projection.etag) throw changed()
+    // Legacy writes require the full peer, including the TLS and naming settings
+    // omitted from the read-only v5 topology.
     const current = await getSiteReplicationInfo()
-    if (
-      !info ||
-      current.enabled !== info.enabled ||
-      JSON.stringify(current.sites) !== JSON.stringify(info.sites) ||
-      current.pendingOperation?.id !== info.pendingOperation?.id
-    ) {
-      throw new Error(t("Configuration changed. Refresh and try again."))
-    }
-  }, [getSiteReplicationInfo, info, t])
+    if (!info || current.enabled !== info.enabled || current.pendingOperation?.id !== legacyInfo?.pendingOperation?.id)
+      throw changed()
+    if (projection) {
+      if (
+        current.sites.length !== projection.sites.length ||
+        projection.sites.some((peer) => {
+          const full = current.sites.find((item) => item.deploymentId === peer.deploymentId)
+          return (
+            !full ||
+            full.name !== peer.name ||
+            replicationAdminOrigin(full.endpoint) !== replicationAdminOrigin(peer.endpoint)
+          )
+        })
+      )
+        throw changed()
+    } else if (JSON.stringify(current.sites) !== JSON.stringify(info.sites)) throw changed()
+    return current
+  }, [getSiteOverview, getSiteReplicationInfo, info, legacyInfo, projection, t])
+
+  const openPeerEdit = useCallback(
+    async (peer: SiteListPeer) => {
+      if (!("etag" in peer) || projection?.actions?.update) {
+        setEditingPeer(peer)
+        return
+      }
+      try {
+        const current = await ensureCurrentSites()
+        const full = current.sites.find((item) => item.deploymentId === peer.deploymentId)
+        if (
+          !full ||
+          !Number.isSafeInteger(full.defaultBandwidth.limit) ||
+          BigInt(full.defaultBandwidth.limit) !== peer.defaultBandwidth.limit
+        )
+          throw new Error(t("Configuration changed. Refresh and try again."))
+        setEditingPeer(full)
+      } catch (error) {
+        message.error((error as Error).message || t("Load Failed"))
+      }
+    },
+    [ensureCurrentSites, message, projection, t],
+  )
 
   const reportRemoval = useCallback(
     (response: Awaited<ReturnType<typeof removeSiteReplication>>) => {
@@ -524,51 +641,68 @@ export default function SiteReplicationPage() {
   )
 
   const confirmRemoveSite = useCallback(
-    (peer: SiteReplicationPeerInfo) => {
+    async (peer?: SiteListPeer) => {
+      const id = peer?.deploymentId ?? "__all__"
+      let commit: (() => Promise<SiteOverview>) | undefined
+      if (projection?.actions?.previewRemoval) {
+        const selected = projection.sites.filter((site) =>
+          peer ? site.deploymentId === peer.deploymentId : site.deploymentId !== localDeploymentId,
+        )
+        setPendingRemoveDeploymentId(id)
+        try {
+          commit = await projection.actions.previewRemoval(selected)
+        } catch {
+          message.error(t("Refresh and check the site registrations and topology before retrying."))
+          return
+        } finally {
+          setPendingRemoveDeploymentId("")
+        }
+      }
       dialog.error({
         title: t("Warning"),
-        content: `${t("Are you sure you want to remove this site from the replication group?")} ${peer.name} · ${peer.endpoint}`,
+        content: peer
+          ? `${t("Are you sure you want to remove this site from the replication group?")} ${peer.name} · ${peer.endpoint}`
+          : t("Are you sure you want to remove all sites from site replication?"),
         positiveText: t("Confirm"),
         negativeText: t("Cancel"),
         onPositiveClick: async () => {
-          setPendingRemoveDeploymentId(peer.deploymentId)
+          setPendingRemoveDeploymentId(id)
           try {
+            if (commit) {
+              acceptChange(await commit())
+              message.success(t("Delete Success"))
+              return
+            }
             await ensureCurrentSites()
-            const response = await removeSiteReplication({ siteNames: [peer.name] })
-            reportRemoval(response)
+            reportRemoval(await removeSiteReplication({ siteNames: peer ? [peer.name] : [], removeAll: !peer }))
             await loadData()
-          } catch (removeError) {
-            message.error((removeError as Error).message || t("Delete Failed"))
+          } catch (error) {
+            if (commit) {
+              const operation = error instanceof SiteChangeUnconfirmed ? error.operation : ""
+              setOperationNotice(
+                [t("Check the removal status on the peer sites."), operation].filter(Boolean).join(" "),
+              )
+            }
+            message.error(commit ? t("Delete Failed") : (error as Error).message || t("Delete Failed"))
           } finally {
             setPendingRemoveDeploymentId("")
           }
         },
       })
     },
-    [dialog, ensureCurrentSites, reportRemoval, loadData, message, removeSiteReplication, t],
+    [
+      acceptChange,
+      dialog,
+      ensureCurrentSites,
+      loadData,
+      localDeploymentId,
+      message,
+      projection,
+      removeSiteReplication,
+      reportRemoval,
+      t,
+    ],
   )
-
-  const confirmRemoveAllSites = () => {
-    dialog.error({
-      title: t("Warning"),
-      content: t("Are you sure you want to remove all sites from site replication?"),
-      positiveText: t("Confirm"),
-      negativeText: t("Cancel"),
-      onPositiveClick: async () => {
-        setPendingRemoveDeploymentId("__all__")
-        try {
-          await ensureCurrentSites()
-          const response = await removeSiteReplication({ siteNames: [], removeAll: true })
-          reportRemoval(response)
-          await loadData()
-        } catch (removeError) {
-          message.error((removeError as Error).message || t("Delete Failed"))
-        } finally {
-          setPendingRemoveDeploymentId("")
-        }
-      },
-    })
-  }
 
   const confirmToggleIlmExpiry = (enabled: boolean) => {
     dialog.error({
@@ -581,6 +715,11 @@ export default function SiteReplicationPage() {
       onPositiveClick: async () => {
         setPendingIlmToggle(true)
         try {
+          if (projection?.actions?.setExpiry) {
+            acceptChange(await projection.actions.setExpiry(enabled))
+            message.success(t("Save Success"))
+            return
+          }
           await ensureCurrentSites()
           const response = await setSiteReplicationIlmExpiry(enabled)
           if (!response.success) {
@@ -590,7 +729,10 @@ export default function SiteReplicationPage() {
           else message.success(t("Save Success"))
           await loadData()
         } catch (toggleError) {
-          message.error((toggleError as Error).message || t("Save Failed"))
+          if (projection?.actions?.setExpiry) {
+            setOperationNotice(t("Refresh and check the site registrations and topology before retrying."))
+            message.error(t("Save Failed"))
+          } else message.error((toggleError as Error).message || t("Save Failed"))
         } finally {
           setPendingIlmToggle(false)
         }
@@ -598,7 +740,7 @@ export default function SiteReplicationPage() {
     })
   }
 
-  const columns: ColumnDef<SiteReplicationPeerInfo>[] = useMemo(
+  const columns: ColumnDef<SiteListPeer>[] = useMemo(
     () => [
       {
         id: "site",
@@ -613,14 +755,16 @@ export default function SiteReplicationPage() {
                 <span className="font-medium">{peer.name || t("Unnamed Site")}</span>
                 {isLocal ? <Badge variant="secondary">{t("Current Site")}</Badge> : null}
               </div>
-              <p className="text-xs text-muted-foreground">{peer.objectNamingMode || t("Peer site")}</p>
+              <p className="text-xs text-muted-foreground">
+                {("objectNamingMode" in peer && peer.objectNamingMode) || t("Peer site")}
+              </p>
             </div>
           )
         },
       },
       {
         id: "connection",
-        header: () => t("Connection"),
+        header: () => t("Management sync"),
         cell: ({ row }) =>
           row.original.deploymentId === localDeploymentId ? (
             <span className="text-xs text-muted-foreground">-</span>
@@ -655,7 +799,7 @@ export default function SiteReplicationPage() {
       },
       {
         id: "endpoint",
-        header: () => t("Endpoint"),
+        header: () => t("S3 Endpoint"),
         accessorKey: "endpoint",
         cell: ({ row }) => <span className="font-mono text-xs break-all">{row.original.endpoint || "-"}</span>,
       },
@@ -731,7 +875,7 @@ export default function SiteReplicationPage() {
                 <DropdownMenuGroup>
                   <DropdownMenuLabel>{peer.name || (isLocal ? t("Current Site") : t("Peer site"))}</DropdownMenuLabel>
                   {canManageSites ? (
-                    <DropdownMenuItem onClick={() => setEditingPeer(peer)}>
+                    <DropdownMenuItem onClick={() => void openPeerEdit(peer)}>
                       <RiArrowLeftRightLine className="size-4" aria-hidden />
                       {t("Edit Site")}
                     </DropdownMenuItem>
@@ -773,6 +917,7 @@ export default function SiteReplicationPage() {
       canRemoveSites,
       canResyncSites,
       confirmRemoveSite,
+      openPeerEdit,
       formatBytes,
       handleResync,
       health.connections,
@@ -788,14 +933,20 @@ export default function SiteReplicationPage() {
     ],
   )
 
-  const { table } = useDataTable<SiteReplicationPeerInfo>({
+  const { table } = useDataTable<SiteListPeer>({
     data: peers,
     columns,
     getRowId: (row) => row.deploymentId || row.endpoint,
   })
 
-  const showSetup = info?.enabled === false && peers.length === 0 && !info.pendingOperation && !info.retryStats
+  const showSetup =
+    info?.enabled === false &&
+    (!peers.length || (peers.length === 1 && peers[0].deploymentId === projection?.localDeploymentId)) &&
+    !legacyInfo?.pendingOperation &&
+    !info.retryStats
   const remotePeers = localPeer ? peers.filter((peer) => peer.deploymentId !== localDeploymentId) : []
+
+  const repairLookup = rights.canReadRepairs ? <SiteRepairLookup /> : null
 
   if (!canReadSites) {
     return (
@@ -803,6 +954,7 @@ export default function SiteReplicationPage() {
         <PageHeader
           actions={
             <>
+              {repairLookup}
               {canManageSites ? (
                 <Button type="button" onClick={() => setNewFormOpen(true)}>
                   <RiAddLine aria-hidden />
@@ -819,10 +971,13 @@ export default function SiteReplicationPage() {
           <h1>{t("Site Replication")}</h1>
         </PageHeader>
         <p role="status" className="border bg-card p-5 text-sm text-muted-foreground">
-          {hasPendingChecks() ? t("Loading") : t("Viewing the site list requires admin:SiteReplicationInfo.")}
+          {!hasFetchedPolicy || hasPendingChecks()
+            ? t("Loading")
+            : t("Viewing the site list requires admin:SiteReplicationInfo.")}
         </p>
         {canManageSites ? (
           <SiteReplicationNewForm
+            canReadSites={false}
             open={newFormOpen}
             onOpenChange={setNewFormOpen}
             isConfigured
@@ -839,15 +994,18 @@ export default function SiteReplicationPage() {
       <Page>
         <PageHeader
           actions={
-            <Button
-              type="button"
-              variant="outline"
-              className="inline-flex items-center gap-2"
-              onClick={() => void loadData()}
-            >
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{t("Refresh")}</span>
-            </Button>
+            <>
+              {repairLookup}
+              <Button
+                type="button"
+                variant="outline"
+                className="inline-flex items-center gap-2"
+                onClick={() => void loadData()}
+              >
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{t("Refresh")}</span>
+              </Button>
+            </>
           }
         >
           <h1>{t("Site Replication")}</h1>
@@ -881,10 +1039,13 @@ export default function SiteReplicationPage() {
       <Page>
         <PageHeader
           actions={
-            <Button variant="outline" onClick={() => void loadData()}>
-              <RiRefreshLine className="size-4" aria-hidden />
-              <span>{t("Refresh")}</span>
-            </Button>
+            <>
+              {repairLookup}
+              <Button variant="outline" onClick={() => void loadData()}>
+                <RiRefreshLine className="size-4" aria-hidden />
+                <span>{t("Refresh")}</span>
+              </Button>
+            </>
           }
         >
           <h1>{t("Site Replication")}</h1>
@@ -902,6 +1063,7 @@ export default function SiteReplicationPage() {
       <PageHeader
         actions={
           <>
+            {repairLookup}
             {canManageSites && !showSetup ? (
               <Button type="button" className="inline-flex items-center gap-2" onClick={() => setNewFormOpen(true)}>
                 <RiAddLine className="size-4" aria-hidden />
@@ -913,7 +1075,7 @@ export default function SiteReplicationPage() {
                 type="button"
                 variant="outline"
                 className="inline-flex items-center gap-2"
-                onClick={confirmRemoveAllSites}
+                onClick={() => void confirmRemoveSite()}
                 disabled={pendingRemoveDeploymentId === "__all__"}
               >
                 <RiDeleteBin5Line className="size-4" aria-hidden />
@@ -950,7 +1112,7 @@ export default function SiteReplicationPage() {
         </div>
       ) : null}
 
-      {statusUnavailable && !error ? (
+      {statusUnavailable && !error && !projection ? (
         <div className="rounded-none border border-border bg-muted/30 p-4">
           <p className="text-sm text-muted-foreground">
             {t(
@@ -1005,7 +1167,7 @@ export default function SiteReplicationPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <h2 id="replication-health-title" className="text-base font-semibold">
-                  {t("Replication Health")}
+                  {projection ? t("Management sync") : t("Replication Health")}
                 </h2>
                 <HealthBadge t={t} level={health.level} />
               </div>
@@ -1019,7 +1181,14 @@ export default function SiteReplicationPage() {
                   const error = issueError(issue)
                   return (
                     <li key={`${issue.kind}-${index}`} className="break-words">
-                      {describeIssue(t, issue, siteName)}
+                      {issue.kind === "drift" && projection ? (
+                        <>
+                          {t("Consistency")} · {issue.count}
+                          {projection.moreDrift ? "+" : ""}
+                        </>
+                      ) : (
+                        describeIssue(t, issue, siteName)
+                      )}
                       {error ? (
                         <p className="line-clamp-2 break-all text-xs text-muted-foreground" title={error}>
                           {t("Last error")}: {error}
@@ -1032,7 +1201,9 @@ export default function SiteReplicationPage() {
             ) : (
               <p className="text-sm text-muted-foreground">
                 {health.level === "healthy"
-                  ? t("All peer sites are reachable. No delivery errors were reported.")
+                  ? projection
+                    ? t("Reachable")
+                    : t("All peer sites are reachable. No delivery errors were reported.")
                   : t("Peer reachability is not reported by this server, so replication health cannot be confirmed.")}
               </p>
             )}
@@ -1102,7 +1273,7 @@ export default function SiteReplicationPage() {
             </section>
             <section className="space-y-5">
               <div className="space-y-2">
-                <h2 className="text-base font-semibold">{t("Failures and Backlog")}</h2>
+                <h2 className="text-base font-semibold">{t("Object replication")}</h2>
                 <p className="max-w-xl text-sm text-muted-foreground">
                   {t("Object counters come from the node that answered this request and reset when it restarts.")}
                 </p>
@@ -1124,13 +1295,25 @@ export default function SiteReplicationPage() {
                   }
                 />
                 <SummaryStat
-                  label={t("Configuration deliveries")}
-                  value={t("{pending} waiting, {failed} failed", {
-                    pending: (status?.retryStats ?? info?.retryStats)?.pending ?? 0,
-                    failed: (status?.retryStats ?? info?.retryStats)?.failed ?? 0,
-                  })}
+                  label={t("Replicated Objects")}
+                  value={
+                    localMetric
+                      ? formatVolume({ count: localMetric.replicatedCount, bytes: localMetric.replicatedSize })
+                      : "--"
+                  }
                 />
               </div>
+              <SummaryStat
+                label={t("Configuration deliveries")}
+                value={
+                  retryStats
+                    ? t("{pending} waiting, {failed} failed", {
+                        pending: retryStats.pending,
+                        failed: retryStats.failed,
+                      })
+                    : "--"
+                }
+              />
             </section>
           </div>
 
@@ -1152,14 +1335,18 @@ export default function SiteReplicationPage() {
               <div className="space-y-2">
                 <h2 className="text-base font-semibold">{t("Replicated Scope")}</h2>
                 <p className="max-w-xl text-sm text-muted-foreground">
-                  {statusUnavailable
-                    ? t("This server does not provide the detailed site replication status endpoint yet.")
-                    : t(
-                        "Current backend status for replicated buckets, users, groups, policies, and lifecycle expiry rules.",
-                      )}
+                  {projection
+                    ? statusUnavailable
+                      ? t("Unavailable")
+                      : t("Management sync")
+                    : statusUnavailable
+                      ? t("This server does not provide the detailed site replication status endpoint yet.")
+                      : t(
+                          "Current backend status for replicated buckets, users, groups, policies, and lifecycle expiry rules.",
+                        )}
                 </p>
               </div>
-              {status ? (
+              {status || projection?.health ? (
                 <div className="space-y-2">
                   <p className="text-xs text-muted-foreground">{t("Consistency")}</p>
                   {health.drift === null ? (
@@ -1167,16 +1354,23 @@ export default function SiteReplicationPage() {
                       {t("Consistency cannot be checked until every peer site is reachable.")}
                     </p>
                   ) : health.drift.length === 0 ? (
-                    <p className="text-sm">{t("Every site holds the same buckets, IAM entities, and expiry rules.")}</p>
+                    <p className="text-sm">
+                      {projection
+                        ? t("Synced")
+                        : t("Every site holds the same buckets, IAM entities, and expiry rules.")}
+                    </p>
                   ) : (
                     <ul className="space-y-1 text-sm">
                       {health.drift.slice(0, DRIFT_PREVIEW_LIMIT).map((item) => (
                         <li key={`${item.entity}:${item.name}`} className="break-words">
                           <span className="text-muted-foreground">{t(DRIFT_ENTITY_LABELS[item.entity])}</span>{" "}
-                          <span className="font-mono text-xs">{item.name}</span> — {describeDrift(t, item, siteName)}
+                          <span className="font-mono text-xs">{item.name}</span>
+                          {projection ? null : <> — {describeDrift(t, item, siteName)}</>}
                         </li>
                       ))}
-                      {health.drift.length > DRIFT_PREVIEW_LIMIT ? (
+                      {projection?.moreDrift ? (
+                        <li className="text-muted-foreground">{t("Partial")}</li>
+                      ) : health.drift.length > DRIFT_PREVIEW_LIMIT ? (
                         <li className="text-muted-foreground">
                           {t("and {count} more", { count: health.drift.length - DRIFT_PREVIEW_LIMIT })}
                         </li>
@@ -1184,6 +1378,13 @@ export default function SiteReplicationPage() {
                     </ul>
                   )}
                 </div>
+              ) : null}
+              {projection?.details ? (
+                <SiteStatusDetails
+                  key={projection.etag + projection.localDeploymentId}
+                  overview={projection}
+                  read={projection.details}
+                />
               ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
                 <SummaryStat
@@ -1210,14 +1411,16 @@ export default function SiteReplicationPage() {
                     "Service account and global lifecycle expiry replication settings for the site replication group.",
                   )}
                 </p>
-                {info?.serviceAccountAccessKey ? <CopyButton value={info.serviceAccountAccessKey} iconOnly /> : null}
+                {legacyInfo?.serviceAccountAccessKey ? (
+                  <CopyButton value={legacyInfo.serviceAccountAccessKey} iconOnly />
+                ) : null}
               </div>
               <div className="grid gap-4">
                 <SummaryStat
                   label={t("Service Account Access Key")}
                   value={
-                    info?.serviceAccountAccessKey ? (
-                      <span className="font-mono text-xs break-all">{info.serviceAccountAccessKey}</span>
+                    legacyInfo?.serviceAccountAccessKey ? (
+                      <span className="font-mono text-xs break-all">{legacyInfo.serviceAccountAccessKey}</span>
                     ) : (
                       t("Created automatically after the first remote site is added")
                     )
@@ -1249,6 +1452,10 @@ export default function SiteReplicationPage() {
         </>
       )}
 
+      {showSetup && canManageSites && !loading && !error && !operationNotice && !newFormOpen && (
+        <EnterpriseSupportPrompt source="site" />
+      )}
+
       {job && jobOpen && jobPeer ? (
         <SiteResyncDialog
           name={jobPeer.name || jobPeer.endpoint}
@@ -1258,7 +1465,9 @@ export default function SiteReplicationPage() {
           onClose={() => setJobOpen(false)}
           onRefresh={() => void handleResync(jobPeer, "status")}
           onCancel={() => confirmResync(jobPeer, "cancel")}
-          onLoadPage={(pagination) => void handleResync(jobPeer, "status", false, pagination)}
+          onLoadPage={
+            job.pollingPaused ? undefined : (pagination) => void handleResync(jobPeer, "status", false, pagination)
+          }
         />
       ) : null}
 
@@ -1271,6 +1480,8 @@ export default function SiteReplicationPage() {
             void loadData()
           }}
           isConfigured={!!info?.enabled}
+          topology={projection}
+          onNativeSuccess={acceptChange}
         />
       ) : null}
 
@@ -1283,9 +1494,10 @@ export default function SiteReplicationPage() {
             }
           }}
           peer={editingPeer}
+          nativeUpdate={projection?.actions?.update}
           isLocal={!!editingPeer && editingPeer.deploymentId === localDeploymentId}
-          onSuccess={(endpoint) => {
-            if (editingPeer) handleEditSuccess(editingPeer, endpoint)
+          onSuccess={(endpoint, next) => {
+            if (editingPeer) handleEditSuccess(editingPeer, endpoint, next)
           }}
         />
       ) : null}

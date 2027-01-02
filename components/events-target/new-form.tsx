@@ -9,6 +9,13 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { useEventTarget } from "@/hooks/use-event-target"
+import type { TargetChanges } from "@/lib/admin-targets"
+import type { TargetSummary } from "@/lib/event-target-api"
+import {
+  AUDIT_TARGET_TYPE_OPTIONS,
+  AUDIT_TARGET_CONFIG_OPTIONS,
+  AUDIT_TARGET_TYPE_MAPPING,
+} from "@/lib/audit-target-config"
 import {
   EVENT_TARGET_CONFIG_OPTIONS,
   EVENT_TARGET_TYPE_MAPPING,
@@ -17,53 +24,71 @@ import {
 } from "@/lib/events-target-config"
 import { useMessage } from "@/lib/feedback/message"
 import { buildRoute } from "@/lib/routes"
-import { buildTargetKeyValues, getTargetNameError } from "@/lib/target-form"
+import { buildTargetKeyValues, getTargetNameError, isTargetSecret, targetErrorMessage } from "@/lib/target-form"
 
-interface EventsTargetNewFormProps {
+export interface TargetFormProps {
+  changes?: TargetChanges
+  editing?: TargetSummary
   open: boolean
   onOpenChange: (open: boolean) => void
   onSuccess?: () => void
 }
 
-export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTargetNewFormProps) {
+export function EventsTargetNewForm(props: TargetFormProps) {
+  const { updateEventTarget } = useEventTarget()
+  return <TargetForm {...props} saveLegacy={updateEventTarget} />
+}
+
+export function TargetForm({
+  open,
+  onOpenChange,
+  onSuccess,
+  changes,
+  editing,
+  saveLegacy,
+  audit = false,
+}: TargetFormProps & {
+  audit?: boolean
+  saveLegacy: ReturnType<typeof useEventTarget>["updateEventTarget"]
+}) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:SetBucketTarget" }])
   const canManageAction = canAction("admin:SetBucketTarget")
-  const { updateEventTarget } = useEventTarget()
+  const types = audit ? AUDIT_TARGET_TYPE_OPTIONS : EVENT_TARGET_TYPE_OPTIONS
+  const options = audit ? AUDIT_TARGET_CONFIG_OPTIONS : EVENT_TARGET_CONFIG_OPTIONS
+  const mapping = audit ? AUDIT_TARGET_TYPE_MAPPING : EVENT_TARGET_TYPE_MAPPING
+  const initialType = types.find((option) => option.value.toLowerCase() === editing?.service)?.value
+  const prefix = audit ? "audit-" : ""
+  const [clear, setClear] = React.useState<Record<string, boolean>>({})
+  const [enabled, setEnabled] = React.useState(editing?.status === "enable")
+  const [failure, setFailure] = React.useState("")
 
-  const [type, setType] = React.useState<EventTargetType | "">("")
-  const [name, setName] = React.useState("")
+  const [type, setType] = React.useState<EventTargetType | "">(initialType ?? "")
+  const [name, setName] = React.useState(editing?.account_id ?? "")
   const [config, setConfig] = React.useState<Record<string, string | number>>({})
   const [nameError, setNameError] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
 
-  const currentConfigOptions = type ? (EVENT_TARGET_CONFIG_OPTIONS[type] ?? []) : []
-  const selectedOption = EVENT_TARGET_TYPE_OPTIONS.find((o) => o.value === type)
+  const currentConfigOptions = type ? (options[type] ?? []) : []
+  const selectedOption = types.find((o) => o.value === type)
 
   const resetForm = React.useCallback(() => {
-    setType("")
-    setName("")
+    setType(initialType ?? "")
+    setName(editing?.account_id ?? "")
+    setClear({})
+    setEnabled(editing?.status === "enable")
+    setFailure("")
     setConfig({})
     setNameError("")
-  }, [])
+  }, [initialType, editing])
 
   React.useEffect(() => {
     if (open) {
       resetForm()
     }
   }, [open, resetForm])
-
-  React.useEffect(() => {
-    if (type && EVENT_TARGET_CONFIG_OPTIONS[type]) {
-      const nextConfig: Record<string, string | number> = {}
-      EVENT_TARGET_CONFIG_OPTIONS[type].forEach((item) => {
-        nextConfig[item.name] = ""
-      })
-      setConfig(nextConfig)
-    }
-  }, [type])
 
   const validateNameFormat = (v: string): boolean => {
     const error = getTargetNameError(v, t)
@@ -77,18 +102,23 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
     validateNameFormat(v)
   }
 
+  const values = buildTargetKeyValues(config)
+  for (const [key, remove] of Object.entries(clear)) {
+    if (remove) values.push({ key, value: "" })
+  }
+  const enabledChange = editing && enabled !== (editing.status === "enable") ? enabled : undefined
   const validateForm = () => {
-    const currentNameError = getTargetNameError(name, t)
-    const isNameValid = validateNameFormat(name)
+    const currentNameError = editing ? "" : getTargetNameError(name, t)
+    setNameError(currentNameError)
     if (!type) {
-      message.error(t("Please select event target type"))
+      message.error(audit ? t("Please select audit target type") : t("Please select event target type"))
       return false
     }
-    if (!isNameValid) {
+    if (currentNameError) {
       message.error(currentNameError)
       return false
     }
-    if (buildTargetKeyValues(config).length === 0) {
+    if (values.some((field) => field.value === "***redacted***") || (!values.length && enabledChange === undefined)) {
       message.error(t("Please fill in at least one configuration item"))
       return false
     }
@@ -96,24 +126,39 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
   }
 
   const handleSave = async () => {
-    if (!validateForm()) return
+    if (submitting || !validateForm()) return
+    setFailure("")
 
     setSubmitting(true)
     try {
-      if (!(await checkAction("admin:SetBucketTarget"))) throw new Error(t("Access Denied"))
+      if (!(await checkAction("admin:SetBucketTarget"))) return setFailure(t("Access Denied"))
       if (!type) return
-      const targetType = EVENT_TARGET_TYPE_MAPPING[type]
-      const keyValues = buildTargetKeyValues(config)
-      const payload = { key_values: keyValues }
-      await updateEventTarget(targetType, name, payload)
-      message.success(t("Event Target created successfully"))
+      if (editing) {
+        if (!changes?.update) throw new Error("Target revision unavailable")
+        await changes.update(editing, values, enabledChange)
+      } else if (changes) {
+        if (!changes.create) throw new Error("Target creation unavailable")
+        await changes.create(type.toLowerCase(), name, values)
+      } else {
+        await saveLegacy(mapping[type], name, { key_values: values })
+      }
+      message.success(
+        editing
+          ? t("Save Success")
+          : audit
+            ? t("Audit target created successfully")
+            : t("Event Target created successfully"),
+      )
       onSuccess?.()
       onOpenChange(false)
       resetForm()
     } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Failed to create event target")
-      message.error(msg)
+      const fallback = editing
+        ? t("Save Failed")
+        : audit
+          ? t("Failed to create audit target")
+          : t("Failed to create event target")
+      setFailure(targetErrorMessage(error, fallback, t))
     } finally {
       setSubmitting(false)
     }
@@ -135,12 +180,27 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
     >
       <DialogContent className="max-h-[min(90dvh,52rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{type ? t("Add {type} Destination", { type }) : t("Add Event Destination")}</DialogTitle>
+          <DialogTitle>
+            {editing
+              ? t("Edit")
+              : audit
+                ? type
+                  ? t("Add {type} Audit Target", { type })
+                  : t("Add Audit Target")
+                : type
+                  ? t("Add {type} Destination", { type })
+                  : t("Add Event Destination")}
+          </DialogTitle>
         </DialogHeader>
         <DialogBody className="min-h-0 space-y-6 overflow-y-auto" aria-busy={submitting}>
+          {failure && (
+            <p role="alert" className="text-sm text-destructive">
+              {failure}
+            </p>
+          )}
           {!type ? (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {EVENT_TARGET_TYPE_OPTIONS.map((option) => (
+              {types.map((option) => (
                 <button
                   key={option.value}
                   type="button"
@@ -169,7 +229,12 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
             <div className="space-y-4">
               <button
                 type="button"
-                onClick={() => setType("")}
+                disabled={!!editing || submitting}
+                onClick={() => {
+                  setType("")
+                  setConfig({})
+                  setFailure("")
+                }}
                 className="flex w-full cursor-pointer items-center gap-3 border p-4 text-start transition hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
               >
                 {selectedOption && (
@@ -191,11 +256,14 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
 
               <div className="grid gap-4">
                 <Field>
-                  <FieldLabel htmlFor="target-name">{t("Name")} (A-Z,0-9,_)</FieldLabel>
+                  <FieldLabel htmlFor={prefix + "target-name"}>
+                    {t("Name")} {!editing && "(A-Z,0-9,_)"}
+                  </FieldLabel>
                   <FieldContent>
                     <Input
-                      id="target-name"
-                      name="target-name"
+                      id={prefix + "target-name"}
+                      name={prefix + "target-name"}
+                      disabled={!!editing || submitting}
                       value={name}
                       onChange={handleNameChange}
                       placeholder={t("Please enter name")}
@@ -206,30 +274,52 @@ export function EventsTargetNewForm({ open, onOpenChange, onSuccess }: EventsTar
                   {nameError && <FieldDescription className="text-destructive">{nameError}</FieldDescription>}
                 </Field>
 
+                {editing && (
+                  <>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        name={prefix + "enabled"}
+                        checked={enabled}
+                        onChange={(e) => setEnabled(e.target.checked)}
+                        disabled={submitting}
+                      />
+                      {t("Enabled")}
+                    </label>
+                    <FieldDescription>{t("Leave blank to keep the current credentials.")}</FieldDescription>
+                  </>
+                )}
                 {currentConfigOptions.map((cfg) => (
                   <Field key={cfg.name}>
-                    <FieldLabel htmlFor={`config-${cfg.name}`}>{t(cfg.label)}</FieldLabel>
+                    <FieldLabel htmlFor={`${prefix}config-${cfg.name}`}>{t(cfg.label)}</FieldLabel>
                     <FieldContent>
                       <Input
-                        id={`config-${cfg.name}`}
-                        name={`config-${cfg.name}`}
+                        id={`${prefix}config-${cfg.name}`}
+                        name={`${prefix}config-${cfg.name}`}
                         value={String(config[cfg.name] ?? "")}
-                        onChange={(e) =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            [cfg.name]:
-                              cfg.type === "number"
-                                ? e.target.value === ""
-                                  ? ""
-                                  : Number(e.target.value) || 0
-                                : e.target.value,
-                          }))
-                        }
-                        type={cfg.type === "password" ? "password" : "text"}
+                        onChange={(e) => setConfig({ ...config, [cfg.name]: e.target.value })}
+                        type={isTargetSecret(cfg.name) ? "password" : "text"}
+                        inputMode={cfg.type === "number" ? "numeric" : undefined}
+                        disabled={submitting || clear[cfg.name]}
                         autoComplete="off"
                         placeholder={`${t("Please enter")} ${t(cfg.label).toLowerCase()}`}
                         spellCheck={false}
                       />
+                      {editing && isTargetSecret(cfg.name) && (
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            name={prefix + "remove-" + cfg.name}
+                            disabled={submitting}
+                            checked={!!clear[cfg.name]}
+                            onChange={(event) => {
+                              setClear({ ...clear, [cfg.name]: event.target.checked })
+                              setConfig({ ...config, [cfg.name]: "" })
+                            }}
+                          />
+                          {t("Remove")} {t(cfg.label)}
+                        </label>
+                      )}
                     </FieldContent>
                   </Field>
                 ))}

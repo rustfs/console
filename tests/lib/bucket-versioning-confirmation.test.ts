@@ -7,24 +7,27 @@ import { Window } from "happy-dom"
 import { createInstance } from "i18next"
 import ts from "typescript"
 import { createByteFormatter } from "../../lib/storage-units"
+import { UnconfirmedQuotaWrite, type AdminClient } from "../../lib/admin-client"
+import { bucketSettings } from "../../lib/admin-bucket-settings"
+import { BucketSettingsRouteContext } from "../../hooks/use-bucket-settings-route"
 
 const mocksKey = Symbol.for("bucket-versioning-confirmation")
 const mockExports: Record<string, string[]> = {
   "@/components/section-navigation": ["SectionNavigation"],
   "react-i18next": ["useTranslation"],
+  "@/contexts/api-context": ["useAdmin"],
   "@/contexts/storage-unit-context": ["useFormatBytes"],
   "@remixicon/react": ["RiAddLine", "RiArrowRightSLine", "RiCloseLine", "RiEdit2Line"],
-  "@/hooks/use-bucket": ["useBucket"],
   "@/hooks/use-permissions": ["usePermissions"],
   "@/hooks/use-sse": ["useSSE"],
-  "@/hooks/use-s3-express": ["useBucketKind", "useS3ExpressSession"],
-  "@/components/buckets/identifiers": ["BucketIdentifiers"],
+  "@/hooks/use-s3-express": ["useBucketKind", "useS3ExpressActions", "useS3ExpressSession"],
   "@/components/buckets/settings-layout": ["BucketSettingRow", "BucketSettingsSection"],
   "@/components/buckets/access-points-tab": ["BucketAccessPointsTab"],
   "@/components/buckets/inventory-metrics-tab": ["BucketInventoryMetricsTab"],
   "@/components/buckets/tags-tab": ["BucketTagsTab"],
-  "@/components/on-demand-migration/settings-row": ["OnDemandMigrationSettingsRow"],
+  "@/hooks/use-on-demand-migration": ["useOnDemandMigration"],
   "@/components/ui/badge": ["Badge"],
+  "@/components/ui/skeleton": ["Skeleton"],
   "@/components/ui/button": ["Button"],
   "@/components/ui/alert": ["Alert", "AlertDescription", "AlertTitle"],
   "@/components/ui/switch": ["Switch"],
@@ -53,10 +56,7 @@ const mockExports: Record<string, string[]> = {
   "@/lib/feedback/message": ["useMessage"],
 }
 
-const source = ts.transpileModule(readFileSync(new URL("../../components/buckets/info.tsx", import.meta.url), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
-}).outputText
-const rewritten = source.replace(/from "([^"]+)"/g, (_, specifier: string) => {
+function rewrite(_: string, specifier: string) {
   let url: string
   if (mockExports[specifier]) {
     const stub = mockExports[specifier]
@@ -66,6 +66,8 @@ const rewritten = source.replace(/from "([^"]+)"/g, (_, specifier: string) => {
       )
       .join("\n")
     url = `data:text/javascript,${encodeURIComponent(stub)}`
+  } else if (specifier === "@/components/on-demand-migration/settings-row") {
+    url = componentUrl("on-demand-migration/settings-row")
   } else if (specifier === "next/link") {
     url = `data:text/javascript,${encodeURIComponent("export default function Link() { return null }")}`
   } else if (specifier.startsWith("@/")) {
@@ -74,10 +76,14 @@ const rewritten = source.replace(/from "([^"]+)"/g, (_, specifier: string) => {
     url = import.meta.resolve(specifier)
   }
   return `from "${url}"`
-})
-const { BucketInfo } = (await import(
-  `data:text/javascript,${encodeURIComponent(rewritten)}`
-)) as typeof import("../../components/buckets/info")
+}
+function componentUrl(path: string) {
+  const source = ts.transpileModule(readFileSync(new URL(`../../components/${path}.tsx`, import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText
+  return `data:text/javascript,${encodeURIComponent(source.replace(/from "([^"]+)"/g, rewrite))}`
+}
+const { BucketInfo } = (await import(componentUrl("buckets/info"))) as typeof import("../../components/buckets/info")
 
 type ButtonProps = {
   children?: ReactNode
@@ -112,7 +118,20 @@ async function mountBucket(
     objectLock?: boolean
     canEdit?: boolean
     readError?: "versioning" | "objectLock"
+    canEditQuota?: boolean
+    quotaEditMode?: "v5" | "unavailable"
+    readQuota?: AdminClient["getBucketQuota"]
+    supportsQuotaEdits?: AdminClient["supportsBucketQuotaEdits"]
+    canViewMigration?: boolean
     pendingRead?: Promise<unknown>
+    hasFetchedPolicy?: boolean
+    checkAction?: (action: string) => Promise<boolean>
+    readSettings?: AdminClient["getBucketSettings"]
+    projection?: Extract<Awaited<ReturnType<AdminClient["getBucketSettings"]>>, { view: "all" }>
+    writeQuota?: AdminClient["saveBucketQuota"]
+    readQuotaConfig?: AdminClient["getBucketQuotaConfig"]
+    readVersioning?: AdminClient["getBucketVersioningSettings"]
+    writeVersioning?: AdminClient["saveBucketVersioning"]
   } = {},
 ) {
   const browser = new Window()
@@ -125,29 +144,54 @@ async function mountBucket(
   }
 
   let canEdit = options.canEdit ?? true
+  let hasFetchedPolicy = options.hasFetchedPolicy ?? true
   let bucketName = "test-bucket"
   const writes: { bucket: string; status: string; result: ReturnType<typeof Promise.withResolvers<void>> }[] = []
-  const api = {
-    getBucketPolicy: async () => null,
-    getBucketEncryption: async () => null,
-    getBucketCors: async () => null,
-    getBucketTagging: async () => ({ TagSet: [] }),
-    getObjectLockConfiguration: async () => {
-      if (options.readError === "objectLock") throw new Error("AccessDenied")
-      return { ObjectLockConfiguration: { ObjectLockEnabled: options.objectLock ? "Enabled" : undefined } }
-    },
-    getBucketVersioning: async () => {
-      if (options.readError === "versioning") throw new Error("AccessDenied")
-      if (options.pendingRead) await options.pendingRead
-      return { Status: options.status }
-    },
-    getBucketQuota: async () => null,
-    putBucketVersioning: (bucket: string, status: string) => {
-      const result = Promise.withResolvers<void>()
-      writes.push({ bucket, status, result })
-      return result.promise
-    },
+  const projectionRead: AdminClient["getBucketSettings"] = async (bucket) => {
+    if (options.pendingRead) await options.pendingRead
+    return bucketSettings(bucket, "all", {
+      name: "buckets/" + bucket + "/settings",
+      sections: {
+        objectLock:
+          options.readError === "objectLock"
+            ? { state: "PERMISSION_DENIED" }
+            : { state: options.objectLock ? "AVAILABLE" : "NOT_CONFIGURED", etag: '"lock"' },
+        versioning:
+          options.readError === "versioning"
+            ? { state: "PERMISSION_DENIED" }
+            : { state: options.status ? "AVAILABLE" : "NOT_CONFIGURED", etag: '"initial"' },
+      },
+      ...(options.objectLock && { objectLock: { enabled: true as const } }),
+      ...(options.status && {
+        versioning: options.status === "Enabled" ? ("ENABLED" as const) : ("SUSPENDED" as const),
+      }),
+    })
   }
+  const write: AdminClient["saveBucketVersioning"] = async (bucket, etag, value) => {
+    assert.equal(etag, '"initial"')
+    const status = value === "ENABLED" ? "Enabled" : "Suspended"
+    const result = Promise.withResolvers<void>()
+    writes.push({ bucket, status, result })
+    await result.promise
+    return { state: "AVAILABLE" as const, etag: '"changed"', versioning: { Status: status } }
+  }
+  const api = {
+    getBucketSettings: t.mock.fn<AdminClient["getBucketSettings"]>(options.readSettings ?? projectionRead),
+    getBucketPolicy: t.mock.fn<() => Promise<null>>(async () => assert.fail("no data-port fallback")),
+    getBucketQuota: t.mock.fn<AdminClient["getBucketQuota"]>(options.readQuota ?? (async () => null)),
+    putBucketQuota: t.mock.fn<(bucket: string, config: unknown) => Promise<void>>(),
+    deleteBucketQuota: t.mock.fn<(bucket: string) => Promise<void>>(),
+  }
+  const canCapability = t.mock.fn((capability: string) =>
+    capability === "bucket.versioning.edit"
+      ? canEdit
+      : capability === "bucket.onDemandMigration.view"
+        ? options.canViewMigration
+        : capability === "bucket.quota.edit" && options.canEditQuota,
+  )
+  const canAction = t.mock.fn(() => false)
+  const getStatus = t.mock.fn(async () => ({ configured: false }))
+  const checkCapability = t.mock.fn(async (capability: string) => canCapability(capability))
   const message = { success: t.mock.fn(), error: t.mock.fn() }
   const getKeyList = async () => []
   const container = browser.document.createElement("div")
@@ -168,18 +212,30 @@ async function mountBucket(
     useFormatBytes: () => createByteFormatter(undefined, "en-US"),
     useTranslation: () => ({ t: translate }),
     useMessage: () => message,
-    useBucket: () => api,
+    useAdmin: () => ({
+      ...api,
+      supportsBucketQuotaEdits: options.supportsQuotaEdits ?? (async () => false),
+      getBucketQuotaConfig: options.readQuotaConfig,
+      saveBucketQuota: options.writeQuota,
+      getBucketVersioningSettings: options.readVersioning,
+      saveBucketVersioning: options.writeVersioning ?? write,
+    }),
     useSSE: () => ({ getKeyList }),
     useBucketKind: () => ({ bucketKind: "general", isDirectoryBucket: false }),
+    useS3ExpressActions: () => ({}),
     useS3ExpressSession: () => ({ session: null, loading: false, error: null, inspectSession: async () => null }),
     usePermissions: () => ({
-      canAction: () => false,
-      permissionServiceStatus: "unsupported",
-      canCapability: (capability: string) => capability === "bucket.versioning.edit" && canEdit,
-      checkCapability: async (capability: string) => capability === "bucket.versioning.edit" && canEdit,
+      canAction,
+      hasResolvedAdmin: true,
+      hasFetchedPolicy,
+      checkAction: options.checkAction,
+      permissionServiceStatus: options.checkAction ? "supported" : "unsupported",
+      quotaEditMode: options.quotaEditMode ?? (options.canEditQuota ? "v5" : "unavailable"),
+      canCapability,
+      checkCapability,
     }),
     SectionNavigation: () => null,
-    OnDemandMigrationSettingsRow: () => null,
+    useOnDemandMigration: () => ({ getStatus }),
     Button,
     Switch: ({
       checked,
@@ -222,11 +278,23 @@ async function mountBucket(
     },
   })
 
+  const projection = options.projection
+    ? { bucket: "test-bucket", reader: api.getBucketSettings, settings: options.projection, retry: t.mock.fn() }
+    : undefined
   let unmounted = false
-  const render = async (changes: { canEdit?: boolean; bucketName?: string } = {}) => {
+  const render = async (changes: { canEdit?: boolean; bucketName?: string; hasFetchedPolicy?: boolean } = {}) => {
+    hasFetchedPolicy = changes.hasFetchedPolicy ?? hasFetchedPolicy
     canEdit = changes.canEdit ?? canEdit
     bucketName = changes.bucketName ?? bucketName
-    await act(async () => root.render(createElement(BucketInfo, { bucketName, key: bucketName })))
+    await act(async () =>
+      root.render(
+        createElement(
+          BucketSettingsRouteContext.Provider,
+          { value: projection },
+          createElement(BucketInfo, { bucketName, key: bucketName }),
+        ),
+      ),
+    )
   }
   const unmount = async () => {
     await act(async () => root.unmount())
@@ -255,8 +323,63 @@ async function mountBucket(
     assert.ok(element, "missing click target")
     await act(async () => element.click())
   }
-  return { container, dialog, versionSwitch, button, click, render, unmount, writes, message }
+  const editQuota = () =>
+    click(
+      [...container.querySelectorAll("button")].find(
+        (button) => button.getAttribute("aria-label") === "Edit Bucket Quota",
+      ) ?? null,
+    )
+  return {
+    container,
+    dialog,
+    versionSwitch,
+    button,
+    click,
+    editQuota,
+    projection,
+    render,
+    unmount,
+    writes,
+    message,
+    api,
+    checkCapability,
+    canCapability,
+    canAction,
+    getStatus,
+  }
 }
+
+test("bucket settings wait for the first policy and use one server-authorized projection", async (t) => {
+  const checkAction = t.mock.fn(async (action: string) => action === "s3:GetBucketQuota")
+  const view = await mountBucket(t, { hasFetchedPolicy: false, checkAction })
+  assert.equal(checkAction.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.ok(view.container.querySelector('[role="status"]'))
+
+  await view.render({ hasFetchedPolicy: true })
+  await view.render()
+  assert.equal(checkAction.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.writes.length, 0)
+})
+
+test("a discarded projection cannot publish results or start native reads after a session change", async (t) => {
+  const pending = Promise.withResolvers<boolean>()
+  const checkAction = t.mock.fn(async () => pending.promise)
+  const view = await mountBucket(t, { checkAction, pendingRead: pending.promise })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(checkAction.mock.callCount(), 0)
+  view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async () => undefined)
+  await view.render({ hasFetchedPolicy: false })
+  await act(async () => pending.resolve(true))
+  assert.equal(checkAction.mock.callCount(), 0)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  assert.equal(view.api.getBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.writes.length, 0)
+})
 
 test("versioning only opens confirmation, and cancelling leaves an unconfigured bucket untouched", async (t) => {
   const view = await mountBucket(t)
@@ -283,6 +406,7 @@ test("confirmation sends one enable request and blocks duplicate submits and can
   })
 
   assert.equal(view.writes.length, 1)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
   assert.equal(view.writes[0].bucket, "test-bucket")
   assert.equal(view.writes[0].status, "Enabled")
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
@@ -296,17 +420,20 @@ test("confirmation sends one enable request and blocks duplicate submits and can
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "true")
 })
 
-test("failed versioning writes keep the prior state and confirmation available for retry", async (t) => {
+test("a rejected versioning write keeps the old state and needs a new confirmation", async (t) => {
   const view = await mountBucket(t)
   await view.click(view.versionSwitch())
   await view.click(view.button("Enable Versioning"))
-  await act(async () => view.writes[0].result.reject(new Error("AccessDenied")))
+  await act(async () => view.writes[0].result.reject(Object.assign(new Error("AccessDenied"), { status: 403 })))
 
   assert.ok(view.dialog())
   assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
   assert.match(view.dialog()?.querySelector('[role="alert"]')?.textContent ?? "", /AccessDenied/)
   assert.equal(view.message.success.mock.callCount(), 0)
 
+  assert.equal(view.button("Enable Versioning").disabled, true)
+  await view.click(view.button("Cancel"))
+  await view.click(view.versionSwitch())
   await view.click(view.button("Enable Versioning"))
   assert.equal(view.writes.length, 2)
   await act(async () => view.writes[1].result.resolve())
@@ -384,4 +511,485 @@ test("changing bucket or unmounting discards the previous confirmation without a
   await view.unmount()
   assert.equal(view.dialog(), null)
   assert.equal(view.writes.length, 0)
+})
+
+test("a read-only settings snapshot preserves readable values while denying unsafe legacy writes", async (t) => {
+  const view = await mountBucket(t, {
+    canEdit: true,
+    readSettings: async (bucket) => ({
+      ...bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          versioning: { state: "AVAILABLE", etag: '"v"' },
+          tags: { state: "AVAILABLE", etag: '"tags"' },
+          policy: { state: "NOT_CONFIGURED", etag: '"p"' },
+          objectLock: { state: "PERMISSION_DENIED" },
+          quota: { state: "UNAVAILABLE" },
+        },
+        versioning: "ENABLED",
+        tags: [{ key: "fixture", value: "shown" }],
+      }),
+      versioningEtag: undefined,
+    }),
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.match(view.container.textContent, /Read-only settings/)
+  assert.match(view.container.textContent, /fixture:shown/)
+  assert.match(view.container.textContent, /Access Denied/)
+  assert.match(view.container.querySelector('[data-setting="Versioning"]')?.textContent ?? "", /Enabled/)
+  assert.equal(Boolean(view.versionSwitch()), false)
+  assert.deepEqual(view.writes, [])
+})
+
+test("a failed settings projection never loads seven native defaults or enables a versioning write", async (t) => {
+  const view = await mountBucket(t, {
+    readSettings: async () => {
+      throw Object.assign(new Error("denied"), { status: 403 })
+    },
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.versionSwitch(), null)
+  assert.match(view.container.textContent, /Access Denied/)
+})
+
+test("an unavailable quota projection blocks editing while the versioning control remains enabled", async (t) => {
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          quota: { state: "UNAVAILABLE" },
+          objectLock: { state: "NOT_CONFIGURED", etag: '"lock"' },
+          versioning: { state: "AVAILABLE", etag: '"versioning"' },
+        },
+        versioning: "ENABLED",
+      }),
+  })
+  const quota = view.container.querySelector('[data-setting="Bucket Quota"]')
+  assert.match(quota?.textContent ?? "", /Unavailable/)
+  assert.equal(Boolean(quota?.querySelector('[aria-label="Edit Bucket Quota"]')), false)
+  assert.equal(view.versionSwitch()?.disabled, false)
+})
+
+test("a quota configuration editor can open after the full quota view denies access", async (t) => {
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => ({
+    quota: null,
+    size: null,
+    etag: '"quota"',
+  }))
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readQuotaConfig,
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: { quota: { state: "PERMISSION_DENIED" } },
+      }),
+  })
+  const quota = view.container.querySelector('[data-setting="Bucket Quota"]')
+  assert.match(quota?.textContent ?? "", /Access Denied/)
+  await view.editQuota()
+  assert.deepEqual(
+    readQuotaConfig.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket"]],
+  )
+})
+
+const configuredQuota: AdminClient["getBucketSettings"] = async (bucket) =>
+  bucketSettings(bucket, "all", {
+    name: "buckets/" + bucket + "/settings",
+    sections: { quota: { state: "AVAILABLE", etag: '"original"' } },
+    quota: {
+      name: "buckets/" + bucket + "/quota",
+      mode: "HARD",
+      limitBytes: "4096",
+      etag: '"original"',
+      usageState: "UNKNOWN",
+    },
+  })
+
+test("a read-only quota projection never starts an unversioned write", async (t) => {
+  const view = await mountBucket(t, { canEditQuota: true, quotaEditMode: "unavailable", readSettings: configuredQuota })
+  assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
+  assert.equal(view.api.putBucketQuota.mock.callCount(), 0)
+  assert.equal(view.api.deleteBucketQuota.mock.callCount(), 0)
+})
+test("an unavailable or unauthorized v5 quota never offers a legacy edit", async (t) => {
+  const snapshot = await configuredQuota("test-bucket", "all")
+  assert.ok(snapshot?.view === "all")
+  for (const reason of ["read", "write", "discovery"]) {
+    await t.test(reason, async (t) => {
+      const view = await mountBucket(t, {
+        canEditQuota: true,
+        quotaEditMode: reason === "write" ? "v5" : "unavailable",
+        projection: {
+          ...snapshot,
+          ...(reason === "read" && { quota: { status: "rejected" as const, reason: { status: 403 } } }),
+          allowedActions: reason === "write" ? [] : ["admin:SetBucketQuota"],
+        },
+      })
+      assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
+      assert.equal(view.checkCapability.mock.callCount(), 0)
+    })
+  }
+})
+
+test("a revoked quota edit is denied by the single conditional write without a follow-up read", async (t) => {
+  const writeQuota = t.mock.fn<AdminClient["saveBucketQuota"]>(async () => {
+    throw Object.assign(new Error("Access denied"), { status: 403 })
+  })
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => {
+    throw new Error("unexpected quota read")
+  })
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    writeQuota,
+    readQuotaConfig,
+    readSettings: configuredQuota,
+  })
+  await view.editQuota()
+  await view.click(view.button("Save Quota"))
+
+  assert.deepEqual(
+    writeQuota.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket", '"original"', 4096n]],
+  )
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.message.error.mock.callCount(), 1)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(readQuotaConfig.mock.callCount(), 0)
+})
+
+async function mountQuotaRecovery(
+  t: TestContext,
+  after: "current" | "newer" | "unavailable" | "denied" | "reused" = "current",
+) {
+  const receipt = { quota: 4096n, size: null, etag: '"applied"' }
+  const retry = t.mock.fn<UnconfirmedQuotaWrite["retry"]>(async () => {
+    if (after === "reused")
+      throw Object.assign(new Error("Request ID already used"), { status: 409, reason: "REQUEST_ID_REUSED" })
+    if (after === "denied") throw Object.assign(new Error("Access denied"), { status: 403 })
+    return { quota: receipt, reloadState: "INCOMPLETE" }
+  })
+  const writeQuota = t.mock.fn<AdminClient["saveBucketQuota"]>(async () => {
+    throw new UnconfirmedQuotaWrite(new TypeError("connection lost"), retry)
+  })
+  let reads = 0
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => {
+    if (++reads === 1) return receipt
+    if (after === "unavailable") throw new TypeError("offline")
+    return after === "newer" ? { ...receipt, quota: 8193n, etag: '"v3"' } : receipt
+  })
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readQuotaConfig,
+    writeQuota,
+    readSettings: configuredQuota,
+  })
+  await view.editQuota()
+  await view.click(view.button("Save Quota"))
+  assert.deepEqual(
+    writeQuota.mock.calls.map(({ arguments: args }) => args),
+    [["test-bucket", '"original"', 4096n]],
+  )
+  assert.equal(retry.mock.callCount(), 0)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
+  assert.equal(readQuotaConfig.mock.callCount(), 1)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  return { ...view, writeQuota, readQuotaConfig, retry }
+}
+
+test("only explicit quota recovery checks the original receipt and then refreshes CONFIG", async (t) => {
+  const view = await mountQuotaRecovery(t)
+  await view.click(view.button("Retry original request"))
+  assert.equal(view.retry.mock.callCount(), 1)
+  assert.equal(view.writeQuota.mock.callCount(), 1)
+  assert.equal(view.readQuotaConfig.mock.callCount(), 2)
+  assert.equal(view.message.success.mock.callCount(), 1)
+  assert.match(view.container.textContent, /Reload on all nodes is still unconfirmed/)
+})
+
+test("a recovered quota receipt cannot overwrite a later v3 change", async (t) => {
+  const view = await mountQuotaRecovery(t, "newer")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /8193 B/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request|Reload on all nodes/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.writeQuota.mock.callCount(), 1)
+})
+
+test("a confirmed quota write never supplies a stale value when the fresh read fails", async (t) => {
+  const view = await mountQuotaRecovery(t, "unavailable")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /Unable to load this setting/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request|4096 B/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.retry.mock.callCount(), 1)
+})
+
+test("a quota request ID conflict must not replay another change", async (t) => {
+  const view = await mountQuotaRecovery(t, "reused")
+  await view.click(view.button("Retry original request"))
+  assert.match(view.container.textContent, /This request ID was used for a different quota change/)
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.button("Save Quota").disabled, true)
+  assert.equal(view.retry.mock.callCount(), 1)
+  assert.equal(view.message.success.mock.callCount(), 0)
+})
+
+test("a denied quota replay retires the attempt and closing the dialog discards the action", async (t) => {
+  const view = await mountQuotaRecovery(t, "denied")
+  await view.click(view.button("Retry original request"))
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.message.success.mock.callCount(), 0)
+  assert.equal(view.readQuotaConfig.mock.callCount(), 1)
+  assert.equal(view.retry.mock.callCount(), 1)
+  await view.click(view.button("Cancel"))
+  await view.editQuota()
+  assert.equal(view.button("Save Quota").disabled, false)
+})
+
+test("quota replay is not offered again on reopen or in another bucket", async (t) => {
+  const view = await mountQuotaRecovery(t)
+  assert.ok(view.button("Retry original request"))
+  await view.click(view.button("Cancel"))
+  await view.editQuota()
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  await view.render({ bucketName: "other-bucket" })
+  assert.doesNotMatch(view.container.textContent, /Retry original request/)
+  assert.equal(view.retry.mock.callCount(), 0)
+})
+
+test("a conflicting v5 confirmation reads only versioning and requires a new confirmation", async (t) => {
+  const writeVersioning = t.mock.fn<AdminClient["saveBucketVersioning"]>(async () => {
+    throw Object.assign(new Error("revision changed"), { status: 409, reason: "ETAG_MISMATCH" })
+  })
+  const readVersioning = t.mock.fn<AdminClient["getBucketVersioningSettings"]>(async () => ({
+    state: "AVAILABLE",
+    etag: '"changed"',
+    versioning: { Status: "Enabled" },
+  }))
+  const view = await mountBucket(t, {
+    readSettings: async (bucket) =>
+      bucketSettings(bucket, "all", {
+        name: "buckets/" + bucket + "/settings",
+        sections: {
+          versioning: { state: "NOT_CONFIGURED", etag: '"initial"' },
+          objectLock: { state: "NOT_CONFIGURED", etag: '"unlocked"' },
+        },
+      }),
+    readVersioning,
+    writeVersioning,
+  })
+  await view.click(view.versionSwitch())
+  const confirm = view.button("Enable Versioning")
+  await view.click(confirm)
+
+  assert.equal(view.checkCapability.mock.callCount(), 0)
+  assert.equal(writeVersioning.mock.callCount(), 1)
+  assert.deepEqual(writeVersioning.mock.calls[0]?.arguments.slice(0, 3), ["test-bucket", '"initial"', "ENABLED"])
+  assert.equal(readVersioning.mock.callCount(), 1)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.writes.length, 0)
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "true")
+  assert.match(view.dialog()?.querySelector('[role="alert"]')?.textContent ?? "", /Configuration changed/)
+  assert.equal(confirm.disabled, true)
+})
+
+function snapshotWithActions(bucket: string, allowedActions?: string[]) {
+  return bucketSettings(bucket, "all", {
+    name: "buckets/" + bucket + "/settings",
+    allowedActions,
+    sections: {
+      versioning: { state: "AVAILABLE", etag: '"v"' },
+      cors: { state: "NOT_CONFIGURED", etag: '"cors"' },
+      quota: { state: "PERMISSION_DENIED" },
+    },
+    versioning: "ENABLED",
+  })
+}
+
+test("the full settings read supplies the controls and only opening migration loads its status", async (t) => {
+  const view = await mountBucket(t, {
+    canEdit: false,
+    readSettings: async (bucket) =>
+      snapshotWithActions(bucket, ["s3:PutBucketVersioning", "admin:GetBucketOnDemandMigration"]),
+  })
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+  assert.equal(view.getStatus.mock.callCount(), 0)
+  assert.equal(view.canCapability.mock.callCount(), 0)
+  assert.equal(view.canAction.mock.callCount(), 0)
+  assert.ok(view.versionSwitch())
+  await view.click(view.button("View Details"))
+  await view.render()
+  assert.deepEqual(
+    view.getStatus.mock.calls.map((call) => call.arguments),
+    [["test-bucket"]],
+  )
+  assert.match(view.container.textContent, /Open migration settings/)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(view.canCapability.mock.callCount(), 0)
+})
+
+test("empty actions deny controls even with older grants and never carry over to another reader", async (t) => {
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    canViewMigration: true,
+    readSettings: async (bucket) =>
+      snapshotWithActions(bucket, ["s3:PutBucketVersioning", "admin:GetBucketOnDemandMigration"]),
+  })
+  assert.ok(view.versionSwitch())
+  await view.click(view.button("View Details"))
+  const next = Promise.withResolvers<string[]>()
+  view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async (bucket) =>
+    snapshotWithActions(bucket, await next.promise),
+  )
+  await view.render()
+  assert.equal(view.versionSwitch(), null)
+  assert.doesNotMatch(view.container.textContent, /Open migration settings/)
+  await act(async () => next.resolve([]))
+  assert.equal(view.versionSwitch(), null)
+  assert.doesNotMatch(view.container.textContent, /On-demand migration/)
+  assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
+  assert.equal(view.getStatus.mock.callCount(), 1)
+  assert.equal(view.canCapability.mock.callCount(), 0)
+  assert.equal(view.canAction.mock.callCount(), 0)
+})
+
+test("older settings without action hints still check migration permission only after a click", async (t) => {
+  const view = await mountBucket(t, {
+    canViewMigration: true,
+    readSettings: async (bucket) => snapshotWithActions(bucket),
+  })
+  assert.ok(view.versionSwitch())
+  const calls = () =>
+    view.canCapability.mock.calls.filter((call) => call.arguments[0] === "bucket.onDemandMigration.view")
+  assert.equal(calls().length, 0)
+  assert.equal(view.getStatus.mock.callCount(), 0)
+  await view.click(view.button("View Details"))
+  assert.ok(calls().length > 0)
+  assert.equal(view.getStatus.mock.callCount(), 1)
+})
+
+test("a write-only quota hint opens exactly one configuration read without a permission probe", async (t) => {
+  const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => ({
+    quota: null,
+    size: null,
+    etag: '"new"',
+  }))
+  const view = await mountBucket(t, {
+    canEditQuota: true,
+    readQuotaConfig,
+    readSettings: async (bucket) => snapshotWithActions(bucket, ["admin:SetBucketQuota", "future:OtherAction"]),
+  })
+  assert.equal(readQuotaConfig.mock.callCount(), 0)
+  assert.equal(view.versionSwitch(), null)
+  assert.doesNotMatch(view.container.textContent, /On-demand migration/)
+  await view.editQuota()
+  assert.equal(view.canCapability.mock.callCount(), 0)
+  assert.equal(view.canAction.mock.callCount(), 0)
+  assert.equal(view.checkCapability.mock.callCount(), 0)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  assert.equal(readQuotaConfig.mock.callCount(), 1)
+})
+
+test("malformed hints cannot enable edits or erase readable settings", async () => {
+  for (const actions of [
+    null,
+    "admin:SetBucketQuota",
+    ["admin:SetBucketQuota", 42],
+    ["admin:SetBucketQuota", "admin:SetBucketQuota"],
+  ]) {
+    const result = snapshotWithActions("photos", actions as string[])
+    assert.ok(result.view === "all")
+    assert.deepEqual(result.allowedActions, [])
+    assert.equal(result.versioning.status, "fulfilled")
+  }
+})
+
+test("a failed settings response cannot turn a previously granted quota edit into an unconditional write", async (t) => {
+  for (const status of [403, 503])
+    await t.test(String(status), async (t) => {
+      const readQuotaConfig = t.mock.fn<AdminClient["getBucketQuotaConfig"]>(async () => ({
+        quota: null,
+        size: null,
+        etag: '"new"',
+      }))
+      const view = await mountBucket(t, {
+        canEditQuota: true,
+        readQuotaConfig,
+        readSettings: async () => {
+          throw Object.assign(new Error("unavailable"), { status })
+        },
+      })
+      assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+      assert.equal(view.api.getBucketPolicy.mock.callCount(), 0)
+      assert.equal(readQuotaConfig.mock.callCount(), 0)
+      if (status === 403) {
+        await view.editQuota()
+        assert.equal(readQuotaConfig.mock.callCount(), 1)
+        assert.ok(view.canCapability.mock.calls.some((call) => call.arguments[0] === "bucket.quota.edit"))
+      } else assert.equal(view.container.querySelector('[aria-label="Edit Bucket Quota"]'), null)
+      assert.equal(view.versionSwitch(), null)
+    })
+})
+
+test("the settings panel consumes the route snapshot only for its original bucket and client", async (t) => {
+  const projection = bucketSettings("test-bucket", "navigation", {
+    name: "buckets/test-bucket/settings",
+    sections: {
+      policy: { state: "PERMISSION_DENIED" },
+      tags: { state: "NOT_CONFIGURED", etag: '"tags"' },
+      cors: { state: "PERMISSION_DENIED" },
+      encryption: { state: "PERMISSION_DENIED" },
+      versioning: { state: "AVAILABLE", etag: '"v"' },
+      objectLock: { state: "NOT_CONFIGURED", etag: '"unlocked"' },
+      quota: { state: "PERMISSION_DENIED" },
+    },
+    navigation: ["EVENTS"],
+    allowedActions: ["s3:PutBucketVersioning"],
+    versioning: "ENABLED",
+  })
+  assert.ok(projection.view === "all")
+  const writeVersioning = t.mock.fn<AdminClient["saveBucketVersioning"]>(async () => ({
+    state: "AVAILABLE",
+    etag: '"updated"',
+    versioning: { Status: "Suspended" },
+  }))
+  const view = await mountBucket(t, {
+    projection,
+    hasFetchedPolicy: false,
+    checkAction: async () => false,
+    writeVersioning,
+    readSettings: async (bucket) => snapshotWithActions(bucket, []),
+  })
+  assert.ok(view.versionSwitch())
+  assert.match(view.container.textContent, /Open Events/)
+  assert.doesNotMatch(view.container.textContent, /Open Lifecycle|Open Bucket Replication|On-demand migration/)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  assert.equal(view.canCapability.mock.callCount(), 0)
+  await view.click(view.versionSwitch())
+  await view.click(view.button("Suspend Versioning"))
+  assert.equal(writeVersioning.mock.callCount(), 1)
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
+  view.api.getBucketPolicy = t.mock.fn(async () => null)
+  await view.render()
+  assert.equal(view.versionSwitch()?.getAttribute("aria-checked"), "false")
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 0)
+  await view.render({ bucketName: "other", hasFetchedPolicy: true })
+  assert.equal(view.versionSwitch(), null)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
+  view.api.getBucketSettings = t.mock.fn<AdminClient["getBucketSettings"]>(async (bucket) =>
+    snapshotWithActions(bucket, []),
+  )
+  await view.render({ bucketName: "test-bucket" })
+  assert.equal(view.versionSwitch(), null)
+  assert.equal(view.api.getBucketSettings.mock.callCount(), 1)
 })

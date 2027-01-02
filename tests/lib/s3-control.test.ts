@@ -1,17 +1,7 @@
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
 import test from "node:test"
-import {
-  DeleteBucketInventoryConfigurationCommand,
-  DeleteBucketMetricsConfigurationCommand,
-  GetBucketInventoryConfigurationCommand,
-  GetBucketMetricsConfigurationCommand,
-  ListBucketInventoryConfigurationsCommand,
-  ListBucketMetricsConfigurationsCommand,
-  PutBucketInventoryConfigurationCommand,
-  PutBucketMetricsConfigurationCommand,
-  type S3Client,
-} from "@aws-sdk/client-s3"
+import { createS3ExpressCallerTransport } from "../../lib/s3-express"
 import {
   DEFAULT_S3_CONTROL_ACCOUNT_ID,
   S3ControlClient,
@@ -316,72 +306,85 @@ test("S3ControlClient defaults x-amz-account-id to 123456789012 and surfaces red
   assert.deepEqual(parsedEmpty, { accessPoints: [] })
 })
 
-test("Bucket Inventory and Metrics CRUD helpers invoke native AWS SDK v3 commands", async () => {
-  const commands: unknown[] = []
-  const mockClient = {
-    send: async (cmd: unknown) => {
-      commands.push(cmd)
-      if (cmd instanceof ListBucketInventoryConfigurationsCommand) {
-        return {
-          InventoryConfigurationList: [
-            {
-              Id: "inv-1",
-              IsEnabled: true,
-              IncludedObjectVersions: "Current",
-              Schedule: { Frequency: "Daily" },
-              Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
-            },
-          ],
-          IsTruncated: false,
+test("Bucket Inventory and Metrics CRUD helpers sign pure XML S3 requests via AwsClient", async () => {
+  const requests: Array<{ method: string; url: string; body: string }> = []
+  let storedInventoryXml = ""
+  let storedMetricsXml = ""
+
+  const transport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      const body = req.method === "PUT" ? await req.text() : ""
+      requests.push({ method: req.method, url: req.url, body })
+      const url = new URL(req.url)
+      if (url.search.startsWith("?inventory")) {
+        if (req.method === "PUT") {
+          storedInventoryXml = body
+          return new Response(null, { status: 200 })
         }
-      }
-      if (cmd instanceof GetBucketInventoryConfigurationCommand) {
-        return {
-          InventoryConfiguration: {
-            Id: "inv-1",
-            IsEnabled: true,
-            IncludedObjectVersions: "Current",
-            Schedule: { Frequency: "Daily" },
-            Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
-          },
+        if (req.method === "GET" && url.searchParams.get("id")) {
+          return new Response(storedInventoryXml, { status: 200 })
         }
-      }
-      if (cmd instanceof ListBucketMetricsConfigurationsCommand) {
-        return {
-          MetricsConfigurationList: [{ Id: "met-1", Filter: { Prefix: "logs/" } }],
-          IsTruncated: false,
+        if (req.method === "GET") {
+          return new Response(
+            `<ListInventoryConfigurationsResult>${storedInventoryXml}<IsTruncated>false</IsTruncated></ListInventoryConfigurationsResult>`,
+            { status: 200 },
+          )
         }
+        return new Response(null, { status: 204 })
       }
-      if (cmd instanceof GetBucketMetricsConfigurationCommand) {
-        return { MetricsConfiguration: { Id: "met-1", Filter: { Prefix: "logs/" } } }
+      if (url.search.startsWith("?metrics")) {
+        if (req.method === "PUT") {
+          storedMetricsXml = body
+          return new Response(null, { status: 200 })
+        }
+        if (req.method === "GET" && url.searchParams.get("id")) {
+          return new Response(storedMetricsXml, { status: 200 })
+        }
+        if (req.method === "GET") {
+          return new Response(
+            `<ListMetricsConfigurationsResult>${storedMetricsXml}<IsTruncated>false</IsTruncated></ListMetricsConfigurationsResult>`,
+            { status: 200 },
+          )
+        }
+        return new Response(null, { status: 204 })
       }
-      return {}
+      return new Response(null, { status: 404 })
     },
-  } as unknown as S3Client
+  })
 
   const bucket = "dir--use1-az4--x-s3"
-  await putBucketInventoryConfiguration(mockClient, bucket, {
+  await putBucketInventoryConfiguration(transport, bucket, {
     Id: "inv-1",
     IsEnabled: true,
     IncludedObjectVersions: "Current",
     Schedule: { Frequency: "Daily" },
     Destination: { S3BucketDestination: { Bucket: "arn:aws:s3:::dest", Format: "CSV" } },
   })
-  const invList = await listBucketInventoryConfigurations(mockClient, bucket)
-  const invOne = await getBucketInventoryConfiguration(mockClient, bucket, "inv-1")
-  await deleteBucketInventoryConfiguration(mockClient, bucket, "inv-1")
+  const invList = await listBucketInventoryConfigurations(transport, bucket)
+  const invOne = await getBucketInventoryConfiguration(transport, bucket, "inv-1")
+  await deleteBucketInventoryConfiguration(transport, bucket, "inv-1")
 
-  await putBucketMetricsConfiguration(mockClient, bucket, { Id: "met-1", Filter: { Prefix: "logs/" } })
-  const metList = await listBucketMetricsConfigurations(mockClient, bucket)
-  const metOne = await getBucketMetricsConfiguration(mockClient, bucket, "met-1")
-  await deleteBucketMetricsConfiguration(mockClient, bucket, "met-1")
+  await putBucketMetricsConfiguration(transport, bucket, { Id: "met-1", Filter: { Prefix: "logs/" } })
+  const metList = await listBucketMetricsConfigurations(transport, bucket)
+  const metOne = await getBucketMetricsConfiguration(transport, bucket, "met-1")
+  await deleteBucketMetricsConfiguration(transport, bucket, "met-1")
 
   assert.equal(invList.length, 1)
   assert.equal(invOne?.Id, "inv-1")
+  assert.equal(invOne?.Destination?.S3BucketDestination?.Bucket, "arn:aws:s3:::dest")
   assert.equal(metList.length, 1)
   assert.equal(metOne?.Id, "met-1")
-  assert.ok(commands[0] instanceof PutBucketInventoryConfigurationCommand)
-  assert.ok(commands[3] instanceof DeleteBucketInventoryConfigurationCommand)
-  assert.ok(commands[4] instanceof PutBucketMetricsConfigurationCommand)
-  assert.ok(commands[7] instanceof DeleteBucketMetricsConfigurationCommand)
+  assert.deepEqual(metOne?.Filter, { Prefix: "logs/" })
+  assert.equal(requests.length, 8)
+  assert.equal(requests[0]?.method, "PUT")
+  assert.match(requests[0]?.url ?? "", /\/dir--use1-az4--x-s3\?inventory&id=inv-1$/)
+  assert.equal(requests[3]?.method, "DELETE")
+  assert.equal(requests[4]?.method, "PUT")
+  assert.match(requests[4]?.url ?? "", /\/dir--use1-az4--x-s3\?metrics&id=met-1$/)
+  assert.equal(requests[7]?.method, "DELETE")
 })

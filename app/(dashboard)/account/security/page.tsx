@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiArrowLeftLine, RiRefreshLine } from "@remixicon/react"
 import Link from "next/link"
@@ -10,54 +10,31 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { IamActionsError } from "@/components/iam-actions-error"
 import { ChangePasswordDialog } from "@/components/account/change-password-dialog"
 import { MfaDisableDialog } from "@/components/account/mfa-disable-dialog"
 import { MfaRecoveryCodesDialog } from "@/components/account/mfa-recovery-codes-dialog"
 import { MfaSetupDialog } from "@/components/account/mfa-setup-dialog"
-import { useAccount, type AccountInfo } from "@/hooks/use-account"
+import { useAccountProfile } from "@/hooks/use-account"
+import { useIamActions } from "@/hooks/use-iam-actions"
 import { recoveryCodesRunningLow } from "@/lib/mfa"
 import { buildRoute } from "@/lib/routes"
 import { formatDateTime } from "@/lib/functions"
 
 export default function AccountSecurityPage() {
   const { t } = useTranslation()
-  const { getAccountInfo } = useAccount()
-
-  const [info, setInfo] = useState<AccountInfo | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { info, loading, loadError, load } = useAccountProfile()
+  const { has, retry } = useIamActions(!!info && !loading && !loadError)
 
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [disableOpen, setDisableOpen] = useState(false)
   const [recoveryOpen, setRecoveryOpen] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const result = await getAccountInfo()
-      if (!result) {
-        setLoadError(t("API not ready"))
-        return
-      }
-      setInfo(result)
-    } catch (error) {
-      setLoadError((error as Error)?.message || t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [getAccountInfo, t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const mfa = info?.mfa
   const canManagePassword = info?.mutable.password ?? false
-  // Enrollment needs both a mutable credential and server-side at-rest
-  // protection for the shared secret; the server reports why when it refuses.
   const canManageMfa = mfa?.enrollment_available ?? false
+  const canSetUpMfa = canManageMfa && has("EnrollAccountMfa") && has("ActivateAccountMfa")
 
   return (
     <Page>
@@ -95,6 +72,8 @@ export default function AccountSecurityPage() {
         </Alert>
       )}
 
+      {retry && <IamActionsError onRetry={retry} />}
+
       {loading && !info ? (
         <div className="space-y-6" aria-live="polite">
           <Skeleton className="h-20 w-full" />
@@ -119,7 +98,9 @@ export default function AccountSecurityPage() {
             </div>
             <div className="space-y-4">
               {canManagePassword ? (
-                <Button onClick={() => setPasswordOpen(true)}>{t("Change Password")}</Button>
+                <Button onClick={() => setPasswordOpen(true)} disabled={!has("ChangeAccountPassword")}>
+                  {t("Change Password")}
+                </Button>
               ) : (
                 <Alert>
                   <AlertDescription>
@@ -164,7 +145,7 @@ export default function AccountSecurityPage() {
                       </>
                     )}
                     <dt className="text-muted-foreground">{t("Recovery codes remaining")}</dt>
-                    <dd>{mfa.recovery_codes_remaining}</dd>
+                    <dd>{mfa.recovery_codes_remaining ?? "—"}</dd>
                   </dl>
 
                   {mfa.recovery_codes_remaining === 0 && (
@@ -176,22 +157,31 @@ export default function AccountSecurityPage() {
                       </AlertDescription>
                     </Alert>
                   )}
-                  {recoveryCodesRunningLow(mfa.recovery_codes_remaining) && (
-                    <Alert>
-                      <AlertDescription>
-                        {t("You are running low on recovery codes. Generate a new set to be safe.")}
-                      </AlertDescription>
-                    </Alert>
-                  )}
+                  {mfa.recovery_codes_remaining !== undefined &&
+                    recoveryCodesRunningLow(mfa.recovery_codes_remaining) && (
+                      <Alert>
+                        <AlertDescription>
+                          {t("You are running low on recovery codes. Generate a new set to be safe.")}
+                        </AlertDescription>
+                      </Alert>
+                    )}
 
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" onClick={() => setRecoveryOpen(true)} disabled={!canManageMfa}>
+                    <Button
+                      variant="outline"
+                      onClick={() => setRecoveryOpen(true)}
+                      disabled={!canManageMfa || !has("RegenerateMfaRecoveryCodes")}
+                    >
                       {t("Generate new recovery codes")}
                     </Button>
-                    <Button variant="outline" onClick={() => setSetupOpen(true)} disabled={!canManageMfa}>
+                    <Button variant="outline" onClick={() => setSetupOpen(true)} disabled={!canSetUpMfa}>
                       {t("Reconfigure authenticator")}
                     </Button>
-                    <Button variant="destructive" onClick={() => setDisableOpen(true)} disabled={!canManageMfa}>
+                    <Button
+                      variant="destructive"
+                      onClick={() => setDisableOpen(true)}
+                      disabled={!canManageMfa || !has("DisableAccountMfa")}
+                    >
                       {t("Turn off")}
                     </Button>
                   </div>
@@ -210,7 +200,7 @@ export default function AccountSecurityPage() {
                       <AlertDescription>{mfa.enrollment_blocked_reason}</AlertDescription>
                     </Alert>
                   )}
-                  <Button onClick={() => setSetupOpen(true)} disabled={!canManageMfa}>
+                  <Button onClick={() => setSetupOpen(true)} disabled={!canSetUpMfa}>
                     {t("Enable 2FA")}
                   </Button>
                 </>

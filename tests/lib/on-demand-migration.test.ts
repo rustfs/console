@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { migrationUpdate } from "@/lib/admin-migration"
 import {
   buildOnDemandMigrationConfig,
   createOnDemandMigrationFormValues,
@@ -11,6 +12,8 @@ import {
   ODM_REDACTED_SECRET,
   validateOnDemandMigrationForm,
 } from "../../lib/on-demand-migration"
+import { migrationStatus } from "../../lib/admin-migration"
+import type { GetBucketMigrationStatusResponse } from "../../lib/admin-v5-contract"
 import type { OnDemandMigrationConfig } from "../../types/on-demand-migration"
 import type { ConsolePolicy } from "../../lib/console-policy-parser"
 import { hasConsoleCapability } from "../../lib/permission-capabilities"
@@ -78,6 +81,12 @@ test("the S3 payload reproduces the server wire shape without REDACTED", () => {
 })
 
 test("native Azure and GCS payloads use only their server-defined credential blocks", () => {
+  const revision = {
+    bucket: "archive",
+    bucketIncarnationId: "instance",
+    statusEtag: '"status"',
+    configEtag: '"config"',
+  }
   const azure = createOnDemandMigrationFormValues()
   azure.provider = "azure"
   azure.bucket = "photos"
@@ -92,6 +101,23 @@ test("native Azure and GCS payloads use only their server-defined credential blo
     sas_token: null,
   })
   assert.equal(azurePayload.source.gcs, undefined)
+  azurePayload.source.tls.ca_cert_pem = "example-ca"
+  const update = migrationUpdate("archive", azurePayload, revision)
+  assert.equal(update.source?.provider, "AZURE")
+  assert.deepEqual(update.credentials, { accountKey: azure.azureSecret })
+  assert.deepEqual(update.source?.options, {
+    account: azure.azureAccount,
+    skipTlsVerify: false,
+    caCertPem: "example-ca",
+  })
+  assert.ok(!JSON.stringify(update.source).includes(azure.azureSecret))
+  azure.azureAuth = "sas_token"
+  azure.azureSecret = "sig=example"
+  assert.deepEqual(migrationUpdate("archive", buildOnDemandMigrationConfig(azure), revision).credentials, {
+    sasToken: azure.azureSecret,
+  })
+  azure.azureSecret = ""
+  assert.throws(() => migrationUpdate("archive", buildOnDemandMigrationConfig(azure), revision), /credentials/)
 
   const gcs = createOnDemandMigrationFormValues()
   gcs.provider = "gcs_native"
@@ -101,6 +127,11 @@ test("native Azure and GCS payloads use only their server-defined credential blo
   assert.equal(gcsPayload.source.credentials, null)
   assert.deepEqual(gcsPayload.source.gcs, { service_account_json: gcs.serviceAccountJson })
   assert.equal(gcsPayload.source.azure, undefined)
+  const gcsUpdate = migrationUpdate("archive", gcsPayload, revision)
+  assert.equal(gcsUpdate.source?.provider, "GCS_NATIVE")
+  assert.deepEqual(gcsUpdate.credentials, { serviceAccountJson: gcs.serviceAccountJson })
+  assert.equal(gcsUpdate.source?.options?.account, undefined)
+  assert.ok(!JSON.stringify(gcsUpdate.source).includes("private_key"))
 })
 
 test("validation follows current RustFS provider and numeric bounds", () => {
@@ -198,6 +229,7 @@ test("ODM errors preserve the server distinction between state, validation, and 
   )
   assert.equal(isOnDemandMigrationRouteMissing({ status: 404, code: "NoSuchConfiguration" }), false)
   assert.equal(isOnDemandMigrationRouteMissing({ status: 404, code: "NoSuchBucket" }), false)
+  assert.equal(isOnDemandMigrationRouteMissing({ status: 404, code: "NOT_FOUND" }), false)
   assert.equal(isOnDemandMigrationRouteMissing({ status: 404, code: "NoSuchKey" }), true)
 })
 
@@ -224,4 +256,75 @@ test("changes to a migration source wait for a confirmed terminal backfill state
   for (const state of [undefined, "completed", "completed_with_failures", "failed", "cancelled"]) {
     assert.equal(migrationSourceChangeAllowed(state), true)
   }
+})
+
+test("migration management projects one bound snapshot for configuration and backfill", () => {
+  const id = "11111111-1111-4111-8111-111111111111"
+  const updatedAt = "2026-12-23T12:00:00Z"
+  const snapshot: GetBucketMigrationStatusResponse = {
+    name: "buckets/photos/migrationStatus",
+    etag: '"configuration"',
+    bucketIncarnationId: id,
+    configured: true,
+    enabled: true,
+    moduleEnabled: true,
+    provider: "s3",
+    endpointHost: "migration.example.test",
+    breaker: null,
+    counters: null,
+    lastSourceError: null,
+    inflightPulls: "2",
+    queueDepth: "0",
+    updatedAt,
+    migration: {
+      name: "buckets/photos/migration",
+      bucketIncarnationId: id,
+      configured: true,
+      enabled: true,
+      credentialsConfigured: false,
+      etag: '"configuration"',
+      updatedAt,
+      config: {
+        version: 1,
+        enabled: true,
+        source: {
+          provider: "s3",
+          endpoint: null,
+          region: "us-east-1",
+          bucket: "archive",
+          path_style: "path",
+          credentials: null,
+          tls: {},
+        },
+        filter: { prefix: null, source_prefix: "source/" },
+        policy: { max_concurrent_pulls: 8, range_get: "serve_only" },
+      },
+    },
+    backfill: {
+      runId: id,
+      state: "running",
+      prefix: "photos/",
+      dryRun: false,
+      listed: "27",
+      enqueued: "3",
+      pulled: "9",
+      skippedExisting: "15",
+      failed: "0",
+      bytes: "65536",
+      startedAt: updatedAt,
+      updatedAt,
+      lastError: null,
+    },
+  }
+  const view = migrationStatus("photos", snapshot, true)
+  assert.equal(view.config?.config.source.bucket, "archive")
+  assert.equal(view.status.backfill?.job_id, id)
+  assert.equal(view.job?.listed, 27)
+  assert.equal(view.status.inflight_pulls, 2)
+  assert.throws(() => migrationStatus("other", snapshot, true), /Invalid migration status/)
+  assert.throws(
+    () => migrationStatus("photos", { ...snapshot, migration: undefined }, true),
+    /Invalid migration configuration binding/,
+  )
+  assert.throws(() => migrationStatus("photos", { ...snapshot, queueDepth: "NaN" }), /Invalid migration counter/)
 })

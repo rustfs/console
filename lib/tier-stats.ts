@@ -1,10 +1,15 @@
+import type { GetTierStatsResponse, ListTiersResponse } from "./admin-v5-contract"
+import { directoryId, type DirectoryQuery } from "./admin-directory"
+import { checkPage } from "./admin-listings"
+import { listingTimestamp, parseUint64 } from "./admin-values"
+
 export interface TierStatsCounters {
-  totalSize: number
-  numObjects: number
-  numVersions: number
+  totalSize: number | bigint
+  numObjects: number | bigint
+  numVersions: number | bigint
 }
 
-export type TierInventoryState = "accounted" | "not-accounted" | "unavailable"
+export type TierInventoryState = "accounted" | "not-accounted" | "unavailable" | "unknown"
 
 export interface TierInventoryStatus {
   status: TierInventoryState
@@ -24,7 +29,7 @@ export interface TierActivityStatus {
 export interface TierStatsEntry {
   name: string
   type?: string
-  inventory?: TierStatsCounters
+  inventory?: Partial<TierStatsCounters>
   transitionsLast24h?: TierStatsCounters
   transitionsUpdatedAt?: string
 }
@@ -86,6 +91,89 @@ function parseActivityStatus(raw: unknown): TierActivityStatus | undefined {
 
 function normalizeTierKey(name: string): string {
   return name.trim().toUpperCase()
+}
+
+type TierListEntry = ListTiersResponse["tiers"][number]
+
+function readV5Counters(value: TierListEntry["inventory"]) {
+  if (value === undefined) return undefined
+  return {
+    totalSize: parseUint64(value?.totalSize),
+    numObjects: parseUint64(value?.numObjects),
+    numVersions: parseUint64(value?.numVersions),
+  }
+}
+
+export function tierStatsPage(query: DirectoryQuery, value: ListTiersResponse) {
+  const status = value?.statsStatus
+  if (
+    !Array.isArray(value?.tiers) ||
+    !status ||
+    !["accounted", "not-accounted", "unavailable"].includes(status.status) ||
+    !Number.isSafeInteger(status.nodesReporting) ||
+    status.nodesReporting < 0 ||
+    !Number.isSafeInteger(status.nodesExpected) ||
+    status.nodesExpected < status.nodesReporting ||
+    typeof status.activityComplete !== "boolean"
+  )
+    throw new Error("Invalid tier statistics page")
+
+  checkPage(query, value.tiers.length, value.nextPageToken)
+  const tiersByName: Record<string, TierStatsEntry> = Object.create(null)
+  const rows = value.tiers.map(({ name, provider, endpoint, bucket, prefix, region, etag, ...stats }) => {
+    const key = normalizeTierKey(directoryId(name))
+    if (
+      tiersByName[key] ||
+      typeof provider !== "string" ||
+      !provider ||
+      [endpoint, bucket, prefix, region].some((field) => field !== undefined && typeof field !== "string") ||
+      (status.status !== "accounted" && stats.inventory !== undefined)
+    )
+      throw new Error("Invalid tier summary")
+    const type = provider.toLowerCase()
+    tiersByName[key] = {
+      name,
+      type,
+      inventory: readV5Counters(stats.inventory),
+      transitionsLast24h: readV5Counters(stats.transitionsLast24h),
+      transitionsUpdatedAt: listingTimestamp(stats.transitionsUpdatedAt) || undefined,
+    }
+    return { type, summary: { name, endpoint, bucket, prefix, region }, etag }
+  })
+  const metadata: TierStatsSnapshot = {
+    contractVersion: 2,
+    inventory: { status: status.status, updatedAt: listingTimestamp(status.sampleTime) || undefined },
+    activity: {
+      status: status.activityComplete ? "complete" : "partial",
+      nodesReporting: status.nodesReporting,
+      nodesExpected: status.nodesExpected,
+      unavailableNodes: [],
+    },
+    tiersByName,
+  }
+  return { server: true, rows, metadata, nextPageToken: value.nextPageToken }
+}
+
+export function tierInventory(value: GetTierStatsResponse): TierStatsSnapshot {
+  if (value?.name !== "tierStats" || !Array.isArray(value.entries)) throw new Error("Invalid tier inventory")
+  const tiersByName: Record<string, TierStatsEntry> = Object.create(null)
+  for (const { prefix, sizeBytes, objects } of value.entries) {
+    const key = normalizeTierKey(directoryId(prefix))
+    if (tiersByName[key]) throw new Error("Duplicate tier inventory")
+    tiersByName[key] = {
+      name: prefix,
+      inventory: {
+        totalSize: sizeBytes === undefined ? undefined : parseUint64(sizeBytes),
+        numObjects: objects === undefined ? undefined : parseUint64(objects),
+      },
+    }
+  }
+  // The standalone snapshot has no accounting status, version count or 24-hour activity.
+  return {
+    contractVersion: 2,
+    inventory: { status: "unknown", updatedAt: listingTimestamp(value.sampleTime) || undefined },
+    tiersByName,
+  }
 }
 
 export function parseTierStatsResponse(raw: unknown): TierStatsSnapshot | null {

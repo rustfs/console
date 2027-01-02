@@ -1,0 +1,88 @@
+{
+  "evidence_key": "community-slack-74",
+  "date": "2026-12-30",
+  "before_commit": "f7c86a848a7ced3bab96cff4ab9797ac0ee7a518",
+  "implementation_tree_before_evidence": "8d66c3148556ebac5cc13f753e9581d1c8fc2432",
+  "route": "/support/",
+  "evidence": "Chrome rendered the English production exports with local STS and Admin API v5 test responses. The screenshots compare Community Support before and after the Slack invitation was added. Browser checks intercepted the external navigation locally to verify the exact destination and the absence of a referrer and opener. Slack membership and invitation validity were not tested.",
+  "captures": [
+    {
+      "file": "before-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "desktop",
+      "version": "before",
+      "sha256": "5b33e542d8a3775ce6684c11dc9fe80317f93d637fa4031bac55ee9ba8bd5e89"
+    },
+    {
+      "file": "before-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "dark",
+      "version": "before",
+      "sha256": "d0e4a889e2b9d8aeed2dc3e1b5c56d507ac09bf06880a4d8ee6102529c14db8e"
+    },
+    {
+      "file": "before-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "mobile",
+      "version": "before",
+      "sha256": "7fc6cefda80670422783d2c0b6768a7da210679b67e8cf94d514b79fe814c83c"
+    },
+    {
+      "file": "after-desktop.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "desktop",
+      "version": "after",
+      "sha256": "712385ccec62428be9684dea6860cba6aded1b10ae451eab2332c39efe350605"
+    },
+    {
+      "file": "after-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 960
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "dark",
+      "version": "after",
+      "sha256": "8fb3a3d663ccf1a4914a1c08ec1fc3213c68d31885b9109c733b3bc03b9ba0c3"
+    },
+    {
+      "file": "after-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": true,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "mobile",
+      "version": "after",
+      "sha256": "45dfdbe4e04cb9f81503949bbfe44fe8d1baecad909c61cc58bd2dab9b75b8ce"
+    }
+  ]
+}

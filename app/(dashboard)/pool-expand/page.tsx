@@ -3,7 +3,9 @@
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
 import { RiAlertLine, RiArrowRightUpLine, RiPulseLine, RiRefreshLine } from "@remixicon/react"
+import { PoolReadBoundary } from "@/components/pools/operation-snapshot"
 import { Page } from "@/components/page"
+import { EnterpriseSupportPrompt } from "@/components/enterprise/entry"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
 import {
@@ -191,6 +193,14 @@ function ActivePools({ overview, status }: { overview: PoolsOverview; status: Po
 }
 
 export default function PoolExpandPage() {
+  return (
+    <PoolReadBoundary mode="expand">
+      <NativePoolExpandPage />
+    </PoolReadBoundary>
+  )
+}
+
+function NativePoolExpandPage() {
   const { t } = useTranslation()
   const { canAccessPath } = usePermissions()
   const wizard = usePoolExpansion()
@@ -253,6 +263,9 @@ export default function PoolExpandPage() {
       ) : (
         <>
           <ExpansionWizard wizard={wizard} canRebalance={canRebalance} />
+          {wizard.allowed.enter && overview && !overviewError && !wizard.actionError && !status?.lastError && (
+            <EnterpriseSupportPrompt source="expand" />
+          )}
           {overviewError && (
             <Alert variant="destructive">
               <RiAlertLine aria-hidden />

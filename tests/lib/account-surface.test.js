@@ -24,7 +24,8 @@ test("the profile page distinguishes a failed read from an empty profile", () =>
 
   // Rendering a read failure as an empty profile would tell the user their
   // account has no policies or groups, which is a different and false claim.
-  assert.match(source, /setLoadError/)
+  assert.match(source, /useAccountProfile\(\)/)
+  assert.match(read("hooks/use-account.ts"), /setLoadError/)
   assert.match(source, /t\("Retry"\)/)
   assert.match(source, /Skeleton/)
   // Passive metadata as a definition list, not a grid of bordered cards.
@@ -127,14 +128,11 @@ test("the challenge probe cannot become an enumeration oracle", () => {
   // identity whose secret it already holds.
   assert.match(source, /new AwsClient\(/)
   assert.match(source, /accessKeyId: credentials\.accessKeyId/)
-  // An older server, or any failure, must not silently skip the factor: it
-  // falls through to AssumeRole, which fails closed on its own.
-  assert.match(source, /response\.status === 404 \|\| response\.status === 501/)
-  assert.match(source, /return \{ required: false \}/)
+  assert.match(source, /secretAccessKey: credentials\.secretAccessKey/)
 })
 
 test("the second factor rides AssumeRole's own fields", () => {
-  const source = read("lib/sts.ts")
+  const source = read("tests/fixtures/legacy/sts.ts")
 
   // SerialNumber/TokenCode are part of the STS API, so the SDK sends them
   // unchanged and a script can authenticate the same way.

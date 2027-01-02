@@ -8,11 +8,10 @@ test("object versions restore copies a source version back to the current object
   const componentSource = fs.readFileSync("components/object/versions.tsx", "utf8")
   const permissionSource = fs.readFileSync("lib/permission-capabilities.ts", "utf8")
 
-  assert.match(hookSource, /const restoreObjectVersion = useCallback/)
-  assert.match(hookSource, /CopySource: encodeObjectCopySource\(bucket, key, versionId\)/)
-  assert.match(hookSource, /MetadataDirective: "COPY"/)
-  assert.match(hookSource, /TaggingDirective: "COPY"/)
-  assert.match(componentSource, /restoreObjectVersion\(objectKey, versionId\)/)
+  assert.match(hookSource, /"RestoreObjectVersion"/)
+  assert.match(hookSource, /object,\s*versionId,\s*revision,\s*headRevision/)
+  assert.doesNotMatch(hookSource, /CopyObjectCommand|useS3\(/)
+  assert.match(componentSource, /restoreObjectVersion\(objectKey,\s*versionId,\s*row.Revision,\s*row.HeadRevision\)/)
   assert.match(componentSource, /canCapability\("objects\.version\.restore", objectContext\)/)
   assert.match(componentSource, /!row\.original\.IsLatest/)
   assert.match(permissionSource, /"objects\.version\.restore": \[\{ actions: \["s3:GetObjectVersion", "s3:PutObject"\]/)
@@ -50,14 +49,18 @@ test("object versions delete button reflects the active delete request", () => {
   assert.doesNotMatch(source, /variant="destructive"\s+size="sm"\s+className="text-white"/)
 })
 
-test("object version listing follows S3 version pagination markers", () => {
-  const source = fs.readFileSync("hooks/use-object.ts", "utf8")
+test("version pagination follows one scoped management cursor and rejects repeated pages", () => {
+  const source = fs.readFileSync("components/object/versions.tsx", "utf8")
+  assert.match(source, /searchObjectVersions\(bucketName, \{ object: objectKey, pageSize: 50, pageToken \}, signal\)/)
+  assert.match(source, /cursors.current.has\(page.nextPageToken\)/)
+  assert.match(source, /loadedVersions.current.has\(row.VersionId\)/)
+  assert.doesNotMatch(source, /ListObjectVersionsCommand|NextKeyMarker|NextVersionIdMarker/)
+})
 
-  assert.match(source, /let keyMarker: string \| undefined/)
-  assert.match(source, /let versionIdMarker: string \| undefined/)
-  assert.match(source, /KeyMarker: keyMarker/)
-  assert.match(source, /VersionIdMarker: versionIdMarker/)
-  assert.match(source, /keyMarker = res\.NextKeyMarker/)
-  assert.match(source, /versionIdMarker = res\.NextVersionIdMarker/)
-  assert.match(source, /while \(isTruncated\)/)
+test("version preview accepts PREVIEW or DOWNLOAD action without exposing preview when neither is allowed", () => {
+  const source = fs.readFileSync("components/object/versions.tsx", "utf8")
+  assert.match(
+    source,
+    /const preview =\s*\(allowedAction\("PREVIEW"\) \|\| allowedAction\("DOWNLOAD"\)\) &&\s*canRead &&\s*canCapability\("objects\.version\.preview", objectContext\)/,
+  )
 })

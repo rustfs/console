@@ -16,10 +16,14 @@ import type { SiteConfig } from "@/types/config"
 import { getLoginRoute } from "@/lib/routes"
 import { configManager } from "@/lib/config"
 import { useLocalStorage } from "@/hooks/use-local-storage"
+import { clearOidcOnDeploymentChange, sessionStorageFor } from "@/lib/browser-session"
 import {
+  clearUnscopedSession,
   getSessionExpiration,
   isSameSession,
   isValidCredentials,
+  sessionScope,
+  type StoredSession,
   type SessionCredentials as Credentials,
 } from "@/lib/auth-session"
 import { buildOidcLogoutUrl, type OidcLogoutSession } from "@/lib/oidc"
@@ -51,7 +55,7 @@ interface AuthContextValue {
   logoutAndRedirect: () => void
   logoutWithOidcRedirect: () => Promise<boolean>
   getIsLoggingOut: () => boolean
-  isCurrentSession: (credentials: Credentials) => boolean
+  isCurrentSession: (credentials: Credentials, config?: SiteConfig) => boolean
   expireSession: (credentials: Credentials) => void
   consumeSessionExpirationNotice: () => boolean
   setIsAdmin: (value: boolean) => void
@@ -68,7 +72,7 @@ const AuthContext = createContext<AuthContextValue | null>(null)
  *
  * A `AwsCredentialIdentityProvider` is a function; resolving it here to read the
  * secret would duplicate what the SDK does during signing, so those callers skip
- * the probe and rely on AssumeRole's error instead.
+ * the probe and rely on management login's error instead.
  */
 function isStaticCredentials(
   credentials: AwsCredentialIdentity | AwsCredentialIdentityProvider,
@@ -86,24 +90,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const getIsLoggingOut = useCallback(() => loggingOutRef.current, [])
   const pendingSessionExpiration = useRef<symbol | undefined>(undefined)
   const [sessionExpiration, setSessionExpiration] = useState<symbol>()
-  const [store, setStore, getStoredCredentials] = useLocalStorage<Credentials | undefined>(
-    "auth.credentials",
+  const [scope] = useState(configManager.getSessionScope)
+  const [storage] = useState(() => sessionStorageFor(scope))
+  const [session, setSession, readSession] = useLocalStorage<StoredSession | undefined>(
+    scope.key,
     undefined,
     true,
+    storage,
   )
-  const [isAdminStore, setIsAdminStore] = useLocalStorage<boolean | undefined>("auth.isAdmin", undefined)
-  const [oidcSessionStore, setOidcSessionStore] = useLocalStorage<OidcLogoutSession | undefined>(
-    "auth.oidcSession",
-    undefined,
+  const [adminSession, setAdminSession] = useState<Credentials>()
+  const loginGeneration = useRef(0)
+  const bound = useCallback(
+    (record: StoredSession | undefined) =>
+      record?.targets && (!scope.targets || scope.targets === record.targets) ? record : undefined,
+    [scope],
+  )
+  const current = bound(session)
+  const store = current?.credentials
+  const getStoredCredentials = useCallback(() => bound(readSession())?.credentials, [bound, readSession])
+  const isAdminStore = !!store && isSameSession(adminSession, store)
+
+  useLayoutEffect(clearUnscopedSession, [])
+
+  const matchesDeployment = useCallback(
+    (config?: SiteConfig) => {
+      const selected = config ? sessionScope(config) : configManager.getSessionScope()
+      return !!scope.targets && selected.key === scope.key && selected.targets === scope.targets
+    },
+    [scope],
   )
 
+  useEffect(() => {
+    const reload = (event: StorageEvent) => {
+      if (event.key !== "rustfs-server-host" && !event.key?.startsWith("rustfs-s3-endpoint:")) return
+      if (!matchesDeployment()) {
+        clearOidcOnDeploymentChange(scope, configManager.getSessionScope())
+        window.location.replace(getLoginRoute())
+      }
+    }
+    window.addEventListener("storage", reload)
+    return () => window.removeEventListener("storage", reload)
+  }, [matchesDeployment, scope])
+
   const setCredentials = useCallback(
-    (credentials: Credentials) => {
-      setStore(credentials)
+    (credentials: Credentials, oidcSession?: OidcLogoutSession | null) => {
+      if (!scope.targets || !matchesDeployment() || !isValidCredentials(credentials)) throw new Error("Invalid session")
+      // One write binds the logout handle to exactly the temporary credentials it belongs to.
+      setSession({
+        targets: scope.targets,
+        credentials,
+        ...(oidcSession !== undefined && { oidc: true as const }),
+        ...(oidcSession && isValidOidcLogoutSession(oidcSession) && { logoutToken: oidcSession.logoutToken }),
+      })
+      loginGeneration.current++
+      setAdminSession(undefined)
       loggingOutRef.current = false
       pendingSessionExpiration.current = undefined
     },
-    [setStore],
+    [matchesDeployment, scope, setSession],
   )
 
   const getCredentials = useCallback(() => {
@@ -113,16 +157,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setIsAdmin = useCallback(
     (value: boolean) => {
-      setIsAdminStore(value)
+      setAdminSession(value ? store : undefined)
     },
-    [setIsAdminStore],
-  )
-
-  const setOidcSession = useCallback(
-    (session: OidcLogoutSession | undefined) => {
-      setOidcSessionStore(isValidOidcLogoutSession(session) ? session : undefined)
-    },
-    [setOidcSessionStore],
+    [store],
   )
 
   const getIsAdmin = useCallback(() => {
@@ -134,6 +171,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { configManager } = await import("@/lib/config")
     return configManager.loadConfig()
   }, [])
+
+  const startLogin = useCallback(() => {
+    const generation = ++loginGeneration.current
+    const previous = getStoredCredentials()
+    return (config: SiteConfig) => {
+      const latest = getStoredCredentials()
+      if (
+        generation !== loginGeneration.current ||
+        !matchesDeployment(config) ||
+        !matchesDeployment() ||
+        (previous ? !isSameSession(latest, previous) : !!latest)
+      )
+        throw new Error("Login session changed")
+    }
+  }, [getStoredCredentials, matchesDeployment])
 
   const storeStsCredentials = useCallback(
     (credentialsResponse: {
@@ -152,9 +204,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Clear that unauthenticated snapshot so the next console load fetches
       // the server release information with the new session credentials.
       configManager.clearCache()
-      setOidcSession(undefined)
     },
-    [setCredentials, setOidcSession],
+    [setCredentials],
   )
 
   const login = useCallback(
@@ -162,14 +213,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       credentials: AwsCredentialIdentity | AwsCredentialIdentityProvider,
       customConfig?: SiteConfig,
     ): Promise<LoginOutcome> => {
+      const check = startLogin()
       const config = await resolveConfig(customConfig)
-      const { getStsToken } = await import("@/lib/sts")
+      const { createConsoleSession } = await import("@/lib/console-session")
+      check(config)
 
       // Ask before attempting, when the credentials are a static pair we can
       // sign with. A credential *provider* cannot be probed this way, so those
-      // fall through to the AssumeRole error below.
+      // fall through to the management login error below.
       const staticCredentials = isStaticCredentials(credentials) ? credentials : undefined
-      if (staticCredentials) {
+      if (staticCredentials && !staticCredentials.sessionToken) {
         const challenge = await fetchMfaChallenge(
           {
             accessKeyId: staticCredentials.accessKeyId,
@@ -177,25 +230,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           },
           config,
         )
-        if (challenge.required) {
+        check(config)
+        if (challenge?.required) {
           return { status: "mfa-required", challenge: challenge.challenge }
         }
       }
 
       try {
-        storeStsCredentials(await getStsToken(credentials, "arn:aws:iam::*:role/Admin", config))
+        const issued = await createConsoleSession(credentials, config)
+        check(config)
+        storeStsCredentials(issued)
         return { status: "authenticated" }
       } catch (error) {
         // Backstop for the cases the probe could not cover: a credential
         // provider, or a server that has no challenge endpoint but does enforce
-        // the factor. AssumeRole fails closed and says so.
+        // the factor. management login fails closed and says so.
         if (isMfaRequiredError(error)) {
           return { status: "mfa-required" }
         }
         throw error
       }
     },
-    [resolveConfig, storeStsCredentials],
+    [resolveConfig, startLogin, storeStsCredentials],
   )
 
   const completeLoginWithSecondFactor = useCallback(
@@ -204,40 +260,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       secondFactor: { code: string; challenge?: string },
       customConfig?: SiteConfig,
     ) => {
+      const check = startLogin()
       const config = await resolveConfig(customConfig)
-      const { getStsToken } = await import("@/lib/sts")
-
-      storeStsCredentials(await getStsToken(credentials, "arn:aws:iam::*:role/Admin", config, secondFactor))
+      const { createConsoleSession } = await import("@/lib/console-session")
+      check(config)
+      const issued = await createConsoleSession(credentials, config, secondFactor)
+      check(config)
+      storeStsCredentials(issued)
     },
-    [resolveConfig, storeStsCredentials],
+    [resolveConfig, startLogin, storeStsCredentials],
   )
 
   const loginWithStsCredentials = useCallback(
     async (creds: Credentials, oidcSession?: OidcLogoutSession) => {
-      setCredentials({
-        AccessKeyId: creds.AccessKeyId,
-        SecretAccessKey: creds.SecretAccessKey,
-        SessionToken: creds.SessionToken,
-        Expiration: creds.Expiration,
-      })
+      setCredentials(
+        {
+          AccessKeyId: creds.AccessKeyId,
+          SecretAccessKey: creds.SecretAccessKey,
+          SessionToken: creds.SessionToken,
+          Expiration: creds.Expiration,
+        },
+        oidcSession ?? null,
+      )
       configManager.clearCache()
-      setOidcSession(oidcSession)
     },
-    [setCredentials, setOidcSession],
+    [setCredentials],
   )
 
   const logout = useCallback(() => {
+    const stored = readSession()
+    if (stored && (!store || !isSameSession(stored.credentials, store))) return
+    loginGeneration.current++
     pendingSessionExpiration.current = undefined
-    setStore(undefined)
-    setIsAdminStore(undefined)
-    setOidcSessionStore(undefined)
-  }, [setStore, setIsAdminStore, setOidcSessionStore])
+    setSession(undefined)
+    setAdminSession(undefined)
+  }, [readSession, setSession, store])
 
   const isCurrentSession = useCallback(
-    (expected: Credentials) => {
-      return isSameSession(getStoredCredentials(), expected)
+    (expected: Credentials, config?: SiteConfig) => {
+      return isSameSession(getStoredCredentials(), expected) && (!config || matchesDeployment(config))
     },
-    [getStoredCredentials],
+    [getStoredCredentials, matchesDeployment],
   )
 
   const expireSession = useCallback(
@@ -305,9 +368,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logoutWithOidcRedirect = useCallback(async () => {
     if (loggingOutRef.current) return true
-    const oidcSession = isValidOidcLogoutSession(oidcSessionStore) ? oidcSessionStore : undefined
+    const oidcSession = current?.logoutToken ? { logoutToken: current.logoutToken } : undefined
 
-    if (!oidcSession) {
+    if (!isValidOidcLogoutSession(oidcSession)) {
       logout()
       return false
     }
@@ -315,18 +378,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loggingOutRef.current = true
     try {
       const config = await configManager.loadConfig()
+      if (!store || !isCurrentSession(store, config) || !matchesDeployment()) {
+        loggingOutRef.current = false
+        return true
+      }
       const logoutUrl = buildOidcLogoutUrl(config.serverHost, oidcSession.logoutToken)
 
       logout()
       window.location.href = logoutUrl
       return true
-    } catch (error) {
+    } catch {
       loggingOutRef.current = false
-      console.error("Failed to start OIDC logout", error)
+      if (store && getStoredCredentials() && !isCurrentSession(store)) return true
+      console.error("Failed to start OIDC logout")
       logout()
       return false
     }
-  }, [oidcSessionStore, logout])
+  }, [current, store, getStoredCredentials, isCurrentSession, matchesDeployment, logout])
 
   const credentials = getCredentials()
   const isAuthenticated = isValidCredentials(store)

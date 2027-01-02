@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { ProviderList } from "@/components/oidc/provider-list"
 import { OidcForm } from "@/components/oidc/form"
 import { useOidcConfig } from "@/hooks/use-oidc-config"
+import type { OidcPage as ProviderPage, ReadOidcPage } from "@/lib/oidc-directory"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
@@ -94,7 +96,8 @@ export default function OidcPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { getOidcConfig, saveOidcConfig, deleteOidcConfig, validateOidcConfig } = useOidcConfig()
+  const { getOidcConfig, getOidcProviderForEdit, saveOidcConfig, deleteOidcConfig, validateOidcConfig } =
+    useOidcConfig()
   const { canAction, checkAction } = usePermissions()
   const canRead = canAction("admin:ServerInfo")
   const canUpdateOidcProviders = canAction("admin:ConfigUpdate") && canAction("admin:ManageOpenIDConfig")
@@ -115,6 +118,8 @@ export default function OidcPage() {
   const [validating, setValidating] = useState(false)
   const [restartRequired, setRestartRequired] = useState(false)
   const selectedProviderIdRef = useRef<string | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const [directory, setDirectory] = useState<ProviderPage>()
 
   const selectedProvider = useMemo(
     () => providers.find((provider) => provider.provider_id === selectedProviderId) ?? null,
@@ -141,36 +146,53 @@ export default function OidcPage() {
   }, [])
 
   const loadProviders = useCallback(
-    async (preferredProviderId?: string | null) => {
+    async (preferredProviderId?: string | null, source: ReadOidcPage | OidcConfigProvider[] = getOidcConfig) => {
+      request.current?.abort()
+      const current = new AbortController()
+      request.current = current
       setLoading(true)
       setLoadError(false)
       try {
-        const response = await getOidcConfig()
-        const nextProviders = response?.providers ?? []
-        setProviders(nextProviders)
-        setRestartRequired(Boolean(response?.restart_required))
+        const response = typeof source === "function" ? await source(current.signal) : undefined
+        if (current !== request.current) return
+        const nextProviders = Array.isArray(source) ? source : (response?.providers ?? [])
 
+        const preferred = preferredProviderId === undefined ? selectedProviderIdRef.current : preferredProviderId
         const candidateProviderId =
-          preferredProviderId !== undefined
-            ? preferredProviderId
-            : selectedProviderIdRef.current &&
-                nextProviders.some((provider) => provider.provider_id === selectedProviderIdRef.current)
-              ? selectedProviderIdRef.current
-              : (nextProviders[0]?.provider_id ?? null)
+          preferredProviderId === null || nextProviders.some((provider) => provider.provider_id === preferred)
+            ? preferred
+            : (nextProviders[0]?.provider_id ?? null)
 
-        applySelection(candidateProviderId, nextProviders)
+        const selected = nextProviders.find((row) => row.provider_id === candidateProviderId)
+        const detail =
+          selected?.editable && selected.source === "persisted" && canUpdateOidcProviders
+            ? await getOidcProviderForEdit(selected)
+            : undefined
+        if (current !== request.current) return
+        const rows = detail ? nextProviders.map((row) => (row === selected ? detail : row)) : nextProviders
+        if (response) {
+          setDirectory(response)
+          setRestartRequired(Boolean(response.restart_required))
+        }
+        setProviders(rows)
+        applySelection(candidateProviderId, rows)
       } catch (error) {
+        if (current !== request.current) return
         message.error((error as Error).message || t("Failed to load OIDC providers"))
         setLoadError(true)
       } finally {
-        setLoading(false)
+        if (current === request.current) setLoading(false)
       }
     },
-    [applySelection, getOidcConfig, message, t],
+    [applySelection, canUpdateOidcProviders, getOidcConfig, getOidcProviderForEdit, message, t],
   )
 
   useEffect(() => {
     if (canRead) void loadProviders()
+    return () => {
+      request.current?.abort()
+      request.current = null
+    }
   }, [canRead, loadProviders])
 
   useEffect(() => {
@@ -200,6 +222,15 @@ export default function OidcPage() {
     [dialog, t],
   )
 
+  const pageAction = (read?: ReadOidcPage) => {
+    if (!read) return
+    const select = () => void loadProviders(undefined, read)
+    return () => {
+      if (isDirty) confirmDiscardChanges(select)
+      else select()
+    }
+  }
+
   const requestSelection = useCallback(
     (providerId: string | null) => {
       if (loading || loadError || saving || validating) return
@@ -209,7 +240,7 @@ export default function OidcPage() {
         (providerId === null && selectedProviderIdRef.current === null) || providerId === selectedProviderIdRef.current
       if (isSameSelection) return
 
-      const select = () => applySelection(providerId, providers)
+      const select = () => void loadProviders(providerId, providers)
       if (isDirty) {
         confirmDiscardChanges(select)
         return
@@ -217,7 +248,7 @@ export default function OidcPage() {
       select()
     },
     [
-      applySelection,
+      loadProviders,
       canUpdateOidcProviders,
       confirmDiscardChanges,
       isDirty,
@@ -255,7 +286,15 @@ export default function OidcPage() {
         formValues,
         {
           requireProviderId: true,
-          requireClientSecret: isCreateMode,
+          requireClientSecret:
+            isCreateMode ||
+            Boolean(
+              selectedProvider?.conditionalActions?.update &&
+              selectedProvider.client_secret_configured &&
+              (formValues.config_url.trim() !== selectedProvider.config_url ||
+                formValues.client_id.trim() !== selectedProvider.client_id ||
+                formValues.issuer.trim() !== (selectedProvider.issuer ?? "")),
+            ),
         },
         t,
       )
@@ -269,7 +308,7 @@ export default function OidcPage() {
       setSaving(true)
       if (!(await checkWrite())) throw new Error(t("Access Denied"))
       const providerId = trimOrEmpty(formValues.provider_id)
-      const response = await saveOidcConfig(providerId, buildOidcSavePayload(formValues))
+      const response = await saveOidcConfig(providerId, buildOidcSavePayload(formValues), selectedProvider)
 
       message.success(response?.message || t("OIDC provider saved"), {
         description: t("Changes will take effect after RustFS restarts"),
@@ -289,6 +328,7 @@ export default function OidcPage() {
     loadProviders,
     message,
     saveOidcConfig,
+    selectedProvider,
     checkWrite,
     t,
   ])
@@ -345,7 +385,7 @@ export default function OidcPage() {
     setSaving(true)
     try {
       if (!(await checkWrite())) throw new Error(t("Access Denied"))
-      const response = await deleteOidcConfig(selectedProvider.provider_id)
+      const response = await deleteOidcConfig(selectedProvider)
       message.success(response?.message || t("OIDC provider deleted"), {
         description: t("Changes will take effect after RustFS restarts"),
       })
@@ -435,14 +475,25 @@ export default function OidcPage() {
           </div>
         ) : loadError && providers.length === 0 ? null : (
           <div className="grid items-start gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-            <ProviderList
-              providers={providers}
-              loading={loading}
-              selectedProviderId={selectedProviderId}
-              canAddProvider={canUpdateOidcProviders && !loading && !loadError && !saving && !validating}
-              onAddProvider={() => requestSelection(null)}
-              onSelectProvider={(providerId) => requestSelection(providerId)}
-            />
+            <div className="min-w-0">
+              <ProviderList
+                providers={providers}
+                loading={loading}
+                paginated={!!(directory?.next || directory?.previous)}
+                selectedProviderId={selectedProviderId}
+                canAddProvider={canUpdateOidcProviders && !loading && !loadError && !saving && !validating}
+                onAddProvider={() => requestSelection(null)}
+                onSelectProvider={(providerId) => requestSelection(providerId)}
+              />
+              {directory && (
+                <CursorPagination
+                  page={directory.page}
+                  previous={pageAction(directory.previous)}
+                  next={pageAction(directory.next)}
+                  pending={loading || loadError || saving || validating}
+                />
+              )}
+            </div>
 
             <OidcForm
               values={formValues}
@@ -451,6 +502,7 @@ export default function OidcPage() {
               isCreateMode={isCreateMode}
               isReadOnly={isReadOnly}
               secretConfigured={selectedProvider?.client_secret_configured ?? false}
+              disableBeforeDelete={selectedProvider?.conditionalActions?.remove && selectedProvider.enabled}
               restartRequired={restartRequired}
               readOnlyDescription={
                 loadError

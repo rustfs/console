@@ -8,7 +8,9 @@ import { AppLoadingShell } from "@/components/app-loading-shell"
 import { useAuth } from "@/contexts/auth-context"
 import { useMessage } from "@/lib/feedback/message"
 import { configManager } from "@/lib/config"
+import { InvalidConsoleEndpointError } from "@/lib/console-endpoints"
 import { fetchOidcProviders, initiateOidcLogin } from "@/lib/oidc"
+import { SessionEndpointUnavailableError } from "@/lib/session-error"
 import type { OidcProvider } from "@/types/config"
 
 export default function LoginPage() {
@@ -37,6 +39,9 @@ function LoginPageContent() {
   })
   const loginPendingRef = useRef(false)
   const [submitting, setSubmitting] = useState(false)
+  const [endpointError, setEndpointError] = useState<InvalidConsoleEndpointError>()
+  const [sessionEndpointUnavailable, setSessionEndpointUnavailable] = useState(false)
+  const sessionEndpointError = t("Could not reach the management endpoint. Check the address and your connection.")
   const [oidcProviders, setOidcProviders] = useState<OidcProvider[]>([])
   // The pending second-factor exchange. The long-term credentials it needs stay
   // in this component's state for the duration and are never persisted.
@@ -63,14 +68,17 @@ function LoginPageContent() {
   useEffect(() => {
     let cancelled = false
     const loadOidcProviders = () => {
-      configManager.loadConfig().then((config) => {
-        if (cancelled) return
-        if (config?.serverHost) {
+      configManager.loadConfig().then(
+        (config) => {
+          if (cancelled || !config?.serverHost) return
           fetchOidcProviders(config.serverHost).then((providers) => {
             if (!cancelled) setOidcProviders(providers)
           })
-        }
-      })
+        },
+        (error: unknown) => {
+          if (!cancelled && error instanceof InvalidConsoleEndpointError) setEndpointError(error)
+        },
+      )
     }
 
     const idleWindow = window as Window & {
@@ -99,6 +107,8 @@ function LoginPageContent() {
     loginPendingRef.current = true
     setSubmitting(true)
 
+    setSessionEndpointUnavailable(false)
+
     const credentials = method === "accessKeyAndSecretKey" ? accessKeyAndSecretKey : sts
 
     try {
@@ -116,8 +126,14 @@ function LoginPageContent() {
       }
 
       message.success(t("Login Success"))
-    } catch {
-      message.error(t("Login Failed"))
+    } catch (error) {
+      if (error instanceof InvalidConsoleEndpointError) {
+        setEndpointError(error)
+      } else if (error instanceof SessionEndpointUnavailableError) {
+        setSessionEndpointUnavailable(true)
+      } else {
+        message.error(t("Login Failed"))
+      }
     } finally {
       loginPendingRef.current = false
       setSubmitting(false)
@@ -141,7 +157,13 @@ function LoginPageContent() {
     } catch (error) {
       // Inline, next to the input: a toast alone leaves no durable explanation
       // of why the code was refused.
-      setMfaError((error as Error)?.message || t("Invalid verification code"))
+      setMfaError(
+        error instanceof InvalidConsoleEndpointError
+          ? error.displayMessage(t)
+          : error instanceof SessionEndpointUnavailableError
+            ? sessionEndpointError
+            : (error as Error)?.message || t("Invalid verification code"),
+      )
       setMfaCode("")
     } finally {
       setMfaSubmitting(false)
@@ -174,8 +196,9 @@ function LoginPageContent() {
     try {
       const config = await configManager.loadConfig()
       initiateOidcLogin(config.serverHost, providerId)
-    } catch {
-      message.error(t("Login Failed"))
+    } catch (error) {
+      if (error instanceof InvalidConsoleEndpointError) setEndpointError(error)
+      else message.error(t("Login Failed"))
     } finally {
       loginPendingRef.current = false
       setSubmitting(false)
@@ -185,12 +208,18 @@ function LoginPageContent() {
   return (
     <LoginForm
       method={method}
-      setMethod={setMethod}
+      setMethod={(value) => {
+        setMethod(value)
+        setSessionEndpointUnavailable(false)
+      }}
       accessKeyAndSecretKey={accessKeyAndSecretKey}
       setAccessKeyAndSecretKey={setAccessKeyAndSecretKey}
       sts={sts}
       setSts={setSts}
       handleLogin={handleLogin}
+      exchangeError={
+        endpointError?.displayMessage(t) ?? (sessionEndpointUnavailable ? sessionEndpointError : undefined)
+      }
       submitting={submitting}
       oidcProviders={oidcProviders}
       onOidcLogin={handleOidcLogin}

@@ -1,4 +1,7 @@
 "use client"
+import { useAdmin } from "@/contexts/api-context"
+import type { ObjectMedia } from "@/lib/admin-object-client"
+import { openMedia } from "@/lib/object-media"
 
 import * as React from "react"
 import { useTranslation } from "react-i18next"
@@ -35,7 +38,8 @@ interface ObjectPreviewModalProps {
     ContentType?: string
     ContentLength?: number
     Key?: string
-    SignedUrl?: string
+    Media?: ObjectMedia
+    PreviewUrl?: string
   } | null
 }
 
@@ -99,7 +103,7 @@ function requestFullscreen(element: FullscreenElement): Promise<void> {
   return Promise.resolve()
 }
 
-export function ObjectPreviewModal({ show, bucketName, onShowChange, onDownload, object }: ObjectPreviewModalProps) {
+export function ObjectPreviewModal({ show, onShowChange, onDownload, object }: ObjectPreviewModalProps) {
   const { t } = useTranslation()
   const [audioLoadError, setAudioLoadError] = React.useState(false)
   const [videoLoadError, setVideoLoadError] = React.useState(false)
@@ -114,7 +118,35 @@ export function ObjectPreviewModal({ show, bucketName, onShowChange, onDownload,
   const imageSizeCacheRef = React.useRef<Record<string, { width: number; height: number }>>({})
 
   const contentType = object?.ContentType ?? ""
-  const previewUrl = object?.SignedUrl ?? ""
+  const { objects } = useAdmin()
+  const ticket = object?.Media
+  const hls =
+    object?.Key?.toLowerCase().endsWith(".m3u8") ||
+    ["audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl"].includes(
+      normalizePreviewContentType(contentType),
+    )
+  const [stream, setStream] = React.useState<{ ticket: ObjectMedia; url: string }>()
+  React.useEffect(() => {
+    if (!ticket || !show || hls) return
+    let active = true
+    let close: (() => void) | undefined
+    void openMedia(objects, ticket).then(
+      (media) => {
+        if (!active) return media.close()
+        close = media.close
+        setStream({ ticket, url: media.url })
+      },
+      () => {
+        if (active) setStream(undefined)
+      },
+    )
+    return () => {
+      active = false
+      close?.()
+    }
+  }, [show, ticket, hls, objects])
+  const previewUrl =
+    object?.PreviewUrl || (hls ? (ticket?.uri ?? "") : stream && stream.ticket === ticket ? stream.url : "")
   const hasPreviewUrl = Boolean(previewUrl)
   const objectSize = Number(object?.ContentLength ?? 0)
   const objectKey = object?.Key ?? ""
@@ -396,14 +428,8 @@ export function ObjectPreviewModal({ show, bucketName, onShowChange, onDownload,
           />
         )
       case "hls":
-        return show ? (
-          <HlsPreview
-            key={previewUrl}
-            bucketName={bucketName}
-            objectKey={objectKey}
-            url={previewUrl}
-            className={VIDEO_PREVIEW_CLASS}
-          />
+        return show && ticket ? (
+          <HlsPreview key={previewUrl} objectKey={objectKey} ticket={ticket} className={VIDEO_PREVIEW_CLASS} />
         ) : null
       case "video":
         return videoLoadError ? (

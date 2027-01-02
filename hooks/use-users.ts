@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback } from "react"
-import { useApiOptional } from "@/contexts/api-context"
+import { useAdminOptional, useApiOptional } from "@/contexts/api-context"
 import {
   buildCreateUserServiceAccountRequest,
   buildListUserServiceAccountsRequest,
@@ -16,6 +16,7 @@ export interface UserMfaStatus {
 
 export function useUsers() {
   const api = useApiOptional()
+  const admin = useAdminOptional()
 
   type UserRequestOptions = {
     suppress403Redirect?: boolean
@@ -148,15 +149,12 @@ export function useUsers() {
     [api],
   )
 
-  const isAdminUser = useCallback(async () => {
-    if (!api) return null
-    return api.get("/is-admin") as Promise<{ is_admin?: boolean }>
-  }, [api])
-
   return {
     listUsers,
     createUser,
+    getUserCreator: admin?.getUserCreator,
     getUser,
+    getUserForEdit: admin?.getUserForEdit,
     getUserMfa,
     resetUserMfa,
     deleteUser,
@@ -169,6 +167,5 @@ export function useUsers() {
     listAllUserServiceAccounts,
     createAUserServiceAccount,
     createServiceAccountCredentials,
-    isAdminUser,
   }
 }

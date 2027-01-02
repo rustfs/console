@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -21,9 +22,9 @@ import {
   DialogTitle,
 } from "@/components/dialog"
 import { useMessage } from "@/lib/feedback/message"
-import { useBucket } from "@/hooks/use-bucket"
+import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
-import { useS3ExpressCapabilities } from "@/hooks/use-s3-express"
+import { useS3ExpressActions, useS3ExpressCapabilities } from "@/hooks/use-s3-express"
 import { getOptionalBucketNameError } from "@/lib/bucket-name"
 import {
   buildDirectoryBucketName,
@@ -33,7 +34,8 @@ import {
   type BucketKind,
   type S3ExpressCapabilities,
 } from "@/lib/s3-express"
-import { getBytes } from "@/lib/functions"
+import { parseQuotaForm, type QuotaUnit } from "@/lib/bucket-quota-display"
+import type { BucketProvisioner, BucketSetupResult } from "@/lib/admin-bucket-setup"
 import { cn } from "@/lib/utils"
 
 interface BucketNewFormProps {
@@ -41,6 +43,7 @@ interface BucketNewFormProps {
   onShowChange: (show: boolean) => void
   defaultBucketKind?: BucketKind
   onCreated?: (created: { bucketName: string; bucketKind: BucketKind; zoneId?: string }) => void
+  onProvisioned?: (bucket: string) => void
 }
 
 const CUSTOM_AZ_VALUE = "__custom__"
@@ -55,18 +58,23 @@ const retentionUnitOptions = [
   { labelKey: "Year", value: "year" as const },
 ]
 
-export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general", onCreated }: BucketNewFormProps) {
+export function BucketNewForm({
+  show,
+  onShowChange,
+  defaultBucketKind = "general",
+  onCreated,
+  onProvisioned,
+}: BucketNewFormProps) {
   const { t } = useTranslation()
   const router = useRouter()
   const message = useMessage()
-  const bucketHook = useBucket()
-  const { createBucket, createDirectoryBucket, putBucketVersioning, putObjectLockConfiguration, putBucketQuota } =
-    bucketHook
-  const { canCapability, mayCapability, checkCapability } = usePermissions()
+  const { getBucketProvisioner } = useAdmin()
+  const { canCapability } = usePermissions()
   const expressState = useS3ExpressCapabilities() as
     | { capabilities?: S3ExpressCapabilities; isLoading?: boolean }
     | null
     | undefined
+  const expressActions = useS3ExpressActions() as ReturnType<typeof useS3ExpressActions> | null | undefined
   const expressCapabilities =
     expressState && "capabilities" in expressState ? (expressState.capabilities ?? null) : null
   const canCreateDirectoryBuckets = Boolean(expressCapabilities?.canCreateDirectoryBuckets)
@@ -85,7 +93,35 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
   const [retentionUnit, setRetentionUnit] = React.useState<"day" | "year">("day")
   const [quotaEnabled, setQuotaEnabled] = React.useState(false)
   const [quotaSize, setQuotaSize] = React.useState("1")
-  const [quotaUnit, setQuotaUnit] = React.useState("GiB")
+  const [quotaUnit, setQuotaUnit] = React.useState<QuotaUnit>("GiB")
+  const submitting = React.useRef(false)
+  const [offer, setOffer] = React.useState<{
+    source: typeof getBucketProvisioner
+    provision?: BucketProvisioner
+    failed?: boolean
+  }>()
+  const [progress, setProgress] = React.useState<
+    Exclude<BucketSetupResult, { state: "SUCCEEDED" }> & { source: typeof getBucketProvisioner }
+  >()
+  const current = offer?.source === getBucketProvisioner ? offer : undefined
+  const provision = current?.provision
+
+  React.useEffect(() => {
+    if (!show) return
+    let active = true
+    getBucketProvisioner().then(
+      (value) => {
+        if (active) setOffer({ source: getBucketProvisioner, provision: value })
+      },
+      () => {
+        if (active) setOffer({ source: getBucketProvisioner, failed: true })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [show, getBucketProvisioner])
+
   const [creating, setCreating] = React.useState(false)
   const [submitError, setSubmitError] = React.useState("")
 
@@ -142,17 +178,38 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
     ? Boolean(trimmedInputName && effectiveZoneId && !nameError && !zoneError && canCreateDirectoryBuckets)
     : Boolean(trimmedBucketName && !nameError)
 
-  const parsedRetentionPeriod = Math.max(1, Number.parseInt(retentionPeriod, 10) || 1)
-  const isSubmitDisabled = creating || !hasValidBucketName
+  const retention = !isDirectoryMode && objectLock && retentionEnabled
+  const validRetention =
+    !retention ||
+    (/^[1-9][0-9]{0,4}$/.test(retentionPeriod) && Number(retentionPeriod) <= (retentionUnit === "day" ? 36500 : 100))
+  let quotaBytes: string | undefined
+  if (!isDirectoryMode && quotaEnabled) {
+    try {
+      quotaBytes = parseQuotaForm(quotaSize, quotaUnit).toString()
+    } catch {
+      quotaBytes = undefined
+    }
+  }
+  const locked = creating || (!isDirectoryMode && !!progress)
+  const resume = !isDirectoryMode && progress && "next" in progress ? progress.next : undefined
   const bucketContext = hasValidBucketName ? { bucket: trimmedBucketName } : {}
-  // Bucket names are user input. On legacy servers the browser cannot
-  // evaluate resource variables such as ${aws:userid}, so discoverability
-  // uses the action-potential check and the actual CreateBucket request remains
-  // the authorization boundary.
-  const canCreateBucket = hasValidBucketName && (isDirectoryMode || mayCapability("bucket.create", bucketContext))
-  const canEditVersioning = !isDirectoryMode && canCapability("bucket.versioning.edit", bucketContext)
-  const canEditObjectLock = !isDirectoryMode && canCapability("bucket.objectLock.edit", bucketContext)
-  const canEditQuota = canCapability("bucket.quota.edit", bucketContext)
+  const canCreateBucket = hasValidBucketName && (isDirectoryMode || canCapability("bucket.create", bucketContext))
+  const canEditVersioning = show && !isDirectoryMode && canCapability("bucket.versioning.edit", bucketContext)
+  const canEditObjectLock = show && !isDirectoryMode && canCapability("bucket.objectLock.edit", bucketContext)
+  const canEditQuota = show && !isDirectoryMode && canCapability("bucket.quota.edit", bucketContext)
+  const canCreateLocked = canEditObjectLock && canEditVersioning
+  const deniedOption =
+    !isDirectoryMode &&
+    ((version && !canEditVersioning) || (objectLock && !canEditObjectLock) || (quotaEnabled && !canEditQuota))
+  const ready = isDirectoryMode
+    ? Boolean(expressActions?.createDirectoryBucket)
+    : current && !current.failed && !!provision
+  const disabled =
+    creating ||
+    !ready ||
+    (!isDirectoryMode && progress
+      ? !resume || !provision || progress.source !== getBucketProvisioner
+      : !canCreateBucket || deniedOption || !validRetention || (!isDirectoryMode && quotaEnabled && !quotaBytes))
 
   useCapabilityChecks(
     show && hasValidBucketName && !isDirectoryMode
@@ -160,7 +217,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
           { capability: "bucket.create", context: bucketContext },
           { capability: "bucket.versioning.edit", context: bucketContext },
           { capability: "bucket.objectLock.edit", context: bucketContext },
-          { capability: "bucket.quota.edit", context: bucketContext },
+          ...(provision ? [{ capability: "bucket.quota.edit" as const, context: bucketContext }] : []),
         ]
       : [],
   )
@@ -180,6 +237,8 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
     setQuotaSize("1")
     setQuotaUnit("GiB")
     setSubmitError("")
+    setProgress(undefined)
+    setOffer(undefined)
   }
 
   const closeModal = () => {
@@ -188,103 +247,109 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
   }
 
   const handleCreateBucket = async () => {
-    if (!canCreateBucket || isSubmitDisabled) return
-
-    const bucketName = trimmedBucketName
+    if (submitting.current || disabled) return
+    submitting.current = true
     setCreating(true)
     setSubmitError("")
-
+    const bucket = trimmedBucketName
     try {
       if (isDirectoryMode) {
-        if (!canCreateDirectoryBuckets || !createDirectoryBucket) {
+        if (!canCreateDirectoryBuckets || !expressActions?.createDirectoryBucket) {
           throw new Error(t("S3 Express One Zone is disabled or unavailable on this cluster"))
         }
-        await createDirectoryBucket({
-          Bucket: bucketName,
-          ZoneId: effectiveZoneId,
+        await expressActions.createDirectoryBucket({
+          bucket,
+          zoneId: effectiveZoneId,
         })
         message.success(t("Create Success"))
         closeModal()
         if (onCreated) {
-          onCreated({ bucketName, bucketKind: "directory", zoneId: effectiveZoneId })
+          onCreated({ bucketName: bucket, bucketKind: "directory", zoneId: effectiveZoneId })
         } else {
-          router.push(`/s3-express?bucket=${encodeURIComponent(bucketName)}`)
+          router.push(`/s3-express?bucket=${encodeURIComponent(bucket)}`)
         }
         return
       }
 
-      if (!(await checkCapability("bucket.create", { bucket: bucketName }))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      const setupChecks = await Promise.all([
-        canEditVersioning && version
-          ? checkCapability("bucket.versioning.edit", { bucket: bucketName })
-          : Promise.resolve(true),
-        canEditObjectLock && objectLock && retentionEnabled
-          ? checkCapability("bucket.objectLock.edit", { bucket: bucketName })
-          : Promise.resolve(true),
-        canEditQuota && quotaEnabled
-          ? checkCapability("bucket.quota.edit", { bucket: bucketName })
-          : Promise.resolve(true),
-      ])
-      if (!setupChecks.every(Boolean)) {
-        message.error(t("Access Denied"))
-        return
-      }
-      await createBucket({
-        Bucket: bucketName,
-        ObjectLockEnabledForBucket: canEditObjectLock && objectLock,
-      })
-
-      const applyRetention = async () => {
-        if (canEditObjectLock && objectLock && retentionEnabled) {
-          await putObjectLockConfiguration(bucketName, {
-            ObjectLockEnabled: "Enabled",
-            Rule: {
-              DefaultRetention: {
-                Mode: retentionMode,
-                Days: retentionUnit === "day" ? parsedRetentionPeriod : undefined,
-                Years: retentionUnit === "year" ? parsedRetentionPeriod : undefined,
-              },
-            },
-          })
-        }
-      }
-
-      if (canEditVersioning && version) {
-        await putBucketVersioning(bucketName, "Enabled")
-      }
-
-      if (canEditQuota && quotaEnabled) {
-        try {
-          await putBucketQuota(bucketName, {
-            quota: Number.parseInt(getBytes(quotaSize, quotaUnit), 10),
-            quota_type: "HARD",
-          })
-        } catch (e: unknown) {
-          message.error(t("Quota Save Failed") + ": " + (e as Error).message)
-        }
-      }
-
+      if (!provision) return
+      // ProvisionBucket reauthorizes the bucket and every requested option atomically.
+      let result: BucketSetupResult
+      let reading = progress?.state === "PENDING"
       try {
-        await applyRetention()
-      } catch {
-        message.error(t("Retention Save Failed"))
+        result = resume
+          ? await resume()
+          : await provision({
+              bucket,
+              versioning: version,
+              objectLock,
+              ...(retention && {
+                retention: {
+                  mode: retentionMode,
+                  ...(retentionUnit === "day" ? { days: Number(retentionPeriod) } : { years: Number(retentionPeriod) }),
+                },
+              }),
+              ...(quotaBytes && { quota: { limitBytes: quotaBytes } }),
+            })
+        if (result.state === "PENDING" && !reading) {
+          setProgress({ ...result, source: getBucketProvisioner })
+          reading = true
+          result = await result.next()
+        }
+      } catch (error) {
+        const status = (error as { status?: number })?.status
+        if (reading) {
+          message.error(status === 403 ? t("Access Denied") : t("Failed to refresh status"))
+          return
+        }
+        result = { state: "FAILED", status }
       }
-
+      if (result.state !== "SUCCEEDED") {
+        setProgress({ ...result, source: getBucketProvisioner })
+        return
+      }
+      onProvisioned?.(bucket)
       message.success(t("Create Success"))
       closeModal()
-      onCreated?.({ bucketName, bucketKind: "general" })
+      onCreated?.({ bucketName: bucket, bucketKind: "general" })
     } catch (error: unknown) {
       const errorMsg = (error as Error)?.message || t("Create Failed")
       setSubmitError(errorMsg)
       message.error(errorMsg)
     } finally {
+      submitting.current = false
       setCreating(false)
     }
   }
 
+  const action =
+    !isDirectoryMode && progress?.state === "PARTIAL"
+      ? t("Resume")
+      : !isDirectoryMode && progress?.state === "UNCONFIRMED"
+        ? t("Retry original request")
+        : !isDirectoryMode && progress?.state === "PENDING"
+          ? t("Refresh Status")
+          : t("Create")
+  const setupNotice = () => {
+    if (isDirectoryMode) return undefined
+    if (current?.failed) return t("API request failed")
+    if (current && !provision) return t("Create Bucket") + " · " + t("Unavailable")
+    switch (progress?.state) {
+      case "FAILED":
+        if (progress.status === 403) return t("Access Denied")
+        if (progress.status === 409)
+          return t("Bucket setup conflicts with the current bucket. Check the bucket and its settings.")
+        return progress.status
+          ? t("Create Failed")
+          : t("Bucket creation could not be confirmed. Check the bucket list before trying again.")
+      case "PARTIAL":
+        return t("Bucket created. Some settings are incomplete.")
+      case "UNCONFIRMED":
+        return t("Bucket setup is unconfirmed. Retrying the original request may apply it.")
+      case "PENDING":
+        return t("in progress")
+    }
+  }
+  const notice = setupNotice()
   return (
     <Dialog open={show} onOpenChange={(open) => !open && !creating && closeModal()} disablePointerDismissal>
       <DialogContent
@@ -293,6 +358,32 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
       >
         <DialogHeader>
           <DialogTitle>{t("Create Bucket")}</DialogTitle>
+          {notice && (
+            <Alert>
+              <AlertTitle>{notice}</AlertTitle>
+              {progress?.state === "PARTIAL" && (
+                <AlertDescription>
+                  <Link
+                    className="break-all underline"
+                    href={`/browser?bucket=${encodeURIComponent(trimmedBucketName)}`}
+                  >
+                    {trimmedBucketName}
+                  </Link>
+                  {progress.failed
+                    .map((step) =>
+                      step === "RELOAD"
+                        ? t("Bucket metadata reload")
+                        : step === "QUOTA"
+                          ? t("Bucket Quota")
+                          : step === "RETENTION"
+                            ? t("Retention")
+                            : t("Version"),
+                    )
+                    .join(", ")}
+                </AlertDescription>
+              )}
+            </Alert>
+          )}
         </DialogHeader>
 
         <DialogBody className="min-h-0 space-y-6 overflow-y-auto overflow-x-hidden">
@@ -318,6 +409,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                       setVersion(false)
                       setObjectLock(false)
                       setRetentionEnabled(false)
+                      setQuotaEnabled(false)
                     }
                   }}
                   className="grid gap-3 sm:grid-cols-2"
@@ -446,6 +538,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                   id="bucket-name"
                   name="bucket-name"
                   value={objectKey}
+                  disabled={locked}
                   onChange={(e) => setObjectKey(e.target.value)}
                   autoComplete="off"
                   spellCheck={false}
@@ -498,7 +591,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                         setVersion(checked)
                         if (!checked) setObjectLock(false)
                       }}
-                      disabled={!canEditVersioning}
+                      disabled={locked || objectLock || !provision || !canEditVersioning}
                     />
                   </FieldContent>
                 </Field>
@@ -516,16 +609,16 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                       checked={objectLock}
                       onCheckedChange={(checked) => {
                         setObjectLock(checked)
-                        if (checked) setVersion(true)
+                        if (checked) setVersion(checked)
                       }}
-                      disabled={!canEditObjectLock}
+                      disabled={locked || !ready || !canCreateLocked}
                     />
                   </FieldContent>
                 </Field>
                 <FieldDescription id="bucket-new-object-lock-description">
                   {t("Object Lock cannot be disabled after bucket creation and automatically enables versioning.")}
                 </FieldDescription>
-                {objectLock && (
+                {objectLock && provision && (
                   <fieldset className="space-y-4 border-t pt-5">
                     <legend className="sr-only">{t("Object Lock")}</legend>
                     <Field orientation="horizontal" className="items-center justify-between">
@@ -533,6 +626,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                       <FieldContent className="flex-none">
                         <Switch
                           id="bucket-new-retention"
+                          disabled={locked}
                           checked={retentionEnabled}
                           onCheckedChange={setRetentionEnabled}
                         />
@@ -545,6 +639,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                           <FieldLabel>{t("Retention Mode")}</FieldLabel>
                           <FieldContent>
                             <RadioGroup
+                              disabled={locked}
                               value={retentionMode}
                               onValueChange={(v) => setRetentionMode(v as "COMPLIANCE" | "GOVERNANCE")}
                               className="grid gap-2 sm:grid-cols-2"
@@ -574,6 +669,10 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                             <div className="flex flex-col gap-2 sm:flex-row">
                               <Input
                                 name="bucket-retention-period"
+                                disabled={locked}
+                                min="1"
+                                max={retentionUnit === "day" ? 36500 : 100}
+                                aria-invalid={!validRetention}
                                 value={retentionPeriod}
                                 onChange={(e) => setRetentionPeriod(e.target.value)}
                                 type="number"
@@ -582,6 +681,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                                 className="sm:w-32"
                               />
                               <RadioGroup
+                                disabled={locked}
                                 value={retentionUnit}
                                 onValueChange={(v) => setRetentionUnit(v as "day" | "year")}
                                 className="grid gap-2 sm:grid-cols-2"
@@ -603,6 +703,9 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                                 ))}
                               </RadioGroup>
                             </div>
+                            {!validRetention && (
+                              <FieldError>{t("Enter 1 to 36500 days or 1 to 100 years.")}</FieldError>
+                            )}
                           </FieldContent>
                         </Field>
 
@@ -631,7 +734,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                     id="bucket-new-quota"
                     checked={quotaEnabled}
                     onCheckedChange={setQuotaEnabled}
-                    disabled={!canEditQuota}
+                    disabled={locked || !provision || !canEditQuota}
                   />
                 </FieldContent>
               </Field>
@@ -644,6 +747,8 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <Input
                           name="bucket-quota-size"
+                          disabled={locked}
+                          aria-invalid={!quotaBytes}
                           value={quotaSize}
                           onChange={(e) => setQuotaSize(e.target.value)}
                           type="number"
@@ -652,8 +757,9 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                           className="sm:w-32"
                         />
                         <RadioGroup
+                          disabled={locked}
                           value={quotaUnit}
-                          onValueChange={(v) => setQuotaUnit(v)}
+                          onValueChange={(v) => setQuotaUnit(v as QuotaUnit)}
                           className="grid grid-cols-2 gap-1 bg-muted/40 p-1 sm:grid-cols-4"
                           aria-label={t("Quota Unit")}
                         >
@@ -673,6 +779,7 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
                           ))}
                         </RadioGroup>
                       </div>
+                      {!quotaBytes && <FieldError>{t("Enter a valid positive quota.")}</FieldError>}
                     </FieldContent>
                   </Field>
                 </fieldset>
@@ -683,18 +790,20 @@ export function BucketNewForm({ show, onShowChange, defaultBucketKind = "general
 
         <DialogFooter>
           <Button variant="outline" disabled={creating} onClick={closeModal}>
-            {t("Cancel")}
+            {!isDirectoryMode && progress ? t("Close") : t("Cancel")}
           </Button>
-          <Button variant="default" disabled={!canCreateBucket || isSubmitDisabled} onClick={handleCreateBucket}>
-            {creating ? (
-              <span className="flex items-center gap-2">
-                <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                {t("Create")}
-              </span>
-            ) : (
-              t("Create")
-            )}
-          </Button>
+          {(isDirectoryMode || !progress || resume) && (
+            <Button variant="default" disabled={disabled} onClick={handleCreateBucket}>
+              {creating ? (
+                <span className="flex items-center gap-2">
+                  <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                  {action}
+                </span>
+              ) : (
+                action
+              )}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

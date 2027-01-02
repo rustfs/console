@@ -5,6 +5,7 @@ import * as React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { Window } from "happy-dom"
 import ts from "typescript"
+import type { BucketRow } from "../../lib/admin-listings"
 
 const moduleUrl = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`
 const imports: Record<string, string> = {
@@ -33,6 +34,7 @@ async function render(
   check: (document: Window["document"]) => void,
   options: {
     names?: string[]
+    page?: { rows: BucketRow[]; number: number }
     unavailable?: boolean
     usageAvailable?: boolean
     usageLoading?: boolean
@@ -45,6 +47,7 @@ async function render(
   try {
     browser.document.body.innerHTML = renderToStaticMarkup(
       React.createElement(BucketUsageOverview, {
+        page: options.page,
         names: options.names ?? entries.map(([name]) => name),
         usage: new Map<string, { sizeBytes: number; objectsCount: number } | null>([
           ...entries.map(([name, sizeBytes]) => [name, { sizeBytes, objectsCount: 1 }] as const),
@@ -284,5 +287,37 @@ test("refreshing the bucket list keeps a loading state while the namespace is te
       assert.equal(document.querySelector("dd"), null)
     },
     { names: ["existing"], unavailable: true, usageLoading: true, usageAvailable: true },
+  )
+})
+
+test("page aggregates preserve large usage, stale markers and omit unmeasured rows even with conflicting account data", async () => {
+  await render(
+    [
+      ["a", 1024],
+      ["b", 1024],
+    ],
+    (document) => {
+      assert.match(document.body.textContent, /9,007,199,254,740,993/)
+      assert.match(document.body.textContent, /Measured buckets · 1 \/ 2/)
+      assert.match(document.body.textContent, /Stale/)
+      assert.doesNotMatch(document.body.textContent, /KiB/)
+      assert.equal(document.querySelector("li"), null)
+    },
+    {
+      page: {
+        number: 2,
+        rows: [
+          {
+            Name: "a",
+            CreationDate: "",
+            Count: 9007199254740993n,
+            SizeBytes: 0n,
+            Stale: true,
+            UsageState: "AVAILABLE",
+          },
+          { Name: "b", CreationDate: "", UsageState: "PERMISSION_DENIED" },
+        ],
+      },
+    },
   )
 })

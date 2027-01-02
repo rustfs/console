@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RiAddLine, RiDeleteBin5Line, RiEdit2Line, RiGroup2Fill } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
@@ -10,6 +10,13 @@ import { SearchInput } from "@/components/search-input"
 import { Page } from "@/components/page"
 import { PageHeader } from "@/components/page-header"
 import { DataTable } from "@/components/data-table/data-table"
+import { useAdmin } from "@/contexts/api-context"
+import { useIamActions } from "@/hooks/use-iam-actions"
+import { IamActionsError } from "@/components/iam-actions-error"
+import { useIamBatch } from "@/hooks/use-iam-batch"
+import { IamBatchStatus } from "@/components/iam-batch-status"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
+import { CursorPagination } from "@/components/data-table/cursor-pagination"
 import { DataTablePagination } from "@/components/data-table/data-table-pagination"
 import { useDataTable } from "@/hooks/use-data-table"
 import { usePermissions } from "@/hooks/use-permissions"
@@ -19,20 +26,13 @@ import { userKeyCreationCapability } from "@/lib/user-service-account-api"
 import { UserNewForm } from "@/components/user/new-form"
 import { UserEditForm } from "@/components/user/edit-form"
 import { UserAddToGroupForm } from "@/components/user/add-to-group-form"
-import { useUsers } from "@/hooks/use-users"
+import { useResource } from "@/hooks/use-resource"
 import { useDialog } from "@/lib/feedback/dialog"
 import { useMessage } from "@/lib/feedback/message"
 import { formatDateTime } from "@/lib/functions"
 import type { ColumnDef } from "@tanstack/react-table"
 
-interface UserRow {
-  accessKey: string
-  policyName?: string
-  status: string
-  memberOf?: string[]
-  updatedAt?: string
-  [key: string]: unknown
-}
+import { userDeletionBatch, type DirectoryUser as UserRow } from "@/lib/admin-directory"
 
 function formatDate(dateStr?: string) {
   if (!dateStr) return "-"
@@ -53,66 +53,67 @@ export default function UsersPage() {
   const { t } = useTranslation()
   const message = useMessage()
   const dialog = useDialog()
-  const { listUsers, deleteUser } = useUsers()
   const { canCapability, mayCapability, canAction, checkAction, userInfo } = usePermissions()
+  const { has, hasFeature, retry: retryActions } = useIamActions()
   const canList = canAction("admin:ListUsers")
-  const canView = canAction("admin:GetUser")
+  const canView = has("GetUser", "DETAIL") && canAction("admin:GetUser")
+  const admin = useAdmin()
+  const batch = useIamBatch(admin)
+  const { data: hasUserDisable } = useResource(canView ? admin.hasUserDisable : null)
+  const canDisable = !!hasUserDisable && canAction("admin:DisableUser")
 
-  const canCreateUser = canCapability("users.create")
+  const canCreateUser = has("CreateUser") && canCapability("users.create")
   const canEditUser = (name: string) =>
     (canView &&
-      (canCapability("users.edit") ||
-        canAction("admin:RemoveUserFromGroup") ||
-        (canCapability("users.assignGroups") && canAction("admin:ListGroups")) ||
-        (canCapability("users.policy.edit") && canAction("admin:ListUserPolicies")))) ||
-    canAction("admin:ListServiceAccounts") ||
-    name === userInfo?.account_name ||
-    mayCapability(userKeyCreationCapability(name, userInfo?.account_name))
-  const canDeleteUser = canCapability("users.delete")
-  const canBulkDeleteUsers = canCapability("users.bulkDelete")
-  const canAssignGroups = canCapability("users.assignGroups") && canAction("admin:ListGroups")
+      ((has("ResetUserSecret") && canAction("admin:CreateUser")) ||
+        (has("EnableUser") && canAction("admin:EnableUser")) ||
+        canDisable ||
+        (has("SetUserAccess") &&
+          ((!hasFeature?.("USER_ACCESS_POLICIES_ONLY") &&
+            has("ListGroups") &&
+            (canAction("admin:RemoveUserFromGroup") ||
+              (canCapability("users.assignGroups") && canAction("admin:ListGroups")))) ||
+            (has("ListPolicies") && canCapability("users.policy.edit") && canAction("admin:ListUserPolicies")))))) ||
+    (has("ListServiceAccounts") && (canAction("admin:ListServiceAccounts") || name === userInfo?.account_name)) ||
+    ((has("CreateServiceAccount") || has("IssueServiceAccount")) &&
+      mayCapability(userKeyCreationCapability(name, userInfo?.account_name)))
+  const canDeleteOne = has("DeleteUser")
+  const canDeleteUser = canDeleteOne && canCapability("users.delete")
+  const canDeleteBatch = has("BatchDeleteUsers") && has("GetOperation")
+  const canBulkDeleteUsers = (canDeleteOne || canDeleteBatch) && canCapability("users.bulkDelete")
+  const canAssignGroups =
+    canCapability("users.assignGroups") &&
+    canAction("admin:ListGroups") &&
+    has("ListGroups") &&
+    (has("AddGroupMembers") || (has("BatchModifyGroupMembers") && has("GetOperation")))
 
   const [detailsName, setDetailsName] = useState("")
-  const [data, setData] = useState<UserRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
+  const page = useDirectoryPage(admin.listUsers, { enabled: canList, search: searchTerm, sortByName: true })
+  const { rows: listed, pending: loading, error: loadError, refresh: getDataList } = page
+  const [partial, setPartial] = useState<{
+    source: UserRow[]
+    rows: UserRow[]
+    nativeTargets?: Set<UserRow>
+  }>()
+  const current = partial?.source === listed ? partial : undefined
+  const data = current?.rows ?? listed
+  const locked = batch.busy || batch.pending
+  // Even a single remaining batch item must keep the original protocol and revision.
+  const canDeleteRow = (row: UserRow) => canDeleteOne && !current?.nativeTargets?.has(row) && !!row.remove && !!row.etag
   const [newFormOpen, setNewFormOpen] = useState(false)
   const [editFormOpen, setEditFormOpen] = useState(false)
   const [groupTargets, setGroupTargets] = useState<string[]>([])
   const [addToGroupOpen, setAddToGroupOpen] = useState(false)
   const [editRow, setEditRow] = useState<UserRow | null>(null)
 
-  const getDataList = React.useCallback(async () => {
-    if (!canList) return
-    setLoading(true)
-    setLoadError(false)
-    try {
-      const res = (await listUsers()) as Record<string, Record<string, unknown>>
-      const users: UserRow[] = Object.entries(res ?? {}).map(([username, info]) => ({
-        ...(typeof info === "object" ? info : {}),
-        accessKey: username,
-      })) as UserRow[]
-      setData(users)
-    } catch {
-      setLoadError(true)
-      message.error(t("Failed to get data"))
-    } finally {
-      setLoading(false)
-    }
-  }, [canList, listUsers, message, t])
-
-  useEffect(() => {
-    getDataList()
-  }, [getDataList])
-
   const filteredData = React.useMemo(() => {
-    if (!searchTerm) return data
+    if (page.server || !searchTerm) return data
     const term = searchTerm.toLowerCase()
     return data.filter((row) =>
       [row.accessKey, row.policyName, ...(row.memberOf ?? [])].some((value) => value?.toLowerCase().includes(term)),
     )
-  }, [data, searchTerm])
+  }, [data, page.server, searchTerm])
 
   const columns: ColumnDef<UserRow>[] = [
     {
@@ -139,10 +140,15 @@ export default function UsersPage() {
     },
     {
       accessorKey: "status",
+      enableSorting: !page.server,
       header: () => t("Status"),
       cell: ({ row }) => (
         <Badge variant={row.original.status === "enabled" ? "secondary" : "outline"}>
-          {row.original.status === "enabled" ? t("Enabled") : row.original.status}
+          {row.original.status === "enabled"
+            ? t("Enabled")
+            : row.original.status === "disabled"
+              ? t("Disabled")
+              : row.original.status}
         </Badge>
       ),
     },
@@ -171,7 +177,13 @@ export default function UsersPage() {
             </Button>
           ) : null}
           {canDeleteUser ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => confirmDelete(row.original)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canDeleteRow(row.original) || locked}
+              onClick={() => confirmDelete(row.original)}
+            >
               <RiDeleteBin5Line className="size-4" aria-hidden />
               <span>{t("Delete")}</span>
             </Button>
@@ -181,19 +193,36 @@ export default function UsersPage() {
     },
   ]
 
-  const { table, selectedRowIds } = useDataTable<UserRow>({
+  const { table, selectedRows, selectedRowIds } = useDataTable<UserRow>({
     data: filteredData,
-    columns,
+    columns: page.server
+      ? columns.filter(
+          (column) =>
+            !("accessorKey" in column) || column.accessorKey === "accessKey" || column.accessorKey === "status",
+        )
+      : columns,
+    manualPagination: page.server,
+    serverSorting: page.sorting,
     getRowId: (row) => row.accessKey,
-    enableRowSelection: true,
+    enableRowSelection: canAssignGroups || canBulkDeleteUsers,
     initialSorting: [{ id: "updatedAt", desc: true }],
   })
 
   const selectedKeys = selectedRowIds
+  const selectedUser =
+    selectedRows.length === 1 && !current?.nativeTargets?.has(selectedRows[0]) ? selectedRows[0] : undefined
+  const deletion =
+    page.server && canDeleteBatch && canBulkDeleteUsers
+      ? userDeletionBatch(data, selectedRows, userInfo?.account_name, current?.nativeTargets)
+      : undefined
+  const canDeleteSelection =
+    canBulkDeleteUsers && selectedKeys.length > 0 && (selectedUser ? canDeleteRow(selectedUser) : !!deletion)
+  const preparation = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
     table.resetRowSelection()
-  }, [data, table])
+    return () => preparation.current?.abort()
+  }, [listed, table])
 
   const openEditItem = (row: UserRow) => {
     setEditRow(row)
@@ -201,6 +230,7 @@ export default function UsersPage() {
   }
 
   const confirmDelete = (row: UserRow) => {
+    if (locked || !canDeleteRow(row)) return
     dialog.error({
       title: t("Warning"),
       content: `${row.accessKey}: ${t("Are you sure you want to delete this user?")}`,
@@ -210,50 +240,95 @@ export default function UsersPage() {
     })
   }
 
-  const deleteItem = async (row: UserRow) => {
-    try {
-      if (!(await checkAction("admin:DeleteUser"))) throw new Error(t("Access Denied"))
-      await deleteUser(row.accessKey)
-      message.success(t("Delete Success"))
-      table.resetRowSelection()
-      await getDataList()
-    } catch (error) {
-      console.error(error)
-      const msg = (error as Error)?.message || t("Delete Failed")
-      message.error(msg)
+  const showDeleteError = (error: unknown) => {
+    const rejected = error as { status?: number; reason?: string }
+    if (rejected?.status === 409 && rejected.reason === "ETAG_MISMATCH") {
+      message.error(t("Configuration changed. Refresh and try again."))
+    } else {
+      message.error(rejected?.status === 403 ? t("Access Denied") : (error as Error)?.message || t("Delete Failed"))
     }
   }
 
+  const deleteItem = async (row: UserRow) => {
+    if (!row.remove) return
+    let usedRevision = false
+    try {
+      if (!(await checkAction("admin:DeleteUser"))) throw new Error(t("Access Denied"))
+      // Even an uncertain response consumes this one-shot action.
+      usedRevision = true
+      await row.remove()
+      message.success(t("Delete Success"))
+    } catch (error) {
+      showDeleteError(error)
+      if (!usedRevision) return
+    }
+    reconcile()
+  }
+
   const deleteByList = () => {
-    if (!selectedKeys.length) return
+    if (!canDeleteSelection || locked) return
+    if (selectedUser) return confirmDelete(selectedUser)
+    preparation.current?.abort()
+    const controller = new AbortController()
+    preparation.current = controller
+    const { signal } = controller
     dialog.error({
       title: t("Warning"),
-      content: t("Are you sure you want to delete all selected users?"),
+      content: t("Are you sure you want to delete all selected users?") + " (" + selectedKeys.length + ")",
       positiveText: t("Delete"),
       negativeText: t("Cancel"),
       onPositiveClick: async () => {
-        if (!(await checkAction("admin:DeleteUser"))) {
-          message.error(t("Access Denied"))
-          return
+        if (signal.aborted) return
+        try {
+          const allowed = await checkAction("admin:DeleteUser")
+          if (signal.aborted) return
+          if (!allowed) {
+            if (deletion) reconcile()
+            message.error(t("Access Denied"))
+            return
+          }
+          if (deletion) {
+            const submit = await admin.prepareIamBatch("BatchDeleteUsers", deletion.requests, signal)
+            if (signal.aborted) return
+            if (!submit) {
+              reconcile()
+              message.error(t("Configuration changed. Refresh and try again."))
+              return
+            }
+            await batch.run(submit, (failed) => {
+              if (signal.aborted) return
+              if (failed.length) {
+                // Refreshing a cursor would discard failures or select a new generation with the same name.
+                const { rows, selection } = deletion.remaining(failed)
+                setPartial({
+                  source: listed,
+                  rows,
+                  nativeTargets: new Set([...(current?.nativeTargets ?? []), ...selectedRows]),
+                })
+                table.setRowSelection(selection)
+                message.error(t("Delete Failed"))
+              } else {
+                message.success(t("Delete Success"))
+                table.resetRowSelection()
+                getDataList()
+              }
+            })
+          }
+        } catch (error) {
+          if (!signal.aborted) showDeleteError(error)
         }
-        const results = await Promise.allSettled(selectedKeys.map((key) => deleteUser(key)))
-        const failures = results.filter((result) => result.status === "rejected")
-
-        if (failures.length === 0) {
-          message.success(t("Delete Success"))
-          table.resetRowSelection()
-        } else {
-          const firstFailure = failures[0]
-          const error = firstFailure?.status === "rejected" ? firstFailure.reason : undefined
-          console.error(error)
-          message.error((error as Error)?.message || t("Delete Failed"))
-        }
-        await getDataList()
       },
     })
   }
 
+  const reconcile = () => {
+    setPartial(undefined)
+    table.resetRowSelection()
+    getDataList()
+  }
+
   const addToGroup = () => {
+    if (!canAssignGroups || locked || !selectedKeys.length || selectedKeys.length > 100) return
     setGroupTargets([...selectedKeys])
     setAddToGroupOpen(true)
   }
@@ -261,11 +336,11 @@ export default function UsersPage() {
   return (
     <Page>
       <PageHeader
-        count={canList && !loading && !loadError ? data.length : undefined}
+        count={canList && !loading && !loadError && !page.previous && !page.next ? data.length : undefined}
         actions={
           <>
             {canCreateUser ? (
-              <Button type="button" onClick={() => setNewFormOpen(true)}>
+              <Button type="button" disabled={locked} onClick={() => setNewFormOpen(true)}>
                 <RiAddLine className="size-4" aria-hidden />
                 {t("Add User")}
               </Button>
@@ -275,8 +350,10 @@ export default function UsersPage() {
       >
         <h1 className="text-2xl font-bold">{t("Users")}</h1>
       </PageHeader>
+      {retryActions && <IamActionsError onRetry={retryActions} />}
 
-      <div className="space-y-4">
+      <IamBatchStatus batch={batch} onReconcile={reconcile} />
+      <div className="space-y-4" inert={locked} aria-busy={batch.busy}>
         {!canList && canView && <ResourceLookup id="user-lookup" label={t("Username")} onOpen={setDetailsName} />}
         {canList && (
           <>
@@ -294,21 +371,23 @@ export default function UsersPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={!canBulkDeleteUsers || !selectedKeys.length}
+                      disabled={!canDeleteSelection || locked}
                       onClick={deleteByList}
                     >
                       <RiDeleteBin5Line className="size-4" aria-hidden />
                       {t("Delete Selected")}
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!canAssignGroups || !selectedKeys.length}
-                      onClick={addToGroup}
-                    >
-                      <RiGroup2Fill className="size-4" aria-hidden />
-                      {t("Add to Group")}
-                    </Button>
+                    {canAssignGroups && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={locked || !selectedKeys.length || selectedKeys.length > 100}
+                        onClick={addToGroup}
+                      >
+                        <RiGroup2Fill className="size-4" aria-hidden />
+                        {t("Add to Group")}
+                      </Button>
+                    )}
                   </div>
                 </>
               }
@@ -322,7 +401,7 @@ export default function UsersPage() {
               emptyDescription={t("Create a user to get started")}
               tableClass="min-w-full"
             />
-            <DataTablePagination table={table} />
+            {page.server ? <CursorPagination {...page} /> : <DataTablePagination table={table} />}
           </>
         )}
 
@@ -344,10 +423,16 @@ export default function UsersPage() {
           />
         )}
 
-        <UserNewForm open={newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
-        <UserEditForm open={editFormOpen} onOpenChange={setEditFormOpen} row={editRow} onSuccess={getDataList} />
+        <UserNewForm open={canCreateUser && newFormOpen} onOpenChange={setNewFormOpen} onSuccess={getDataList} />
+        <UserEditForm
+          canDisable={canDisable}
+          open={editFormOpen}
+          onOpenChange={setEditFormOpen}
+          row={editRow}
+          onSuccess={getDataList}
+        />
         <UserAddToGroupForm
-          open={addToGroupOpen}
+          open={canAssignGroups && addToGroupOpen}
           onOpenChange={setAddToGroupOpen}
           selectedUsers={groupTargets}
           onSuccess={() => {

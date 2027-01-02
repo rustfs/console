@@ -5,9 +5,9 @@ import { RiArrowRightSLine } from "@remixicon/react"
 import { CopyButton } from "@/components/copy-button"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { useS3 } from "@/contexts/s3-context"
+import { useS3Ready } from "@/contexts/s3-context"
 import { useResource } from "@/hooks/use-resource"
-import { kvEndpoint } from "@/lib/kv-cache/client"
+import { resolveAwsEndpoint } from "@/lib/api-prefix"
 
 const python = `import json
 from pathlib import Path
@@ -40,11 +40,12 @@ function Snippet({ title, text }: { title: string; text: string }) {
 
 export function Connect({ bucket, diagnose }: { bucket: string; diagnose: () => void }) {
   const { t } = useTranslation()
-  const s3 = useS3()
+  const { serverHost, endpoint: address, region, runtimeEndpoint } = useS3Ready()
   const get = useCallback(async () => {
-    const [endpoint, region] = await Promise.all([kvEndpoint(s3), s3.config.region()])
-    return { endpoint, bucket, region }
-  }, [s3, bucket])
+    if (!address || !serverHost || !region) throw new Error("Missing S3 endpoint")
+    const route = resolveAwsEndpoint(serverHost, address, runtimeEndpoint)
+    return { endpoint: route.endpoint.replace(/\/$/, "") + route.prefix, bucket, region }
+  }, [serverHost, address, region, runtimeEndpoint, bucket])
   const { data, error, reload } = useResource(get)
   if (error)
     return (

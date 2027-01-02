@@ -23,5 +23,11 @@ export function useResource<T>(load: Loader<T> | null) {
   }, [request])
   const current = result?.request === request ? result : undefined
   const reload = useCallback(() => setRevision((v) => v + 1), [])
-  return { data: current?.data, error: current?.error, loading: !!load && !current, reload }
+  const replace = useCallback(
+    (data: T) => {
+      setResult((previous) => (previous?.request === request ? { request, data } : previous))
+    },
+    [request],
+  )
+  return { data: current?.data, error: current?.error, loading: !!load && !current, reload, replace }
 }

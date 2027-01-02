@@ -1,21 +1,20 @@
-import {
-  CreateBucketCommand,
-  CreateSessionCommand,
-  HeadBucketCommand,
-  ListDirectoryBucketsCommand,
-  PutObjectCommand,
-  RenameObjectCommand,
-  type Bucket,
-  type CreateBucketCommandInput,
-  type CreateBucketCommandOutput,
-  type CreateSessionCommandOutput,
-  type HeadBucketCommandOutput,
-  type ListDirectoryBucketsCommandOutput,
-  type PutObjectCommandOutput,
-  type RenameObjectCommandOutput,
-  type S3Client,
-  type SessionMode,
+import type {
+  Bucket,
+  CreateBucketCommandInput,
+  CreateBucketCommandOutput,
+  CreateSessionCommandOutput,
+  HeadBucketCommandOutput,
+  ListDirectoryBucketsCommandOutput,
+  PutObjectCommandOutput,
+  RenameObjectCommandOutput,
+  ServerSideEncryptionRule,
+  SessionMode,
 } from "@aws-sdk/client-s3"
+import forge from "node-forge"
+import type { ObjectQuery, ObjectReader } from "@/lib/admin-listings"
+import { AwsClient } from "@/lib/aws4fetch"
+import { getXmlErrorCode, getXmlErrorMessage } from "@/lib/error-handler"
+import type { LifecycleRule } from "@/lib/lifecycle-display"
 
 export type BucketKind = "general" | "directory"
 export type S3ExpressCapabilityState = "supported" | "unsupported" | "unknown"
@@ -33,38 +32,268 @@ export const CLIENT_TOKEN_MAX_LENGTH = 64
 export const CAP_S3_EXPRESS_DIRECTORY_READ_V1 = "CAP_S3_EXPRESS_DIRECTORY_READ_V1"
 export const CAP_S3_EXPRESS_DIRECTORY_WRITE_V1 = "CAP_S3_EXPRESS_DIRECTORY_WRITE_V1"
 export const DEFAULT_RUSTFS_ACCOUNT_ID = "123456789012"
+export const S3_XMLNS = "http://s3.amazonaws.com/doc/2006-03-01/"
 
-interface S3ExpressMiddlewareClient {
-  middlewareStack: {
-    addRelativeTo: (
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      mw: any,
-      opts: { name: string; relation: "before" | "after"; toMiddleware: string; override?: boolean },
-    ) => void
+export type ExpressChecksumAlgorithm = "CRC32C" | "CRC32" | "CRC64NVME" | "SHA256" | "SHA1"
+
+export const EXPRESS_CHECKSUM_ALGORITHMS: ReadonlyArray<{
+  label: ExpressChecksumAlgorithm
+  value: ExpressChecksumAlgorithm
+}> = [
+  { label: "CRC32C", value: "CRC32C" },
+  { label: "CRC32", value: "CRC32" },
+  { label: "CRC64NVME", value: "CRC64NVME" },
+  { label: "SHA256", value: "SHA256" },
+  { label: "SHA1", value: "SHA1" },
+] as const
+
+export interface S3ExpressTransport {
+  endpoint: string
+  region: string
+  awsClient: AwsClient
+  /** Present ONLY on session-bound zonal clients -> attaches `x-amz-s3session-token`. */
+  sessionTokenHeader?: string
+  fetchImpl?: (input: Request | string, init?: RequestInit) => Promise<Response>
+}
+
+export interface S3ExpressCallerTransportConfig {
+  endpoint: string
+  region?: string
+  accessKeyId: string
+  secretAccessKey: string
+  sessionToken?: string
+  fetchImpl?: (input: Request | string, init?: RequestInit) => Promise<Response>
+}
+
+export function createS3ExpressCallerTransport(config: S3ExpressCallerTransportConfig): S3ExpressTransport {
+  const region = config.region || "us-east-1"
+  return {
+    endpoint: config.endpoint.replace(/\/+$/, ""),
+    region,
+    awsClient: new AwsClient({
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+      ...(config.sessionToken ? { sessionToken: config.sessionToken } : {}),
+      region,
+      service: "s3express",
+      retries: 0,
+    }),
+    fetchImpl: config.fetchImpl,
   }
+}
+
+export function resolveS3ExpressAdminEndpoint(apiBase: string, path: string): string {
+  const url = new URL(apiBase)
+  const base = url.pathname.replace(/\/+$/, "")
+  const match = /^(.*)\/rustfs\/admin\/v\d+$/.exec(base)
+  if (
+    !match ||
+    !path.startsWith("/rustfs/admin/") ||
+    /[\u0000-\u001f\u007f\\#]/.test(path) ||
+    /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(path.split("?")[0] ?? "") ||
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    /[?#]/.test(url.href)
+  ) {
+    throw new Error("Invalid management endpoint")
+  }
+  return `${url.origin}${match[1]}${path}`
+}
+
+export function escapeS3Xml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+}
+
+export function unescapeS3Xml(value: string): string {
+  return value
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&")
+}
+
+function extractXmlSingleBlock(xml: string, tagName: string): string | undefined {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)</${tagName}>`, "i")
+  const match = re.exec(xml)
+  return match ? match[1] : undefined
+}
+
+function extractXmlLeaf(xml: string, tagName: string, options?: { trim?: boolean }): string | undefined {
+  const raw = extractXmlSingleBlock(xml, tagName)
+  if (raw === undefined) return undefined
+  return unescapeS3Xml(options?.trim === false ? raw : raw.trim())
+}
+
+function extractXmlAllBlocks(xml: string, tagName: string): string[] {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)</${tagName}>`, "gi")
+  const blocks: string[] = []
+  let match: RegExpExecArray | null
+  while ((match = re.exec(xml)) !== null) {
+    blocks.push(match[1] ?? "")
+  }
+  return blocks
+}
+
+function encodeRfc3986Component(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+function encodeS3ObjectKeyPath(key: string): string {
+  return key.split("/").map(encodeRfc3986Component).join("/")
 }
 
 export function normalizeS3ExpressPath(path: string): string {
   return path.replace(/^(\/[^/]+--x(?:a)?-s3)\/\/(.*)$/, (_, b: string, rest: string) => (rest ? `${b}/${rest}` : b))
 }
 
-export function addS3ExpressPathMiddleware(client: S3ExpressMiddlewareClient): void {
-  client.middlewareStack.addRelativeTo(
-    (next: (args: { request?: { path?: string } & Record<string, unknown> }) => Promise<unknown>) =>
-      async (args: { request?: { path?: string } & Record<string, unknown> }) => {
-        const request = args?.request
-        if (request && typeof request.path === "string") {
-          request.path = normalizeS3ExpressPath(request.path)
-        }
-        return next(args)
-      },
-    {
-      name: "normalizeS3ExpressPath",
-      relation: "before",
-      toMiddleware: "awsAuthMiddleware",
-      override: true,
-    },
-  )
+export class S3ExpressHttpError extends Error {
+  Code: string
+  code: string
+  status: number
+  $metadata: { httpStatusCode: number }
+
+  constructor(message: string, status: number, code: string) {
+    super(String(redactS3ExpressSecrets(message)))
+    this.name = code
+    this.Code = code
+    this.code = code
+    this.status = status
+    this.$metadata = { httpStatusCode: status }
+  }
+}
+
+function fallbackErrorCodeForStatus(status: number, isObjectTarget = false): string {
+  if (status === 404) return isObjectTarget ? "NoSuchKey" : "NotFound"
+  if (status === 403) return "AccessDenied"
+  if (status === 412) return "PreconditionFailed"
+  if (status === 409) return "Conflict"
+  if (status === 400) return "BadRequest"
+  if (status === 501) return "NotImplemented"
+  return "S3Error"
+}
+
+export async function parseS3ExpressHttpError(
+  response: Response,
+  options?: { method?: string; isObjectTarget?: boolean },
+): Promise<S3ExpressHttpError> {
+  const isHead = options?.method?.toUpperCase() === "HEAD"
+  const text = isHead ? "" : await response.text().catch(() => "")
+  const xmlCode = text ? getXmlErrorCode(text) : null
+  const xmlMessage = text ? getXmlErrorMessage(text) : null
+  const headerCode = response.headers.get("x-amz-error-code")?.trim() || null
+  const headerMessage = response.headers.get("x-amz-error-message")?.trim() || null
+  const code = xmlCode || headerCode || fallbackErrorCodeForStatus(response.status, options?.isObjectTarget)
+  const message = xmlMessage || headerMessage || response.statusText || code
+  return new S3ExpressHttpError(message, response.status, code)
+}
+
+const EMPTY_SHA256_HEX = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+export async function computePayloadSha256Hex(body?: string | Uint8Array | ArrayBuffer | null): Promise<string> {
+  if (body == null || body === "") return EMPTY_SHA256_HEX
+  const bytes =
+    typeof body === "string" ? new TextEncoder().encode(body) : body instanceof Uint8Array ? body : new Uint8Array(body)
+  if (bytes.byteLength === 0) return EMPTY_SHA256_HEX
+  if (globalThis.crypto?.subtle) {
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", buf))
+    let hex = ""
+    for (let i = 0; i < digest.length; i++) hex += digest[i]!.toString(16).padStart(2, "0")
+    return hex
+  }
+  const md = forge.md.sha256.create()
+  let bin = ""
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!)
+  md.update(bin, "raw")
+  return md.digest().toHex()
+}
+
+export async function sendS3ExpressRequest(
+  transport: S3ExpressTransport,
+  options: {
+    method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE"
+    path: string
+    subresource?: string
+    query?: Array<[string, string]>
+    headers?: Record<string, string>
+    body?: string | Uint8Array | ArrayBuffer | null
+    signal?: AbortSignal
+    isObjectTarget?: boolean
+  },
+): Promise<Response> {
+  const baseEndpoint = transport.endpoint.replace(/\/+$/, "")
+  const rawPath = options.path.startsWith("/") ? options.path : `/${options.path}`
+  const normalizedPath = normalizeS3ExpressPath(rawPath)
+
+  const queryParts: string[] = []
+  if (options.subresource) {
+    queryParts.push(encodeRfc3986Component(options.subresource))
+  }
+  if (options.query) {
+    for (const [k, v] of options.query) {
+      queryParts.push(`${encodeRfc3986Component(k)}=${encodeRfc3986Component(v)}`)
+    }
+  }
+  const targetUrl =
+    queryParts.length > 0
+      ? `${baseEndpoint}${normalizedPath}?${queryParts.join("&")}`
+      : `${baseEndpoint}${normalizedPath}`
+
+  const headers: Record<string, string> = { ...(options.headers ?? {}) }
+  const lowerHeaderNames = new Set(Object.keys(headers).map((k) => k.toLowerCase()))
+  if (!lowerHeaderNames.has("x-amz-content-sha256")) {
+    headers["x-amz-content-sha256"] = await computePayloadSha256Hex(options.body)
+  }
+  if (
+    !options.isObjectTarget &&
+    options.subresource &&
+    options.body != null &&
+    options.body !== "" &&
+    !lowerHeaderNames.has("content-md5") &&
+    !Array.from(lowerHeaderNames).some((k) => k.startsWith("x-amz-checksum-"))
+  ) {
+    const bodyBytes =
+      typeof options.body === "string"
+        ? new TextEncoder().encode(options.body)
+        : options.body instanceof Uint8Array
+          ? options.body
+          : new Uint8Array(options.body)
+    if (bodyBytes.byteLength > 0) {
+      headers["x-amz-checksum-sha256"] = computeExpressChecksumHeader(bodyBytes, "SHA256").value
+    }
+  }
+  if (transport.sessionTokenHeader) {
+    headers["x-amz-s3session-token"] = transport.sessionTokenHeader
+  }
+
+  const signBody =
+    options.body instanceof Uint8Array ? (options.body as unknown as BodyInit) : (options.body ?? undefined)
+
+  const signedRequest = await transport.awsClient.sign(targetUrl, {
+    method: options.method,
+    headers,
+    ...(signBody !== undefined ? { body: signBody } : {}),
+    aws: { singleEncode: true },
+  })
+
+  const fetchFn = transport.fetchImpl ?? ((input, init) => fetch(input, init))
+  const response = await fetchFn(signedRequest, options.signal ? { signal: options.signal } : undefined)
+  if (!response.ok) {
+    throw await parseS3ExpressHttpError(response, {
+      method: options.method,
+      isObjectTarget: options.isObjectTarget,
+    })
+  }
+  return response
 }
 
 const BUCKET_KIND_CACHE_MS = 30_000
@@ -392,12 +621,16 @@ export function isValidDirectoryBucketName(fullName: string): boolean {
   return getDirectoryBucketNameError(fullName) === null
 }
 
+export const isDirectoryBucketName = isValidDirectoryBucketName
+
 export function buildAccessPointAlias(baseName: string, zoneId: string): string {
   const cleanBase = baseName.trim()
   const cleanZone = zoneId.trim()
   if (!cleanBase || !cleanZone) return ""
   return `${cleanBase}--${cleanZone}${ACCESS_POINT_ALIAS_SUFFIX}`
 }
+
+export const buildDirectoryAccessPointAlias = buildAccessPointAlias
 
 export function parseAccessPointAlias(alias: string): ParsedAccessPointAlias | null {
   const trimmed = alias.trim()
@@ -439,7 +672,7 @@ export function parseS3ExpressArn(arn?: string): {
     ...(region && region !== "*" ? { region } : {}),
     ...(accountId && accountId !== "*" ? { accountId } : {}),
     resourceType: match[3] as "bucket" | "accesspoint",
-    resourceName: match[4],
+    resourceName: match[4] ?? "",
   }
 }
 
@@ -756,7 +989,6 @@ export function normalizeS3ExpressCapabilities(
     }
   }
 
-  // Check feature fields list format consistent with runtime-capabilities.ts
   const fields = asArray(expressBlock.fields)
   for (const rawField of fields) {
     const field = asRecord(rawField)
@@ -840,24 +1072,68 @@ export function createDirectoryBucketCommandInput(params: {
   }
 }
 
+export function serializeCreateDirectoryBucketXml(zoneId: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><CreateBucketConfiguration xmlns="${S3_XMLNS}"><Location><Type>AvailabilityZone</Type><Name>${escapeS3Xml(
+    zoneId.trim(),
+  )}</Name></Location><Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket></CreateBucketConfiguration>`
+}
+
 export async function createDirectoryBucket(
-  client: S3Client,
+  transport: S3ExpressTransport,
   params: { bucket: string; zoneId: string },
 ): Promise<CreateBucketCommandOutput> {
   const input = createDirectoryBucketCommandInput(params)
-  return client.send(new CreateBucketCommand(input))
+  const bucketName = input.Bucket!
+  const body = serializeCreateDirectoryBucketXml(params.zoneId)
+  const response = await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(bucketName)}`,
+    headers: { "Content-Type": "application/xml" },
+    body,
+  })
+  return {
+    $metadata: { httpStatusCode: response.status },
+    Location: response.headers.get("location") ?? undefined,
+    BucketArn: response.headers.get("x-amz-bucket-arn") ?? undefined,
+  }
+}
+
+export async function deleteDirectoryBucket(transport: S3ExpressTransport, bucketName: string): Promise<void> {
+  await sendS3ExpressRequest(transport, {
+    method: "DELETE",
+    path: `/${encodeRfc3986Component(bucketName.trim())}`,
+  })
+}
+
+export async function headDirectoryBucket(
+  transport: S3ExpressTransport,
+  bucketOrAccessPoint: string,
+): Promise<HeadBucketCommandOutput> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "HEAD",
+    path: `/${encodeRfc3986Component(bucketOrAccessPoint.trim())}`,
+  })
+  const locationType = response.headers.get("x-amz-bucket-location-type")?.trim()
+  return {
+    $metadata: { httpStatusCode: response.status },
+    BucketRegion: response.headers.get("x-amz-bucket-region")?.trim() || undefined,
+    BucketLocationType: locationType ? (locationType as HeadBucketCommandOutput["BucketLocationType"]) : undefined,
+    BucketLocationName: response.headers.get("x-amz-bucket-location-name")?.trim() || undefined,
+    BucketArn: response.headers.get("x-amz-bucket-arn")?.trim() || undefined,
+  }
 }
 
 export function isDirectoryBucketListUnsupportedError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
   const err = error as {
+    status?: number
     $metadata?: { httpStatusCode?: number }
     Code?: string
     code?: string
     name?: string
     message?: string
   }
-  const status = err.$metadata?.httpStatusCode
+  const status = err.status ?? err.$metadata?.httpStatusCode
   if (status === 404 || status === 405 || status === 501) return true
   const code = `${err.Code ?? err.code ?? err.name ?? ""}`.toLowerCase()
   return (
@@ -869,14 +1145,66 @@ export function isDirectoryBucketListUnsupportedError(error: unknown): boolean {
   )
 }
 
+export function parseListDirectoryBucketsXml(xml: string): ListDirectoryBucketsCommandOutput {
+  const bucketsBlock = extractXmlSingleBlock(xml, "Buckets") ?? xml
+  const bucketBlocks = extractXmlAllBlocks(bucketsBlock, "Bucket")
+  const buckets: Array<Bucket & { BucketArn?: string }> = []
+  for (const block of bucketBlocks) {
+    const name = extractXmlLeaf(block, "Name")
+    if (!name) continue
+    const creationRaw = extractXmlLeaf(block, "CreationDate")
+    const creationDate = creationRaw ? new Date(creationRaw) : undefined
+    const bucketRegion = extractXmlLeaf(block, "BucketRegion")
+    const bucketArn = extractXmlLeaf(block, "BucketArn")
+    buckets.push({
+      Name: name,
+      ...(creationDate && !Number.isNaN(creationDate.getTime()) ? { CreationDate: creationDate } : {}),
+      ...(bucketRegion ? { BucketRegion: bucketRegion } : {}),
+      ...(bucketArn ? { BucketArn: bucketArn } : {}),
+    })
+  }
+  const continuationToken = extractXmlLeaf(xml, "ContinuationToken")
+  return {
+    $metadata: { httpStatusCode: 200 },
+    Buckets: buckets,
+    ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+  }
+}
+
+export async function listDirectoryBucketsPage(
+  transport: S3ExpressTransport,
+  params?: { continuationToken?: string; maxDirectoryBuckets?: number },
+): Promise<ListDirectoryBucketsCommandOutput> {
+  const query: Array<[string, string]> = [
+    ["max-directory-buckets", String(params?.maxDirectoryBuckets ?? 1000)],
+    ["x-id", "ListDirectoryBuckets"],
+  ]
+  if (params?.continuationToken) {
+    query.push(["continuation-token", params.continuationToken])
+  }
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: "/",
+    query,
+  })
+  const xml = await response.text()
+  return parseListDirectoryBucketsXml(xml)
+}
+
+export type DirectoryBucketsPageFetcher = (params: {
+  continuationToken?: string
+  maxDirectoryBuckets?: number
+}) => Promise<ListDirectoryBucketsCommandOutput>
+
 export async function listAllDirectoryBuckets(
-  send: (command: ListDirectoryBucketsCommand) => Promise<ListDirectoryBucketsCommandOutput>,
+  source: S3ExpressTransport | DirectoryBucketsPageFetcher,
 ): Promise<ListDirectoryBucketsCommandOutput> {
   const buckets = new Map<string, Bucket>()
   const tokens = new Set<string>()
-  const fetchPage = (token?: string) =>
-    send(new ListDirectoryBucketsCommand({ MaxDirectoryBuckets: 1000, ContinuationToken: token }))
-  let page = await fetchPage()
+  const fetchPage: DirectoryBucketsPageFetcher =
+    typeof source === "function" ? source : (params) => listDirectoryBucketsPage(source, params)
+
+  let page = await fetchPage({ maxDirectoryBuckets: 1000 })
   const firstPage = page
 
   for (;;) {
@@ -891,7 +1219,7 @@ export async function listAllDirectoryBuckets(
       throw new Error("ListDirectoryBuckets returned a repeated continuation token")
     }
     tokens.add(next)
-    page = await fetchPage(next)
+    page = await fetchPage({ maxDirectoryBuckets: 1000, continuationToken: next })
   }
 }
 
@@ -919,7 +1247,6 @@ export function mergeGeneralAndDirectoryBuckets(
   for (const bucket of directoryBuckets) {
     const name = bucket.Name?.trim()
     if (!name) continue
-    // Do not overwrite a legacy general-purpose bucket if it already exists in ListBuckets.
     if (merged.has(name)) continue
     const parsed = parseDirectoryBucketName(name)
     const bucketWithArn = bucket as Bucket & { BucketArn?: string }
@@ -968,10 +1295,10 @@ export function detectBucketKindFromHead(headResult: HeadBucketCommandOutput | n
 }
 
 export async function inspectBucketKind(
-  client: S3Client,
+  transport: S3ExpressTransport,
   bucket: string,
 ): Promise<{ bucketKind: BucketKind; zoneId?: string; bucketArn?: string; bucketRegion?: string }> {
-  const head = await client.send(new HeadBucketCommand({ Bucket: bucket }))
+  const head = await headDirectoryBucket(transport, bucket)
   return detectBucketKindFromHead(head)
 }
 
@@ -1016,18 +1343,637 @@ export function summarizeExpressSession(
   return { summary, credentialsMeta }
 }
 
+export interface ParsedExpressSessionCredentials {
+  accessKeyId: string
+  secretAccessKey: string
+  sessionToken: string
+  expiration?: Date
+  serverSideEncryption?: string
+}
+
+export function parseCreateSessionXml(xml: string, serverSideEncryption?: string): ParsedExpressSessionCredentials {
+  const credsBlock =
+    extractXmlSingleBlock(xml, "Credentials") ?? extractXmlSingleBlock(xml, "SessionCredentials") ?? xml
+  const accessKeyId = extractXmlLeaf(credsBlock, "AccessKeyId") ?? ""
+  const secretAccessKey = extractXmlLeaf(credsBlock, "SecretAccessKey") ?? ""
+  const sessionToken = extractXmlLeaf(credsBlock, "SessionToken") ?? ""
+  const expirationRaw = extractXmlLeaf(credsBlock, "Expiration")
+  if (!accessKeyId || !secretAccessKey || !sessionToken) {
+    throw new Error("Invalid CreateSession response: missing temporary session credentials")
+  }
+  const expirationDate = expirationRaw ? new Date(expirationRaw) : undefined
+  return {
+    accessKeyId,
+    secretAccessKey,
+    sessionToken,
+    ...(expirationDate && !Number.isNaN(expirationDate.getTime()) ? { expiration: expirationDate } : {}),
+    ...(serverSideEncryption ? { serverSideEncryption } : {}),
+  }
+}
+
+async function requestRawExpressSession(
+  transport: S3ExpressTransport,
+  bucket: string,
+  sessionMode?: SessionMode,
+): Promise<{
+  credentials: ParsedExpressSessionCredentials
+  inspection: S3ExpressSessionInspection
+}> {
+  const mode: "ReadWrite" | "ReadOnly" = sessionMode === "ReadOnly" ? "ReadOnly" : "ReadWrite"
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "session",
+    headers: {
+      "x-amz-create-session-mode": mode,
+    },
+  })
+  const xml = await response.text()
+  const sse = response.headers.get("x-amz-server-side-encryption")?.trim() || undefined
+  const credentials = parseCreateSessionXml(xml, sse)
+  const output: CreateSessionCommandOutput = {
+    $metadata: { httpStatusCode: response.status },
+    ...(sse ? { ServerSideEncryption: sse as CreateSessionCommandOutput["ServerSideEncryption"] } : {}),
+    Credentials: {
+      AccessKeyId: credentials.accessKeyId,
+      SecretAccessKey: credentials.secretAccessKey,
+      SessionToken: credentials.sessionToken,
+      Expiration: credentials.expiration,
+    },
+  }
+  return {
+    credentials,
+    inspection: summarizeExpressSession(bucket.trim(), output, mode),
+  }
+}
+
 export async function createExpressSession(
-  client: S3Client,
+  transport: S3ExpressTransport,
   bucket: string,
   sessionMode?: SessionMode,
 ): Promise<S3ExpressSessionInspection> {
-  const response = await client.send(
-    new CreateSessionCommand({
-      Bucket: bucket,
-      ...(sessionMode ? { SessionMode: sessionMode } : {}),
-    }),
-  )
-  return summarizeExpressSession(bucket, response, sessionMode)
+  const { inspection } = await requestRawExpressSession(transport, bucket, sessionMode)
+  return inspection
+}
+
+// ============================================================================
+// Caller-IAM Directory Bucket Settings (Policy, Encryption, Lifecycle)
+// ============================================================================
+
+export async function getDirectoryBucketPolicy(
+  transport: S3ExpressTransport,
+  bucket: string,
+): Promise<{ Policy?: string }> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "policy",
+  })
+  const policyText = await response.text()
+  return { Policy: policyText || undefined }
+}
+
+export async function putDirectoryBucketPolicy(
+  transport: S3ExpressTransport,
+  bucket: string,
+  policyJson: string,
+): Promise<void> {
+  await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "policy",
+    headers: { "Content-Type": "application/json" },
+    body: policyJson,
+  })
+}
+
+export async function deleteDirectoryBucketPolicy(transport: S3ExpressTransport, bucket: string): Promise<void> {
+  await sendS3ExpressRequest(transport, {
+    method: "DELETE",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "policy",
+  })
+}
+
+export function parseBucketEncryptionXml(xml: string): {
+  ServerSideEncryptionConfiguration: { Rules: ServerSideEncryptionRule[] }
+} {
+  const ruleBlocks = extractXmlAllBlocks(xml, "Rule")
+  const rules: ServerSideEncryptionRule[] = ruleBlocks.map((block) => {
+    const defaultBlock = extractXmlSingleBlock(block, "ApplyServerSideEncryptionByDefault") ?? block
+    const sseAlgorithm = (extractXmlLeaf(defaultBlock, "SSEAlgorithm") ?? "AES256") as "AES256" | "aws:kms"
+    const kmsMasterKeyId = extractXmlLeaf(defaultBlock, "KMSMasterKeyID")
+    const bucketKeyRaw = extractXmlLeaf(block, "BucketKeyEnabled")?.toLowerCase()
+    return {
+      ApplyServerSideEncryptionByDefault: {
+        SSEAlgorithm: sseAlgorithm,
+        ...(kmsMasterKeyId ? { KMSMasterKeyID: kmsMasterKeyId } : {}),
+      },
+      ...(bucketKeyRaw !== undefined ? { BucketKeyEnabled: bucketKeyRaw === "true" } : {}),
+    }
+  })
+  return { ServerSideEncryptionConfiguration: { Rules: rules } }
+}
+
+export function serializeBucketEncryptionXml(rules: ServerSideEncryptionRule[]): string {
+  const rulesXml = rules
+    .map((rule) => {
+      const alg = rule.ApplyServerSideEncryptionByDefault?.SSEAlgorithm ?? "AES256"
+      const kmsKey = rule.ApplyServerSideEncryptionByDefault?.KMSMasterKeyID
+      const kmsXml = kmsKey ? `<KMSMasterKeyID>${escapeS3Xml(kmsKey)}</KMSMasterKeyID>` : ""
+      const bucketKeyXml =
+        rule.BucketKeyEnabled !== undefined
+          ? `<BucketKeyEnabled>${rule.BucketKeyEnabled ? "true" : "false"}</BucketKeyEnabled>`
+          : ""
+      return `<Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>${escapeS3Xml(
+        alg,
+      )}</SSEAlgorithm>${kmsXml}</ApplyServerSideEncryptionByDefault>${bucketKeyXml}</Rule>`
+    })
+    .join("")
+  return `<?xml version="1.0" encoding="UTF-8"?><ServerSideEncryptionConfiguration xmlns="${S3_XMLNS}">${rulesXml}</ServerSideEncryptionConfiguration>`
+}
+
+export async function getDirectoryBucketEncryption(
+  transport: S3ExpressTransport,
+  bucket: string,
+): Promise<{ ServerSideEncryptionConfiguration: { Rules: ServerSideEncryptionRule[] } }> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "encryption",
+  })
+  return parseBucketEncryptionXml(await response.text())
+}
+
+export async function putDirectoryBucketEncryption(
+  transport: S3ExpressTransport,
+  bucket: string,
+  config: { Rules?: ServerSideEncryptionRule[] },
+): Promise<void> {
+  const body = serializeBucketEncryptionXml(config.Rules ?? [])
+  await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "encryption",
+    headers: { "Content-Type": "application/xml" },
+    body,
+  })
+}
+
+export async function deleteDirectoryBucketEncryption(transport: S3ExpressTransport, bucket: string): Promise<void> {
+  await sendS3ExpressRequest(transport, {
+    method: "DELETE",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "encryption",
+  })
+}
+
+export function parseBucketLifecycleXml(xml: string): { Rules: LifecycleRule[] } {
+  const ruleBlocks = extractXmlAllBlocks(xml, "Rule")
+  const rules: LifecycleRule[] = ruleBlocks.map((block) => {
+    const id = extractXmlLeaf(block, "ID")
+    const status = (extractXmlLeaf(block, "Status") ?? "Enabled") as "Enabled" | "Disabled"
+    const filterBlock = extractXmlSingleBlock(block, "Filter")
+    const andBlock = filterBlock ? extractXmlSingleBlock(filterBlock, "And") : undefined
+    const prefix =
+      (filterBlock ? extractXmlLeaf(filterBlock, "Prefix", { trim: false }) : undefined) ??
+      extractXmlLeaf(block, "Prefix", { trim: false })
+    const andPrefix = andBlock ? extractXmlLeaf(andBlock, "Prefix", { trim: false }) : undefined
+
+    const expBlock = extractXmlSingleBlock(block, "Expiration")
+    const expDaysRaw = expBlock ? extractXmlLeaf(expBlock, "Days") : undefined
+    const expDays = expDaysRaw !== undefined ? Number.parseInt(expDaysRaw, 10) : undefined
+    const expDeleteMarker = expBlock
+      ? extractXmlLeaf(expBlock, "ExpiredObjectDeleteMarker")?.toLowerCase() === "true"
+      : false
+
+    const abortBlock = extractXmlSingleBlock(block, "AbortIncompleteMultipartUpload")
+    const abortDaysRaw = abortBlock ? extractXmlLeaf(abortBlock, "DaysAfterInitiation") : undefined
+    const abortDays = abortDaysRaw !== undefined ? Number.parseInt(abortDaysRaw, 10) : undefined
+
+    return {
+      ...(id ? { ID: id } : {}),
+      Status: status,
+      Filter: andBlock
+        ? { And: { ...(andPrefix !== undefined ? { Prefix: andPrefix } : {}) } }
+        : { ...(prefix !== undefined ? { Prefix: prefix } : {}) },
+      ...(expBlock && (Number.isFinite(expDays) || expDeleteMarker)
+        ? {
+            Expiration: {
+              ...(Number.isFinite(expDays) ? { Days: expDays } : {}),
+              ...(expDeleteMarker ? { ExpiredObjectDeleteMarker: true } : {}),
+            },
+          }
+        : {}),
+      ...(abortBlock && Number.isFinite(abortDays)
+        ? { AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortDays! } }
+        : {}),
+    }
+  })
+  return { Rules: rules }
+}
+
+export function serializeBucketLifecycleXml(rules: LifecycleRule[]): string {
+  const rulesXml = rules
+    .map((rule) => {
+      const idXml = rule.ID ? `<ID>${escapeS3Xml(rule.ID)}</ID>` : ""
+      const statusXml = `<Status>${escapeS3Xml(rule.Status ?? "Enabled")}</Status>`
+      const prefixVal = rule.Filter?.Prefix ?? rule.Filter?.And?.Prefix ?? ""
+      const filterXml = `<Filter><Prefix>${escapeS3Xml(prefixVal)}</Prefix></Filter>`
+      const expXml =
+        rule.Expiration && (rule.Expiration.Days !== undefined || rule.Expiration.ExpiredObjectDeleteMarker)
+          ? `<Expiration>${rule.Expiration.Days !== undefined ? `<Days>${rule.Expiration.Days}</Days>` : ""}${
+              rule.Expiration.ExpiredObjectDeleteMarker
+                ? "<ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker>"
+                : ""
+            }</Expiration>`
+          : ""
+      const abortXml =
+        rule.AbortIncompleteMultipartUpload?.DaysAfterInitiation !== undefined
+          ? `<AbortIncompleteMultipartUpload><DaysAfterInitiation>${rule.AbortIncompleteMultipartUpload.DaysAfterInitiation}</DaysAfterInitiation></AbortIncompleteMultipartUpload>`
+          : ""
+      return `<Rule>${idXml}${filterXml}${statusXml}${expXml}${abortXml}</Rule>`
+    })
+    .join("")
+  return `<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration xmlns="${S3_XMLNS}">${rulesXml}</LifecycleConfiguration>`
+}
+
+export async function getDirectoryBucketLifecycleConfiguration(
+  transport: S3ExpressTransport,
+  bucket: string,
+): Promise<{ Rules: LifecycleRule[] }> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "lifecycle",
+  })
+  return parseBucketLifecycleXml(await response.text())
+}
+
+export async function putDirectoryBucketLifecycleConfiguration(
+  transport: S3ExpressTransport,
+  bucket: string,
+  rules: LifecycleRule[],
+): Promise<void> {
+  if (rules.length === 0) {
+    await deleteDirectoryBucketLifecycleConfiguration(transport, bucket)
+    return
+  }
+  const body = serializeBucketLifecycleXml(rules)
+  await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "lifecycle",
+    headers: { "Content-Type": "application/xml" },
+    body,
+  })
+}
+
+export async function deleteDirectoryBucketLifecycleConfiguration(
+  transport: S3ExpressTransport,
+  bucket: string,
+): Promise<void> {
+  await sendS3ExpressRequest(transport, {
+    method: "DELETE",
+    path: `/${encodeRfc3986Component(bucket.trim())}`,
+    subresource: "lifecycle",
+  })
+}
+
+// ============================================================================
+// Checksum Computation & Zonal Object Operations (`x-amz-s3session-token`)
+// ============================================================================
+
+function makeCrc32Table(poly: number): Uint32Array {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? poly ^ (c >>> 1) : c >>> 1
+    }
+    table[i] = c >>> 0
+  }
+  return table
+}
+
+const CRC32_IEEE_TABLE = makeCrc32Table(0xedb88320)
+const CRC32C_CASTAGNOLI_TABLE = makeCrc32Table(0x82f63b78)
+
+function makeCrc64NvmeTable(): BigUint64Array {
+  const poly = 0x9a6c9329ac4bc9b5n
+  const table = new BigUint64Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = BigInt(i)
+    for (let k = 0; k < 8; k++) {
+      c = c & 1n ? poly ^ (c >> 1n) : c >> 1n
+    }
+    table[i] = c
+  }
+  return table
+}
+
+let crc64NvmeTable: BigUint64Array | null = null
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ""
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i] ?? 0)
+  }
+  return forge.util.encode64(binary)
+}
+
+function computeCrc32Base64(bytes: Uint8Array, table: Uint32Array): string {
+  let crc = 0xffffffff
+  for (let i = 0; i < bytes.length; i++) {
+    crc = (table[(crc ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8)
+  }
+  const finalCrc = (crc ^ 0xffffffff) >>> 0
+  const out = new Uint8Array([
+    (finalCrc >>> 24) & 0xff,
+    (finalCrc >>> 16) & 0xff,
+    (finalCrc >>> 8) & 0xff,
+    finalCrc & 0xff,
+  ])
+  return bytesToBase64(out)
+}
+
+function computeCrc64NvmeBase64(bytes: Uint8Array): string {
+  if (!crc64NvmeTable) crc64NvmeTable = makeCrc64NvmeTable()
+  let crc = 0xffffffffffffffffn
+  for (let i = 0; i < bytes.length; i++) {
+    const idx = Number((crc ^ BigInt(bytes[i] ?? 0)) & 0xffn)
+    crc = (crc64NvmeTable[idx] ?? 0n) ^ (crc >> 8n)
+  }
+  const finalCrc = (crc ^ 0xffffffffffffffffn) & 0xffffffffffffffffn
+  const out = new Uint8Array(8)
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number((finalCrc >> BigInt((7 - i) * 8)) & 0xffn)
+  }
+  return bytesToBase64(out)
+}
+
+export function computeExpressChecksumHeader(
+  bytes: Uint8Array,
+  algorithm: ExpressChecksumAlgorithm,
+): { headerName: string; value: string } {
+  switch (algorithm) {
+    case "CRC32C":
+      return { headerName: "x-amz-checksum-crc32c", value: computeCrc32Base64(bytes, CRC32C_CASTAGNOLI_TABLE) }
+    case "CRC32":
+      return { headerName: "x-amz-checksum-crc32", value: computeCrc32Base64(bytes, CRC32_IEEE_TABLE) }
+    case "CRC64NVME":
+      return { headerName: "x-amz-checksum-crc64nvme", value: computeCrc64NvmeBase64(bytes) }
+    case "SHA256": {
+      const md = forge.md.sha256.create()
+      let raw = ""
+      for (let i = 0; i < bytes.length; i++) raw += String.fromCharCode(bytes[i] ?? 0)
+      md.update(raw)
+      return { headerName: "x-amz-checksum-sha256", value: forge.util.encode64(md.digest().getBytes()) }
+    }
+    case "SHA1": {
+      const md = forge.md.sha1.create()
+      let raw = ""
+      for (let i = 0; i < bytes.length; i++) raw += String.fromCharCode(bytes[i] ?? 0)
+      md.update(raw)
+      return { headerName: "x-amz-checksum-sha1", value: forge.util.encode64(md.digest().getBytes()) }
+    }
+  }
+}
+
+async function toPayloadUint8Array(body: Uint8Array | Blob | string): Promise<Uint8Array> {
+  if (body instanceof Uint8Array) return body
+  if (typeof body === "string") return new TextEncoder().encode(body)
+  return new Uint8Array(await body.arrayBuffer())
+}
+
+export interface ZonalObjectEntry {
+  Key: string
+  Size: number
+  LastModified: string
+  ETag?: string
+  StorageClass?: string
+}
+
+export interface ZonalListObjectsOutput {
+  CommonPrefixes: Array<{ Prefix: string }>
+  Contents: ZonalObjectEntry[]
+  IsTruncated: boolean
+  NextContinuationToken?: string
+}
+
+function maybeDecodeUrlEncodedS3Text(value: string, urlEncoded: boolean): string {
+  if (!urlEncoded) return value
+  try {
+    return decodeURIComponent(value.replace(/\+/g, " "))
+  } catch {
+    return value
+  }
+}
+
+export function parseListObjectsV2Xml(xml: string): ZonalListObjectsOutput {
+  const urlEncoded = extractXmlLeaf(xml, "EncodingType")?.toLowerCase() === "url"
+  const commonPrefixes = extractXmlAllBlocks(xml, "CommonPrefixes")
+    .map((block) => {
+      const raw = extractXmlLeaf(block, "Prefix", { trim: false })
+      return raw ? { Prefix: maybeDecodeUrlEncodedS3Text(raw, urlEncoded) } : null
+    })
+    .filter((item): item is { Prefix: string } => item !== null)
+
+  const contents = extractXmlAllBlocks(xml, "Contents")
+    .map((block): ZonalObjectEntry | null => {
+      const rawKey = extractXmlLeaf(block, "Key", { trim: false })
+      if (!rawKey) return null
+      const sizeNum = Number.parseInt(extractXmlLeaf(block, "Size") ?? "0", 10)
+      const lastModified = extractXmlLeaf(block, "LastModified") ?? ""
+      const etag = extractXmlLeaf(block, "ETag")
+      const storageClass = extractXmlLeaf(block, "StorageClass")
+      return {
+        Key: maybeDecodeUrlEncodedS3Text(rawKey, urlEncoded),
+        Size: Number.isFinite(sizeNum) && sizeNum >= 0 ? sizeNum : 0,
+        LastModified: lastModified,
+        ...(etag ? { ETag: etag } : {}),
+        ...(storageClass ? { StorageClass: storageClass } : {}),
+      }
+    })
+    .filter((item): item is ZonalObjectEntry => item !== null)
+
+  const isTruncated = extractXmlLeaf(xml, "IsTruncated")?.toLowerCase() === "true"
+  const nextToken = extractXmlLeaf(xml, "NextContinuationToken")
+  return {
+    CommonPrefixes: commonPrefixes,
+    Contents: contents,
+    IsTruncated: isTruncated,
+    ...(isTruncated && nextToken ? { NextContinuationToken: nextToken } : {}),
+  }
+}
+
+export async function listZonalObjectsV2(
+  transport: S3ExpressTransport,
+  bucketOrAlias: string,
+  params?: {
+    prefix?: string
+    delimiter?: string
+    continuationToken?: string
+    maxKeys?: number
+    signal?: AbortSignal
+  },
+): Promise<ZonalListObjectsOutput> {
+  const query: Array<[string, string]> = [
+    ["encoding-type", "url"],
+    ["list-type", "2"],
+    ["max-keys", String(params?.maxKeys ?? 500)],
+  ]
+  if (params?.delimiter !== undefined) query.push(["delimiter", params.delimiter])
+  if (params?.prefix) query.push(["prefix", params.prefix])
+  if (params?.continuationToken) query.push(["continuation-token", params.continuationToken])
+
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucketOrAlias.trim())}`,
+    query,
+    signal: params?.signal,
+  })
+  return parseListObjectsV2Xml(await response.text())
+}
+
+export interface ZonalHeadObjectOutput {
+  Key: string
+  ContentLength: number
+  ContentType?: string
+  ETag?: string
+  LastModified?: string
+  StorageClass?: string
+  ServerSideEncryption?: string
+  ChecksumCRC32?: string
+  ChecksumCRC32C?: string
+  ChecksumCRC64NVME?: string
+  ChecksumSHA1?: string
+  ChecksumSHA256?: string
+  Metadata: Record<string, string>
+}
+
+export async function headZonalObject(
+  transport: S3ExpressTransport,
+  bucketOrAlias: string,
+  key: string,
+  signal?: AbortSignal,
+): Promise<ZonalHeadObjectOutput> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "HEAD",
+    path: `/${encodeRfc3986Component(bucketOrAlias.trim())}/${encodeS3ObjectKeyPath(key)}`,
+    signal,
+    isObjectTarget: true,
+  })
+  const rawLen = Number.parseInt(response.headers.get("content-length") ?? "0", 10)
+  const metadata: Record<string, string> = {}
+  response.headers.forEach((value, headerName) => {
+    const lower = headerName.toLowerCase()
+    if (lower.startsWith("x-amz-meta-")) {
+      metadata[lower.slice("x-amz-meta-".length)] = value
+    }
+  })
+  return {
+    Key: key,
+    ContentLength: Number.isFinite(rawLen) && rawLen >= 0 ? rawLen : 0,
+    ContentType: response.headers.get("content-type") ?? undefined,
+    ETag: response.headers.get("etag") ?? undefined,
+    LastModified: response.headers.get("last-modified") ?? undefined,
+    StorageClass: response.headers.get("x-amz-storage-class") ?? undefined,
+    ServerSideEncryption: response.headers.get("x-amz-server-side-encryption") ?? undefined,
+    ChecksumCRC32: response.headers.get("x-amz-checksum-crc32") ?? undefined,
+    ChecksumCRC32C: response.headers.get("x-amz-checksum-crc32c") ?? undefined,
+    ChecksumCRC64NVME: response.headers.get("x-amz-checksum-crc64nvme") ?? undefined,
+    ChecksumSHA1: response.headers.get("x-amz-checksum-sha1") ?? undefined,
+    ChecksumSHA256: response.headers.get("x-amz-checksum-sha256") ?? undefined,
+    Metadata: metadata,
+  }
+}
+
+export async function getZonalObjectBlob(
+  transport: S3ExpressTransport,
+  bucketOrAlias: string,
+  key: string,
+  signal?: AbortSignal,
+): Promise<{
+  blob: Blob
+  contentType?: string
+  contentLength?: number
+  etag?: string
+  lastModified?: string
+}> {
+  const response = await sendS3ExpressRequest(transport, {
+    method: "GET",
+    path: `/${encodeRfc3986Component(bucketOrAlias.trim())}/${encodeS3ObjectKeyPath(key)}`,
+    signal,
+    isObjectTarget: true,
+  })
+  const blob = await response.blob()
+  const rawLen = Number.parseInt(response.headers.get("content-length") ?? "", 10)
+  return {
+    blob,
+    contentType: response.headers.get("content-type") ?? (blob.type || undefined),
+    contentLength: Number.isFinite(rawLen) && rawLen >= 0 ? rawLen : blob.size,
+    etag: response.headers.get("etag") ?? undefined,
+    lastModified: response.headers.get("last-modified") ?? undefined,
+  }
+}
+
+export interface PutZonalObjectParams {
+  bucket: string
+  key: string
+  body: Uint8Array | Blob | string
+  contentType?: string
+  checksumAlgorithm?: ExpressChecksumAlgorithm
+  ifNoneMatch?: string
+  ifMatch?: string
+  signal?: AbortSignal
+}
+
+export async function putZonalObject(
+  transport: S3ExpressTransport,
+  params: PutZonalObjectParams,
+): Promise<PutObjectCommandOutput> {
+  const bytes = await toPayloadUint8Array(params.body)
+  const headers: Record<string, string> = {
+    "Content-Type": params.contentType || "application/octet-stream",
+  }
+  if (params.checksumAlgorithm) {
+    const { headerName, value } = computeExpressChecksumHeader(bytes, params.checksumAlgorithm)
+    headers[headerName] = value
+    headers["x-amz-sdk-checksum-algorithm"] = params.checksumAlgorithm
+  }
+  if (params.ifNoneMatch) headers["If-None-Match"] = params.ifNoneMatch
+  if (params.ifMatch) headers["If-Match"] = params.ifMatch
+
+  const response = await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(params.bucket.trim())}/${encodeS3ObjectKeyPath(params.key)}`,
+    headers,
+    body: bytes,
+    signal: params.signal,
+    isObjectTarget: true,
+  })
+  return {
+    $metadata: { httpStatusCode: response.status },
+    ETag: response.headers.get("etag") ?? undefined,
+  }
+}
+
+export async function deleteZonalObject(
+  transport: S3ExpressTransport,
+  bucketOrAlias: string,
+  key: string,
+  options?: { ifMatch?: string; signal?: AbortSignal },
+): Promise<void> {
+  const headers: Record<string, string> = {}
+  if (options?.ifMatch) headers["If-Match"] = options.ifMatch
+  await sendS3ExpressRequest(transport, {
+    method: "DELETE",
+    path: `/${encodeRfc3986Component(bucketOrAlias.trim())}/${encodeS3ObjectKeyPath(key)}`,
+    headers,
+    signal: options?.signal,
+    isObjectTarget: true,
+  })
 }
 
 export interface RenameDirectoryObjectParams {
@@ -1068,12 +2014,102 @@ export function createRenameDirectoryObjectInput(params: RenameDirectoryObjectPa
   }
 }
 
+export function resolveS3ExpressZonalObjectTarget(
+  endpoint: string,
+  region: string,
+  bucketOrAlias: string,
+  encodedKeyPath: string,
+): { endpoint: string; path: string } {
+  const cleanBucket = bucketOrAlias.trim()
+  const fallback = {
+    endpoint,
+    path: `/${encodeRfc3986Component(cleanBucket)}/${encodedKeyPath}`,
+  }
+  const parsed = parseDirectoryBucketName(cleanBucket) ?? parseAccessPointAlias(cleanBucket)
+  if (!parsed) return fallback
+
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return fallback
+  }
+
+  const host = url.hostname
+  const hostLower = host.toLowerCase()
+  const cleanRegion = (region || "us-east-1").trim().toLowerCase() || "us-east-1"
+  const expectedPrefix = `${cleanBucket.toLowerCase()}.s3express-${parsed.zoneId.toLowerCase()}.`
+  const basePath = url.pathname.replace(/\/+$/, "")
+
+  if (hostLower.startsWith(expectedPrefix)) {
+    return {
+      endpoint: `${url.protocol}//${url.host}${basePath}`,
+      path: `/${encodedKeyPath}`,
+    }
+  }
+
+  let baseDomain: string | null = null
+  if (host === "127.0.0.1" || host === "[::1]" || host === "::1") {
+    baseDomain = "localhost"
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith("[") || host.includes(":")) {
+    return fallback
+  } else {
+    const ctrlPrefix = `s3express-control.${cleanRegion}.`
+    const s3RegionalPrefix = `s3.${cleanRegion}.`
+    if (hostLower.startsWith(ctrlPrefix) && host.length > ctrlPrefix.length) {
+      baseDomain = host.slice(ctrlPrefix.length)
+    } else if (
+      hostLower.startsWith(s3RegionalPrefix) &&
+      host.length > s3RegionalPrefix.length &&
+      hostLower.includes("amazonaws.com")
+    ) {
+      baseDomain = host.slice(s3RegionalPrefix.length)
+    } else {
+      baseDomain = host
+    }
+  }
+
+  if (!baseDomain) return fallback
+  const portPart = url.port ? `:${url.port}` : ""
+  return {
+    endpoint: `${url.protocol}//${cleanBucket}.s3express-${parsed.zoneId}.${cleanRegion}.${baseDomain}${portPart}${basePath}`,
+    path: `/${encodedKeyPath}`,
+  }
+}
+
 export async function renameDirectoryObject(
-  client: S3Client,
+  transport: S3ExpressTransport,
   params: RenameDirectoryObjectParams,
 ): Promise<RenameObjectCommandOutput> {
   const input = createRenameDirectoryObjectInput(params)
-  return client.send(new RenameObjectCommand(input))
+  const headers: Record<string, string> = {
+    "x-amz-rename-source": input.RenameSource,
+  }
+  if (input.DestinationIfNoneMatch) headers["If-None-Match"] = input.DestinationIfNoneMatch
+  if (input.DestinationIfMatch) headers["If-Match"] = input.DestinationIfMatch
+  if (input.SourceIfMatch) headers["x-amz-rename-source-if-match"] = input.SourceIfMatch
+  if (input.SourceIfNoneMatch) headers["x-amz-rename-source-if-none-match"] = input.SourceIfNoneMatch
+  if (input.ClientToken) headers["x-amz-client-token"] = input.ClientToken
+
+  const target = resolveS3ExpressZonalObjectTarget(
+    transport.endpoint,
+    transport.region,
+    input.Bucket,
+    encodeS3ObjectKeyPath(input.Key),
+  )
+  const targetTransport =
+    target.endpoint === transport.endpoint ? transport : { ...transport, endpoint: target.endpoint }
+
+  const response = await sendS3ExpressRequest(targetTransport, {
+    method: "PUT",
+    path: target.path,
+    subresource: "renameObject",
+    headers,
+    isObjectTarget: true,
+  })
+  return {
+    $metadata: { httpStatusCode: response.status },
+  }
 }
 
 export interface AppendDirectoryObjectParams {
@@ -1082,6 +2118,7 @@ export interface AppendDirectoryObjectParams {
   body: Uint8Array | Blob | string
   writeOffsetBytes: number
   contentType?: string
+  ifMatch?: string
 }
 
 export function getAppendPayloadByteLength(body: Uint8Array | Blob | string): number {
@@ -1109,33 +2146,292 @@ export function validateAppendDirectoryObjectParams(params: AppendDirectoryObjec
 }
 
 export async function appendDirectoryObject(
-  client: S3Client,
+  transport: S3ExpressTransport,
   params: AppendDirectoryObjectParams,
 ): Promise<PutObjectCommandOutput> {
   const validationError = validateAppendDirectoryObjectParams(params)
   if (validationError) {
     throw new Error(validationError)
   }
-  const command = new PutObjectCommand({
-    Bucket: params.bucket.trim(),
-    Key: params.key,
-    Body: params.body,
-    WriteOffsetBytes: params.writeOffsetBytes,
-    ...(params.contentType ? { ContentType: params.contentType } : {}),
+  const bytes = await toPayloadUint8Array(params.body)
+  const headers: Record<string, string> = {
+    "x-amz-write-offset-bytes": String(params.writeOffsetBytes),
+    "Content-Type": params.contentType || "application/octet-stream",
+  }
+  if (params.ifMatch) headers["If-Match"] = params.ifMatch
+
+  const response = await sendS3ExpressRequest(transport, {
+    method: "PUT",
+    path: `/${encodeRfc3986Component(params.bucket.trim())}/${encodeS3ObjectKeyPath(params.key)}`,
+    headers,
+    body: bytes,
+    isObjectTarget: true,
   })
-  return client.send(command)
+  const rawSize = Number.parseInt(response.headers.get("x-amz-object-size") ?? "", 10)
+  return {
+    $metadata: { httpStatusCode: response.status },
+    ETag: response.headers.get("etag") ?? undefined,
+    ...(Number.isFinite(rawSize) && rawSize >= 0 ? { Size: rawSize } : {}),
+  }
+}
+
+// ============================================================================
+// In-Memory Session-Bound Zonal Client Manager
+// ============================================================================
+
+export interface S3ExpressZonalClient {
+  readonly bucket: string
+  getMode(): "ReadWrite" | "ReadOnly"
+  inspectSession(mode?: SessionMode): Promise<S3ExpressSessionSummary>
+  getZonalTransport(): Promise<S3ExpressTransport>
+  clearSession(): void
+  objectReader: ObjectReader
+  listObjects(params?: {
+    prefix?: string
+    delimiter?: string
+    continuationToken?: string
+    maxKeys?: number
+    signal?: AbortSignal
+  }): Promise<ZonalListObjectsOutput>
+  headObject(key: string, signal?: AbortSignal): Promise<ZonalHeadObjectOutput>
+  getObjectBlob(
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; contentType?: string; contentLength?: number; etag?: string; lastModified?: string }>
+  downloadObject(key: string, filename?: string): Promise<void>
+  putObject(params: Omit<PutZonalObjectParams, "bucket">): Promise<PutObjectCommandOutput>
+  createFolder(folderKey: string): Promise<PutObjectCommandOutput>
+  appendObject(params: Omit<AppendDirectoryObjectParams, "bucket">): Promise<PutObjectCommandOutput>
+  renameObject(params: {
+    sourceKey: string
+    targetKey: string
+    overwrite?: boolean
+    clientToken?: string
+    ifMatch?: string
+    sourceIfMatch?: string
+  }): Promise<RenameObjectCommandOutput>
+  deleteObject(key: string, options?: { ifMatch?: string; signal?: AbortSignal }): Promise<void>
+  deleteObjects(keys: string[]): Promise<void>
+}
+
+export function createS3ExpressZonalSessionManager(options: {
+  bucket: string
+  getRegionalTransport: () => Promise<S3ExpressTransport>
+  initialMode?: "ReadWrite" | "ReadOnly"
+  refreshSkewMs?: number
+  now?: () => number
+  onStateChange?: (state: { summary: S3ExpressSessionSummary | null; loading: boolean; error: string | null }) => void
+}): S3ExpressZonalClient {
+  const targetBucket = options.bucket.trim()
+  const refreshSkewMs = options.refreshSkewMs ?? 15_000
+  const nowFn = options.now ?? (() => Date.now())
+
+  let currentMode: "ReadWrite" | "ReadOnly" = options.initialMode ?? "ReadWrite"
+  let activeSession: {
+    mode: "ReadWrite" | "ReadOnly"
+    expiresAtMs: number
+    transport: S3ExpressTransport
+    summary: S3ExpressSessionSummary
+  } | null = null
+  let inflight: {
+    mode: "ReadWrite" | "ReadOnly"
+    generation: number
+    promise: Promise<{ transport: S3ExpressTransport; summary: S3ExpressSessionSummary }>
+  } | null = null
+  let generation = 0
+
+  const clearSession = () => {
+    generation += 1
+    activeSession = null
+    inflight = null
+  }
+
+  const acquire = async (
+    requestedMode?: SessionMode,
+    forceRefresh = false,
+  ): Promise<{ transport: S3ExpressTransport; summary: S3ExpressSessionSummary }> => {
+    const desiredMode: "ReadWrite" | "ReadOnly" =
+      requestedMode === "ReadOnly" ? "ReadOnly" : requestedMode === "ReadWrite" ? "ReadWrite" : currentMode
+
+    // Switching mode (e.g. ReadWrite -> ReadOnly) MUST immediately drop the old mode client!
+    if (desiredMode !== currentMode || forceRefresh) {
+      currentMode = desiredMode
+      activeSession = null
+      if (inflight && (inflight.mode !== desiredMode || forceRefresh)) {
+        generation += 1
+        inflight = null
+      }
+    }
+
+    if (activeSession && activeSession.mode === desiredMode) {
+      const remainingMs = activeSession.expiresAtMs - nowFn()
+      if (!Number.isFinite(activeSession.expiresAtMs) || remainingMs > refreshSkewMs) {
+        return { transport: activeSession.transport, summary: activeSession.summary }
+      }
+      activeSession = null
+    }
+
+    if (inflight && inflight.mode === desiredMode) {
+      return inflight.promise
+    }
+
+    const gen = ++generation
+    options.onStateChange?.({ summary: null, loading: true, error: null })
+
+    const promise = (async () => {
+      try {
+        const regional = await options.getRegionalTransport()
+        const { credentials, inspection } = await requestRawExpressSession(regional, targetBucket, desiredMode)
+        const zonalAwsClient = new AwsClient({
+          accessKeyId: credentials.accessKeyId,
+          secretAccessKey: credentials.secretAccessKey,
+          sessionToken: undefined,
+          region: regional.region || "us-east-1",
+          service: "s3express",
+          retries: 0,
+        })
+        const zonalTransport: S3ExpressTransport = {
+          endpoint: regional.endpoint,
+          region: regional.region || "us-east-1",
+          awsClient: zonalAwsClient,
+          sessionTokenHeader: credentials.sessionToken,
+          fetchImpl: regional.fetchImpl,
+        }
+        const expiresAtMs = credentials.expiration ? credentials.expiration.getTime() : NaN
+        if (gen === generation) {
+          activeSession = {
+            mode: desiredMode,
+            expiresAtMs,
+            transport: zonalTransport,
+            summary: inspection.summary,
+          }
+          options.onStateChange?.({ summary: inspection.summary, loading: false, error: null })
+        }
+        return { transport: zonalTransport, summary: inspection.summary }
+      } catch (err) {
+        if (gen === generation) {
+          const msg = err instanceof Error ? err.message : "Failed to create directory session"
+          activeSession = null
+          options.onStateChange?.({ summary: null, loading: false, error: msg })
+        }
+        throw err
+      } finally {
+        if (inflight?.generation === gen) {
+          inflight = null
+        }
+      }
+    })()
+
+    inflight = { mode: desiredMode, generation: gen, promise }
+    return promise
+  }
+
+  const getZonalTransport = async () => (await acquire()).transport
+
+  const listObjects: S3ExpressZonalClient["listObjects"] = async (params) => {
+    const transport = await getZonalTransport()
+    return listZonalObjectsV2(transport, targetBucket, params)
+  }
+
+  const objectReader: ObjectReader = async (query: ObjectQuery, signal?: AbortSignal) => {
+    const page = await listObjects({
+      prefix: query.prefix || undefined,
+      delimiter: "/",
+      continuationToken: query.pageToken,
+      maxKeys: query.pageSize,
+      signal,
+    })
+    const needle = query.search?.trim().toLowerCase() ?? ""
+    const filteredPrefixes = needle
+      ? page.CommonPrefixes.filter((item) => item.Prefix.toLowerCase().includes(needle))
+      : page.CommonPrefixes
+    const filteredContents = needle
+      ? page.Contents.filter((item) => item.Key.toLowerCase().includes(needle))
+      : page.Contents
+    return {
+      CommonPrefixes: filteredPrefixes,
+      Contents: filteredContents.map((item) => ({
+        Key: item.Key,
+        ...(item.ETag ? { ETag: item.ETag } : {}),
+        Size: BigInt(item.Size),
+        LastModified: item.LastModified,
+        Deleted: false,
+      })),
+      NextContinuationToken: page.NextContinuationToken,
+      versioning: "UNSUPPORTED",
+      versioningEnabled: false,
+    }
+  }
+
+  return {
+    bucket: targetBucket,
+    getMode: () => currentMode,
+    inspectSession: async (mode?: SessionMode) => (await acquire(mode ?? currentMode, true)).summary,
+    getZonalTransport,
+    clearSession,
+    objectReader,
+    listObjects,
+    headObject: async (key, signal) => headZonalObject(await getZonalTransport(), targetBucket, key, signal),
+    getObjectBlob: async (key, signal) => getZonalObjectBlob(await getZonalTransport(), targetBucket, key, signal),
+    downloadObject: async (key, filename) => {
+      const { blob } = await getZonalObjectBlob(await getZonalTransport(), targetBucket, key)
+      if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") return
+      const objectUrl = URL.createObjectURL(blob)
+      try {
+        const anchor = window.document.createElement("a")
+        anchor.href = objectUrl
+        anchor.download = filename || key.split("/").filter(Boolean).at(-1) || "download"
+        anchor.rel = "noopener"
+        window.document.body.appendChild(anchor)
+        anchor.click()
+        window.document.body.removeChild(anchor)
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      }
+    },
+    putObject: async (params) => putZonalObject(await getZonalTransport(), { bucket: targetBucket, ...params }),
+    createFolder: async (folderKey) => {
+      const normalized = folderKey.endsWith("/") ? folderKey : `${folderKey}/`
+      return putZonalObject(await getZonalTransport(), {
+        bucket: targetBucket,
+        key: normalized,
+        body: new Uint8Array(0),
+        contentType: "application/x-directory",
+      })
+    },
+    appendObject: async (params) =>
+      appendDirectoryObject(await getZonalTransport(), { bucket: targetBucket, ...params }),
+    renameObject: async (params) =>
+      renameDirectoryObject(await getZonalTransport(), {
+        bucket: targetBucket,
+        sourceKey: params.sourceKey,
+        targetKey: params.targetKey,
+        ...(params.overwrite ? {} : { ifNoneMatch: "*" }),
+        ...(params.ifMatch ? { ifMatch: params.ifMatch } : {}),
+        ...(params.sourceIfMatch ? { sourceIfMatch: params.sourceIfMatch } : {}),
+        ...(params.clientToken ? { clientToken: params.clientToken } : {}),
+      }),
+    deleteObject: async (key, opts) => deleteZonalObject(await getZonalTransport(), targetBucket, key, opts),
+    deleteObjects: async (keys) => {
+      const transport = await getZonalTransport()
+      for (const key of keys) {
+        await deleteZonalObject(transport, targetBucket, key)
+      }
+    },
+  }
 }
 
 export function classifyExpressObjectError(error: unknown): ExpressObjectErrorKind {
   if (!error || typeof error !== "object") return "unknown"
   const err = error as {
+    status?: number
     $metadata?: { httpStatusCode?: number }
     Code?: string
     code?: string
     name?: string
     message?: string
   }
-  const status = err.$metadata?.httpStatusCode
+  const status = err.status ?? err.$metadata?.httpStatusCode
   const combined = `${err.Code ?? ""} ${err.code ?? ""} ${err.name ?? ""} ${err.message ?? ""}`.toLowerCase()
 
   if (combined.includes("invalidwriteoffset") || combined.includes("write offset")) {

@@ -10,7 +10,7 @@ import type { StorageUnitSystem } from "../../lib/storage-units"
 const path = new URL("../../contexts/storage-unit-context.tsx", import.meta.url)
 const mocks: Record<string, string> = {
   "react-i18next": 'data:text/javascript,export const useTranslation = () => ({i18n: {resolvedLanguage: "en-US"}});',
-  "@/contexts/api-context": "data:text/javascript,export const useApiOptional = () => globalThis.testStorageUnitApi;",
+  "@/contexts/api-context": "data:text/javascript,export const useAdminOptional = () => globalThis.testStorageUnitApi;",
 }
 const source = ts
   .transpileModule(readFileSync(path, "utf8"), {
@@ -25,8 +25,8 @@ const { StorageUnitProvider, useStorageUnitSystem, useFormatBytes } = (await imp
 )) as typeof import("../../contexts/storage-unit-context")
 
 function SaveControl() {
-  const { save } = useStorageUnitSystem()
-  return createElement("button", { onClick: () => void save("decimal") }, "Save storage units")
+  const { save, canUpdate } = useStorageUnitSystem()
+  return createElement("button", { disabled: !canUpdate, onClick: () => void save("decimal") }, "Save storage units")
 }
 
 function Display({ bytes }: { bytes: number }) {
@@ -38,11 +38,11 @@ test("mounted formatters react only to server settings, including after remount 
   const browser = new Window({ url: "https://console.example.test" })
   let mode: StorageUnitSystem = "binary"
   const api = {
-    async get() {
+    async getStorageUnits() {
       return { mode, can_update: true }
     },
-    async put(_endpoint: string, request: { mode: StorageUnitSystem }) {
-      mode = request.mode
+    async updateStorageUnits(nextMode: StorageUnitSystem) {
+      mode = nextMode
       return { mode, can_update: true }
     },
   }
@@ -95,4 +95,17 @@ test("mounted formatters react only to server settings, including after remount 
   mode = "binary"
   await act(async () => browser.dispatchEvent(new browser.Event("focus")))
   assert.deepEqual(formatted(), ["1,000 B", "1.0 KiB"])
+
+  // A delayed administrator refresh cannot grant the replacement viewer write access.
+  const stale = Promise.withResolvers<{ mode: StorageUnitSystem; can_update: boolean }>()
+  api.getStorageUnits = () => stale.promise
+  await act(async () => browser.dispatchEvent(new browser.Event("focus")))
+  Reflect.set(globalThis, "testStorageUnitApi", {
+    getStorageUnits: async () => ({ mode: "decimal", can_update: false }),
+    updateStorageUnits: async () => assert.fail("a viewer cannot update storage units"),
+  })
+  await act(async () => root.render(view("remounted")))
+  await act(async () => stale.resolve({ mode: "binary", can_update: true }))
+  assert.deepEqual(formatted(), ["1.0 KB", "1.0 KB"])
+  assert.equal(host.querySelector("button")!.disabled, true)
 })

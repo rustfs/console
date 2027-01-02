@@ -1,0 +1,231 @@
+{
+  "evidence_key": "object-sharing-69",
+  "date": "2026-12-28",
+  "before_commit": "dbe19316601e945456db98997bf026816658b3d4",
+  "implementation_tree_before_evidence": "a77a4cafb40d03c557af7349f13f07d67d44041a",
+  "route": "/browser/?bucket=project-assets; /browser/?bucket=project-assets&key=release%20notes.md; /buckets/?bucket=project-assets",
+  "evidence": "Chrome rendered English (en-US) production Console exports against the same local RustFS 1.1.0 server and private bucket. A separate client received 403 for the unsigned object URL, downloaded the exact bytes with signed URLs and received 403 after the one-minute link expired. The screenshots show the share form before signing. No signed URLs are included.",
+  "captures": [
+    {
+      "file": "before-drawer.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "drawer",
+      "version": "before",
+      "sha256": "9ab17d86c8f86269f96a89da8ff77dd87d15cbbf32a20d1a74b17250b22fa48f"
+    },
+    {
+      "file": "after-drawer.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "drawer",
+      "version": "after",
+      "sha256": "82fa71412af615f86a71c84e1694d940deea4ab5a1a585dfe89a2eff334eb118"
+    },
+    {
+      "file": "before-drawer-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "drawer",
+      "version": "before",
+      "sha256": "c90195ed55dafd8a95e4162154f840efa4f7bc88ec44eb151da80ce382483e15"
+    },
+    {
+      "file": "after-drawer-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "drawer",
+      "version": "after",
+      "sha256": "594ad8b8ac4fa80425120947c139ad9454645930bdece7af1a75268f73cb1aca"
+    },
+    {
+      "file": "before-direct.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct",
+      "version": "before",
+      "sha256": "0c607d888a13b2597228da579fca18ce15e5ed960162dc7c94c5de484b41788d"
+    },
+    {
+      "file": "after-direct.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "direct",
+      "version": "after",
+      "sha256": "381c4eab8d2d45223b879db724e045784ea2bea087675213aac778c6469a20ed"
+    },
+    {
+      "file": "before-objects.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "objects",
+      "version": "before",
+      "sha256": "6667dc7b539279fb284527b7e5458a4a0c2d56a133994b29a8a15f1b78b03e59"
+    },
+    {
+      "file": "after-objects.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "objects",
+      "version": "after",
+      "sha256": "80405a6432a87700865c70c93c031ac353ad60cde4ef34a1ea05aecb798d27ed"
+    },
+    {
+      "file": "before-settings.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "settings",
+      "version": "before",
+      "sha256": "a32c1efbcc1d24e04c335d51acead616b1d1831e3c43aa87215ae560d02e0377"
+    },
+    {
+      "file": "after-settings.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "settings",
+      "version": "after",
+      "sha256": "34a39db1cfb0dac17f15f1a9c7538f7354a268893340916681235a35f8eaa98f"
+    },
+    {
+      "file": "after-share.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "share",
+      "version": "after",
+      "sha256": "4de5eee66309d6978975ff90b3fcb13d704bfedd4c4a42a72af3517987f2658e"
+    },
+    {
+      "file": "after-share-mobile.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "share",
+      "version": "after",
+      "sha256": "f3bca2ade68c480f4a208d77f987690264778b777860c80e9d3109aca3f31a1e"
+    },
+    {
+      "file": "after-share-dark.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "dark",
+      "state": "share",
+      "version": "after",
+      "sha256": "50d8c43b278606ab88356a2cdbd4b4b9c6adfefec58b48a07432d16e73bc6a35"
+    },
+    {
+      "file": "after-bucket-info.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "bucket-info",
+      "version": "after",
+      "sha256": "609806b9d63920ca3eb7466ff132455bf4591ba9e00e5c8bc4cfee41857203e0"
+    },
+    {
+      "file": "after-bucket-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "bucket-menu",
+      "version": "after",
+      "sha256": "4cc70d746d6b4a2d403a4190d8877dc27ffbd15dd05e3e7d51e5acc1573b5d4f"
+    },
+    {
+      "file": "after-object-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "object-menu",
+      "version": "after",
+      "sha256": "46ce82db0b555f25c666859f4d5ae46406ed9e509b25c3acf741f75d3cb240d6"
+    },
+    {
+      "file": "after-custom.png",
+      "viewport": {
+        "width": 1440,
+        "height": 970
+      },
+      "fullPage": false,
+      "locale": "en-US",
+      "theme": "light",
+      "state": "custom",
+      "version": "after",
+      "sha256": "4ee06cc7784a846ae5fe27f35ba553b203eca0c9d663b304dc8090ea2f65327a"
+    }
+  ]
+}

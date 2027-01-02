@@ -4,17 +4,18 @@ import * as React from "react"
 import { usePermissions } from "@/hooks/use-permissions"
 import { useSyncExternalStore } from "react"
 import { TaskManager, type TaskManagerApi } from "@/lib/task-manager"
-import { createUploadTaskHelpers, type UploadTask } from "@/lib/upload-task"
-import { createDeleteTaskHelpers, type AnyDeleteTask } from "@/lib/delete-task"
-import { useS3Optional } from "@/contexts/s3-context"
+import { createUploadTaskHelpers, type UploadTask, type UploadTaskHelpers } from "@/lib/upload-task"
+import { useAdminOptional } from "@/contexts/api-context"
 
-export type AnyTask = UploadTask | AnyDeleteTask
+export type AnyTask = UploadTask
 
 const emptyTasks: readonly AnyTask[] = []
 const emptyManager: TaskManagerApi<AnyTask> = {
   getTasks: () => emptyTasks,
   enqueue: () => {},
   cancelTask: () => false,
+  pauseTask: () => false,
+  resumeTask: () => false,
   cancelAll: () => {},
   removeFinishedTask: () => false,
   clearFinishedTasks: () => {},
@@ -24,21 +25,12 @@ const emptyManager: TaskManagerApi<AnyTask> = {
 
 const TaskContext = React.createContext<{
   taskManager: TaskManagerApi<AnyTask>
-  addUploadFiles: (items: { file: File; key: string }[], bucketName: string) => void
-  addDeleteKeys: (
-    keys: string[],
-    bucketName: string,
-    prefix?: string,
-    options?: { deleteAllVersions?: boolean },
-  ) => void
-  addDeleteFolder: (prefix: string, bucketName: string, options?: { forceDelete?: boolean }) => void
+  addUploadFiles: (...args: Parameters<UploadTaskHelpers["createTasks"]>) => void
   isTaskPanelOpen: boolean
   setTaskPanelOpen: (open: boolean) => void
 }>({
   taskManager: emptyManager,
   addUploadFiles: () => {},
-  addDeleteKeys: () => {},
-  addDeleteFolder: () => {},
   isTaskPanelOpen: false,
   setTaskPanelOpen: () => {},
 })
@@ -46,11 +38,10 @@ const TaskContext = React.createContext<{
 type ManagerState = {
   manager: TaskManager<AnyTask>
   uploadHelpers: ReturnType<typeof createUploadTaskHelpers>
-  deleteHelpers: ReturnType<typeof createDeleteTaskHelpers>
 } | null
 
 export function TaskProvider({ children }: { children: React.ReactNode }) {
-  const client = useS3Optional()
+  const client = useAdminOptional()
   const { checkCapability } = usePermissions()
   const [isTaskPanelOpen, setTaskPanelOpen] = React.useState(false)
   const [managerState, setManagerState] = React.useState<ManagerState>(null)
@@ -60,13 +51,8 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
       setManagerState(null)
       return
     }
-    const uploadHelpers = createUploadTaskHelpers(client, {
+    const uploadHelpers = createUploadTaskHelpers(client.objects, {
       chunkSize: 16,
-      maxRetries: 3,
-      retryDelay: 1000,
-      checkCapability,
-    })
-    const deleteHelpers = createDeleteTaskHelpers(client, {
       maxRetries: 3,
       retryDelay: 1000,
       checkCapability,
@@ -74,14 +60,12 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     const manager = new TaskManager<AnyTask>({
       handlers: {
         upload: uploadHelpers.handler,
-        delete: deleteHelpers.handler,
-        "delete-folder": deleteHelpers.folderHandler,
       },
       maxConcurrent: 6,
       maxRetries: 3,
       retryDelay: 1000,
     })
-    setManagerState({ manager, uploadHelpers, deleteHelpers })
+    setManagerState({ manager, uploadHelpers })
 
     return () => manager.dispose()
   }, [client, checkCapability])
@@ -89,7 +73,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
   const taskManager = managerState?.manager ?? emptyManager
 
   const addUploadFiles = React.useCallback(
-    (items: { file: File; key: string }[], bucketName: string) => {
+    (items: Parameters<UploadTaskHelpers["createTasks"]>[0], bucketName: string) => {
       if (!managerState) return
       const { manager, uploadHelpers } = managerState
       const allTasks = manager.getTasks()
@@ -97,7 +81,11 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
         allTasks
           .filter(
             (task): task is UploadTask =>
-              task.kind === "upload" && (task.status === "pending" || task.status === "running"),
+              task.kind === "upload" &&
+              (task.status === "pending" ||
+                task.status === "running" ||
+                task.status === "paused" ||
+                task.status === "canceling"),
           )
           .map((task) => `${task.bucketName}/${task.key}`),
       )
@@ -109,36 +97,14 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
     [managerState],
   )
 
-  const addDeleteKeys = React.useCallback(
-    (keys: string[], bucketName: string, prefix?: string, options?: { deleteAllVersions?: boolean }) => {
-      if (!managerState) return
-      const { manager, deleteHelpers } = managerState
-      const newTasks = deleteHelpers.createTasks(keys, bucketName, prefix, options)
-      manager.enqueue(newTasks)
-    },
-    [managerState],
-  )
-
-  const addDeleteFolder = React.useCallback(
-    (prefix: string, bucketName: string, options?: { forceDelete?: boolean }) => {
-      if (!managerState) return
-      const { manager, deleteHelpers } = managerState
-      const task = deleteHelpers.createFolderDeleteTask(prefix, bucketName, options)
-      manager.enqueue([task])
-    },
-    [managerState],
-  )
-
   const value = React.useMemo(
     () => ({
       taskManager,
       addUploadFiles,
-      addDeleteKeys,
-      addDeleteFolder,
       isTaskPanelOpen,
       setTaskPanelOpen,
     }),
-    [taskManager, addUploadFiles, addDeleteKeys, addDeleteFolder, isTaskPanelOpen],
+    [taskManager, addUploadFiles, isTaskPanelOpen],
   )
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>
@@ -162,16 +128,6 @@ export function useTasks() {
 export function useAddUploadFiles() {
   const { addUploadFiles } = React.useContext(TaskContext)
   return addUploadFiles
-}
-
-export function useAddDeleteKeys() {
-  const { addDeleteKeys } = React.useContext(TaskContext)
-  return addDeleteKeys
-}
-
-export function useAddDeleteFolder() {
-  const { addDeleteFolder } = React.useContext(TaskContext)
-  return addDeleteFolder
 }
 
 export function useTaskPanelOpen() {

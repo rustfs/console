@@ -1,9 +1,13 @@
+import { adminError } from "./admin-error"
 import { joinURL } from "ufo"
 import type { IApiErrorHandler } from "@/types/api"
 import { redactRequestOptionsForLog } from "./api-request-log"
 import { redactSensitiveUrl } from "./s3-express"
 import { parseApiErrorDetails } from "./error-handler"
 import { isSessionError } from "./auth-session"
+import { adminEndpoint, isAdminV5Path, isConsolePath } from "./admin-endpoint"
+import { adminRequestHeaders } from "./admin-request-headers"
+import { objectContract } from "./admin-object-contract"
 import { logger } from "./logger"
 
 type ApiRequestInit = RequestInit & { body?: BodyInit | null; aws?: Record<string, unknown> }
@@ -13,14 +17,16 @@ export interface ApiTransport {
 }
 
 interface ApiClientOptions {
+  /** Management requests stay on the endpoint that received the signature. */
+  management?: boolean
   baseUrl?: string
   headers?: Record<string, string>
   errorHandler?: IApiErrorHandler
 }
 
 interface RequestOptions {
-  aws?: { apiPrefix: string }
   method?: string
+  redirect?: RequestRedirect
   headers?: Record<string, string>
   body?: unknown
   params?: Record<string, string>
@@ -65,19 +71,36 @@ export class ApiClient {
   }
 
   resolveUrl(url: string): string {
+    if (this.config?.baseUrl && isAdminV5Path(url)) {
+      return adminEndpoint(this.config.baseUrl, url)
+    }
     return new URL(url, this.config?.baseUrl).toString()
   }
 
   async request(url: string, options: RequestOptions = {}, parseJson: boolean = true) {
-    url = this.config?.baseUrl && !/^https?:\/\//i.test(url) ? joinURL(this.config.baseUrl, url) : url
+    const management = this.config?.management
+    const cacheOperation = management && url.startsWith("/rustfs/admin/consoleKv/")
     const { params, suppressBodyLogging, ...providedOptions } = options
+    const method = (options.method ?? "GET").toUpperCase()
     const requestOptions: RequestOptions = {
       ...providedOptions,
+      method,
       headers: { ...this.config?.headers, ...providedOptions.headers },
     }
-    const method = (requestOptions.method ?? "GET").toUpperCase()
-    requestOptions.method = method
+    // V5 has its own typed transport. Only Console-specific operations use
+    // this path. Never let a caller supply a destination or a signing prefix.
+    if (management) {
+      if (!this.config?.baseUrl || !isConsolePath(url)) throw new Error("Admin API operation unavailable")
+      url = adminEndpoint(this.config.baseUrl, url)
+      const body = options.body == null ? undefined : JSON.stringify(options.body)
+      requestOptions.body = body === undefined ? undefined : new TextEncoder().encode(body)
+      requestOptions.headers = { ...adminRequestHeaders(method, body), "X-RustFS-Admin-Contract": objectContract }
+      requestOptions.redirect = "error"
+    } else if (this.config?.baseUrl && !/^https?:\/\//i.test(url)) {
+      url = joinURL(this.config.baseUrl, url)
+    }
     if (
+      !management &&
       requestOptions.body &&
       !(requestOptions.body instanceof FormData) &&
       !(requestOptions.body instanceof Blob) &&
@@ -102,19 +125,36 @@ export class ApiClient {
     const dedupeKey = shouldDedupe ? `${method}:${url}` : null
 
     const executeRequest = async () => {
-      logger.log("[request] url:", redactSensitiveUrl(url))
-      logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      // The legacy heal protocol puts its clientToken in the request and response URLs.
+      const privateUrl = management || params?.clientToken !== undefined
+      if (!privateUrl) {
+        logger.log("[request] url:", redactSensitiveUrl(url))
+        logger.log("[request] options:", redactRequestOptionsForLog(requestOptions, suppressBodyLogging))
+      }
 
-      const response = await this.$api.fetch(url, requestOptions as ApiRequestInit)
+      const response = await this.$api.fetch(
+        url,
+        management
+          ? {
+              method,
+              headers: requestOptions.headers,
+              body: requestOptions.body as Uint8Array<ArrayBuffer> | undefined,
+              signal: requestOptions.signal,
+              redirect: "error",
+              cache: "no-store",
+              credentials: "omit",
+            }
+          : (requestOptions as ApiRequestInit),
+      )
 
-      logger.log("[request] response:", response)
+      if (!privateUrl) logger.log("[request] response:", response)
 
       if (!response.ok) {
-        const error = await createHttpError(response)
+        const error = cacheOperation ? await adminError(response) : await createHttpError(response)
         if (response.status === 401 || isSessionError(error.code)) {
-          await this.errorHandler?.handle401(url)
+          await this.errorHandler?.handle401(privateUrl ? undefined : url)
         } else if (response.status === 403 && !requestOptions.suppress403Redirect) {
-          await this.errorHandler?.handle403(url)
+          await this.errorHandler?.handle403(privateUrl ? undefined : url)
         }
         throw error
       }

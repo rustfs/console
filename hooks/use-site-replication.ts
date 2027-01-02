@@ -3,11 +3,28 @@
 import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { usePermissions } from "@/hooks/use-permissions"
-import { normalizeResyncResponse, siteActions } from "@/lib/site-replication-operations"
-import { useApi } from "@/contexts/api-context"
+import {
+  siteRepairId,
+  normalizeResyncResponse,
+  resyncActivity,
+  siteActions,
+  SiteResyncReadError,
+} from "@/lib/site-replication-operations"
+import type { SiteWriteMethod } from "@/lib/admin-site-actions"
+import type { SiteListPeer } from "@/lib/admin-site-overview"
+import {
+  localSiteDeployment,
+  readSiteBinding,
+  siteJoinPayload,
+  registerSiteBindings,
+  verifySiteBindings,
+  verifySiteTopology,
+  type RegisteredSite,
+  type SiteBinding,
+} from "@/lib/site-replication-bindings"
+import { useAdmin, useApi } from "@/contexts/api-context"
 import type {
   SiteReplicationAddResponse,
-  SiteReplicationAddSiteInput,
   SiteReplicationEditResponse,
   SiteReplicationEntityStats,
   SiteReplicationInfo,
@@ -22,6 +39,7 @@ import type {
   SiteReplicationRemoveResponse,
   SiteReplicationResyncOperation,
   SiteReplicationResyncPagination,
+  SiteReplicationResyncResponse,
   SiteReplicationRetryStats,
   SiteReplicationSiteSummary,
   SiteReplicationStateInfo,
@@ -399,15 +417,24 @@ function buildQuery(query: Record<string, string | undefined>) {
   return queryString ? `?${queryString}` : ""
 }
 
-const requestOptions = { suppress403Redirect: true, dedupe: false, suppressBodyLogging: true } as const
+const requestOptions = {
+  suppress403Redirect: true,
+  dedupe: false,
+  suppressBodyLogging: true,
+  redirect: "error",
+} as const
 
 export function useSiteReplication() {
   const api = useApi()
+  const admin = useAdmin()
   const { t } = useTranslation()
   const { checkAction } = usePermissions()
   const requireAction = useCallback(
     async (operation: keyof typeof siteActions) => {
-      if (!(await checkAction(siteActions[operation]))) throw new Error(t("Permission required"))
+      if (!(await checkAction(siteActions[operation]))) {
+        if (operation === "resync") throw new SiteResyncReadError(t("Permission required"))
+        throw new Error(t("Permission required"))
+      }
     },
     [checkAction, t],
   )
@@ -418,6 +445,54 @@ export function useSiteReplication() {
     return normalizeInfo(response)
   }, [api, t])
 
+  const getSiteRepair = useCallback(
+    async (value: string, signal: AbortSignal) => {
+      const operationId = siteRepairId(value)
+      if (!operationId) throw new Error(t("Enter a valid operation ID."))
+      await requireAction("repair")
+      signal.throwIfAborted()
+      const receipt = await admin.getSiteRepairOperation(operationId, signal)
+      signal.throwIfAborted()
+      const { state, target, updateTime } = receipt.metadata
+      if (
+        receipt.name !== "operations/repair-site-replication-" + operationId ||
+        target !== "siteReplication/repairStatus" ||
+        !["RUNNING", "PARTIAL", "SUCCEEDED", "FAILED"].includes(state) ||
+        receipt.done !== (state !== "RUNNING") ||
+        (state === "FAILED") !== !!receipt.error ||
+        (state === "SUCCEEDED" || state === "PARTIAL") !== !!receipt.response ||
+        (updateTime !== undefined && (typeof updateTime !== "string" || !Number.isFinite(Date.parse(updateTime))))
+      )
+        throw new Error(t("Load Failed"))
+      const status =
+        state === "RUNNING" ? "running" : state === "PARTIAL" ? "partial" : state === "SUCCEEDED" ? "success" : "failed"
+      return { operationId, status, updatedAt: updateTime } as const
+    },
+    [admin, requireAction, t],
+  )
+
+  const getSiteBinding = useCallback(
+    async (deploymentId: string) => {
+      await requireAction("configure")
+      return readSiteBinding(await admin.selectSiteBindings(), deploymentId)
+    },
+    [admin, requireAction],
+  )
+
+  const getLocalSiteId = useCallback(async () => {
+    await requireAction("read")
+    return localSiteDeployment(await admin.selectSiteBindings())
+  }, [admin, requireAction])
+
+  const registerEndpoints = useCallback(
+    async (sites: RegisteredSite[], previous?: SiteBinding | null) => {
+      await requireAction("configure")
+      if (previous === undefined) await requireAction("read")
+      return registerSiteBindings(await admin.selectSiteBindings(), sites, previous)
+    },
+    [admin, requireAction],
+  )
+
   const getSiteReplicationStatus = useCallback(
     async (query?: Record<string, string>) => {
       const response = await api.get("/site-replication/status", { ...requestOptions, params: query })
@@ -427,26 +502,36 @@ export function useSiteReplication() {
     [api, t],
   )
 
+  // A newly available native write requires a fresh versioned topology. An
+  // unversioned form must not bypass its precondition with a legacy request.
+  const requireLegacyWrite = useCallback(
+    async (method: SiteWriteMethod) => {
+      if (await admin.hasSiteWrite(method)) throw new Error(t("Configuration changed. Refresh and try again."))
+    },
+    [admin, t],
+  )
+
   const addSiteReplication = useCallback(
-    async (sites: SiteReplicationAddSiteInput[], options?: { replicateIlmExpiry?: boolean }) => {
-      const payload = sites.map((site) => ({
-        name: site.name,
-        endpoints: site.endpoint,
-        accessKey: site.accessKey,
-        secretKey: site.secretKey,
-        skipTlsVerify: site.skipTlsVerify,
-        caCertPem: site.caCertPem,
-      }))
+    async (sites: RegisteredSite[], options?: { replicateIlmExpiry?: boolean; separateEndpoints?: boolean }) => {
+      await requireLegacyWrite("AddReplicationSites")
+      const separateEndpoints = options?.separateEndpoints
+      const payload = siteJoinPayload(sites, separateEndpoints)
 
       const query = buildQuery({
         replicateILMExpiry: options?.replicateIlmExpiry ? "true" : undefined,
       })
 
       await requireAction("configure")
+      if (separateEndpoints) {
+        await requireAction("read")
+        await verifySiteBindings(await admin.selectSiteBindings(), sites)
+      }
       const response = await api.put(`/site-replication/add${query}`, payload, requestOptions)
-      return normalizeAddResponse(response)
+      const result = normalizeAddResponse(response)
+      if (separateEndpoints && result.success) verifySiteTopology(sites, (await getSiteReplicationInfo()).sites)
+      return result
     },
-    [api, requireAction],
+    [admin, api, getSiteReplicationInfo, requireAction, requireLegacyWrite],
   )
 
   const editSiteReplication = useCallback(
@@ -459,16 +544,18 @@ export function useSiteReplication() {
         disableILMExpiryReplication: options?.disableIlmExpiryReplication ? "true" : undefined,
       })
 
+      await requireLegacyWrite("UpdateReplicationSite")
       await requireAction("configure")
       const response = await api.put(`/site-replication/edit${query}`, buildPeerPayload(peer), requestOptions)
 
       return normalizeEditResponse(response)
     },
-    [api, requireAction],
+    [api, requireAction, requireLegacyWrite],
   )
 
   const setSiteReplicationIlmExpiry = useCallback(
     async (enabled: boolean) => {
+      await requireLegacyWrite("UpdateSiteReplication")
       await requireAction("configure")
       const response = await api.put(
         `/site-replication/edit${buildQuery({
@@ -481,11 +568,12 @@ export function useSiteReplication() {
 
       return normalizeEditResponse(response)
     },
-    [api, requireAction],
+    [api, requireAction, requireLegacyWrite],
   )
 
   const removeSiteReplication = useCallback(
     async ({ siteNames, removeAll = false }: SiteReplicationRemoveInput) => {
+      await requireLegacyWrite("RemoveReplicationSites")
       await requireAction("remove")
       const response = await api.put(
         "/site-replication/remove",
@@ -498,24 +586,68 @@ export function useSiteReplication() {
 
       return normalizeRemoveResponse(response)
     },
-    [api, requireAction],
+    [api, requireAction, requireLegacyWrite],
   )
 
   const resyncSiteReplication = useCallback(
     async (
       operation: SiteReplicationResyncOperation,
-      peer: SiteReplicationPeerInfo,
+      peer: SiteListPeer,
       pagination?: SiteReplicationResyncPagination,
+      read?: { previous: SiteReplicationResyncResponse; view: "prepare" | "refresh" | "poll" | "next" },
     ) => {
       await requireAction("resync")
+      function rejected(error: unknown): never {
+        const { status } = asRecord(error)
+        if (status === 403) throw new SiteResyncReadError(t("Permission required"))
+        if (status === 409) throw new SiteResyncReadError(t("Configuration changed. Refresh and try again."))
+        throw new SiteResyncReadError(t("Operation Failed"))
+      }
+      if (operation === "start") {
+        const created = await admin.createSiteResync(peer.deploymentId).catch(rejected)
+        if (created) return created
+      }
+      if (operation === "cancel") {
+        if (!read?.previous.resyncId) throw new Error(t("Configuration changed. Refresh and try again."))
+        const canceled = await admin.cancelSiteResync(peer.deploymentId, read.previous).catch(rejected)
+        if (canceled) return canceled
+        // v3 can only cancel the current job for the site. Recheck its identity before writing.
+        const current = normalizeResyncResponse(
+          await api.put(
+            "/site-replication/resync/op?operation=status",
+            "etag" in peer ? { deploymentID: peer.deploymentId } : buildPeerPayload(peer),
+            requestOptions,
+          ),
+        )
+        if (
+          current.resyncId !== read.previous.resyncId ||
+          !resyncActivity(current).running ||
+          current.state === "canceling"
+        )
+          throw new Error(t("Configuration changed. Refresh and try again."))
+      }
+      if (operation === "status" && read && (!pagination || read.previous.nativePage)) {
+        try {
+          const page = await admin.getSiteResync(
+            peer.deploymentId,
+            read.previous,
+            read.view === "prepare" ? "refresh" : read.view,
+          )
+          if (page) return page
+          if (read.view === "prepare") return read.previous
+        } catch (error) {
+          throw new SiteResyncReadError(asRecord(error).status === 403 ? t("Permission required") : t("Load Failed"))
+        }
+      }
       const response = await api.put(
         `/site-replication/resync/op${buildQuery({
           operation,
           offset: pagination?.offset !== undefined ? String(pagination.offset) : undefined,
           limit: pagination?.limit !== undefined ? String(pagination.limit) : undefined,
           cursor: pagination?.cursor,
+          continuationToken: pagination?.continuationToken,
         })}`,
-        buildPeerPayload(peer),
+        "etag" in peer ? { deploymentID: peer.deploymentId } : buildPeerPayload(peer),
         requestOptions,
       )
 
@@ -525,11 +657,16 @@ export function useSiteReplication() {
       }
       return result
     },
-    [api, requireAction, t],
+    [admin, api, requireAction, t],
   )
 
   return {
+    getSiteRepair,
+    getLocalSiteId,
+    getSiteBinding,
+    registerEndpoints,
     getSiteReplicationInfo,
+    getSiteOverview: admin.getSiteOverview,
     getSiteReplicationStatus,
     addSiteReplication,
     editSiteReplication,

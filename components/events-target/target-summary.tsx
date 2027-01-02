@@ -1,25 +1,86 @@
 "use client"
 
+import { useCallback, useState } from "react"
+import type { TargetChanges } from "@/lib/admin-targets"
+import { EVENT_TARGET_TYPE_OPTIONS } from "@/lib/events-target-config"
 import type { ColumnDef } from "@tanstack/react-table"
+import { useTranslation } from "react-i18next"
+import { useAdmin } from "@/contexts/api-context"
+import { useDirectoryPage } from "@/hooks/use-directory-page"
 import { Badge } from "@/components/ui/badge"
 import { useActionChecks, usePermissions } from "@/hooks/use-permissions"
 import type { TargetSummary } from "@/lib/event-target-api"
 
-export function useTargetAccess() {
-  const { canAction } = usePermissions()
-  useActionChecks([
-    { action: "admin:GetBucketTarget" },
-    { action: "admin:SetBucketTarget" },
-    { action: "admin:ServerInfo" },
-  ])
+const checks = [
+  { action: "admin:GetBucketTarget" },
+  { action: "admin:SetBucketTarget" },
+  { action: "admin:ServerInfo" },
+]
+
+export function useTargetAccess(path: "/audit-target" | "/events-target") {
+  const { canAction, hasFetchedPolicy, hasPendingChecks } = usePermissions()
+  useActionChecks(hasFetchedPolicy ? checks : [])
   return {
-    canRead: canAction("admin:GetBucketTarget"),
-    canManageAction: canAction("admin:SetBucketTarget"),
-    canReadModules: canAction("admin:ServerInfo"),
+    canRead: hasFetchedPolicy && canAction("admin:GetBucketTarget"),
+    canManageAction: hasFetchedPolicy && canAction("admin:SetBucketTarget"),
+    canReadModules: hasFetchedPolicy && canAction("admin:ServerInfo"),
+    pending: !hasFetchedPolicy || hasPendingChecks(path) || hasPendingChecks("/settings"),
   }
 }
 
 export type TargetAccess = ReturnType<typeof useTargetAccess>
+
+export function useTargetPage(
+  method: "listAuditTargets" | "listNotificationTargets",
+  access: TargetAccess,
+  search: string,
+) {
+  const { t } = useTranslation()
+  const admin = useAdmin()
+  const { canRead, canManageAction } = access
+  const read = useCallback(
+    (query: Parameters<(typeof admin)[typeof method]>[0], signal: AbortSignal) =>
+      admin[method](query, signal, { canRead, canManageAction }),
+    [admin, method, canRead, canManageAction],
+  )
+  const enabled = canRead || canManageAction
+  const page = useDirectoryPage(read, { enabled, search })
+  const legacy = !enabled || page.legacy
+  const changes = page.metadata?.changes
+  const [editor, setEditor] = useState<{ legacy: boolean; changes?: TargetChanges; target?: TargetSummary }>()
+  // Bind an open form to the exact page that supplied its protocol and revision.
+  const form = editor && editor.legacy === legacy && editor.changes === changes ? editor : undefined
+  const openEditor = useCallback((target?: TargetSummary) => setEditor({ legacy, changes, target }), [changes, legacy])
+  const moduleLabel = method === "listAuditTargets" ? t("Audit") : t("Notify")
+  const state = page.metadata
+  const label =
+    state?.state === "AVAILABLE"
+      ? state.enabled
+        ? t("Enabled")
+        : t("Disabled")
+      : state?.state === "PERMISSION_DENIED"
+        ? t("Access Denied")
+        : t("Unavailable")
+  return {
+    ...page,
+    legacy,
+    changes,
+    openEditor,
+    form,
+    closeEditor: () => setEditor(undefined),
+    description: state ? [...(changes ? [] : [t("Read-only")]), moduleLabel, label].join(" · ") : undefined,
+    searchLabel: legacy ? t("Search by target name or type") : t("Search"),
+  }
+}
+
+export function canEditTarget(row: TargetSummary) {
+  return (
+    !!row.etag &&
+    row.source === "config" &&
+    row.status !== "error" &&
+    EVENT_TARGET_TYPE_OPTIONS.some(({ value }) => value.toLowerCase() === row.service)
+  )
+}
 
 export function targetSummaryColumns(
   t: (key: string) => string,

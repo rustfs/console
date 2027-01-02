@@ -1,6 +1,5 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import {
@@ -10,9 +9,11 @@ import {
   RiFileList2Line,
   RiLockLine,
   RiCloseLine,
+  RiMoreLine,
+  RiArrowDownSLine,
   RiFileAddFill,
 } from "@remixicon/react"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -35,46 +36,35 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/dialog"
-import { ItemContent } from "@/components/ui/item"
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { CopyInput } from "@/components/copy-input"
 import { DateTimePicker } from "@/components/datetime-picker"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
+import type { Inspection } from "@/lib/admin-objects"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
 import { useDialog } from "@/lib/feedback/dialog"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
 import { createObjectPreviewInfo } from "@/lib/object-preview"
-import { normalizeDateToIso } from "@/lib/safe-date"
-import { formatDateTimeWithOffset } from "@/lib/functions"
 import {
   getDefaultObjectRetentionDate,
   getMinimumObjectRetentionDate,
-  isObjectLegalHoldEnabled,
   isObjectRetentionDateInFuture,
   shouldShowObjectRetentionAction,
   toObjectRetentionRequestValue,
 } from "@/lib/object-lock.js"
 import { ObjectVersions } from "@/components/object/versions"
-import { ObjectAppendDialog } from "@/components/object/append-dialog"
-import { useBucketKind } from "@/hooks/use-s3-express"
-import { useAuth } from "@/contexts/auth-context"
-import { computeEffectivePresignMaxSeconds, DIRECTORY_SESSION_TTL_SECONDS } from "@/lib/s3-express"
+import { ObjectAppendDialog } from "@/components/s3-express/append-dialog"
+import { useBucketKind, useS3ExpressSession } from "@/hooks/use-s3-express"
+import type { S3ExpressZonalClient } from "@/lib/s3-express"
+import { isMissingObject } from "@/lib/s3-location"
+import { ObjectSummary } from "@/components/object/summary"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
-import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3"
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { prefixPresignedUrl } from "@/lib/api-prefix-middleware"
-import { useS3 } from "@/contexts/s3-context"
-import { CopyButton } from "@/components/copy-button"
-
-const ONE_WEEK_SECONDS = 7 * 24 * 60 * 60
 
 interface ObjectInfoProps {
   bucketName: string
   isDirectoryBucket?: boolean
+  zonalClient?: S3ExpressZonalClient | null
   objectKey: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -85,6 +75,7 @@ interface ObjectInfoProps {
 export function ObjectInfo({
   bucketName,
   isDirectoryBucket: isDirectoryBucketProp,
+  zonalClient: zonalClientProp,
   objectKey,
   open,
   onOpenChange,
@@ -92,25 +83,23 @@ export function ObjectInfo({
   onPreview,
 }: ObjectInfoProps) {
   const { t } = useTranslation()
-  const formatBytes = useFormatBytes()
   const message = useMessage()
   const dialog = useDialog()
   const objectApi = useObject(bucketName)
-  const { canCapability, mayCapability, checkCapability } = usePermissions()
-  const client = useS3()
-  const authState = useAuth() as { credentials?: { Expiration?: string } } | null | undefined
+  const { inspectObject } = useAdmin()
+  const { canCapability, mayCapability, checkCapability, hasPendingChecks } = usePermissions()
   const bucketKindInfo = useBucketKind(bucketName) as { isDirectoryBucket?: boolean } | null | undefined
   const isDirectoryBucket = isDirectoryBucketProp ?? Boolean(bucketKindInfo?.isDirectoryBucket)
-  const presignLimit = React.useMemo(
-    () =>
-      computeEffectivePresignMaxSeconds({
-        isDirectoryBucket,
-        sessionExpirationIso: authState?.credentials?.Expiration,
-      }),
-    [authState?.credentials?.Expiration, isDirectoryBucket],
-  )
+  const sessionHook = useS3ExpressSession(isDirectoryBucket && !zonalClientProp ? bucketName : "") as
+    | { zonalClient?: S3ExpressZonalClient | null }
+    | null
+    | undefined
+  const activeZonalClient = zonalClientProp ?? sessionHook?.zonalClient ?? null
   const [showAppendDialog, setShowAppendDialog] = React.useState(false)
 
+  const [inspection, setInspection] = React.useState<Inspection | null>()
+  const [inspectError, setInspectError] = React.useState<{ message: string; missing: boolean }>()
+  const [showActions, setShowActions] = React.useState(false)
   const [object, setObject] = React.useState<Record<string, unknown> | null>(null)
   const [tags, setTags] = React.useState<Array<{ Key: string; Value: string }>>([])
   const [lockStatus, setLockStatus] = React.useState(false)
@@ -118,7 +107,6 @@ export function ObjectInfo({
   const [retainUntilDate, setRetainUntilDate] = React.useState("")
   const [retentionMode, setRetentionMode] = React.useState<"COMPLIANCE" | "GOVERNANCE">("GOVERNANCE")
   const [minRetentionDate, setMinRetentionDate] = React.useState(() => getMinimumObjectRetentionDate())
-  const [signedUrl, setSignedUrl] = React.useState("")
   const [showTagView, setShowTagView] = React.useState(false)
   const [showRetentionView, setShowRetentionView] = React.useState(false)
   const [showVersions, setShowVersions] = React.useState(false)
@@ -126,20 +114,13 @@ export function ObjectInfo({
     Key: "",
     Value: "",
   })
-  const [expirationDays, setExpirationDays] = React.useState(0)
-  const [expirationHours, setExpirationHours] = React.useState(2)
-  const [expirationMinutes, setExpirationMinutes] = React.useState(0)
-  const [expirationError, setExpirationError] = React.useState("")
-  const [totalExpirationSeconds, setTotalExpirationSeconds] = React.useState(0)
-  const [isExpirationValid, setIsExpirationValid] = React.useState(false)
-  const [isGeneratingUrl, setIsGeneratingUrl] = React.useState(false)
   const [isUpdatingRetention, setIsUpdatingRetention] = React.useState(false)
   const updatingRetentionRef = React.useRef(false)
   const [isUpdatingTags, setIsUpdatingTags] = React.useState(false)
   const updatingTagsRef = React.useRef(false)
   const requestIdRef = React.useRef(0)
   const retentionDialogContentRef = React.useRef<HTMLDivElement>(null)
-  const resolvedObjectKey = React.useMemo(() => String(object?.Key ?? objectKey ?? ""), [object?.Key, objectKey])
+  const resolvedObjectKey = objectKey ?? ""
   const objectPermissionContext = React.useMemo(
     () => ({
       bucket: bucketName,
@@ -147,16 +128,43 @@ export function ObjectInfo({
     }),
     [bucketName, resolvedObjectKey],
   )
-  const canDownloadObject = canCapability("objects.download", objectPermissionContext)
-  const canPreviewObject = canCapability("objects.preview", objectPermissionContext)
-  const canViewObjectTags = canCapability("objects.tag.view", objectPermissionContext)
-  const canEditObjectTags = mayCapability("objects.tag.edit", objectPermissionContext)
-  const canViewVersions = canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
-  const canEditLegalHold = mayCapability("objects.legalHold.edit", objectPermissionContext)
-  const canEditRetention = mayCapability("objects.retention.edit", objectPermissionContext)
-  const canShareObject = canCapability("objects.share", objectPermissionContext)
+  const active = !!resolvedObjectKey && open && showActions
+  const readable = (state?: string) => state === "AVAILABLE" || state === "NOT_CONFIGURED"
+  const sectionLabel = (state?: string) =>
+    state === "NOT_CONFIGURED"
+      ? t("Not configured")
+      : state === "PERMISSION_DENIED"
+        ? t("Access Denied")
+        : t("Unavailable")
+  const canDownloadObject =
+    active &&
+    (isDirectoryBucket ? Boolean(activeZonalClient) : canCapability("objects.download", objectPermissionContext))
+  const canPreviewObject =
+    active &&
+    (isDirectoryBucket ? Boolean(activeZonalClient) : canCapability("objects.preview", objectPermissionContext))
+  const canAppendObject = active && isDirectoryBucket && Boolean(activeZonalClient)
+  const modifyTags = !isDirectoryBucket ? inspection?.tags.data?.modify : undefined
+  const canEditObjectTags = active && !!modifyTags
+  const canViewVersions =
+    active &&
+    !isDirectoryBucket &&
+    canCapability("objects.version.list", { bucket: bucketName, prefix: resolvedObjectKey })
+  const canEditLegalHold =
+    active &&
+    !isDirectoryBucket &&
+    !inspectError?.missing &&
+    inspection?.canEditHold !== false &&
+    inspection?.objectLockEnabled !== false &&
+    mayCapability("objects.legalHold.edit", objectPermissionContext)
+  const canEditRetention =
+    active &&
+    !isDirectoryBucket &&
+    !inspectError?.missing &&
+    inspection?.canEditRetention !== false &&
+    inspection?.objectLockEnabled !== false &&
+    mayCapability("objects.retention.edit", objectPermissionContext)
   useCapabilityChecks(
-    resolvedObjectKey
+    active && !isDirectoryBucket
       ? [
           { capability: "objects.download", context: objectPermissionContext },
           { capability: "objects.preview", context: objectPermissionContext },
@@ -165,7 +173,6 @@ export function ObjectInfo({
           { capability: "objects.version.list", context: { bucket: bucketName, prefix: resolvedObjectKey } },
           { capability: "objects.legalHold.edit", context: objectPermissionContext },
           { capability: "objects.retention.edit", context: objectPermissionContext },
-          { capability: "objects.share", context: objectPermissionContext },
         ]
       : [],
   )
@@ -173,158 +180,53 @@ export function ObjectInfo({
     canEditRetention,
   })
 
-  const formatDuration = (seconds: number) => {
-    if (seconds === 0) return ""
-    const days = Math.floor(seconds / (24 * 60 * 60))
-    const hours = Math.floor((seconds % (24 * 60 * 60)) / (60 * 60))
-    const minutes = Math.floor((seconds % (60 * 60)) / 60)
-    const parts: string[] = []
-    if (days > 0) parts.push(`${days} ${t("Days")}`)
-    if (hours > 0) parts.push(`${hours} ${t("Hours")}`)
-    if (minutes > 0) parts.push(`${minutes} ${t("Minutes")}`)
-    return parts.join(" ")
-  }
-
-  const validateExpiration = React.useCallback((): boolean => {
-    setExpirationError("")
-    const days = Number(expirationDays) || 0
-    const hours = Number(expirationHours) || 0
-    const minutes = Number(expirationMinutes) || 0
-
-    if (isNaN(days) || isNaN(hours) || isNaN(minutes)) return false
-    if (minutes < 0 || minutes > 59) {
-      setExpirationError(t("Minutes must be between 0 and 59"))
-      return false
-    }
-    if (hours < 0) {
-      setExpirationError(t("Hours must be between 0 and 23"))
-      return false
-    }
-    if (days > 0 && hours > 23) {
-      setExpirationError(t("Hours must be between 0 and 23"))
-      return false
-    }
-    if (days === 0 && hours > 24) {
-      setExpirationError(t("Hours must be between 0 and 24 when days is 0"))
-      return false
-    }
-    if (days < 0 || days > 7) {
-      setExpirationError(t("Days must be between 0 and 7"))
-      return false
-    }
-
-    let finalDays = days
-    let finalHours = hours
-    if (hours === 24 && days === 0) {
-      finalDays = 1
-      finalHours = 0
-    }
-    const totalSeconds = finalDays * 24 * 60 * 60 + finalHours * 60 * 60 + minutes * 60
-    const maxAllowedSeconds = isDirectoryBucket ? Math.max(60, presignLimit.maxSeconds) : ONE_WEEK_SECONDS
-    if (isDirectoryBucket && totalSeconds > maxAllowedSeconds) {
-      setExpirationError(
-        t("Directory bucket presigned URLs are capped by the S3 Express session lifetime (max {seconds}s).", {
-          seconds: DIRECTORY_SESSION_TTL_SECONDS,
-        }),
-      )
-      return false
-    }
-    if (totalSeconds > ONE_WEEK_SECONDS) {
-      setExpirationError(t("Total duration cannot exceed 7 days"))
-      return false
-    }
-    if (totalSeconds === 0) {
-      setTotalExpirationSeconds(0)
-      return false
-    }
-
-    setTotalExpirationSeconds(totalSeconds)
-    return true
-  }, [expirationDays, expirationHours, expirationMinutes, isDirectoryBucket, presignLimit.maxSeconds, t])
-
-  React.useEffect(() => {
-    setIsExpirationValid(validateExpiration())
-  }, [expirationDays, expirationHours, expirationMinutes, validateExpiration])
-
   const loadObjectInfo = React.useCallback(
-    async (key: string, requestId: number) => {
-      const info = await objectApi.getObjectInfo(key)
+    async (key: string, requestId: number, signal?: AbortSignal) => {
+      if (isDirectoryBucket && activeZonalClient) {
+        const head = await activeZonalClient.headObject(key, signal)
+        if (requestId !== requestIdRef.current) return false
+        setInspectError(undefined)
+        setInspection(null)
+        setObject(head as unknown as Record<string, unknown>)
+        return true
+      }
+      const projection = await inspectObject(
+        bucketName,
+        { object: key, sections: ["metadata", "tags", "retention", "legalHold"] },
+        signal,
+      )
       if (requestId !== requestIdRef.current) return false
-      setObject(info as Record<string, unknown>)
-      setLockStatus(isObjectLegalHoldEnabled(info))
-      setExpirationDays(0)
-      setExpirationHours(isDirectoryBucket ? 0 : 2)
-      setExpirationMinutes(isDirectoryBucket ? 5 : 0)
-      setSignedUrl("")
-      setExpirationError("")
-      setTotalExpirationSeconds(isDirectoryBucket ? DIRECTORY_SESSION_TTL_SECONDS : 2 * 60 * 60)
-      setIsExpirationValid(true)
-      setIsGeneratingUrl(false)
+      setInspectError(undefined)
+      if (!projection) throw new Error("Object inspection unavailable")
+      setInspection(projection)
+      const info = projection.metadata
+      if (requestId !== requestIdRef.current) return false
+      setObject(
+        projection.metadataState && projection.metadataState !== "AVAILABLE" ? null : (info as Record<string, unknown>),
+      )
+      if (projection) {
+        setTags(projection.tags.data?.values ?? [])
+        setLockStatus(projection.legalHold.data ?? false)
+        const rule = projection.retention.data
+        setRetention(rule?.mode ?? "")
+        setRetainUntilDate(rule?.retainUntilTime ?? "")
+        setRetentionMode(rule?.mode ?? "GOVERNANCE")
+      }
       return true
     },
-    [isDirectoryBucket, objectApi],
+    [activeZonalClient, bucketName, inspectObject, isDirectoryBucket],
   )
-
-  const fetchTags = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectTags(key)
-        if (requestId !== requestIdRef.current) return
-        setTags(response)
-      } catch {
-        if (requestId !== requestIdRef.current) return
-        setTags([])
-      }
-    },
-    [objectApi],
-  )
-
-  const fetchRetention = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectRetention(key)
-        if (requestId !== requestIdRef.current) return
-        setRetention(response.Mode ?? "")
-        setRetainUntilDate(response.RetainUntilDate ?? "")
-        setRetentionMode(response.Mode === "COMPLIANCE" ? "COMPLIANCE" : "GOVERNANCE")
-      } catch {
-        if (requestId !== requestIdRef.current) return
-        setRetention("")
-        setRetainUntilDate("")
-      }
-    },
-    [objectApi],
-  )
-
-  const fetchLegalHold = React.useCallback(
-    async (key: string, requestId: number) => {
-      try {
-        const response = await objectApi.getObjectLegalHold(key)
-        if (requestId !== requestIdRef.current) return
-        if (response.Status) {
-          setLockStatus(isObjectLegalHoldEnabled(response))
-        }
-      } catch {
-        // Keep the HeadObject fallback state when a server does not support the dedicated legal hold API.
-      }
-    },
-    [objectApi],
-  )
-
-  const loadObjectInfoRef = React.useRef(loadObjectInfo)
-  const fetchTagsRef = React.useRef(fetchTags)
-  const fetchRetentionRef = React.useRef(fetchRetention)
-  const fetchLegalHoldRef = React.useRef(fetchLegalHold)
-
-  React.useEffect(() => {
-    loadObjectInfoRef.current = loadObjectInfo
-    fetchTagsRef.current = fetchTags
-    fetchRetentionRef.current = fetchRetention
-    fetchLegalHoldRef.current = fetchLegalHold
-  }, [loadObjectInfo, fetchTags, fetchRetention, fetchLegalHold])
 
   React.useEffect(() => {
     const requestId = ++requestIdRef.current
+    const controller = new AbortController()
+    setShowActions(false)
+    setShowTagView(false)
+    setTagFormValue({ Key: "", Value: "" })
+    setShowRetentionView(false)
+    setShowVersions(false)
+    setInspection(undefined)
+    setInspectError(undefined)
     if (open && objectKey) {
       const key = objectKey
       setObject(null)
@@ -332,45 +234,42 @@ export function ObjectInfo({
       setLockStatus(false)
       setRetention("")
       setRetainUntilDate("")
-      setSignedUrl("")
-      loadObjectInfoRef
-        .current(key, requestId)
-        .then((current) => {
-          if (!current || requestId !== requestIdRef.current || isDirectoryBucket) return
-          return Promise.all([
-            fetchTagsRef.current(key, requestId),
-            fetchRetentionRef.current(key, requestId),
-            fetchLegalHoldRef.current(key, requestId),
-          ])
+      void loadObjectInfo(key, requestId, controller.signal).catch((error) => {
+        if (requestId !== requestIdRef.current) return
+        setInspectError({
+          message: error?.status === 403 ? t("Access Denied") : t("Object details unavailable"),
+          missing: isMissingObject(error),
         })
-        .catch(() => {
-          if (requestId !== requestIdRef.current) return
-          message.error(t("Failed to fetch object info"))
-          setObject(null)
-        })
+        message.error(t("Failed to fetch object info"))
+        setObject(null)
+      })
     } else {
       setObject(null)
       setTags([])
       setLockStatus(false)
       setRetention("")
       setRetainUntilDate("")
-      setSignedUrl("")
     }
     return () => {
       requestIdRef.current += 1
+      controller.abort()
     }
-  }, [open, bucketName, objectKey, isDirectoryBucket, message, t])
+  }, [open, bucketName, objectKey, loadObjectInfo, message, t])
 
   const download = async () => {
     if (!canDownloadObject || !resolvedObjectKey) return
     try {
+      const filename = resolvedObjectKey.split("/").pop() ?? ""
+      if (isDirectoryBucket && activeZonalClient) {
+        await activeZonalClient.downloadObject(resolvedObjectKey, filename)
+        message.success(t("Download ready"))
+        return
+      }
       if (!(await checkCapability("objects.download", objectPermissionContext))) {
         message.error(t("Access Denied"))
         return
       }
-      const filename = resolvedObjectKey.split("/").pop() ?? ""
-      const url = await objectApi.getSignedUrl(resolvedObjectKey, 3600, getAttachmentContentDisposition(filename))
-      downloadUrl(url, filename)
+      await objectApi.downloadObject(resolvedObjectKey, filename, undefined, inspection?.revision)
       message.success(t("Download ready"))
     } catch (err) {
       message.error((err as Error)?.message ?? t("Download Failed"))
@@ -381,49 +280,42 @@ export function ObjectInfo({
     if (!resolvedObjectKey) return
     try {
       const key = resolvedObjectKey
-      const version = versionId === "00000000-0000-0000-0000-000000000000" ? undefined : versionId
+      const version = versionId
       if (!(await checkCapability("objects.version.preview", { bucket: bucketName, objectKey: key, versionId }))) {
         message.error(t("Access Denied"))
         return
       }
-      const [head, signed] = await Promise.all([
-        client.send(
-          new HeadObjectCommand({
-            Bucket: bucketName,
-            Key: key,
-            VersionId: version,
-          }),
-        ),
-        getSignedUrl(
-          client,
-          new GetObjectCommand({
-            Bucket: bucketName,
-            Key: key,
-            VersionId: version,
-          }),
-          { expiresIn: 3600 },
-        ).then((url) => prefixPresignedUrl(client, url, bucketName)),
-      ])
-      const data = createObjectPreviewInfo(key, { ...head, SignedUrl: signed }, version)
+      const projection = await inspectObject(bucketName, { object: key, versionId: version })
+      if (!projection) throw new Error(t("Preview unavailable"))
+      const data = createObjectPreviewInfo(key, { ...projection.metadata, Revision: projection.revision }, version)
       setShowVersions(false)
       onPreview({ key, data })
     } catch (err) {
       message.error((err as Error)?.message ?? t("Failed to fetch versions"))
     }
   }
-  const toggleLegalHold = async () => {
+  const refreshProtection = () => {
+    const id = requestIdRef.current
+    void loadObjectInfo(resolvedObjectKey, id).catch(() => {
+      if (id === requestIdRef.current) {
+        setInspection(undefined)
+        setRetention("")
+        setLockStatus(false)
+      }
+    })
+  }
+  const toggleLegalHold = async (enabled: boolean) => {
     if (!canEditLegalHold || !resolvedObjectKey) return
     const requestId = requestIdRef.current
-    const enabled = !lockStatus
     const legalHoldStatus = enabled ? "ON" : "OFF"
     try {
       if (!(await checkCapability("objects.legalHold.edit", { ...objectPermissionContext, legalHoldStatus }))) {
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.setLegalHold(resolvedObjectKey, enabled)
+      await objectApi.updateProtection(resolvedObjectKey, { legalHoldEnabled: enabled }, inspection?.revision)
       if (requestId !== requestIdRef.current) return
-      setLockStatus(enabled)
+      refreshProtection()
       message.success(t("Update Success"))
     } catch (err) {
       if (requestId !== requestIdRef.current) return
@@ -431,67 +323,45 @@ export function ObjectInfo({
     }
   }
 
-  const generateTemporaryUrl = async () => {
-    if (!canShareObject || !resolvedObjectKey || isGeneratingUrl) return
-    if (!validateExpiration()) {
-      message.error(expirationError || t("Please enter a valid expiration time"))
-      return
-    }
+  const saveTagChange = async (change: string | { Key: string; Value: string }) => {
+    if (!canEditObjectTags || !resolvedObjectKey || updatingTagsRef.current) return
     const requestId = requestIdRef.current
-    setIsGeneratingUrl(true)
+    const removing = typeof change === "string"
+    updatingTagsRef.current = true
+    setIsUpdatingTags(true)
     try {
-      if (!(await checkCapability("objects.share", objectPermissionContext))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      const url = await objectApi.getSignedUrl(resolvedObjectKey, totalExpirationSeconds)
-      if (requestId !== requestIdRef.current) return
-      setSignedUrl(url)
-      message.success(t("URL generated successfully"))
+      if (inspection && modifyTags) {
+        const next = await modifyTags(
+          removing ? { remove: [change] } : { upsert: [{ key: change.Key, value: change.Value }] },
+        )
+        if (requestId !== requestIdRef.current) return
+        setInspection({ ...inspection, tags: { ...inspection.tags, data: next } })
+        setTags(next.values)
+      } else return
+      if (!removing) setTagFormValue({ Key: "", Value: "" })
+      message.success(removing ? t("Delete Success") : t("Create Success"))
     } catch (err) {
       if (requestId !== requestIdRef.current) return
-      message.error((err as Error)?.message ?? t("Failed to generate URL"))
+      const status = (err as { status?: number })?.status
+      if (status === 409) message.error(t("Configuration changed. Refresh and try again."))
+      else if (status === 403) message.error(t("Access Denied"))
+      else if (err instanceof RangeError || status === 400) message.error(t("Please fill in the correct format"))
+      else message.error((err as Error)?.message ?? (removing ? t("Delete Failed") : t("Create Failed")))
     } finally {
-      if (requestId === requestIdRef.current) setIsGeneratingUrl(false)
+      updatingTagsRef.current = false
+      setIsUpdatingTags(false)
     }
   }
 
   const submitTagForm = async () => {
     if (!canEditObjectTags || updatingTagsRef.current) return
-    if (!resolvedObjectKey) {
-      message.error(t("Failed to fetch object info"))
-      return
-    }
-
-    const nextTag = {
-      Key: tagFormValue.Key.trim(),
-      Value: tagFormValue.Value.trim(),
-    }
-    if (!nextTag.Key || !nextTag.Value) {
+    const Key = tagFormValue.Key.trim()
+    const Value = tagFormValue.Value.trim()
+    if (!Key) {
       message.error(t("Please fill in the correct format"))
       return
     }
-    updatingTagsRef.current = true
-    setIsUpdatingTags(true)
-    try {
-      const requestTags = Object.fromEntries(
-        [...tags, nextTag].filter((tag) => tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
-      )
-      const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
-      if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      await objectApi.putObjectTags(resolvedObjectKey, nextTags)
-      setTags(nextTags)
-      setTagFormValue({ Key: "", Value: "" })
-      message.success(t("Create Success"))
-    } catch (err) {
-      message.error((err as Error)?.message ?? t("Create Failed"))
-    } finally {
-      updatingTagsRef.current = false
-      setIsUpdatingTags(false)
-    }
+    await saveTagChange({ Key, Value })
   }
 
   const confirmDeleteTag = (tagKey: string) => {
@@ -501,32 +371,8 @@ export function ObjectInfo({
       content: t("Are you sure you want to delete this tag?"),
       positiveText: t("Confirm"),
       negativeText: t("Cancel"),
-      onPositiveClick: () => removeTag(tagKey),
+      onPositiveClick: () => saveTagChange(tagKey),
     })
-  }
-
-  const removeTag = async (tagKey: string) => {
-    if (!canEditObjectTags || !resolvedObjectKey || updatingTagsRef.current) return
-    updatingTagsRef.current = true
-    setIsUpdatingTags(true)
-    try {
-      const requestTags = Object.fromEntries(
-        tags.filter((tag) => tag.Key !== tagKey && tag.Key && tag.Value).map((tag) => [tag.Key, tag.Value]),
-      )
-      const nextTags = Object.entries(requestTags).map(([Key, Value]) => ({ Key, Value }))
-      if (!(await checkCapability("objects.tag.edit", { ...objectPermissionContext, requestTags }))) {
-        message.error(t("Access Denied"))
-        return
-      }
-      await objectApi.putObjectTags(resolvedObjectKey, nextTags)
-      setTags(nextTags)
-      message.success(t("Delete Success"))
-    } catch (err) {
-      message.error((err as Error)?.message ?? t("Delete Failed"))
-    } finally {
-      updatingTagsRef.current = false
-      setIsUpdatingTags(false)
-    }
   }
 
   const submitRetention = async () => {
@@ -561,10 +407,15 @@ export function ObjectInfo({
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
+      if (!requestRetention.RetainUntilDate) throw new Error(t("The retain until date must be in the future"))
+      await objectApi.updateProtection(
+        resolvedObjectKey,
+        { retention: { mode: requestRetention.Mode, retainUntilTime: requestRetention.RetainUntilDate } },
+        inspection?.revision,
+      )
       message.success(t("Update Success"))
       setShowRetentionView(false)
-      void fetchRetention(resolvedObjectKey, requestIdRef.current)
+      refreshProtection()
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -597,9 +448,9 @@ export function ObjectInfo({
         message.error(t("Access Denied"))
         return
       }
-      await objectApi.putObjectRetention(resolvedObjectKey, requestRetention)
+      await objectApi.updateProtection(resolvedObjectKey, { clearRetention: true }, inspection?.revision)
       message.success(t("Update Success"))
-      void fetchRetention(resolvedObjectKey, requestIdRef.current)
+      refreshProtection()
     } catch (err) {
       message.error((err as Error)?.message ?? t("Update Failed"))
     } finally {
@@ -608,8 +459,8 @@ export function ObjectInfo({
     }
   }
 
-  const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
-
+  const hasMoreActions = canEditObjectTags || canViewVersions || showRetentionAction
+  const metadata = Object.entries(object?.Metadata ?? {})
   return (
     <>
       <Drawer
@@ -621,18 +472,47 @@ export function ObjectInfo({
         }}
         swipeDirection="right"
       >
-        <DrawerContent className="data-[swipe-axis=x]:[--drawer-content-width:92vw] data-[swipe-axis=x]:sm:[--drawer-content-width:30rem]">
+        <DrawerContent className="data-[swipe-axis=x]:[--drawer-content-width:92vw] data-[swipe-axis=x]:sm:[--drawer-content-width:32rem]">
           <DrawerHeader className="relative gap-2 border-b p-5 pe-14">
             <DrawerTitle className="text-xl font-semibold">{t("Object Details")}</DrawerTitle>
-            <DrawerDescription className="break-all">{resolvedObjectKey || bucketName}</DrawerDescription>
+            <DrawerDescription className="break-all" dir="ltr">
+              {bucketName}
+            </DrawerDescription>
             <DrawerClose
               render={<Button variant="ghost" size="icon" className="absolute top-4 end-4" aria-label={t("Close")} />}
             >
               <RiCloseLine aria-hidden />
             </DrawerClose>
           </DrawerHeader>
-          <div className="min-h-0 min-w-0 space-y-6 overflow-y-auto p-5">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-h-0 min-w-0 space-y-5 overflow-y-auto p-5 text-sm">
+            {inspectError && (
+              <p role="alert" className="text-sm text-destructive">
+                {inspectError.message}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11">
+              {(inspection !== undefined || inspectError) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-expanded={showActions}
+                  onClick={() => setShowActions((current) => !current)}
+                >
+                  {t("Actions")}
+                </Button>
+              )}
+              {showActions &&
+                !canDownloadObject &&
+                !canPreviewObject &&
+                !canAppendObject &&
+                !canViewVersions &&
+                !canEditObjectTags &&
+                !canEditRetention &&
+                !canEditLegalHold && (
+                  <span className="text-sm text-muted-foreground">
+                    {hasPendingChecks() ? t("Loading") : t("Access Denied")}
+                  </span>
+                )}
               {canDownloadObject ? (
                 <Button variant="outline" size="sm" onClick={download}>
                   <RiDownloadLine className="size-4" aria-hidden />
@@ -640,244 +520,168 @@ export function ObjectInfo({
                 </Button>
               ) : null}
               {canPreviewObject ? (
-                <Button variant="outline" size="sm" onClick={() => onPreview({ key: String(object?.Key ?? "") })}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onPreview({ key: resolvedObjectKey, data: object ?? undefined })}
+                >
                   <RiEyeLine className="size-4" aria-hidden />
                   {t("Preview")}
                 </Button>
               ) : null}
-              {isDirectoryBucket && mayCapability("objects.upload", { bucket: bucketName }) ? (
+              {canAppendObject ? (
                 <Button variant="outline" size="sm" onClick={() => setShowAppendDialog(true)}>
                   <RiFileAddFill className="size-4" aria-hidden />
                   {t("Append Data")}
                 </Button>
               ) : null}
-              {!isDirectoryBucket && (canViewObjectTags || canEditObjectTags) ? (
-                <Button variant="outline" size="sm" onClick={() => setShowTagView(true)}>
-                  <RiPriceTag3Line className="size-4" aria-hidden />
-                  {t("Set Tags")}
-                </Button>
-              ) : null}
-              {!isDirectoryBucket && canViewVersions ? (
-                <Button variant="outline" size="sm" onClick={() => setShowVersions(true)}>
-                  <RiFileList2Line className="size-4" aria-hidden />
-                  {t("Versions")}
-                </Button>
-              ) : null}
-              {!isDirectoryBucket && showRetentionAction ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setMinRetentionDate(getMinimumObjectRetentionDate())
-                    if (!retainUntilDate || !isObjectRetentionDateInFuture(retainUntilDate)) {
-                      setRetainUntilDate(getDefaultObjectRetentionDate())
+              {hasMoreActions && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button variant="outline" size="sm" aria-label={t("More actions")} className="max-sm:min-w-11" />
                     }
-                    setShowRetentionView(true)
-                  }}
-                >
-                  <RiLockLine className="size-4" aria-hidden />
-                  {t("Retention")}
-                </Button>
-              ) : null}
-            </div>
-
-            <div className="space-y-6">
-              <Tabs defaultValue="info" className="w-full">
-                <TabsList className="mb-2 inline-flex h-9 items-center justify-center rounded-none bg-muted p-1 text-muted-foreground">
-                  <TabsTrigger value="info" className="px-4">
-                    {t("Info")}
-                  </TabsTrigger>
-                  <TabsTrigger value="metadata" className="px-4">
-                    {t("Metadata")}
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent
-                  value="info"
-                  className="space-y-4 outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                >
-                  <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
-                      <span className="flex-1 truncate text-end" title={String(object?.Key ?? "")}>
-                        {String(object?.Key ?? "")}
-                      </span>
-                      <CopyButton value={String(object?.Key ?? "")} iconOnly />
-                    </div>
-                    <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} />
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentLength ?? "-")}>
-                        {formatBytes(typeof object?.ContentLength === "number" ? object.ContentLength : undefined, "-")}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentType ?? "")}>
-                        {String(object?.ContentType ?? "-")}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">ETag</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ETag ?? "-")}>
-                        {String(object?.ETag ?? "-")}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
-                      <time
-                        className="max-w-[60%] min-w-0 text-end"
-                        dateTime={lastModified || undefined}
-                        title={lastModified || undefined}
-                        dir="ltr"
+                  >
+                    <RiMoreLine aria-hidden />
+                    <span className="max-sm:sr-only">{t("More actions")}</span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-max min-w-36 max-sm:[&_[role=menuitem]]:min-h-11">
+                    {canEditObjectTags && (
+                      <DropdownMenuItem onClick={() => setShowTagView(true)}>
+                        <RiPriceTag3Line aria-hidden />
+                        {t("Set Tags")}
+                      </DropdownMenuItem>
+                    )}
+                    {canViewVersions && (
+                      <DropdownMenuItem onClick={() => setShowVersions(true)}>
+                        <RiFileList2Line aria-hidden />
+                        {t("Versions")}
+                      </DropdownMenuItem>
+                    )}
+                    {showRetentionAction && (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMinRetentionDate(getMinimumObjectRetentionDate())
+                          if (!retainUntilDate || !isObjectRetentionDateInFuture(retainUntilDate)) {
+                            setRetainUntilDate(getDefaultObjectRetentionDate())
+                          }
+                          setShowRetentionView(true)
+                        }}
                       >
-                        {formatDateTimeWithOffset(lastModified, "-")}
-                      </time>
-                    </div>
-                    {!isDirectoryBucket ? (
-                      <>
-                        <div className="flex items-center justify-between gap-3 min-w-0">
-                          <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
-                            {t("Legal Hold")}
-                          </label>
-                          <Switch
-                            id="object-legal-hold"
-                            checked={lockStatus}
-                            onCheckedChange={toggleLegalHold}
-                            disabled={!canEditLegalHold}
-                          />
-                        </div>
-                        <div className="flex flex-col gap-2">
-                          <span className="font-medium text-muted-foreground">
-                            {t("Retention")}
-                            {t("Policy")}
-                          </span>
-                          <div className="flex flex-col gap-1">
-                            <span className="truncate" title={retention}>
-                              {retention}
-                            </span>
-                            {retainUntilDate && (
-                              <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
-                                {retainUntilDate}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    ) : null}
-                  </ItemContent>
-                </TabsContent>
-                <TabsContent
-                  value="metadata"
-                  className="space-y-4 outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                >
-                  <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <span className="font-medium text-muted-foreground">{t("Content Type")}</span>
-                      <span className="max-w-[60%] truncate text-end" title={String(object?.ContentType ?? "")}>
-                        {String(object?.ContentType ?? "")}
-                      </span>
-                    </div>
-                    {object &&
-                      Object.entries(object?.Metadata ?? {}).map(([key, value]) => (
-                        <React.Fragment key={key}>
-                          <div className="flex items-center justify-between gap-3 min-w-0">
-                            <span className="font-medium text-muted-foreground">{t(key)}</span>
-                            <span className="max-w-[60%] truncate text-end" title={String(key)}>
-                              {String(value)}
-                            </span>
-                          </div>
-                        </React.Fragment>
-                      ))}
-                  </ItemContent>
-                </TabsContent>
-              </Tabs>
-              <ItemContent className="min-w-0 space-y-3 text-sm overflow-hidden">
-                <div className="border-t pt-3 flex flex-col gap-3 min-w-0">
-                  <span className="font-medium text-muted-foreground">{t("Temporary URL Expiration")}</span>
-                  {isDirectoryBucket ? (
-                    <Alert>
-                      <AlertTitle>{t("Session-Capped Presigned URL")}</AlertTitle>
-                      <AlertDescription>
-                        {t(
-                          "Directory bucket presigned URLs cannot exceed the 5-minute S3 Express session or parent credential expiration.",
-                        )}
-                      </AlertDescription>
-                    </Alert>
-                  ) : null}
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Input
-                        name="temporary-url-expiration-days"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={7}
-                        aria-label={t("Days")}
-                        placeholder={t("Days")}
-                        className="w-14 shrink-0"
-                        value={expirationDays}
-                        onChange={(e) => setExpirationDays(Number(e.target.value) || 0)}
-                      />
-                      <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Days")}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Input
-                        name="temporary-url-expiration-hours"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={expirationDays > 0 ? 23 : 24}
-                        aria-label={t("Hours")}
-                        placeholder={t("Hours")}
-                        className="w-14 shrink-0"
-                        value={expirationHours}
-                        onChange={(e) => setExpirationHours(Number(e.target.value) || 0)}
-                      />
-                      <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Hours")}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Input
-                        name="temporary-url-expiration-minutes"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={59}
-                        aria-label={t("Minutes")}
-                        placeholder={t("Minutes")}
-                        className="w-14 shrink-0"
-                        value={expirationMinutes}
-                        onChange={(e) => setExpirationMinutes(Number(e.target.value) || 0)}
-                      />
-                      <span className="text-sm text-muted-foreground whitespace-nowrap">{t("Minutes")}</span>
-                    </div>
-                    <Button
-                      variant="default"
-                      size="sm"
-                      className="shrink-0"
-                      disabled={!canShareObject || !resolvedObjectKey || !isExpirationValid || isGeneratingUrl}
-                      onClick={generateTemporaryUrl}
-                    >
-                      {isGeneratingUrl ? <Spinner className="size-4" /> : null}
-                      <span>{t("Generate URL")}</span>
-                    </Button>
-                  </div>
-                  {expirationError && <div className="text-xs text-destructive">{expirationError}</div>}
-                  {totalExpirationSeconds > 0 && (
-                    <div className="text-xs text-muted-foreground">
-                      {t("Total Duration")}: {formatDuration(totalExpirationSeconds)}
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-col gap-2 min-w-0 w-full">
-                  <CopyInput value={signedUrl} readonly copyIcon className="min-w-0 flex-1" />
-                  {signedUrl && (
-                    <div className="mt-1 text-xs text-muted-foreground">
-                      {t("This link will expire when your session ends or at the specified time.")}
-                    </div>
-                  )}
-                </div>
-              </ItemContent>
+                        <RiLockLine aria-hidden />
+                        {t("Retention")}
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
+            {object ? (
+              <ObjectSummary objectKey={resolvedObjectKey} object={object} />
+            ) : (
+              <p className="break-all" dir="ltr">
+                {resolvedObjectKey}
+              </p>
+            )}
+            <div className="border-t pt-5">
+              <ObjectIdentifiers bucketName={bucketName} objectKey={resolvedObjectKey} etag={object?.ETag} />
+            </div>
+            {!isDirectoryBucket && (
+              <details className="group border-t pt-3">
+                <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
+                  {t("Object protection")}
+                  <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
+                </summary>
+                <div className="space-y-4 pt-3">
+                  <div className="flex items-center justify-between gap-3 min-w-0">
+                    <label htmlFor="object-legal-hold" className="font-medium text-muted-foreground">
+                      {t("Legal Hold")}
+                    </label>
+                    {!readable(inspection?.legalHold.state) ||
+                    (inspection?.legalHold.state === "NOT_CONFIGURED" && !canEditLegalHold) ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{sectionLabel(inspection?.legalHold.state)}</span>
+                        {canEditLegalHold && (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(true)}>
+                              {t("Enable")}
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={() => void toggleLegalHold(false)}>
+                              {t("Disable")}
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <Switch
+                        id="object-legal-hold"
+                        checked={lockStatus}
+                        onCheckedChange={toggleLegalHold}
+                        disabled={!canEditLegalHold}
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="font-medium text-muted-foreground">
+                      {t("Retention")} {t("Policy")}
+                    </span>
+                    <div className="flex flex-col gap-1">
+                      <span className="truncate" title={retention}>
+                        {retention || (inspection ? sectionLabel(inspection.retention.state) : "-")}
+                      </span>
+                      {retainUntilDate && (
+                        <span className="text-xs text-muted-foreground truncate" title={retainUntilDate}>
+                          {retainUntilDate}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </details>
+            )}
+            <details className="group border-t pt-3">
+              <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between font-semibold max-sm:min-h-11">
+                {t("Metadata")}
+                <RiArrowDownSLine className="size-4 group-open:rotate-180" aria-hidden />
+              </summary>
+              <div className="space-y-3 pt-3">
+                {inspection && (
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <span className="font-medium text-muted-foreground">
+                      {t("Tags")}
+                      {!modifyTags && <> · {t("Read-only")}</>}
+                    </span>
+                    {inspection.tags.data ? (
+                      tags.length ? (
+                        <ul className="flex flex-wrap gap-2">
+                          {tags.map((tag) => (
+                            <li key={tag.Key} className="break-all">
+                              {tag.Key}:{tag.Value}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span>{t("No tags")}</span>
+                      )
+                    ) : (
+                      <span>{sectionLabel(inspection.tags.state)}</span>
+                    )}
+                  </div>
+                )}
+                <dl className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="shrink-0 text-muted-foreground">{t("Content Type")}</dt>
+                    <dd className="break-all text-end">{String(object?.ContentType ?? "-")}</dd>
+                  </div>
+                  {metadata.map(([key, value]) => (
+                    <div key={key} className="flex justify-between gap-3">
+                      <dt className="break-all text-muted-foreground">{key}</dt>
+                      <dd className="break-all text-end">{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </details>
           </div>
         </DrawerContent>
       </Drawer>
@@ -888,9 +692,10 @@ export function ObjectInfo({
         bucketName={bucketName}
         objectKey={resolvedObjectKey || null}
         initialSize={typeof object?.ContentLength === "number" ? object.ContentLength : undefined}
+        zonalClient={activeZonalClient}
         onSuccess={() => {
           if (resolvedObjectKey) {
-            void loadObjectInfoRef.current(resolvedObjectKey, ++requestIdRef.current)
+            void loadObjectInfo(resolvedObjectKey, ++requestIdRef.current)
           }
           onRefresh?.()
         }}
@@ -1084,7 +889,16 @@ export function ObjectInfo({
         visible={showVersions}
         onClose={() => setShowVersions(false)}
         onPreview={handlePreviewVersion}
-        onRefreshParent={() => objectKey && void loadObjectInfo(objectKey, ++requestIdRef.current)}
+        onRefreshParent={() => {
+          if (!objectKey) return
+          const requestId = ++requestIdRef.current
+          void loadObjectInfo(objectKey, requestId).catch((error) => {
+            if (requestId !== requestIdRef.current) return
+            setObject(null)
+            setInspection(undefined)
+            setInspectError({ message: t("Object details unavailable"), missing: isMissingObject(error) })
+          })
+        }}
       />
     </>
   )

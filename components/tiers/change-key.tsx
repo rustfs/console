@@ -7,46 +7,37 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/dialog"
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field"
-import { useTiers } from "@/hooks/use-tiers"
+import { Textarea } from "@/components/ui/textarea"
+import { tierChangeMessage, TierChangeError, tierWriteUnconfirmed, type TierEditor } from "@/lib/admin-tier-changes"
 import { useMessage } from "@/lib/feedback/message"
 
 interface TiersChangeKeyProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  tierName: string
+  editor: TierEditor
+  onClose: () => void
   onSuccess?: () => void
 }
 
-export function TiersChangeKey({ open, onOpenChange, tierName, onSuccess }: TiersChangeKeyProps) {
+export function TiersChangeKey({ editor, onClose, onSuccess }: TiersChangeKeyProps) {
   const { t } = useTranslation()
   const message = useMessage()
   const { canAction, checkAction } = usePermissions()
   useActionChecks([{ action: "admin:SetTier" }])
   const canManageAction = canAction("admin:SetTier")
-  const { updateTiers } = useTiers()
 
   const [accessKey, setAccessKey] = React.useState("")
   const [secretKey, setSecretKey] = React.useState("")
+  const [creds, setCreds] = React.useState("")
+  const [unconfirmed, setUnconfirmed] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const submittingRef = React.useRef(false)
 
-  React.useEffect(() => {
-    if (open) {
-      setAccessKey("")
-      setSecretKey("")
-    }
-  }, [open])
-
   const closeModal = () => {
-    if (submittingRef.current) return
-    onOpenChange(false)
-    setAccessKey("")
-    setSecretKey("")
+    if (!submittingRef.current) onClose()
   }
 
   const submitForm = async () => {
-    if (submittingRef.current) return
-    if (!accessKey || !secretKey) {
+    if (submittingRef.current || unconfirmed) return
+    if (editor.json ? !creds.trim() : !accessKey || !secretKey) {
       message.error(t("Please fill in the correct format"))
       return
     }
@@ -54,15 +45,13 @@ export function TiersChangeKey({ open, onOpenChange, tierName, onSuccess }: Tier
     setSubmitting(true)
     try {
       if (!(await checkAction("admin:SetTier"))) throw new Error(t("Access Denied"))
-      await updateTiers(tierName, {
-        accessKey,
-        secretKey,
-      })
+      await editor.save(editor.json ? { creds } : { accessKey, secretKey })
       message.success(t("Update Success"))
       onSuccess?.()
-      onOpenChange(false)
+      onClose()
     } catch (error) {
-      message.error((error as Error).message || t("Update Failed"))
+      if (error instanceof TierChangeError && error.message === tierWriteUnconfirmed) setUnconfirmed(true)
+      message.error(tierChangeMessage(error, "Update Failed", t))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -71,57 +60,82 @@ export function TiersChangeKey({ open, onOpenChange, tierName, onSuccess }: Tier
 
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(nextOpen) => {
-        if (!submittingRef.current) onOpenChange(nextOpen)
+        if (!nextOpen) closeModal()
       }}
       disablePointerDismissal={submitting}
     >
       <DialogContent className="sm:max-w-lg" aria-busy={submitting}>
         <DialogHeader>
           <DialogTitle>
-            {t("Update Key")}：{tierName}
+            {t("Update Key")}：{editor.name}
           </DialogTitle>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <Field>
-            <FieldLabel htmlFor="tier-change-access-key">{t("Access Key")}</FieldLabel>
-            <FieldContent>
-              <Input
-                id="tier-change-access-key"
-                name="tier-change-access-key"
-                value={accessKey}
-                onChange={(e) => setAccessKey(e.target.value)}
-                placeholder={t("Please enter Access Key")}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={submitting}
-              />
-            </FieldContent>
-          </Field>
+          {editor.json ? (
+            <Field>
+              <FieldLabel htmlFor="tier-change-credentials">{t("Credentials")} (JSON)</FieldLabel>
+              <FieldContent>
+                <Textarea
+                  id="tier-change-credentials"
+                  value={creds}
+                  onChange={(event) => setCreds(event.target.value)}
+                  placeholder={t("Please enter GCS credentials JSON")}
+                  autoComplete="off"
+                  spellCheck={false}
+                  rows={6}
+                  disabled={submitting}
+                />
+              </FieldContent>
+            </Field>
+          ) : (
+            <>
+              <Field>
+                <FieldLabel htmlFor="tier-change-access-key">{t("Access Key")}</FieldLabel>
+                <FieldContent>
+                  <Input
+                    id="tier-change-access-key"
+                    name="tier-change-access-key"
+                    value={accessKey}
+                    onChange={(e) => setAccessKey(e.target.value)}
+                    placeholder={t("Please enter Access Key")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={submitting}
+                  />
+                </FieldContent>
+              </Field>
 
-          <Field>
-            <FieldLabel htmlFor="tier-change-secret-key">{t("Secret Key")}</FieldLabel>
-            <FieldContent>
-              <Input
-                id="tier-change-secret-key"
-                name="tier-change-secret-key"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                type="password"
-                placeholder={t("Please enter Secret Key")}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={submitting}
-              />
-            </FieldContent>
-          </Field>
+              <Field>
+                <FieldLabel htmlFor="tier-change-secret-key">{t("Secret Key")}</FieldLabel>
+                <FieldContent>
+                  <Input
+                    id="tier-change-secret-key"
+                    name="tier-change-secret-key"
+                    value={secretKey}
+                    onChange={(e) => setSecretKey(e.target.value)}
+                    type="password"
+                    placeholder={t("Please enter Secret Key")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={submitting}
+                  />
+                </FieldContent>
+              </Field>
+            </>
+          )}
+          {unconfirmed && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(tierWriteUnconfirmed)}
+            </p>
+          )}
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={closeModal} disabled={submitting}>
             {t("Cancel")}
           </Button>
-          <Button onClick={submitForm} disabled={!canManageAction || submitting}>
+          <Button onClick={submitForm} disabled={!canManageAction || submitting || unconfirmed}>
             {t("Submit")}
           </Button>
         </DialogFooter>

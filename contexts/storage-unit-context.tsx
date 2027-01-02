@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type PropsWithChildren } from "react"
 import { useTranslation } from "react-i18next"
-import { useApiOptional } from "@/contexts/api-context"
+import { useAdminOptional } from "@/contexts/api-context"
 import { createStorageUnitStore, STORAGE_UNITS_REFRESH_MS, type StorageUnitSnapshot } from "@/lib/storage-unit-settings"
 import { createByteFormatter, type StorageUnitSystem } from "@/lib/storage-units"
 
@@ -15,7 +15,7 @@ const StorageUnitContext = createContext<
 >(null)
 
 export function StorageUnitProvider({ children }: PropsWithChildren) {
-  const api = useApiOptional()
+  const api = useAdminOptional()
   // Do not reuse in-memory settings or in-flight requests across API sessions.
   const store = useMemo(() => createStorageUnitStore(api), [api])
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot)

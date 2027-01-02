@@ -34,7 +34,8 @@ test("Wasabi is hidden from the tier picker while existing rows and name-based a
   assert.match(pageSource, /getConfig\(row\)\?\.name/)
   assert.match(pageSource, /TIER_PROVIDERS\.find/)
   assert.match(pageSource, /className=\{provider \? undefined : "capitalize"\}/)
-  assert.match(newFormSource, /buildTierPayload\(type,/)
+  assert.match(newFormSource, /await addTiers\(type, \{/)
+  assert.match(hookSource, /api\.put\("\/tier\?force=false", buildTierPayload\(provider, values\)\)/)
   assert.match(newFormSource, /selectedOption\?\.labelKey/)
   assert.match(newFormSource, /disabled=\{item\.disabled\}/)
   assert.match(newFormSource, /TIER_PROVIDERS\.filter\(\(item\) => item\.value !== "wasabi"\)\.map/)
@@ -79,7 +80,8 @@ test("Wasabi required fields expose native semantics while preserving custom val
 test("Lifecycle reads Wasabi aliases dynamically and requires an explicit selection", () => {
   const source = fs.readFileSync("components/lifecycle/new-form.tsx", "utf8")
 
-  assert.match(source, /item\[item\.type\]/)
+  assert.match(source, /adminLifecycle\.tiers, \.\.\.adminLifecycle\.referencedTiers/)
+  assert.match(source, /label: name, value: name, type: provider/)
   assert.doesNotMatch(source, /tierOptions\[0\]\.value/)
   assert.match(source, /selectedTierType === "wasabi"/)
   assert.doesNotMatch(source, /newRule\.wasabi|payload\.wasabi/)

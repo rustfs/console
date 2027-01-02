@@ -82,7 +82,7 @@ test("event-only users retain a bucket entry without browser access or empty gro
   const groups = groupNavigation(getVisibleNavigation(navs, allow("/events")))
   assert.deepEqual(
     groups.map((group) => ({ label: group.label, links: group.items.map((item) => [item.label, item.to]) })),
-    [{ label: "Data Management", links: [["Buckets", "/events"]] }],
+    [{ label: "Data Management", links: [["S3 Buckets", "/events"]] }],
   )
 })
 
@@ -186,12 +186,12 @@ test("bucket-only rule permissions remain valid landing destinations", () => {
 })
 
 test("bucket list breadcrumb contains no duplicate bucket label", () => {
-  assert.deepEqual(breadcrumbs("/browser/"), [{ label: "Buckets", href: undefined }])
+  assert.deepEqual(breadcrumbs("/browser/"), [{ label: "S3 Buckets", href: undefined }])
 })
 
 test("object breadcrumbs preserve bucket and folder paths with encoded identifiers", () => {
   assert.deepEqual(breadcrumbs("/browser/", "bucket=photos&key=2026%2Fdesign+files%2F"), [
-    { label: "Buckets", href: "/browser" },
+    { label: "S3 Buckets", href: "/browser" },
     { label: "photos", href: "/browser?bucket=photos" },
     { label: "2026", href: "/browser?bucket=photos&key=2026%2F" },
     { label: "design files", href: undefined },
@@ -200,7 +200,7 @@ test("object breadcrumbs preserve bucket and folder paths with encoded identifie
 
 test("event-only breadcrumbs never link to an inaccessible browser page", () => {
   assert.deepEqual(breadcrumbs("/events/", "bucket=photos", allow("/events")), [
-    { label: "Buckets", href: "/events" },
+    { label: "S3 Buckets", href: "/events" },
     { label: "photos", href: undefined },
     { label: "Events" },
   ])
@@ -209,7 +209,7 @@ test("event-only breadcrumbs never link to an inaccessible browser page", () => 
 test("old migration deep links retain human labels and bucket context", () => {
   assert.deepEqual(
     breadcrumbs("/on-demand-migration", "bucket=photos").map((item) => item.label),
-    ["Buckets", "photos", "On-demand migration"],
+    ["S3 Buckets", "photos", "On-demand migration"],
   )
 })
 
@@ -245,7 +245,7 @@ test("data management places S3 Express alongside Buckets, S3 Tables, S3 Vectors
   assert.deepEqual(
     group?.items.map((item) => [item.label, item.to]),
     [
-      ["Buckets", "/browser"],
+      ["S3 Buckets", "/browser"],
       ["S3 Express", "/s3-express"],
       ["S3 Tables", "/table-catalog"],
       ["S3 Vectors", "/vectors"],
@@ -280,6 +280,18 @@ test("the bucket submenu highlights only accessible migration and replication ro
   }
 })
 
+test("quick navigation distinguishes S3 and KV buckets and groups bucket tools under S3", () => {
+  const links = pageLinks(navs, allow("/browser", "/kv-cache", "/events", "/on-demand-migration"))
+  assert.deepEqual(
+    matchQuickLinks(links, "S3 Buckets", (key) => key).map((item) => item.href),
+    ["/browser", "/on-demand-migration", "/events"],
+  )
+  assert.deepEqual(
+    matchQuickLinks(links, "KV Cache Buckets", (key) => key).map((item) => item.href),
+    ["/kv-cache"],
+  )
+})
+
 test("quick navigation translates labels, follows scoped access and never offers an empty group", () => {
   const allowed = allow("/browser", "/events", "/replication")
   const pages = pageLinks(navs, allowed)
@@ -301,5 +313,23 @@ test("known object paths survive a single URL decode without normalizing literal
     const url = new URL(buildLocationPath("demo", key), "https://console.test")
     assert.equal(url.searchParams.get("bucket"), "demo")
     assert.equal(url.searchParams.get("key") ?? "", key)
+    assert.equal(url.searchParams.has("exact"), false)
+    const exact = new URL(buildLocationPath("demo", key, true), "https://console.test")
+    assert.equal(exact.searchParams.get("key") ?? "", key)
+    assert.equal(exact.searchParams.get("exact"), key.endsWith("/") ? "true" : null)
   }
+})
+
+test("quick navigation can find a help page by its localized support options", () => {
+  const help = {
+    label: "Get Help",
+    section: "Administration",
+    href: "/support",
+    keywords: ["Enterprise Support", "Slack Channel"],
+  }
+  const translate = (key: string) => (key === "Enterprise Support" ? "企业支持" : key)
+  for (const query of ["get help", "企业支持", "slack", "enterprise"]) {
+    assert.deepEqual(matchQuickLinks([help], query, translate), [help])
+  }
+  assert.deepEqual(matchQuickLinks([help], "storage pool", translate), [])
 })

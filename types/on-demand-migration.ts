@@ -167,6 +167,30 @@ export interface OnDemandMigrationBackfillJob {
   owner: { node: string; lease_until: string } | null
 }
 
+export type OnDemandMigrationJobView = Pick<
+  OnDemandMigrationBackfillJob,
+  | "job_id"
+  | "state"
+  | "prefix"
+  | "dry_run"
+  | "listed"
+  | "enqueued"
+  | "pulled"
+  | "skipped_existing"
+  | "failed"
+  | "bytes"
+  | "updated_at"
+> & { last_error: Pick<NonNullable<OnDemandMigrationBackfillJob["last_error"]>, "class" | "at"> | null }
+
+export interface OnDemandMigrationConfigView {
+  updated_at: string
+  config: {
+    source: Pick<OnDemandMigrationConfig["source"], "bucket" | "region"> & { provider: string }
+    filter: Pick<OnDemandMigrationConfig["filter"], "prefix" | "source_prefix">
+    policy: { max_concurrent_pulls: number; range_get: string }
+  }
+}
+
 export interface OnDemandMigrationBackfillResponse {
   bucket: string
   job: OnDemandMigrationBackfillJob

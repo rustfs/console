@@ -94,7 +94,10 @@ function Capacity({ server, t }: { server: ServerInfo; t: Translate }) {
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
       <span className="hidden h-1.5 max-w-28 min-w-10 flex-1 bg-muted @3xl:block" aria-hidden>
-        <span className="block h-full bg-brand" style={{ width: (100 * capacity.used) / capacity.total + "%" }} />
+        <span
+          className="block h-full bg-brand"
+          style={{ width: (100 * Number(capacity.used)) / Number(capacity.total) + "%" }}
+        />
       </span>
       <span>
         {format(capacity.used)} / {format(capacity.total)}
@@ -113,7 +116,9 @@ function DriveDetails({ drive, t }: { drive: Drive; t: Translate }) {
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <span className="flex min-w-0 items-center gap-2">
           <RiHardDrive2Line className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          <code className="text-xs">{drive.drive_path || drive.path || drive.endpoint || t("Unknown")}</code>
+          <code className="text-xs">
+            {drive.displayId || drive.drive_path || drive.path || drive.endpoint || t("Unknown")}
+          </code>
         </span>
         <State state={state} t={t} />
       </div>

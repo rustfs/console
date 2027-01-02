@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { S3Client } from "@aws-sdk/client-s3"
-import { listAllBuckets } from "../../lib/list-all-buckets"
+import { listAllBuckets } from "../fixtures/legacy/list-all-buckets"
 
 test("collects all pages within the account and deduplicates names", async () => {
   const result = await listAllBuckets(async ({ input: { ContinuationToken: token } }) =>

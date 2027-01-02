@@ -1,21 +1,7 @@
 "use client"
 
-import { useCallback } from "react"
-import { useApi } from "@/contexts/api-context"
-import { normalizeVersionCheckSnapshot, type VersionCheckSnapshot } from "@/lib/version-check"
+import { useAdmin } from "@/contexts/api-context"
 
 export function useVersionCheck() {
-  const api = useApi()
-
-  const getVersionCheck = useCallback(
-    async (options?: { suppress403Redirect?: boolean }): Promise<VersionCheckSnapshot | null> => {
-      const response = await api.get("/version-check", options)
-      return normalizeVersionCheckSnapshot(response)
-    },
-    [api],
-  )
-
-  return {
-    getVersionCheck,
-  }
+  return { getVersionCheck: useAdmin().getReleaseInfo }
 }

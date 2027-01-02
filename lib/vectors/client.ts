@@ -1,8 +1,4 @@
-import forge from "node-forge"
-import { resolveAwsEndpoint } from "../api-prefix"
-import { ApiClient } from "../api-client"
-import { AwsClient } from "../aws4fetch"
-import type { IApiErrorHandler } from "@/types/api"
+import type { ApiClient } from "../api-client"
 
 export type Encryption = { sseType: "AES256" | "aws:kms"; kmsKeyArn?: string }
 export type Bucket = { vectorBucketName: string; vectorBucketArn: string; creationTime: number }
@@ -73,42 +69,25 @@ type Actions = {
 }
 export type VectorAction = keyof Actions | "ListTagsForResource" | "TagResource" | "UntagResource"
 
-export function createVectorClient(
-  endpoint: string,
-  credentials: ConstructorParameters<typeof AwsClient>[0],
-  errorHandler?: IApiErrorHandler,
-  serverHost = endpoint,
-) {
-  const route = resolveAwsEndpoint(serverHost, endpoint)
-  const baseUrl = route.endpoint.replace(/\/$/, "")
-  const signer = new AwsClient({ ...credentials, service: "s3vectors" })
-  const api = new ApiClient(signer, {
-    baseUrl: baseUrl + route.prefix,
-    errorHandler,
-  })
-  async function request<T>(method: string, path: string, body?: object, signal?: AbortSignal): Promise<T> {
-    const json = body ? JSON.stringify(body) : ""
-    const digest = forge.md.sha256.create().update(json, "utf8").digest().toHex()
-    return api.request(path, {
-      method,
-      aws: { apiPrefix: route.prefix },
-      body: body ? new TextEncoder().encode(json) : undefined,
+export function createVectorClient(api: ApiClient, region: string) {
+  async function request<T>(path: VectorAction, body: object, signal?: AbortSignal): Promise<T> {
+    return api.request(`/rustfs/admin/consoleVectors/${path}`, {
+      method: "POST",
+      body,
       signal,
       suppress403Redirect: true,
       suppressBodyLogging: true,
-      headers: { "Content-Type": "application/json", "X-Amz-Content-Sha256": digest },
     })
   }
-  const tagPath = (arn: string) => "tags/" + encodeURIComponent(arn)
   return {
-    region: credentials.region || "us-east-1",
+    region,
     call<K extends keyof Actions>(action: K, input: Actions[K][0], signal?: AbortSignal) {
-      return request<Actions[K][1]>("POST", action, input, signal)
+      return request<Actions[K][1]>(action, input, signal)
     },
-    getTags: (arn: string, signal?: AbortSignal) => request<{ tags: Tags }>("GET", tagPath(arn), undefined, signal),
-    tag: (arn: string, tags: Tags) => request<void>("POST", tagPath(arn), { tags }),
-    untag: (arn: string, keys: string[]) =>
-      request<void>("DELETE", tagPath(arn) + "?" + keys.map((key) => "tagKeys=" + encodeURIComponent(key)).join("&")),
+    getTags: (resourceArn: string, signal?: AbortSignal) =>
+      request<{ tags: Tags }>("ListTagsForResource", { resourceArn }, signal),
+    tag: (resourceArn: string, tags: Tags) => request<void>("TagResource", { resourceArn, tags }),
+    untag: (resourceArn: string, tagKeys: string[]) => request<void>("UntagResource", { resourceArn, tagKeys }),
   }
 }
 export type VectorClient = ReturnType<typeof createVectorClient>

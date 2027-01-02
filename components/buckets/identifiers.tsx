@@ -1,29 +1,25 @@
 "use client"
 
 import { useTranslation } from "react-i18next"
-import { BucketSettingsSection } from "@/components/buckets/settings-layout"
 import { S3IdentifierList } from "@/components/s3-identifier-list"
 import { useS3Location } from "@/hooks/use-s3-location"
 
-export function BucketIdentifiers({ bucketName }: { bucketName: string }) {
+export function useBucketIdentifiers(bucketName: string, managementOnly = false) {
   const { t } = useTranslation()
-  const location = useS3Location(bucketName)
-
+  const location = useS3Location(bucketName, undefined, managementOnly)
   if (!location) return null
 
-  const rows = [
-    ...(location.url ? [{ label: t("Bucket URL"), value: location.url }] : []),
-    { label: t("S3 URI"), value: location.s3Uri },
-    { label: t("ARN"), value: location.arn },
-  ]
+  return {
+    rows: [
+      ...(location.url ? [{ label: t("Bucket API URL"), value: location.url }] : []),
+      { label: t("S3 URI"), value: location.s3Uri },
+      { label: t("ARN"), value: location.arn },
+    ],
+    description: location.url ? t("This S3 API address does not grant access or open the Console.") : undefined,
+  }
+}
 
-  return (
-    <BucketSettingsSection
-      id="bucket-identifiers"
-      title={t("Bucket Identifiers")}
-      description={location.url ? t("Direct URL access follows the bucket policy.") : undefined}
-    >
-      <S3IdentifierList rows={rows} className="py-5" />
-    </BucketSettingsSection>
-  )
+export function BucketIdentifiers({ bucketName, managementOnly }: { bucketName: string; managementOnly?: boolean }) {
+  const identifiers = useBucketIdentifiers(bucketName, managementOnly)
+  return identifiers && <S3IdentifierList {...identifiers} />
 }

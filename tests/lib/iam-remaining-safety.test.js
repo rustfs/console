@@ -7,13 +7,18 @@ const read = (file) => fs.readFileSync(file, "utf8")
 test("new user dialog distinguishes assignment loading errors and keeps actions fixed", () => {
   const source = read("components/user/new-form.tsx")
 
-  assert.match(source, /const \[loading, setLoading\] = React\.useState\(false\)/)
-  assert.match(source, /const \[loadError, setLoadError\] = React\.useState\(""\)/)
+  assert.match(source, /useDirectoryOptions\(admin\.listGroups, \{ enabled: canChooseGroups/)
+  assert.match(source, /useDirectoryOptions\(admin\.listPolicies, \{ enabled: canChoosePolicies/)
+  assert.doesNotMatch(source, /listGroup\(\)|listPolicies\(\)/)
+  const selector = read("components/user/edit/groups.tsx")
+  assert.match(selector, /page\?\.pending/)
+  assert.match(selector, /page\?\.error/)
+  assert.match(selector, /page\.refresh/)
   assert.match(source, /let cancelled = false/)
   assert.match(source, /grid-rows-\[auto_minmax\(0,1fr\)_auto\]/)
   assert.match(source, /<form\s+className="contents"\s+onSubmit=/)
   assert.match(source, /min-h-0[^\"]*overflow-y-auto overscroll-contain/)
-  assert.match(source, /className="min-h-10 w-full min-w-0 justify-between gap-2"/)
+  assert.match(selector, /className="min-h-10 w-full min-w-0 justify-between gap-2"/)
   assert.match(source, /<FieldError id="new-user-access-key-error">/)
   assert.doesNotMatch(source, /max-h-\[80vh\]/)
 })
@@ -44,8 +49,8 @@ test("change password proves knowledge of the current secret before rotating it"
 test("the self-service password endpoint sends both secrets and nothing else", () => {
   const source = read("hooks/use-account.ts")
 
-  assert.match(source, /"\/account\/password"/)
-  assert.match(source, /current_secret_key: currentSecretKey, new_secret_key: newSecretKey/)
+  assert.match(source, /accountChanges\.changePassword\(currentSecretKey, newSecretKey\)/)
+  assert.doesNotMatch(source, /api\.post\(/)
   // Self-service only: no target parameter, so this cannot act on another
   // identity even if a caller tried.
   assert.doesNotMatch(source, /accessKey=\$\{/)
@@ -67,14 +72,18 @@ test("credential result prevents accidental dismissal and names copy actions", (
 test("batch policy dialog loads safely and cannot submit an empty selection", () => {
   const source = read("components/user-group/set-policies-multiple.tsx")
 
-  assert.match(source, /const \[loading, setLoading\] = React\.useState\(false\)/)
-  assert.match(source, /const \[loadError, setLoadError\] = React\.useState\(""\)/)
-  assert.match(source, /let cancelled = false/)
+  assert.match(source, /useDirectoryPage\(admin\.listPolicies,/)
+  assert.match(source, /const loading = page\.pending/)
+  assert.match(source, /const loadError = page\.error/)
+  assert.match(read("hooks/use-directory-page.ts"), /controller\.abort\(\)/)
   assert.match(source, /grid-rows-\[auto_minmax\(0,1fr\)_auto\]/)
   assert.match(source, /<form\s+className="contents"\s+onSubmit=/)
   assert.match(
     source,
-    /disabled=\{\s*!canManageAction\s*\|\|\s*!checked\.length\s*\|\|\s*!checkedKeys\.length\s*\|\|\s*loading\s*\|\|\s*Boolean\(loadError\)\s*\|\|\s*submitting\s*\}/,
+    /const disabled =\s*!canManageAction\s*\|\|\s*!checked\.length\s*\|\|\s*checked\.length > 100\s*\|\|\s*!targets\.length\s*\|\|\s*loading\s*\|\|\s*loadError\s*\|\|\s*locked/,
   )
+  assert.match(source, /const locked = busy \|\| batch\.pending \|\| unconfirmed \|\| conflict/)
+  assert.match(source, /if \(disabled \|\| active\.current\) return/)
+  assert.match(source, /<Button type="submit" disabled=\{disabled\}>/)
   assert.match(source, /<DialogFooter>/)
 })

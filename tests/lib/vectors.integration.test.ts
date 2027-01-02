@@ -1,3 +1,5 @@
+import { ApiClient } from "../../lib/api-client"
+import { AwsClient } from "../../lib/aws4fetch"
 import { test, type TestContext } from "node:test"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -20,13 +22,22 @@ async function localServer(t: TestContext, binary: string) {
   const root = await mkdtemp(join(tmpdir(), "rustfs-vectors-"))
   const volume = join(root, "data")
   await mkdir(volume)
-  const probe = createServer()
-  probe.listen(0, "127.0.0.1")
-  await once(probe, "listening")
-  const address = probe.address()
-  assert.ok(address && typeof address !== "string")
-  const host = "127.0.0.1:" + address.port
-  await new Promise<void>((resolve, reject) => probe.close((error) => (error ? reject(error) : resolve())))
+  const reserve = async () => {
+    const probe = createServer()
+    probe.listen(0, "127.0.0.1")
+    await once(probe, "listening")
+    const address = probe.address()
+    assert.ok(address && typeof address !== "string")
+    const host = "127.0.0.1:" + address.port
+    return { host, probe }
+  }
+  const { host, probe } = await reserve()
+  const { host: management, probe: adminProbe } = await reserve()
+  await Promise.all(
+    [probe, adminProbe].map(
+      (p) => new Promise<void>((resolve, reject) => p.close((error) => (error ? reject(error) : resolve()))),
+    ),
+  )
   const accessKeyId = "console-test"
   const secretAccessKey = randomUUID()
   const child = spawn(resolve(binary), ["server", volume], {
@@ -37,7 +48,9 @@ async function localServer(t: TestContext, binary: string) {
       PATH: process.env.PATH,
       HOME: root,
       RUSTFS_ADDRESS: host,
-      RUSTFS_CONSOLE_ENABLE: "false",
+      RUSTFS_CONSOLE_ENABLE: "true",
+      RUSTFS_CONSOLE_ADDRESS: management,
+      RUSTFS_ADMIN_LEGACY_ON_S3: "false",
       RUSTFS_S3VECTORS_ENABLE: "true",
       RUSTFS_REGION: "us-east-1",
       RUSTFS_ACCESS_KEY: accessKeyId,
@@ -56,11 +69,18 @@ async function localServer(t: TestContext, binary: string) {
   await once(child, "spawn")
   const endpoint = "http://" + host
   for (let i = 0; i < 150 && child.exitCode === null; i++) {
-    const ready = await fetch(endpoint + "/health", { signal: AbortSignal.timeout(500) }).then(
+    const ready = await fetch(endpoint + "/health/ready", { signal: AbortSignal.timeout(500) }).then(
       (r) => r.ok,
       () => false,
     )
-    if (ready) return createVectorClient(endpoint, { region: "us-east-1", accessKeyId, secretAccessKey })
+    if (ready)
+      return createVectorClient(
+        new ApiClient(new AwsClient({ region: "us-east-1", service: "s3", accessKeyId, secretAccessKey }), {
+          management: true,
+          baseUrl: "http://" + management + "/rustfs/admin/v5",
+        }),
+        "us-east-1",
+      )
     await setTimeoutAsync(200)
   }
   throw new Error("Local RustFS did not become ready")
@@ -148,6 +168,23 @@ test("RustFS creates, lists, writes, reads and queries a vector index", { skip: 
   await client.call("PutVectorBucketPolicy", { ...bucket, policy })
   assert.deepEqual(JSON.parse((await client.call("GetVectorBucketPolicy", bucket)).policy!), JSON.parse(policy))
   await client.call("DeleteVectorBucketPolicy", bucket)
+  // A valid vector batch may be larger than the generic admin JSON limit.
+  const large = Array.from({ length: 128 }, (_, i) => ({
+    key: "batch-" + i,
+    data: { float32: [1, 0, 0, 0] },
+    metadata: { body: "v".repeat(10000) },
+  }))
+  const batch = { ...scope, vectors: large }
+  assert.ok(Buffer.byteLength(JSON.stringify(batch)) > 1024 * 1024)
+  await client.call("PutVectors", batch)
+  const fetched = await client.call("GetVectors", {
+    ...scope,
+    keys: [large[127].key],
+    returnData: true,
+    returnMetadata: true,
+  })
+  assert.equal(fetched.vectors[0].metadata?.body, large[127].metadata.body)
+  await client.call("DeleteVectors", { ...scope, keys: large.map((v) => v.key) })
   await client.call("DeleteIndex", scope)
   assert.deepEqual((await client.call("ListIndexes", bucket)).indexes, [])
 })

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { RiTranslate2 } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { useMessage } from "@/lib/feedback/message"
 import { changeLocale, LOCALE_CODES, normalizeLocale } from "@/lib/i18n"
 
 const languageConfig: Record<string, { text: string; icon: typeof RiTranslate2 }> = {
@@ -32,10 +33,20 @@ const options = LOCALE_CODES.map((key) => ({
 
 export function LanguageSwitcher() {
   const { i18n, t } = useTranslation()
+  const message = useMessage()
   const currentLocale = normalizeLocale(i18n.language)
   const currentLanguage = languageConfig[currentLocale] ?? languageConfig.en
 
   const CurrentIcon = currentLanguage.icon
+
+  async function selectLanguage(locale: string) {
+    try {
+      await changeLocale(locale)
+    } catch {
+      // A cached page can outlive its language chunk. Let the user keep pending edits.
+      message.error(t("Could not load this language. Refresh the page and try again."), { duration: 0 })
+    }
+  }
 
   return (
     <DropdownMenu>
@@ -48,7 +59,7 @@ export function LanguageSwitcher() {
       />
       <DropdownMenuContent className="w-40" align="start">
         {options.map(({ label, key }) => (
-          <DropdownMenuItem key={key} onClick={() => void changeLocale(key)}>
+          <DropdownMenuItem key={key} onClick={() => void selectLanguage(key)}>
             {label}
           </DropdownMenuItem>
         ))}

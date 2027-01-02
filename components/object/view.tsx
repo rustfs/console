@@ -1,19 +1,16 @@
 "use client"
 
-import { useFormatBytes } from "@/contexts/storage-unit-context"
 import * as React from "react"
 import { useTranslation } from "react-i18next"
 import { RiDownloadLine } from "@remixicon/react"
 import { Button } from "@/components/ui/button"
-import { Item, ItemContent, ItemHeader, ItemTitle } from "@/components/ui/item"
+import { isMissingObject } from "@/lib/s3-location"
+import { ObjectSummary } from "@/components/object/summary"
 import { ObjectIdentifiers } from "@/components/object/identifiers"
 import { useObject } from "@/hooks/use-object"
+import { useAdmin } from "@/contexts/api-context"
 import { useCapabilityChecks, usePermissions } from "@/hooks/use-permissions"
 import { useMessage } from "@/lib/feedback/message"
-import { downloadUrl } from "@/lib/export-file"
-import { getAttachmentContentDisposition } from "@/lib/content-disposition"
-import { normalizeDateToIso } from "@/lib/safe-date"
-import { formatDateTimeWithOffset } from "@/lib/functions"
 
 interface ObjectViewProps {
   bucketName: string
@@ -22,9 +19,9 @@ interface ObjectViewProps {
 
 export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
   const { t } = useTranslation()
-  const formatBytes = useFormatBytes()
   const message = useMessage()
-  const { headObject, getSignedUrl } = useObject(bucketName)
+  const { downloadObject } = useObject(bucketName)
+  const { inspectObject } = useAdmin()
   const { canCapability, checkCapability } = usePermissions()
   const context = { bucket: bucketName, objectKey }
   const canRead = canCapability("objects.view", context)
@@ -37,26 +34,38 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         ]
       : [],
   )
-  const [result, setResult] = React.useState<Record<string, unknown> | null>()
+  const [result, setResult] = React.useState<{
+    scope: object
+    revision?: string
+    data: Record<string, unknown> | null
+    denied?: boolean
+    missing?: boolean
+  }>()
   const [attempt, setAttempt] = React.useState(0)
-  const object = canRead ? result : undefined
+  const scope = React.useMemo(
+    () => ({ bucketName, objectKey, inspectObject, canRead, attempt }),
+    [bucketName, objectKey, inspectObject, canRead, attempt],
+  )
+  const object = canRead && result?.scope === scope ? result.data : undefined
 
   React.useEffect(() => {
-    let current = true
+    const controller = new AbortController()
+    const { signal } = controller
     if (objectKey && canRead) {
-      void headObject(objectKey).then(
-        (meta) => {
-          if (current) setResult({ ...meta, Key: objectKey })
-        },
-        () => {
-          if (current) setResult(null)
-        },
-      )
+      const read = async () => {
+        const projection = await inspectObject(bucketName, { object: objectKey }, signal)
+        if (signal.aborted) return
+        if (!projection) throw new Error("Object details unavailable")
+        const meta = projection.metadata
+        if (!signal.aborted) setResult({ scope, revision: projection.revision, data: { ...meta, Key: objectKey } })
+      }
+      void read().catch((error) => {
+        if (!signal.aborted)
+          setResult({ scope, data: null, denied: error?.status === 403, missing: isMissingObject(error) })
+      })
     }
-    return () => {
-      current = false
-    }
-  }, [objectKey, canRead, headObject, attempt])
+    return () => controller.abort()
+  }, [bucketName, objectKey, canRead, inspectObject, scope])
 
   const download = async () => {
     if (!canDownload || !objectKey) return
@@ -66,23 +75,22 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         return
       }
       const filename = objectKey.split("/").pop() ?? ""
-      const url = await getSignedUrl(objectKey, 3600, getAttachmentContentDisposition(filename))
-      downloadUrl(url, filename)
+      await downloadObject(objectKey, filename, undefined, result?.scope === scope ? result.revision : undefined)
       message.success(t("Download ready"))
     } catch (err) {
       message.error((err as Error)?.message ?? t("Download Failed"))
     }
   }
 
-  const objectSize = typeof object?.ContentLength === "number" ? object.ContentLength : undefined
-  const lastModified = normalizeDateToIso((object?.LastModified as string | Date | undefined) ?? undefined)
-  const identifiers = objectKey ? <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} /> : null
+  const identifiers = objectKey ? (
+    <ObjectIdentifiers bucketName={bucketName} objectKey={objectKey} etag={object?.ETag} />
+  ) : null
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         {canDownload ? (
-          <Button variant="outline" size="sm" onClick={download}>
+          <Button variant="outline" size="sm" className="max-sm:min-h-11" onClick={download}>
             <RiDownloadLine className="size-4" aria-hidden />
             {t("Download")}
           </Button>
@@ -103,7 +111,7 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
         <div className="space-y-3">
           {identifiers}
           <div className="flex items-center gap-3" role="alert">
-            {t("Object details unavailable")}
+            {result?.denied ? t("Access Denied") : t("Object details unavailable")}
             <Button
               size="sm"
               variant="outline"
@@ -117,43 +125,10 @@ export function ObjectView({ bucketName, objectKey }: ObjectViewProps) {
           </div>
         </div>
       ) : (
-        <Item variant="outline" className="flex-col items-stretch gap-4">
-          <ItemHeader className="items-center">
-            <ItemTitle>{t("Info")}</ItemTitle>
-          </ItemHeader>
-          <ItemContent className="space-y-3 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Name")}</span>
-              <span className="max-w-[60%] truncate" title={String(object?.Key ?? "")}>
-                {String(object?.Key ?? "")}
-              </span>
-            </div>
-            {identifiers}
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Size")}</span>
-              <span title={objectSize?.toString()}>{formatBytes(objectSize, "-")}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">{t("Object Type")}</span>
-              <span className="max-w-[60%] truncate">{String(object?.ContentType ?? "-")}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-muted-foreground">ETag</span>
-              <span>{String(object?.ETag ?? "-")}</span>
-            </div>
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <span className="font-medium text-muted-foreground">{t("Last Modified Time")}</span>
-              <time
-                className="max-w-[60%] min-w-0 text-end"
-                dateTime={lastModified || undefined}
-                title={lastModified || undefined}
-                dir="ltr"
-              >
-                {formatDateTimeWithOffset(lastModified, "-")}
-              </time>
-            </div>
-          </ItemContent>
-        </Item>
+        <div className="grid min-w-0 gap-6 border p-5 lg:grid-cols-2 lg:gap-8">
+          <ObjectSummary objectKey={objectKey} object={object} />
+          <div className="min-w-0 border-t pt-5 lg:border-s lg:border-t-0 lg:ps-8 lg:pt-0">{identifiers}</div>
+        </div>
       )}
     </div>
   )

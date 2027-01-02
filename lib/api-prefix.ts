@@ -5,7 +5,7 @@ const SAFE_SEGMENT = /^[A-Za-z0-9._~-]+$/
 export function configuredServerHost(): string {
   return (
     process.env.NEXT_PUBLIC_SERVER_HOST ||
-    (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v3\/*$/, "")
+    (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/rustfs\/admin\/v5\/*$/, "")
   )
 }
 
@@ -70,7 +70,9 @@ export function consoleApiBase(serverHost: string): string {
 
 // The SDK signs the path the upstream receives. Keep the transport prefix
 // separate even when the Console host was inferred from a prefixed admin URL.
-export function resolveAwsEndpoint(serverHost: string, endpoint: string) {
+export function resolveAwsEndpoint(serverHost: string, endpoint: string, runtimeEndpoint = false) {
+  // The serving Console publishes complete data and STS URLs, even on a shared origin.
+  if (runtimeEndpoint) return { endpoint, prefix: "" }
   const prefix = normalizePrefix()
   if (!prefix) return { endpoint, prefix }
 

@@ -3,11 +3,11 @@ import assert from "node:assert/strict"
 import { Readable } from "node:stream"
 import { createHash } from "node:crypto"
 import { S3Client } from "@aws-sdk/client-s3"
-import { ApiClient } from "../../lib/api-client"
+import { ApiClient } from "../fixtures/legacy/data-client"
 import { resolveAwsEndpoint } from "../../lib/api-prefix"
 import { addApiPrefixMiddleware } from "../../lib/api-prefix-middleware"
 import { AwsClient } from "../../lib/aws4fetch"
-import { createKvClient, isKvMissing, kvEndpoint } from "../../lib/kv-cache/client"
+import { createKvClient, isKvMissing, kvEndpoint } from "../fixtures/legacy/kv-client"
 import { logger } from "../../lib/logger"
 import { addS3ErrorMiddleware } from "../../lib/s3-error-middleware"
 
@@ -286,4 +286,23 @@ test("verification streams to completion, distinguishes empty values and fails o
   await assert.rejects(kv.verify(bucket, "k"), { name: "NoSuchBucket" })
   await assert.rejects(kv.verify(bucket, "k"), { name: "AccessDenied" })
   await assert.rejects(kv.head(bucket, "k"), isKvMissing)
+})
+
+test("runtime KV operations and connection details use only the explicit data mount", async (t) => {
+  const saved = process.env.NEXT_PUBLIC_API_PREFIX
+  process.env.NEXT_PUBLIC_API_PREFIX = "/management"
+  t.after(() => {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_API_PREFIX
+    else process.env.NEXT_PUBLIC_API_PREFIX = saved
+  })
+  const s3 = new S3Client({ endpoint, region, credentials })
+  t.after(() => s3.destroy())
+  assert.equal(await kvEndpoint(s3, true), endpoint)
+  const api = new ApiClient(new AwsClient({ ...credentials, region, service: "s3" }), { directDataEndpoint: true })
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    assert.equal(request.url, endpoint + "/" + bucket + "?x-rustfs-engine-op=placement-view")
+    assert.ok(request.headers.has("Authorization"))
+    return new Response(placement)
+  })
+  assert.equal((await createKvClient(s3, api).placement(bucket)).version, "18446744073709551615")
 })

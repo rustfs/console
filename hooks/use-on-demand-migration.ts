@@ -1,47 +1,67 @@
 "use client"
 
 import * as React from "react"
-import { useApi } from "@/contexts/api-context"
+import { useAdmin } from "@/contexts/api-context"
+import { migrationStatus, type MigrationRevision, type MigrationStatus } from "@/lib/admin-migration"
 import type {
   OnDemandMigrationBackfillRequest,
-  OnDemandMigrationBackfillResponse,
   OnDemandMigrationConfig,
   OnDemandMigrationGetResponse,
-  OnDemandMigrationSetResponse,
-  OnDemandMigrationStatus,
 } from "@/types/on-demand-migration"
 
-const pathFor = (bucket: string) => `/on-demand-migration/${encodeURIComponent(bucket)}`
-const requestOptions = { suppress403Redirect: true, dedupe: false } as const
-
 export function useOnDemandMigration() {
-  const api = useApi()
-
+  const admin = useAdmin()
   return React.useMemo(
     () => ({
-      getConfig: (bucket: string) => api.get(pathFor(bucket), requestOptions) as Promise<OnDemandMigrationGetResponse>,
-      getStatus: (bucket: string) =>
-        api.get(`${pathFor(bucket)}/status`, requestOptions) as Promise<OnDemandMigrationStatus>,
-      setConfig: (bucket: string, config: OnDemandMigrationConfig, dryRun = false) =>
-        api.put(pathFor(bucket), config, {
-          ...requestOptions,
-          suppressBodyLogging: true,
-          params: dryRun ? { "dry-run": "true" } : undefined,
-        }) as Promise<OnDemandMigrationSetResponse>,
-      deleteConfig: (bucket: string) => api.delete(pathFor(bucket), requestOptions) as Promise<null>,
-      getBackfill: (bucket: string) =>
-        api.get(`${pathFor(bucket)}/backfill`, requestOptions) as Promise<OnDemandMigrationBackfillResponse>,
-      startBackfill: (bucket: string, request: OnDemandMigrationBackfillRequest) =>
-        api.post(`${pathFor(bucket)}/backfill`, request, {
-          ...requestOptions,
-          params: { op: "start" },
-        }) as Promise<OnDemandMigrationBackfillResponse>,
-      cancelBackfill: (bucket: string) =>
-        api.post(`${pathFor(bucket)}/backfill`, undefined, {
-          ...requestOptions,
-          params: { op: "cancel" },
-        }) as Promise<OnDemandMigrationBackfillResponse>,
+      getConfig: async (bucket: string, revision?: MigrationRevision): Promise<OnDemandMigrationGetResponse> => {
+        const result = await admin.getBucketMigration(bucket, revision)
+        if (!result) throw new Error("Migration configuration unavailable")
+        return result
+      },
+      getStatus: async (bucket: string): Promise<MigrationStatus> => {
+        const snapshot = await admin.getBucketMigrationStatus(bucket, "BASIC")
+        if (snapshot) return migrationStatus(bucket, snapshot).status
+        throw new Error("Migration status unavailable")
+      },
+      getManagement: async (bucket: string) => {
+        const snapshot = await admin.getBucketMigrationStatus(bucket, "MANAGEMENT")
+        return snapshot ? migrationStatus(bucket, snapshot, true) : undefined
+      },
+      setConfig: async (
+        bucket: string,
+        config: OnDemandMigrationConfig,
+        dryRun = false,
+        revision?: MigrationRevision,
+      ) => {
+        const saved = await admin.updateBucketMigration(bucket, config, dryRun, revision)
+        if (saved === undefined) throw new Error("Migration update unavailable")
+        return { probe: null }
+      },
+      deleteConfig: async (bucket: string, revision: MigrationRevision | undefined) => {
+        if (!(await admin.resetBucketMigration(bucket, revision))) throw new Error("Migration reset unavailable")
+      },
+      getBackfillProgress: (bucket: string, runId: string, incarnation: string) =>
+        admin.getBucketBackfill(bucket, runId, incarnation),
+      getBackfill: async (bucket: string, runId: string, incarnation?: string) => {
+        if (incarnation) {
+          const job = await admin.getBucketBackfill(bucket, runId, incarnation)
+          if (job) return job
+        }
+        throw new Error("Backfill unavailable")
+      },
+      startBackfill: async (
+        bucket: string,
+        request: OnDemandMigrationBackfillRequest,
+        revision?: MigrationRevision,
+      ) => {
+        const runId = await admin.startBucketBackfill(bucket, request, revision)
+        if (runId !== undefined) return runId
+        throw new Error("Backfill unavailable")
+      },
+      supportsBackfillCancellation: () => admin.supportsBucketBackfillCancellation(),
+      cancelBackfill: (bucket: string, runId: string, incarnation?: string) =>
+        admin.cancelBucketBackfill(bucket, runId, incarnation),
     }),
-    [api],
+    [admin],
   )
 }

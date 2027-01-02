@@ -50,9 +50,10 @@ test("auth routes do not depend on dashboard permission resolution", () => {
   assert.doesNotMatch(oidcCallbackPage, /useFirstAccessibleDashboardRoute/)
 })
 
-test("STS client is loaded only when login is submitted", () => {
-  assert.doesNotMatch(authContext, /import\s+\{\s*getStsToken\s*\}\s+from\s+["']@\/lib\/sts["']/)
-  assert.match(authContext, /await import\(["']@\/lib\/sts["']\)/)
+test("The console session client is loaded only when login is submitted", () => {
+  assert.doesNotMatch(authContext, /import\s+\{\s*createConsoleSession\s*\}\s+from\s+["']@\/lib\/console-session["']/)
+  assert.match(authContext, /await import\(["']@\/lib\/console-session["']\)/)
+  assert.doesNotMatch(loginPage, /from\s+["']@\/lib\/console-session["']/)
 })
 
 test("login and i18n fallbacks render a visible loading shell", () => {

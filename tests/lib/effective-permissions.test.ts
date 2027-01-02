@@ -8,7 +8,6 @@ import {
 } from "../../lib/effective-permissions"
 import { capabilityCheckGroups, capabilityDecision, hasConsoleCapability } from "../../lib/permission-capabilities"
 import { hasConsolePermission, hasConsoleScopes } from "../../lib/console-policy-parser"
-import { permissionEndpoint } from "../../lib/permission-endpoint"
 
 const check = { action: "s3:PutObject", context: { bucket: "alice-data", objectKey: "/private.txt" } }
 const response = (requests: PermissionRequest[], decision = "allowed", potential?: boolean) => ({
@@ -21,15 +20,6 @@ function deferred<T>() {
   })
   return { promise, resolve }
 }
-
-test("permission endpoint URLs retain reverse-proxy prefixes and support trailing slashes", () => {
-  for (const suffix of ["", "/"]) {
-    assert.equal(
-      permissionEndpoint(`https://fixture.invalid/proxy/rustfs/admin/v3${suffix}`),
-      "https://fixture.invalid/proxy/rustfs/admin/v4/account/permissions",
-    )
-  }
-})
 
 test("permission requests retain exact object keys and omit irrelevant prefix metadata", () => {
   assert.deepEqual(permissionRequest({ ...check, context: { ...check.context, prefix: "unrelated/" } }, "one"), {
@@ -317,6 +307,38 @@ test("HTTP 426 selects legacy compatibility for older permission endpoints", asy
   assert.equal(client.status, "unsupported")
 })
 
+for (const protocol of ["v4", "v5"]) {
+  for (const failure of [401, 403, 408, 504, "expired", "timeout"] as const) {
+    test(`${protocol} permission ${failure} stays unknown across renders until explicit refresh`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      const calls: string[] = []
+      function reject(source: string): never {
+        calls.push(source)
+        if (failure === "timeout") throw new DOMException("timeout", "TimeoutError")
+        if (failure === "expired") throw Object.assign(new Error("expired"), { status: 400, code: "ExpiredToken" })
+        throw Object.assign(new Error("rejected"), { status: failure })
+      }
+      const client = new EffectivePermissionClient(
+        async () => reject("v4"),
+        () => {},
+        {
+          checkAccountPermissions: async () => (protocol === "v5" ? reject("v5") : undefined),
+          getAccountSession: async () => reject("SESSION"),
+        },
+      )
+      t.after(() => client.dispose())
+      assert.equal((await client.load(check)).decision, "unknown")
+      t.mock.timers.tick(30000)
+      assert.equal((await client.load(check)).decision, "unknown")
+      assert.equal(client.status, "unavailable")
+      assert.deepEqual(calls, [protocol])
+      client.invalidate()
+      assert.equal((await client.load(check)).decision, "unknown")
+      assert.deepEqual(calls, [protocol, protocol])
+    })
+  }
+}
+
 test("an absent endpoint selects explicit legacy compatibility", async () => {
   const client = new EffectivePermissionClient(
     async () => {
@@ -484,6 +506,11 @@ test("the corresponding narrow actions provide management page entry hints", () 
     ["admin:GetBucketTarget", "console:EventDestinations"],
     ["admin:ExportIAM", "console:ImportExport"],
     ["kms:ListKeys", "console:SSESettings"],
+    ["kms:Backup", "console:SSESettings"],
+    ["kms:Restore", "console:SSESettings"],
+    ["kms:UpdateKeyDescription", "console:SSESettings"],
+    ["kms:TagResource", "console:SSESettings"],
+    ["kms:UntagResource", "console:SSESettings"],
   ]) {
     const policy = {
       Version: "2012-10-17",
@@ -672,6 +699,7 @@ test("Bucket Settings 8-check batch succeeds in a single POST against a strict 1
     await Promise.all(pending)
     assert.equal(batches.length, 1)
     assert.equal(batches[0].length, 8)
+    assert.equal(batches[0].find((request) => request.action === "admin:SetBucketQuota")?.bucket, "settings-bucket")
     assert.equal(client.status, "supported")
     assert.equal(client.hasPending(), false)
     for (const capability of bucketSettingsCapabilities) {

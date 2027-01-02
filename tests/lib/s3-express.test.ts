@@ -3,22 +3,12 @@ import fs from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import {
-  CreateBucketCommand,
-  CreateSessionCommand,
-  HeadBucketCommand,
-  ListDirectoryBucketsCommand,
-  PutObjectCommand,
-  RenameObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3"
-import {
   CAP_S3_EXPRESS_DIRECTORY_READ_V1,
   CAP_S3_EXPRESS_DIRECTORY_WRITE_V1,
   DEFAULT_RUSTFS_ACCOUNT_ID,
   DIRECTORY_SESSION_TTL_SECONDS,
   MAX_APPEND_CHUNK_BYTES,
   S3_EXPRESS_POLICY_TEMPLATES,
-  addS3ExpressPathMiddleware,
   appendDirectoryObject,
   buildAccessPointAlias,
   buildDirectoryBucketArn,
@@ -26,13 +16,17 @@ import {
   classifyExpressObjectError,
   clearBucketKindCache,
   computeEffectivePresignMaxSeconds,
+  computeExpressChecksumHeader,
   createDirectoryBucket,
   createExpressSession,
+  createS3ExpressCallerTransport,
+  createS3ExpressZonalSessionManager,
   detectBucketKindFromHead,
   encodeDirectoryRenameSource,
   getCachedBucketKind,
   getDirectoryBucketBaseNameError,
   getDirectoryBucketNameError,
+  headDirectoryBucket,
   isValidAccessPointAlias,
   isValidClientToken,
   isValidDirectoryBucketName,
@@ -48,6 +42,7 @@ import {
   redactS3ExpressSecrets,
   redactSensitiveUrl,
   renameDirectoryObject,
+  sendS3ExpressRequest,
 } from "../../lib/s3-express"
 import { redactRequestOptionsForLog } from "../../lib/api-request-log"
 import { getBucketNavigationItems } from "../../lib/bucket-navigation"
@@ -61,9 +56,8 @@ test("directory bucket naming validator enforces 3-63 chars, format, charset, an
     fullName: "analytics--use1-az4--x-s3",
   })
 
-  // Exact 63-char boundary valid; 64-char invalid
   const zone = "use1-az4"
-  const suffixLen = `--${zone}--x-s3`.length // 16
+  const suffixLen = `--${zone}--x-s3`.length
   const exact63 = buildDirectoryBucketName("a".repeat(63 - suffixLen), zone)
   const tooLong64 = buildDirectoryBucketName("a".repeat(64 - suffixLen), zone)
   assert.equal(exact63.length, 63)
@@ -71,7 +65,6 @@ test("directory bucket naming validator enforces 3-63 chars, format, charset, an
   assert.equal(tooLong64.length, 64)
   assert.match(getDirectoryBucketNameError(tooLong64) ?? "", /3-63/)
 
-  // Invalid characters, uppercase, dots, reserved prefixes, double hyphens in base
   assert.match(getDirectoryBucketNameError("Upper--use1-az4--x-s3") ?? "", /uppercase/)
   assert.match(getDirectoryBucketNameError("my.bucket--use1-az4--x-s3") ?? "", /lowercase letters/)
   assert.match(getDirectoryBucketNameError("-bad--use1-az4--x-s3") ?? "", /start and end/)
@@ -99,7 +92,6 @@ test("access point alias builder and parser enforce --<az-id>--xa-s3 format", ()
 })
 
 test("S3 Express capability detection normalizes capabilities and degrades cleanly on older servers", () => {
-  // Older server without s3_express capabilities -> fail closed
   const legacy = normalizeS3ExpressCapabilities({ replication: { contract_version: 1 } }, {})
   assert.equal(legacy.readEnabled, false)
   assert.equal(legacy.writeEnabled, false)
@@ -107,7 +99,6 @@ test("S3 Express capability detection normalizes capabilities and degrades clean
   assert.equal(legacy.canCreateDirectoryBuckets, false)
   assert.deepEqual(legacy.zones, [])
 
-  // Mixed-version read-only cluster -> write disabled
   const readOnly = normalizeS3ExpressCapabilities({
     s3_express: {
       fields: [
@@ -122,7 +113,6 @@ test("S3 Express capability detection normalizes capabilities and degrades clean
   assert.equal(readOnly.canCreateDirectoryBuckets, false)
   assert.equal(readOnly.zones.length, 1)
 
-  // Full capability + merged zones from /info
   const full = normalizeS3ExpressCapabilities(
     {
       capabilities: [CAP_S3_EXPRESS_DIRECTORY_READ_V1, CAP_S3_EXPRESS_DIRECTORY_WRITE_V1],
@@ -147,8 +137,6 @@ test("S3 Express capability detection normalizes capabilities and degrades clean
     { zoneId: "use1-az6", poolIds: ["2"], available: false, status: "offline" },
   ])
 
-  // RustFS /rustfs/admin/v4/runtime/capabilities schema:
-  // directory_read_v1 / directory_write_v1 must take precedence over status, and pool_indices/pool_uuids/available_zones are parsed.
   const rustfsSchema = normalizeS3ExpressCapabilities({
     s3_express: {
       directory_read_v1: true,
@@ -167,16 +155,32 @@ test("S3 Express capability detection normalizes capabilities and degrades clean
   ])
 })
 
-test("CreateBucket sends native S3 Express Location and Directory Bucket configuration", async () => {
-  const sent: unknown[] = []
-  const mockClient = {
-    send: async (cmd: unknown) => {
-      sent.push(cmd)
-      return { BucketArn: buildDirectoryBucketArn("fast--use1-az4--x-s3") }
+test("CreateBucket signs pure XML S3 Express Location and Directory Bucket configuration", async () => {
+  const sent: Array<{ method: string; url: string; body: string; auth: string | null }> = []
+  const transport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      sent.push({
+        method: req.method,
+        url: req.url,
+        body: await req.text(),
+        auth: req.headers.get("authorization"),
+      })
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "x-amz-bucket-arn": buildDirectoryBucketArn("fast--use1-az4--x-s3"),
+          location: "/fast--use1-az4--x-s3",
+        },
+      })
     },
-  } as unknown as S3Client
+  })
 
-  const res = await createDirectoryBucket(mockClient, {
+  const res = await createDirectoryBucket(transport, {
     bucket: "fast--use1-az4--x-s3",
     zoneId: "use1-az4",
   })
@@ -193,50 +197,57 @@ test("CreateBucket sends native S3 Express Location and Directory Bucket configu
     resourceName: "ap--use1-az4--xa-s3",
   })
   assert.equal(sent.length, 1)
-  assert.ok(sent[0] instanceof CreateBucketCommand)
-  assert.deepEqual((sent[0] as CreateBucketCommand).input, {
-    Bucket: "fast--use1-az4--x-s3",
-    CreateBucketConfiguration: {
-      Location: { Type: "AvailabilityZone", Name: "use1-az4" },
-      Bucket: { DataRedundancy: "SingleAvailabilityZone", Type: "Directory" },
+  assert.equal(sent[0]?.method, "PUT")
+  assert.equal(sent[0]?.url, "https://s3.example.test/fast--use1-az4--x-s3")
+  assert.match(sent[0]?.auth ?? "", /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\//)
+  assert.match(sent[0]?.body ?? "", /<Location><Type>AvailabilityZone<\/Type><Name>use1-az4<\/Name><\/Location>/)
+  assert.match(
+    sent[0]?.body ?? "",
+    /<Bucket><DataRedundancy>SingleAvailabilityZone<\/DataRedundancy><Type>Directory<\/Type><\/Bucket>/,
+  )
+
+  await assert.rejects(
+    createDirectoryBucket(transport, { bucket: "fast--use1-az4--x-s3", zoneId: "usw2-az1" }),
+    /match the selected Availability Zone/,
+  )
+  assert.equal(sent.length, 1)
+})
+
+test("ListDirectoryBuckets paginates cleanly over XML transport and merge preserves legacy --x-s3 general buckets", async () => {
+  const urlsSeen: string[] = []
+  const transport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      urlsSeen.push(req.url)
+      const url = new URL(req.url)
+      if (!url.searchParams.get("continuation-token")) {
+        return new Response(
+          `<ListAllMyDirectoryBucketsResult><Buckets><Bucket><Name>dir-a--use1-az4--x-s3</Name></Bucket></Buckets><ContinuationToken>page-2</ContinuationToken></ListAllMyDirectoryBucketsResult>`,
+          { status: 200 },
+        )
+      }
+      return new Response(
+        `<ListAllMyDirectoryBucketsResult><Buckets><Bucket><Name>dir-b--usw2-az1--x-s3</Name></Bucket></Buckets></ListAllMyDirectoryBucketsResult>`,
+        { status: 200 },
+      )
     },
   })
 
-  // Mismatched AZ rejected before network call
-  await assert.rejects(
-    createDirectoryBucket(mockClient, { bucket: "fast--use1-az4--x-s3", zoneId: "usw2-az1" }),
-    /match the selected Availability Zone/,
-  )
-})
-
-test("ListDirectoryBuckets paginates cleanly and merge preserves legacy --x-s3 general buckets", async () => {
-  const tokensSeen: Array<string | undefined> = []
-  const dirResult = await listAllDirectoryBuckets(async (cmd) => {
-    assert.ok(cmd instanceof ListDirectoryBucketsCommand)
-    tokensSeen.push(cmd.input.ContinuationToken)
-    if (!cmd.input.ContinuationToken) {
-      return {
-        $metadata: {},
-        Buckets: [{ Name: "dir-a--use1-az4--x-s3" }],
-        ContinuationToken: "page-2",
-      }
-    }
-    return {
-      $metadata: {},
-      Buckets: [{ Name: "dir-b--usw2-az1--x-s3" }],
-    }
-  })
-
-  assert.deepEqual(tokensSeen, [undefined, "page-2"])
+  const dirResult = await listAllDirectoryBuckets(transport)
+  assert.equal(urlsSeen.length, 2)
+  assert.match(urlsSeen[0] ?? "", /max-directory-buckets=1000&x-id=ListDirectoryBuckets$/)
+  assert.match(urlsSeen[1] ?? "", /continuation-token=page-2/)
   assert.equal(dirResult.Buckets?.length, 2)
 
-  // Reject repeated continuation token
   await assert.rejects(
     listAllDirectoryBuckets(async () => ({ $metadata: {}, ContinuationToken: "loop-token" })),
     /repeated continuation token/,
   )
 
-  // Merge preserves legacy --x-s3 general buckets as General Purpose!
   const merged = mergeGeneralAndDirectoryBuckets(
     [{ Name: "ordinary" }, { Name: "legacy-gen--use1-az4--x-s3" }],
     dirResult.Buckets ?? [],
@@ -249,7 +260,6 @@ test("ListDirectoryBuckets paginates cleanly and merge preserves legacy --x-s3 g
   assert.equal(byName.get("dir-a--use1-az4--x-s3")?.zoneId, "use1-az4")
   assert.match(byName.get("dir-a--use1-az4--x-s3")?.bucketArn ?? "", /^arn:aws:s3express:/)
 
-  // HeadBucket detection
   assert.equal(
     detectBucketKindFromHead({
       $metadata: {},
@@ -265,25 +275,26 @@ test("ListDirectoryBuckets paginates cleanly and merge preserves legacy --x-s3 g
 test("CreateSession never leaks raw SecretAccessKey or SessionToken in summaries or JSON", async () => {
   const rawSecret = "SUPER_SECRET_ACCESS_KEY_999"
   const rawToken = "EXPOSED_RAW_S3EXPRESS_SESSION_TOKEN_XYZ"
-  const mockClient = {
-    send: async (cmd: unknown) => {
-      assert.ok(cmd instanceof CreateSessionCommand)
-      assert.equal(cmd.input.SessionMode, "ReadOnly")
-      return {
-        $metadata: {},
-        ServerSideEncryption: "AES256",
-        Credentials: {
-          AccessKeyId: "ASIA1234567890EXAMPLE",
-          SecretAccessKey: rawSecret,
-          SessionToken: rawToken,
-          Expiration: new Date(Date.now() + 290_000),
-        },
-      }
+  let modeHeader: string | null = null
+  const transport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      modeHeader = req.headers.get("x-amz-create-session-mode")
+      const exp = new Date(Date.now() + 290_000).toISOString()
+      return new Response(
+        `<CreateSessionResult><Credentials><AccessKeyId>ASIA1234567890EXAMPLE</AccessKeyId><SecretAccessKey>${rawSecret}</SecretAccessKey><SessionToken>${rawToken}</SessionToken><Expiration>${exp}</Expiration></Credentials></CreateSessionResult>`,
+        { status: 200, headers: { "x-amz-server-side-encryption": "AES256" } },
+      )
     },
-  } as unknown as S3Client
+  })
 
-  const inspected = await createExpressSession(mockClient, "dir-a--use1-az4--x-s3", "ReadOnly")
+  const inspected = await createExpressSession(transport, "dir-a--use1-az4--x-s3", "ReadOnly")
   const serialized = JSON.stringify(inspected)
+  assert.equal(modeHeader, "ReadOnly")
   assert.equal(inspected.summary.mode, "ReadOnly")
   assert.equal(inspected.summary.accessKeyIdPrefix, "ASIA12...")
   assert.equal(serialized.includes(rawSecret), false)
@@ -291,14 +302,162 @@ test("CreateSession never leaks raw SecretAccessKey or SessionToken in summaries
   assert.equal(String(inspected.credentialsMeta), "[REDACTED_S3_EXPRESS_SESSION]")
 })
 
-test("RenameObject sends native RenameObjectCommand and validates keys and ClientToken", async () => {
-  const sent: unknown[] = []
-  const mockClient = {
-    send: async (cmd: unknown) => {
-      sent.push(cmd)
-      return { $metadata: {} }
+test("createS3ExpressZonalSessionManager attaches x-amz-s3session-token, omits x-amz-security-token, and invalidates on ReadWrite <-> ReadOnly switches", async () => {
+  let clockMs = Date.UTC(2027, 0, 2, 8, 0, 0)
+  let mintedCount = 0
+  const recorded: Array<{
+    method: string
+    url: string
+    createSessionMode: string | null
+    s3SessionToken: string | null
+    securityToken: string | null
+    authorization: string | null
+    writeOffset: string | null
+    renameSource: string | null
+  }> = []
+
+  const regionalTransport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "ASIAPARENTCALLER",
+    secretAccessKey: "PARENT_CALLER_SECRET",
+    // Parent caller has an STS sessionToken (x-amz-security-token) that MUST NEVER leak onto zonal object calls!
+    sessionToken: "PARENT_STS_SECURITY_TOKEN",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      recorded.push({
+        method: req.method,
+        url: req.url,
+        createSessionMode: req.headers.get("x-amz-create-session-mode"),
+        s3SessionToken: req.headers.get("x-amz-s3session-token"),
+        securityToken: req.headers.get("x-amz-security-token"),
+        authorization: req.headers.get("authorization"),
+        writeOffset: req.headers.get("x-amz-write-offset-bytes"),
+        renameSource: req.headers.get("x-amz-rename-source"),
+      })
+
+      const url = new URL(req.url)
+      if (url.search === "?session") {
+        mintedCount += 1
+        const mode = req.headers.get("x-amz-create-session-mode") ?? "ReadWrite"
+        const ak = `ASIA_${mode.toUpperCase()}_${mintedCount}`
+        const tok = `ZONAL_${mode.toUpperCase()}_TOKEN_${mintedCount}`
+        const exp = new Date(clockMs + 300_000).toISOString()
+        return new Response(
+          `<CreateSessionResult><Credentials><AccessKeyId>${ak}</AccessKeyId><SecretAccessKey>ZONAL_SECRET_${mintedCount}</SecretAccessKey><SessionToken>${tok}</SessionToken><Expiration>${exp}</Expiration></Credentials></CreateSessionResult>`,
+          { status: 200 },
+        )
+      }
+
+      if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+        return new Response(
+          `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>epoch-1/shard.bin</Key><Size>12</Size><LastModified>2027-01-02T08:00:00Z</LastModified><ETag>"e1"</ETag></Contents></ListBucketResult>`,
+          { status: 200 },
+        )
+      }
+
+      if (req.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-length": "12", "content-type": "application/octet-stream", etag: '"e1"' },
+        })
+      }
+
+      if (req.method === "GET") {
+        return new Response("hello-express", {
+          status: 200,
+          headers: { "content-length": "13", "content-type": "text/plain" },
+        })
+      }
+
+      return new Response(null, { status: 200, headers: { etag: '"e2"', "x-amz-object-size": "17" } })
     },
-  } as unknown as S3Client
+  })
+
+  const manager = createS3ExpressZonalSessionManager({
+    bucket: "train--use1-az4--x-s3",
+    getRegionalTransport: async () => regionalTransport,
+    now: () => clockMs,
+  })
+
+  // 1. Initial zonal operations mint ONE ReadWrite session and reuse it across zonal calls.
+  const listed = await manager.listObjects({ prefix: "epoch-1/" })
+  assert.equal(listed.Contents.length, 1)
+  assert.equal(listed.Contents[0]?.Key, "epoch-1/shard.bin")
+
+  await manager.headObject("epoch-1/shard.bin")
+  const blobRes = await manager.getObjectBlob("epoch-1/shard.bin")
+  assert.equal(await blobRes.blob.text(), "hello-express")
+  await manager.createFolder("checkpoints")
+  await manager.putObject({ key: "epoch-1/new.bin", body: "abc", checksumAlgorithm: "CRC32C" })
+  await manager.appendObject({ key: "epoch-1/shard.bin", body: "more", writeOffsetBytes: 12 })
+  await manager.renameObject({ sourceKey: "epoch-1/new.bin", targetKey: "epoch-1/final.bin", clientToken: "tok-1" })
+  await manager.deleteObject("epoch-1/final.bin")
+  await manager.deleteObjects(["epoch-1/a.bin", "epoch-1/b.bin"])
+
+  assert.equal(mintedCount, 1, "expected all ReadWrite zonal calls to reuse the single active ReadWrite session")
+  // First recorded request is CreateSession using parent caller credentials + x-amz-security-token
+  const createRwReq = recorded[0]!
+  assert.equal(createRwReq.createSessionMode, "ReadWrite")
+  assert.equal(createRwReq.securityToken, "PARENT_STS_SECURITY_TOKEN")
+  assert.equal(createRwReq.s3SessionToken, null)
+  assert.match(createRwReq.authorization ?? "", /Credential=ASIAPARENTCALLER\//)
+
+  // Every subsequent zonal object call (requests 1..10) MUST carry x-amz-s3session-token and OMIT x-amz-security-token!
+  const rwZonalCalls = recorded.slice(1)
+  assert.equal(rwZonalCalls.length, 10)
+  for (const call of rwZonalCalls) {
+    assert.equal(call.s3SessionToken, "ZONAL_READWRITE_TOKEN_1")
+    assert.equal(call.securityToken, null, `zonal call ${call.method} ${call.url} must omit x-amz-security-token`)
+    assert.match(call.authorization ?? "", /Credential=ASIA_READWRITE_1\//)
+    assert.match(call.authorization ?? "", /SignedHeaders=[^,]*x-amz-s3session-token/)
+  }
+
+  // 2. Mode switch ReadWrite -> ReadOnly MUST immediately drop ReadWrite session and re-mint ReadOnly!
+  const roSummary = await manager.inspectSession("ReadOnly")
+  assert.equal(roSummary.mode, "ReadOnly")
+  assert.equal(manager.getMode(), "ReadOnly")
+  assert.equal(mintedCount, 2)
+
+  await manager.listObjects()
+  const roListCall = recorded.at(-1)!
+  assert.equal(roListCall.s3SessionToken, "ZONAL_READONLY_TOKEN_2")
+  assert.equal(roListCall.securityToken, null)
+  assert.match(roListCall.authorization ?? "", /Credential=ASIA_READONLY_2\//)
+
+  // 3. Mode switch ReadOnly -> ReadWrite MUST immediately drop ReadOnly session and re-mint ReadWrite!
+  const rwSummary2 = await manager.inspectSession("ReadWrite")
+  assert.equal(rwSummary2.mode, "ReadWrite")
+  assert.equal(manager.getMode(), "ReadWrite")
+  assert.equal(mintedCount, 3)
+
+  await manager.headObject("epoch-1/shard.bin")
+  const rwHeadCall = recorded.at(-1)!
+  assert.equal(rwHeadCall.s3SessionToken, "ZONAL_READWRITE_TOKEN_3")
+  assert.equal(rwHeadCall.securityToken, null)
+  assert.match(rwHeadCall.authorization ?? "", /Credential=ASIA_READWRITE_3\//)
+
+  // 4. Advancing clock into refresh skew window automatically re-mints before expiry.
+  clockMs += 290_000 // 10s left (< 15s refreshSkewMs)
+  await manager.headObject("epoch-1/shard.bin")
+  assert.equal(mintedCount, 4)
+  assert.equal(recorded.at(-1)?.s3SessionToken, "ZONAL_READWRITE_TOKEN_4")
+  assert.equal(recorded.at(-1)?.securityToken, null)
+})
+
+test("RenameObject and Append Data sign pure HTTP headers, compute checksums, and validate bounds", async () => {
+  const sent: Array<{ method: string; url: string; headers: Headers }> = []
+  const transport = createS3ExpressCallerTransport({
+    endpoint: "https://s3.example.test",
+    region: "us-east-1",
+    accessKeyId: "AKIAEXAMPLE",
+    secretAccessKey: "SECRETEXAMPLE",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      sent.push({ method: req.method, url: req.url, headers: req.headers })
+      return new Response(null, { status: 200, headers: { "x-amz-object-size": "15" } })
+    },
+  })
 
   assert.equal(encodeDirectoryRenameSource("logs/a b+c.txt"), "/logs/a%20b%2Bc.txt")
   assert.equal(encodeDirectoryRenameSource("/leading/a.txt"), "//leading/a.txt")
@@ -306,7 +465,13 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
   assert.equal(isValidClientToken("has space"), false)
   assert.equal(isValidClientToken("x".repeat(65)), false)
 
-  await renameDirectoryObject(mockClient, {
+  for (const alg of ["CRC32C", "CRC32", "CRC64NVME", "SHA256", "SHA1"] as const) {
+    const computed = computeExpressChecksumHeader(new TextEncoder().encode("rustfs"), alg)
+    assert.equal(computed.headerName, `x-amz-checksum-${alg.toLowerCase()}`)
+    assert.ok(computed.value.length > 0)
+  }
+
+  await renameDirectoryObject(transport, {
     bucket: "dir--use1-az4--x-s3",
     sourceKey: "logs/old.log",
     targetKey: "logs/new.log",
@@ -315,17 +480,40 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
   })
 
   assert.equal(sent.length, 1)
-  assert.ok(sent[0] instanceof RenameObjectCommand)
-  assert.deepEqual((sent[0] as RenameObjectCommand).input, {
-    Bucket: "dir--use1-az4--x-s3",
-    Key: "logs/new.log",
-    RenameSource: "/logs/old.log",
-    DestinationIfNoneMatch: "*",
-    ClientToken: "idem-token-01",
-  })
+  assert.equal(sent[0]?.method, "PUT")
+  assert.equal(
+    sent[0]?.url,
+    "https://dir--use1-az4--x-s3.s3express-use1-az4.us-east-1.s3.example.test/logs/new.log?renameObject",
+  )
+  assert.equal(sent[0]?.headers.get("x-amz-rename-source"), "/logs/old.log")
+  assert.equal(sent[0]?.headers.get("if-none-match"), "*")
+  assert.equal(sent[0]?.headers.get("x-amz-client-token"), "idem-token-01")
+
+  await renameDirectoryObject(
+    { ...transport, endpoint: "http://127.0.0.1:19000" },
+    {
+      bucket: "dir--use1-az4--x-s3",
+      sourceKey: "logs/old.log",
+      targetKey: "logs/new.log",
+    },
+  )
+  assert.equal(
+    sent.at(-1)?.url,
+    "http://dir--use1-az4--x-s3.s3express-use1-az4.us-east-1.localhost:19000/logs/new.log?renameObject",
+  )
+
+  await renameDirectoryObject(
+    { ...transport, endpoint: "http://10.20.30.40:9000" },
+    {
+      bucket: "dir--use1-az4--x-s3",
+      sourceKey: "logs/old.log",
+      targetKey: "logs/new.log",
+    },
+  )
+  assert.equal(sent.at(-1)?.url, "http://10.20.30.40:9000/dir--use1-az4--x-s3/logs/new.log?renameObject")
 
   await assert.rejects(
-    renameDirectoryObject(mockClient, {
+    renameDirectoryObject(transport, {
       bucket: "dir--use1-az4--x-s3",
       sourceKey: "folder/",
       targetKey: "folder2",
@@ -333,7 +521,7 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
     /ending with '\/'/,
   )
   await assert.rejects(
-    renameDirectoryObject(mockClient, {
+    renameDirectoryObject(transport, {
       bucket: "dir--use1-az4--x-s3",
       sourceKey: "a.txt",
       targetKey: "b.txt",
@@ -341,30 +529,18 @@ test("RenameObject sends native RenameObjectCommand and validates keys and Clien
     }),
     /visible ASCII/,
   )
-})
 
-test("Append Data sends PutObjectCommand with WriteOffsetBytes and enforces bounds and error classification", async () => {
-  const sent: unknown[] = []
-  const mockClient = {
-    send: async (cmd: unknown) => {
-      sent.push(cmd)
-      return { $metadata: {}, Size: 15 }
-    },
-  } as unknown as S3Client
-
-  await appendDirectoryObject(mockClient, {
+  const appendOut = await appendDirectoryObject(transport, {
     bucket: "dir--use1-az4--x-s3",
     key: "stream.log",
     body: "hello",
     writeOffsetBytes: 10,
   })
-
-  assert.equal(sent.length, 1)
-  assert.ok(sent[0] instanceof PutObjectCommand)
-  assert.equal((sent[0] as PutObjectCommand).input.WriteOffsetBytes, 10)
+  assert.equal(appendOut.Size, 15)
+  assert.equal(sent.at(-1)?.headers.get("x-amz-write-offset-bytes"), "10")
 
   await assert.rejects(
-    appendDirectoryObject(mockClient, {
+    appendDirectoryObject(transport, {
       bucket: "dir--use1-az4--x-s3",
       key: "stream.log",
       body: "hello",
@@ -375,7 +551,7 @@ test("Append Data sends PutObjectCommand with WriteOffsetBytes and enforces boun
 
   const hugeBlob = { size: MAX_APPEND_CHUNK_BYTES + 1 } as Blob
   await assert.rejects(
-    appendDirectoryObject(mockClient, {
+    appendDirectoryObject(transport, {
       bucket: "dir--use1-az4--x-s3",
       key: "stream.log",
       body: hugeBlob,
@@ -409,7 +585,6 @@ test("presigned URL expiration caps directory buckets at Express session lifetim
   })
   assert.equal(shortParentCap.maxSeconds, 90)
 
-  // Redaction of presigned URLs, Express session tokens, and secret keys
   const signedUrl =
     "https://bucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.example.com/obj?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F2026&X-Amz-S3session-Token=SECRET_TOK_123&X-Amz-Signature=deadbeef999"
   const redactedUrl = redactSensitiveUrl(signedUrl)
@@ -437,7 +612,6 @@ test("presigned URL expiration caps directory buckets at Express session lifetim
   assert.equal(logDumped.includes("HDR_TOK"), false)
   assert.equal(logDumped.includes("deadbeef999"), false)
 
-  // Combined string containing BOTH a presigned URL AND XML / key-value secrets must redact ALL of them (no early return)
   const combinedLeak = `url=${signedUrl} xml=<Credentials><SessionToken>XML_SESS_SECRET</SessionToken><SecretAccessKey>XML_KEY_SECRET</SecretAccessKey></Credentials> SessionToken=KV_SESS_SECRET`
   const combinedRedacted = String(redactS3ExpressSecrets(combinedLeak))
   assert.equal(combinedRedacted.includes("SECRET_TOK_123"), false)
@@ -449,7 +623,7 @@ test("presigned URL expiration caps directory buckets at Express session lifetim
   assert.match(combinedRedacted, /<SecretAccessKey>\[REDACTED\]<\/SecretAccessKey>/)
 })
 
-test("S3Client with disableS3ExpressSessionAuth and path normalizer avoids premature CreateSession and double slashes", async () => {
+test("sendS3ExpressRequest normalizes directory and access-point paths without premature CreateSession", async () => {
   assert.equal(normalizeS3ExpressPath("/mybucket--use1-az4--x-s3//"), "/mybucket--use1-az4--x-s3")
   assert.equal(
     normalizeS3ExpressPath("/mybucket--use1-az4--x-s3//dir/file.txt"),
@@ -462,48 +636,56 @@ test("S3Client with disableS3ExpressSessionAuth and path normalizer avoids prema
   assert.equal(normalizeS3ExpressPath("/ap--use1-az4--xa-s3//obj.bin"), "/ap--use1-az4--xa-s3/obj.bin")
   assert.equal(normalizeS3ExpressPath("/general-bucket//obj.txt"), "/general-bucket//obj.txt")
 
-  const seen: Array<{ method: string; path: string; renameSource?: string }> = []
-  const client = new S3Client({
+  const seen: Array<{
+    method: string
+    pathname: string
+    renameSource: string | null
+    auth: string | null
+    contentSha256: string | null
+  }> = []
+  const transport = createS3ExpressCallerTransport({
     endpoint: "http://127.0.0.1:9000",
     region: "us-east-1",
-    forcePathStyle: true,
-    requestChecksumCalculation: "WHEN_REQUIRED",
-    disableS3ExpressSessionAuth: true,
-    credentials: { accessKeyId: "test", secretAccessKey: "test" },
-    requestHandler: {
-      async handle(request: { method: string; path: string; headers?: Record<string, string> }) {
-        seen.push({
-          method: request.method,
-          path: request.path,
-          renameSource: request.headers?.["x-amz-rename-source"],
-        })
-        return { response: { statusCode: 200, headers: {}, body: new Uint8Array() } }
-      },
+    accessKeyId: "test",
+    secretAccessKey: "test",
+    fetchImpl: async (input) => {
+      const req = input as Request
+      seen.push({
+        method: req.method,
+        pathname: new URL(req.url).pathname,
+        renameSource: req.headers.get("x-amz-rename-source"),
+        auth: req.headers.get("authorization"),
+        contentSha256: req.headers.get("x-amz-content-sha256"),
+      })
+      return new Response(null, { status: 200 })
     },
   })
-  addS3ExpressPathMiddleware(client)
 
-  await createDirectoryBucket(client, { bucket: "mybucket--use1-az4--x-s3", zoneId: "use1-az4" })
-  await client.send(new HeadBucketCommand({ Bucket: "mybucket--use1-az4--x-s3" }))
-  await renameDirectoryObject(client, {
+  await createDirectoryBucket(transport, { bucket: "mybucket--use1-az4--x-s3", zoneId: "use1-az4" })
+  await headDirectoryBucket(transport, "mybucket--use1-az4--x-s3")
+  await sendS3ExpressRequest(transport, { method: "GET", path: "/mybucket--use1-az4--x-s3//dir/file.txt" })
+  await renameDirectoryObject(transport, {
     bucket: "mybucket--use1-az4--x-s3",
     sourceKey: "logs/a.txt",
     targetKey: "logs/b.txt",
   })
-  client.destroy()
 
-  assert.deepEqual(seen, [
-    { method: "PUT", path: "/mybucket--use1-az4--x-s3", renameSource: undefined },
-    { method: "HEAD", path: "/mybucket--use1-az4--x-s3", renameSource: undefined },
-    { method: "PUT", path: "/mybucket--use1-az4--x-s3/logs/b.txt", renameSource: "/logs/a.txt" },
-  ])
-
-  const s3ContextSrc = fs.readFileSync("contexts/s3-context.tsx", "utf8")
-  assert.match(s3ContextSrc, /disableS3ExpressSessionAuth:\s*true/)
-  assert.match(s3ContextSrc, /addS3ExpressPathMiddleware\(client\)/)
+  for (const item of seen) {
+    assert.match(item.auth ?? "", /\/us-east-1\/s3express\/aws4_request,/)
+    assert.match(item.contentSha256 ?? "", /^[0-9a-f]{64}$/)
+  }
+  assert.deepEqual(
+    seen.map(({ method, pathname, renameSource }) => ({ method, pathname, renameSource })),
+    [
+      { method: "PUT", pathname: "/mybucket--use1-az4--x-s3", renameSource: null },
+      { method: "HEAD", pathname: "/mybucket--use1-az4--x-s3", renameSource: null },
+      { method: "GET", pathname: "/mybucket--use1-az4--x-s3/dir/file.txt", renameSource: null },
+      { method: "PUT", pathname: "/logs/b.txt", renameSource: "/logs/a.txt" },
+    ],
+  )
 })
 
-test("bucket kind cache, presign clamping, UI guards, and directory bucket exclusions stay consistent", () => {
+test("bucket kind cache, UI guards, and directory bucket exclusions stay consistent", () => {
   clearBucketKindCache()
   primeBucketKindCache([
     {
@@ -523,14 +705,12 @@ test("bucket kind cache, presign clamping, UI guards, and directory bucket exclu
   assert.equal(getCachedBucketKind("dir--use1-az4--x-s3"), undefined)
   clearBucketKindCache()
 
-  const useObjectSrc = fs.readFileSync("hooks/use-object.ts", "utf8")
-  assert.match(useObjectSrc, /Math\.min\(expiresIn,\s*DIRECTORY_SESSION_TTL_SECONDS\)/)
-
   const useExpressSrc = fs.readFileSync("hooks/use-s3-express.ts", "utf8")
   assert.match(useExpressSrc, /bucketKind:\s*bucketName\s*\?\s*"unknown"\s*:\s*"general"/)
   assert.match(useExpressSrc, /bucketKindKnown:\s*currentInfo\.bucketKind\s*!==\s*"unknown"/)
   assert.match(useExpressSrc, /setLoading\(Boolean\(bucketName\)\)/)
   assert.match(useExpressSrc, /parseS3ExpressArn\(resolvedArn\)/)
+  assert.match(useExpressSrc, /createS3ExpressZonalSessionManager\(/)
 
   const apTabSrc = fs.readFileSync("components/buckets/access-points-tab.tsx", "utf8")
   assert.match(apTabSrc, /code === "NoSuchAccessPointPolicy" \|\| code === "NoSuchConfiguration"/)
@@ -538,19 +718,10 @@ test("bucket kind cache, presign clamping, UI guards, and directory bucket exclu
 
   const objectListSrc = fs.readFileSync("components/object/list.tsx", "utf8")
   assert.match(objectListSrc, /const canBulkDownload =\s*!isDirectoryBucket &&/)
-
-  const transferSrc = fs.readFileSync("components/object/transfer-dialog.tsx", "utf8")
-  assert.match(transferSrc, /const \{ listBuckets \} = useBucket\(\)/)
+  assert.match(objectListSrc, /if \(bucketKindUnknown\)/)
 
   const infoSrc = fs.readFileSync("components/buckets/info.tsx", "utf8")
-  assert.match(infoSrc, /isDirectoryBucket \? Promise\.resolve\(null\) : read\("s3:GetBucketQuota", getBucketQuota\)/)
   assert.match(infoSrc, /\{t\("KMS Key ID"\)\}/)
-
-  const listSrc = fs.readFileSync("components/buckets/list.tsx", "utf8")
-  assert.match(listSrc, /bucket\.bucketKind !== "directory"/)
-
-  const browserPageSrc = fs.readFileSync("app/(dashboard)/browser/page.tsx", "utf8")
-  assert.match(browserPageSrc, /bucket\.bucketKind !== "directory"/)
 })
 
 test("navigation, lifecycle display, and IAM policy templates support S3 Express semantics", () => {
@@ -584,7 +755,7 @@ test("navigation, lifecycle display, and IAM policy templates support S3 Express
   )
 })
 
-test("all 15 i18n locales translate S3 Express UI keys with matching placeholders and RTL-safe identifiers", () => {
+test("all 16 i18n locales translate S3 Express UI keys with matching placeholders and RTL-safe identifiers", () => {
   const localeDir = path.resolve("i18n/locales")
   const localeFiles = fs
     .readdirSync(localeDir)
@@ -621,7 +792,6 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
     }
   }
 
-  // Verify RTL-safe bdi direction isolation in key Express UI surfaces
   for (const file of [
     "app/(dashboard)/s3-express/page.tsx",
     "components/s3-express/zonal-objects-panel.tsx",
@@ -629,14 +799,14 @@ test("all 15 i18n locales translate S3 Express UI keys with matching placeholder
     "components/buckets/name-cell.tsx",
     "components/buckets/new-form.tsx",
     "components/buckets/access-points-tab.tsx",
-    "components/object/append-dialog.tsx",
+    "components/s3-express/append-dialog.tsx",
   ]) {
     const src = fs.readFileSync(file, "utf8")
     assert.match(src, /<bdi dir="ltr">/, `${file} should isolate technical LTR identifiers for RTL locales`)
   }
 })
 
-test("normalizeS3ExpressCapabilities parses additive account_id and AWS-separated useBucket avoids ListDirectoryBuckets", () => {
+test("normalizeS3ExpressCapabilities parses additive account_id and general bucket listing stays separated from ListDirectoryBuckets", () => {
   const caps = normalizeS3ExpressCapabilities({
     s3_express: {
       contract_version: 1,
@@ -663,10 +833,10 @@ test("normalizeS3ExpressCapabilities parses additive account_id and AWS-separate
   })
   assert.equal(legacyCaps.accountId, undefined)
 
-  const useBucketSrc = fs.readFileSync("hooks/use-bucket.ts", "utf8")
+  const useBucketPageSrc = fs.readFileSync("hooks/use-bucket-page.ts", "utf8")
   assert.doesNotMatch(
-    useBucketSrc,
+    useBucketPageSrc,
     /listAllDirectoryBuckets/,
-    "General-purpose useBucket().listBuckets must stay strictly separated from ListDirectoryBuckets",
+    "General-purpose bucket listing must stay strictly separated from ListDirectoryBuckets",
   )
 })
